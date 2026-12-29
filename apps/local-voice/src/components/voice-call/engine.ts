@@ -2457,16 +2457,15 @@ export class VoiceCallEngine {
         this.cb.onAssistant(run.partial, true, false);
         return;
       }
-      const { side, blocked, systemPrompt, sofort, sofortRolle } =
-        await this.orchestrate();
+      const { side, blocked, systemPrompt } = await this.orchestrate();
       if (stale() || blocked) return;
       // Ab S1: die Ansage ist nur ein Schritt der Denk-Anzeige, nie Chat oder Stimme.
       if (plan.kind === "ansage") this.denkSchritt(plan.absicht, plan.text);
       let fristStop = () => undefined as void;
       let denkerLaeuft = false;
       const sofortLauf = this.sofortStarten({
-        model: sofort,
-        rolle: sofortRolle,
+        // Getippter Text wartet nicht auf eine Stimme: Es antwortet immer das gewählte Modell (lva#1345).
+        model: null,
         text,
         id,
         datenAbsicht: plan.kind === "ansage" && plan.absicht !== "allgemein",

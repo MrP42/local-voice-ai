@@ -657,28 +657,15 @@ test("Ohne lokales Modell: nichts ändert sich (nur der Denker)", async () => {
   assert.equal(t.log.denken.includes("sofort"), false);
 });
 
-test("Textmodus: weitersprechen und nachreichen in einer Antwort", async () => {
-  const s = lokal("WEITER: Schauen wir in die Mails.");
+test("Textmodus: immer das gewählte Modell, der Sofort-Sprecher wird nicht gefragt (lva#1345)", async () => {
+  const s = lokal("ANTWORT: Hallo vom lokalen Modell!");
   const t = neu({ voice_call_chat: denker(40, ANTWORT) }, s);
   t.engine.state = "idle";
-  await t.engine.sendText("Was steht in meinen Mails?");
-  const letzte = t.log.assistant.at(-1);
-  assert.equal(letzte.final, true);
-  assert.equal(letzte.t, `Schauen wir in die Mails. ${ANTWORT}`);
-});
-
-test("Textmodus: Sprecher antwortet allein, kein Fehlertext trotz abgebrochenem Denker", async () => {
-  const s = lokal("ANTWORT: Hallo!");
-  const t = neu({ voice_call_chat: denker(undefined) }, s);
-  const alt = TUNING.modelFristMs;
-  TUNING.modelFristMs = 100;
-  try {
-    t.engine.state = "idle";
-    await t.engine.sendText("Hallo");
-    assert.equal(t.log.assistant.at(-1).t, "Hallo!");
-  } finally {
-    TUNING.modelFristMs = alt;
-  }
+  await t.engine.sendText("Hallo");
+  assert.equal(t.log.assistant.at(-1).final, true);
+  assert.equal(t.log.assistant.at(-1).t, ANTWORT);
+  assert.equal(s.aufrufe.length, 0);
+  assert.equal(t.log.denken.includes("sofort"), false);
 });
 
 test("Weitersprechen ist keine Antwort: bleibt der Denker aus, keine Ersatzantwort und kein Verlauf", async () => {
@@ -711,14 +698,17 @@ test("Denker scheitert, bevor der Sprecher entscheidet: seine Antwort gilt statt
   assert.equal(t.log.assistant.at(-1).final, true);
 });
 
-test("Textmodus: Denker scheitert, Sprecher antwortet danach: nur seine Antwort", async () => {
+test("Textmodus: scheitert das gewählte Modell, springt kein anderes ein", async () => {
   const s = lokal("ANTWORT: Gern geschehen!", 60);
   const t = neu({ voice_call_chat: () => Promise.reject("offline") }, s);
   t.engine.state = "idle";
   await t.engine.sendText("Danke");
-  assert.equal(t.log.assistant.at(-1).t, "Gern geschehen!");
-  assert.equal(t.log.assistant.at(-1).final, true);
-  assert.deepEqual(t.verlauf(), ["user:Danke", "assistant:Gern geschehen!"]);
+  await settle(100);
+  assert.equal(s.aufrufe.length, 0);
+  assert.equal(
+    t.log.assistant.some((a) => a.t.includes("Gern geschehen")),
+    false,
+  );
 });
 
 test("Alleinantwort des Sprechers: „Wiederholen“ kennt keine ältere Ausgabe mehr", async () => {
@@ -729,21 +719,11 @@ test("Alleinantwort des Sprechers: „Wiederholen“ kennt keine ältere Ausgabe
   assert.equal(t.aufrufe("assistent_ausgabe_vergessen").length, 1);
 });
 
-test("Floskel des Sprechers wird weder gesprochen noch angezeigt (Sprache und Text)", async () => {
+test("Floskel des Sprechers wird weder gesprochen noch angezeigt", async () => {
   const s = lokal("ANTWORT: Ich denke kurz nach.");
   const t = neu({ voice_call_chat: denker(40, ANTWORT) }, s);
   await t.start("Was steht in meinen Mails?");
   assert.deepEqual(t.player.enqueued, [`wav:${ANTWORT}`]);
-
-  const s2 = lokal("WEITER: Ich denke kurz nach.");
-  const t2 = neu({ voice_call_chat: denker(40, ANTWORT) }, s2);
-  t2.engine.state = "idle";
-  await t2.engine.sendText("Was steht in meinen Mails?");
-  assert.equal(t2.log.assistant.at(-1).t, ANTWORT);
-  assert.equal(
-    t2.log.assistant.some((a) => a.t.includes("denke kurz nach")),
-    false,
-  );
 });
 
 test("Datenabsicht: falsche Sachauskunft beim Weitersprechen wird nicht gesprochen", async () => {
@@ -1921,19 +1901,14 @@ test("Im Projekt: kein Sprecher, kein Auftrag, die Äußerung verwirft den Schri
   );
 });
 
-test("Textmodus ohne Anruf: kein Auftrag, Sprecher und Denker wie bisher", async () => {
+test("Textmodus ohne Anruf: kein Auftrag, nur das gewählte Modell", async () => {
   const s = lokalFolge(["WEITER: Schauen wir in die Mails."]);
   const t = neu({ voice_call_chat: denker(40, ANTWORT) }, s);
   t.engine.state = "idle";
   await t.engine.sendText(FRAGE);
   assert.ok(!t.engine.auftrag);
-  assert.equal(
-    t.log.assistant.at(-1).t,
-    `Schauen wir in die Mails. ${ANTWORT}`,
-  );
-  assert.ok(
-    s.aufrufe.every((a) => !/Offener Suchauftrag/.test(a.messages[0].content)),
-  );
+  assert.equal(t.log.assistant.at(-1).t, ANTWORT);
+  assert.equal(s.aufrufe.length, 0);
 });
 
 // -- Denker über `side` (Orchestrator im Prozess) -------------------------------------------------

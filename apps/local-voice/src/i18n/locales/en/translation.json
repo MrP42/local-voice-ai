@@ -4383,8 +4383,9 @@
         "effort": "Effort",
         "effortDefault": "Default ({{level}})",
         "fast": "Fast mode",
-        "fastOn": "Fast mode on: 1.5–2× faster, uses more of your plan allowance. Click to turn off.",
-        "fastOff": "Fast mode off. Click for 1.5–2× speed at a higher plan usage."
+        "fastOn": "Fast mode on: 1.5–2× faster, uses 2 to 2.5 times the plan allowance. Click to turn off.",
+        "fastOff": "Fast mode off. Click for 1.5–2× speed at 2 to 2.5 times the plan usage.",
+        "fastHint": "1.5–2× faster, uses 2 to 2.5 times the plan allowance. Applies wherever this model runs."
       },
       "usage": {
         "title": "Usage",
@@ -9195,6 +9196,25 @@
       "stop": "Stop reading"
     }
   },
+  "aboNutzung": {
+    "titel": "Usage of your plans",
+    "laedt": "Checking usage …",
+    "prozent": "{{prozent}}% used",
+    "erreicht": "Limit reached",
+    "zurueck": "Resets: {{zeit}}",
+    "fenster": {
+      "sitzung": "Current session",
+      "woche": "This week",
+      "woche_modell": "This week, {{modell}}",
+      "sonstig": "Other limit"
+    },
+    "status": {
+      "nicht_verfuegbar": "The provider is not reporting usage right now.",
+      "nicht_angemeldet": "Not signed in, so no usage information.",
+      "fehlt": "The provider's program is not installed.",
+      "veraltet": "Last known values: {{zeit}}"
+    }
+  },
   "voiceCall": {
     "fehler": {
       "titel": "No answer",
@@ -9577,14 +9597,19 @@
       "reset": "Reset",
       "voice": "Voice",
       "voiceHint": "Same choice as under Read Aloud; it applies there too.",
-      "note": "You choose the answer model in the chat input field; the voice also applies to Read Aloud (default: Phonon, Anton).",
+      "note": "You choose the answer model at the top left of the chat; the voice also applies to Read Aloud (default: Phonon, Anton).",
       "recognitionModel": "Speech recognition model",
       "answerModel": "Answer model",
-      "answerModelHint": "Chosen at the bottom of the chat input field, left of the microphone.",
+      "answerModelHint": "Chosen at the top left, in the header of the chat.",
       "denker": "Thinker model",
       "denkerHint": "A second, stronger model for questions that need knowledge or longer thought. The speaker stays fast and asks the thinker only when needed.",
       "denkerOff": "Off",
       "denkerBlocked": "With \"local only\" this cloud model is not used. Pick a more open level or a local model.",
+      "sofort": "Instant speaker",
+      "sofortHint": "Voice conversations only: a fast local model bridges the wait and answers simple questions itself. Typed text is always answered by the answer model.",
+      "sofortNone": "This needs an enabled local model.",
+      "sofortModel": "Instant speaker model",
+      "sofortAuto": "Automatic ({{model}})",
       "sovereignty": "Sovereignty",
       "sovereigntyHint": {
         "nur_lokal": "Local models only: cloud models do not take part and receive no tool data.",
@@ -9598,7 +9623,7 @@
       },
       "transcripts": "Read transcripts in the chat",
       "transcriptsHint": "Off by default. When on, the AI may read and search meeting transcripts. The content then goes to the answer model, with \"local only\" that means a local one only.",
-      "speakerBlocked": "The answer model is not allowed at this sovereignty level. Pick a local model in the chat input field or a more open level here, otherwise the AI will not answer.",
+      "speakerBlocked": "The answer model is not allowed at this sovereignty level. Pick a local model at the top left of the chat or a more open level here, otherwise the AI will not answer.",
       "tools": "Use LVA tools",
       "toolsHint": "Read-only: the AI looks things up in the areas you share under “Knowledge”. It changes nothing, every call is in the integrations log."
     },

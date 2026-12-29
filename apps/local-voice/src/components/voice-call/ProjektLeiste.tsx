@@ -8,12 +8,20 @@ import {
   MessageBarTitle,
 } from "@fluentui/react-components";
 import { FolderOpen, X } from "lucide-react";
-import { commands } from "@/bindings";
+import {
+  commands,
+  type FunctionModel,
+  type LlmConnection,
+  type LlmModelConfig,
+} from "@/bindings";
+import { useSettings } from "@/hooks/useSettings";
 import { auspacken } from "@/lib/projekte";
 import { oeffneProjekt } from "@/lib/projekteBus";
 import { useVoiceCallStore } from "@/stores/voiceCallStore";
 import { fehlerAktion, istInfo, wiederholungsFrage, type ProjektHinweis } from "./projekt";
 import { openSettingsTab } from "@/lib/openSettingsTab";
+import { AboNutzungAnzeige } from "../llm/AboNutzungAnzeige";
+import { speakerModelId } from "./orchestration";
 
 /** Namen der Projekte, einmal je Kennung geholt (der Name ändert die Bindung nicht). */
 const NAMEN = new Map<string, string>();
@@ -59,6 +67,37 @@ const STOERUNG: readonly string[] = [
 const zahl = (n: number | undefined, sprache: string): string =>
   (n ?? 0).toLocaleString(sprache);
 
+/** Bei erreichtem Limit: Nutzung der Abos, die am Gespräch beteiligt sind (Antwortmodell, Denker). */
+const LimitNutzung: React.FC = () => {
+  const { getSetting } = useSettings();
+  const denkerId = useVoiceCallStore(
+    (s) => s.config.orchestration.denkerModelId,
+  );
+  const connections = (getSetting("llm_connections") ?? []) as LlmConnection[];
+  const models = (getSetting("llm_models") ?? []) as LlmModelConfig[];
+  const sprecherId = speakerModelId({
+    function_models: (getSetting("function_models") ?? {}) as Partial<
+      Record<string, FunctionModel>
+    >,
+    llm_active_model_id: (getSetting("llm_active_model_id") ?? null) as
+      string | null,
+    llm_models: models,
+    llm_connections: connections,
+  });
+  const beteiligt = new Set(
+    models
+      .filter((m) => m.id === sprecherId || m.id === denkerId)
+      .map((m) => m.connection_id),
+  );
+  return (
+    <AboNutzungAnzeige
+      connections={connections.filter((c) => beteiligt.has(c.id))}
+      frisch
+      className="mt-2 max-w-sm pb-1"
+    />
+  );
+};
+
 /** Hinweisleiste im Stil der Fluent-2-Meldungsleiste (MessageBar) mit Schließen und, wo sinnvoll, Aktion. */
 const Hinweis: React.FC<{ hinweis: ProjektHinweis; projektId: string }> = ({
   hinweis,
@@ -70,6 +109,7 @@ const Hinweis: React.FC<{ hinweis: ProjektHinweis; projektId: string }> = ({
   const [busy, setBusy] = useState(false);
   const turnFehler = hinweis.code.startsWith("voiceCall.fehler.");
   const aktion = fehlerAktion(hinweis.code);
+  const limit = hinweis.code === "voiceCall.fehler.cli_limit";
   const name = hinweis.code.replace(/^projekt\./, "");
   const info = istInfo(hinweis) || name === "widerrufen";
   const intent = info
@@ -141,6 +181,7 @@ const Hinweis: React.FC<{ hinweis: ProjektHinweis; projektId: string }> = ({
       <MessageBarBody>
         <MessageBarTitle>{titel}</MessageBarTitle>
         {text}
+        {limit && <LimitNutzung />}
       </MessageBarBody>
       <MessageBarActions
         containerAction={
@@ -157,6 +198,15 @@ const Hinweis: React.FC<{ hinweis: ProjektHinweis; projektId: string }> = ({
         {turnFehler && (
           <FluentButton size="small" disabled={busy} onClick={beheben} data-testid="turn-fehler-aktion">
             {t(`voiceCall.fehler.aktion.${aktion}`)}
+          </FluentButton>
+        )}
+        {limit && (
+          <FluentButton
+            size="small"
+            onClick={() => openSettingsTab("models")}
+            data-testid="limit-modell-waehlen"
+          >
+            {t("voiceCall.fehler.aktion.modell")}
           </FluentButton>
         )}
         {hinweis.code === "projekt.stand_veraltet" && (

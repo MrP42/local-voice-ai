@@ -340,6 +340,10 @@ function normalizeOrchestration(
       typeof stored?.useTools === "boolean"
         ? stored.useTools
         : DEFAULT_ORCHESTRATION.useTools,
+    ...(stored?.sofort === false ? { sofort: false } : {}),
+    ...(typeof stored?.sofortModellId === "string" && stored.sofortModellId
+      ? { sofortModellId: stored.sofortModellId }
+      : {}),
   };
 }
 

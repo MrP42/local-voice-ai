@@ -539,6 +539,13 @@ async function install(
             }
             case "llm_model_efforts":
               return w.__efforts ?? ["low", "medium", "high"];
+            case "llm_model_offers_fast":
+              return !!w.__schnell && args.remoteId.startsWith("gpt-");
+            case "llm_abo_nutzung": {
+              const n = w.__nutzung?.[args.connectionId];
+              if (!n) throw "Command llm_abo_nutzung not found";
+              return n;
+            }
             case "conversation_delete": {
               const c = find(args.id);
               convs.splice(convs.indexOf(c), 1);
@@ -6401,5 +6408,241 @@ test.describe("Seite Assistenten Abnahmebilder @screenshots", () => {
     await shoot("dark", { width: 1440, height: 900 }, "dunkel-1440");
     await shoot("light", { width: 390, height: 844 }, "hell-390");
     await shoot("dark", { width: 390, height: 844 }, "dunkel-390");
+  });
+});
+
+/** Zwei Abos und lokale Modelle, absichtlich unsortiert und mehr, als in ein niedriges Fenster passen. */
+const VIELE_MODELLE = {
+  llm_connections: [
+    { id: "ollama", kind: "local", label: "Lokal", base_url: "", enabled: true },
+    { id: "codex", kind: "codex_cli", label: "ChatGPT (Abo)", base_url: "", enabled: true },
+    { id: "cli", kind: "claude_cli", label: "Claude (Abo)", base_url: "", enabled: true },
+  ],
+  llm_models: [
+    ["ollama", "qwen3:14b", "Qwen3 14B"],
+    ["codex", "gpt-6-luna", ""],
+    ["cli", "claude-sonnet-5-6", ""],
+    ["codex", "gpt-6.2-sol", ""],
+    ["cli", "claude-fable-5-2", ""],
+    ["ollama", "gemma4-turbo", "Gemma4-turbo"],
+    ["codex", "gpt-6.3-astra", ""],
+    ["cli", "claude-opus-5-6", ""],
+    ["codex", "gpt-6-sol", ""],
+    ["cli", "claude-haiku-5-5", ""],
+    ["codex", "gpt-6.1-terra", ""],
+    ["cli", "claude-opus-5-5", ""],
+  ].map(([c, r, label]) => ({
+    id: `${c}:${r}`,
+    connection_id: c,
+    remote_id: r,
+    label,
+    enabled: true,
+    tags: [],
+  })),
+  llm_active_model_id: "cli:claude-opus-5-6",
+};
+
+/** Antworten des Kerns auf `llm_abo_nutzung`; Zeiten relativ zu jetzt. */
+const NUTZUNG = (sitzung: number) => {
+  const jetzt = Math.floor(Date.now() / 1000);
+  return {
+    cli: {
+      anbieter: "claude",
+      status: "ok",
+      stand: jetzt,
+      fenster: [
+        { art: "woche", fuer: null, prozent: 41.7, zurueck_um: jetzt + 6 * 86400, dauer_min: 10080 },
+        { art: "sitzung", fuer: null, prozent: sitzung, zurueck_um: jetzt + 60, dauer_min: 300 },
+      ],
+    },
+    codex: {
+      anbieter: "codex",
+      status: "ok",
+      stand: jetzt,
+      fenster: [
+        { art: "woche", fuer: null, prozent: 12, zurueck_um: jetzt + 5 * 86400, dauer_min: 10080 },
+      ],
+    },
+  };
+};
+
+test.describe("Modellmenü, Schnellmodus und Abo-Nutzung (lva#1345)", () => {
+  const menue = (page: Page) => page.getByTestId("model-menu");
+
+  test("Gruppiert und sortiert; im niedrigen Fenster ist jeder Eintrag erreichbar", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1000, height: 480 });
+    await install(page, "light", { settings: VIELE_MODELLE });
+    await page.addInitScript((n) => ((window as any).__nutzung = n), NUTZUNG(63));
+    await openPage(page);
+    await page.getByTestId("model-picker").click();
+    await expect(menue(page).getByTestId("abo-nutzung")).toContainText("63 % genutzt");
+    expect(
+      await menue(page).locator('[role="menuitemradio"]').allInnerTexts(),
+    ).toEqual([
+      "Claude Fable 5.2",
+      "Claude Haiku 5.5",
+      "Claude Opus 5.6",
+      "Claude Opus 5.5",
+      "Claude Sonnet 5.6",
+      "GPT-6.3-Astra",
+      "GPT-6-Luna",
+      "GPT-6.2-Sol",
+      "GPT-6-Sol",
+      "GPT-6.1-Terra",
+      "Gemma4-turbo",
+      "Qwen3 14B",
+      "niedrig",
+      "mittel",
+      "hoch",
+    ]);
+    const box = (await menue(page).boundingBox())!;
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height).toBeLessThanOrEqual(480);
+    expect(
+      await menue(page).evaluate((e) => e.scrollWidth - e.clientWidth),
+    ).toBeLessThanOrEqual(0);
+    const letzter = page.getByRole("menuitem", { name: "Alle Modelle …" });
+    await letzter.scrollIntoViewIfNeeded();
+    await expect(letzter).toBeInViewport({ ratio: 0.98 });
+  });
+
+  test("Schnellmodus: nur wo angeboten, speichert am Modell und nennt den Mehrverbrauch", async ({
+    page,
+  }) => {
+    await install(page, "light", { settings: VIELE_MODELLE });
+    await page.addInitScript(() => ((window as any).__schnell = true));
+    await openPage(page);
+    const picker = page.getByTestId("model-picker");
+    await picker.click();
+    const schalter = page.getByRole("menuitemcheckbox", { name: /Schnellmodus/ });
+    await expect(schalter).toHaveCount(0);
+    await page.getByRole("menuitemradio", { name: "GPT-6.3-Astra" }).click();
+    await expect(picker).toContainText("GPT-6.3-Astra");
+    await picker.click();
+    await expect(schalter).toHaveAttribute("aria-checked", "false");
+    await expect(schalter).toContainText("2- bis 2,5-Fache");
+    await schalter.click();
+    await expect(schalter).toHaveAttribute("aria-checked", "true");
+    // Das Menü bleibt offen und springt nicht an den Anfang.
+    await expect(schalter).toBeInViewport({ ratio: 0.9 });
+    expect((await calls(page, "llm_upsert_model")).at(-1)!.args.model).toMatchObject({
+      id: "codex:gpt-6.3-astra",
+      fast: true,
+    });
+  });
+
+  test("Nutzung: ohne Antwort des Kerns erscheint nichts, bei „Nur lokal“ wird nicht gefragt", async ({
+    page,
+  }) => {
+    await install(page, "light", { settings: VIELE_MODELLE });
+    await openPage(page);
+    await page.getByTestId("model-picker").click();
+    await expect.poll(async () => (await calls(page, "llm_abo_nutzung")).length).toBeGreaterThan(1);
+    await expect(menue(page).getByTestId("abo-nutzung")).toHaveCount(0);
+    const vorher = (await calls(page, "llm_abo_nutzung")).length;
+    await page.keyboard.press("Escape");
+    await permissionChip(page).click();
+    await page.getByRole("menuitemradio", { name: "Nur lokal" }).click();
+    await page.keyboard.press("Escape");
+    await page.getByTestId("model-picker").click();
+    await expect(menue(page)).toBeVisible();
+    expect(await calls(page, "llm_abo_nutzung")).toHaveLength(vorher);
+  });
+
+  test("Limit erreicht: die Fehlerleiste nennt nur das beteiligte Abo und den Zeitpunkt", async ({
+    page,
+  }) => {
+    await install(page, "light", { settings: VIELE_MODELLE });
+    await page.addInitScript((n) => ((window as any).__nutzung = n), NUTZUNG(100));
+    await openPage(page);
+    await message(page).fill("Synthetische Frage");
+    await message(page).press("Enter");
+    await expect.poll(() => page.evaluate(() => !!(window as any).__chat)).toBe(true);
+    await page.evaluate(() => (window as any).__chat.reject("voiceCall.fehler.cli_limit"));
+    const leiste = page.getByTestId("projekt-hinweis");
+    const sitzung = leiste.locator('[data-abo-fenster="sitzung"]');
+    await expect(sitzung).toContainText("Limit erreicht");
+    await expect(sitzung).toContainText(/Wird zurückgesetzt: .*\d{2}:\d{2}/);
+    await expect(leiste).toContainText("41 % genutzt");
+    await expect(leiste).not.toContainText("ChatGPT");
+    await expect(leiste.getByTestId("limit-modell-waehlen")).toBeVisible();
+    expect((await calls(page, "llm_abo_nutzung")).at(-1)!.args).toEqual({
+      connectionId: "cli",
+      frisch: true,
+    });
+  });
+
+  test("Sofort-Sprecher lässt sich ausschalten und sein Modell wählen", async ({
+    page,
+  }) => {
+    await install(page, "light", { settings: VIELE_MODELLE });
+    await openPage(page);
+    await openKnowledge(page);
+    const panel = page.getByRole("complementary", { name: "Gesprächseinstellungen" });
+    await panel.getByRole("tab", { name: "Modelle" }).click();
+    await expect(panel).toContainText("Wählst du oben links in der Kopfzeile");
+    const gespeichert = () =>
+      page.evaluate(
+        () => JSON.parse(localStorage.getItem("voice-call.config") ?? "{}").orchestration,
+      );
+    const wahl = panel.getByRole("combobox", { name: "Modell des Sofort-Sprechers" });
+    await wahl.click();
+    await page.getByRole("option", { name: "Gemma4-turbo", exact: true }).click();
+    await expect.poll(gespeichert).toMatchObject({ sofortModellId: "ollama:gemma4-turbo" });
+    await panel.getByRole("switch", { name: "Sofort-Sprecher" }).click();
+    await expect.poll(gespeichert).toMatchObject({ sofort: false });
+    await expect(wahl).toHaveCount(0);
+  });
+
+  test("Vorschaubilder", async ({ browser }) => {
+    test.skip(!process.env.SCREENS_DIR, "nur mit SCREENS_DIR");
+    for (const [theme, hoehe] of [["light", 900], ["dark", 900], ["light", 520]] as const) {
+      const ctx = await browser.newContext({
+        viewport: { width: 1180, height: hoehe },
+        deviceScaleFactor: 2,
+        baseURL: test.info().project.use.baseURL,
+      });
+      const page = await ctx.newPage();
+      const bild = async (n: string) => {
+        await settled(page);
+        await page.screenshot({ path: `${process.env.SCREENS_DIR}/${n}-${theme}-${hoehe}.png` });
+      };
+      await install(page, theme, {
+        settings: VIELE_MODELLE,
+      });
+      await page.addInitScript((n) => {
+        (window as any).__nutzung = n;
+        (window as any).__schnell = true;
+      }, NUTZUNG(100));
+      await openPage(page);
+      await page.getByTestId("model-picker").click();
+      await expect(menue(page).getByTestId("abo-nutzung")).toContainText("Limit erreicht");
+      await bild("menue");
+      if (hoehe === 900) {
+        await page.getByRole("menuitemradio", { name: "GPT-6.3-Astra" }).click();
+        await page.getByTestId("model-picker").click();
+        await page.getByRole("menuitemcheckbox", { name: /Schnellmodus/ }).click();
+        await bild("menue-unten");
+        await page.keyboard.press("Escape");
+        await openKnowledge(page);
+        await page
+          .getByRole("complementary", { name: "Gesprächseinstellungen" })
+          .getByRole("tab", { name: "Modelle" })
+          .click();
+        await bild("einstellungen");
+        await page.getByRole("button", { name: "Einstellungen schließen" }).click();
+        await page.getByTestId("model-picker").click();
+        await page.getByRole("menuitemradio", { name: "Claude Opus 5.6" }).click();
+        await message(page).fill("Fasse die Woche zusammen.");
+        await message(page).press("Enter");
+        await expect.poll(() => page.evaluate(() => !!(window as any).__chat)).toBe(true);
+        await page.evaluate(() => (window as any).__chat.reject("voiceCall.fehler.cli_limit"));
+        await expect(page.getByTestId("projekt-hinweis")).toContainText("Limit erreicht");
+        await bild("limit");
+      }
+      await ctx.close();
+    }
   });
 });
