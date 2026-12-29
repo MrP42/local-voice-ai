@@ -1928,7 +1928,10 @@ fn netzstimme_seiten_und_feste_ansagen_vor_dem_modelllauf() {
             )
         };
         let zeile = stimmpruefung(&store, &s.tor, Some(&frei), Some(id), text, false);
-        beide_stimmen(text, &p(Some(&frei), id, text), &zeile, true).await;
+        netzhaeppchen("Lauter.", &p(Some(&frei), id, "Lauter."), false).await;
+        freie_stimme_aus_speicher(&store, "pt-ansage", Some(&frei)).unwrap();
+        netzhaeppchen("Lauter.", &p(Some(&frei), "pt-ansage", "Lauter."), true).await;
+        beide_stimmen(text, &p(Some(&frei), id, text), &zeile, false).await;
         netzhaeppchen(text, &p(None, id, text), false).await;
         netzhaeppchen("Lauter.", &p(None, id, "Lauter."), false).await;
         // Ein Buchbefehl wird erst nach der Prüfung der Seite und des Wortlauts gemerkt.
@@ -1978,23 +1981,33 @@ fn netzstimme_abbruch_verdraengung_und_spaetere_bindung() {
         let id = "pt-stimme-abbruch";
         let text = "Der hörbare Teil.";
         let p = |satz| stimmpruefung(&store, &s.tor, Some(&g), Some(id), text, satz);
-        freie_stimme_aus_speicher(&store, id, Some(&g));
-        voice_call_cancel(id.into());
+        let anmelden = || {
+            let lauf = freie_stimme_aus_speicher(&store, id, Some(&g)).unwrap();
+            lauf.ausliefern(text, StimmText::Satz(Some(0)));
+            lauf.ausliefern(text, StimmText::Zeile);
+        };
+        anmelden();
         beide_stimmen(text, &p(true), &p(false), true).await;
-        freie_stimme_aus_speicher(&store, id, Some(&g));
+        voice_call_cancel(id.into());
+        beide_stimmen(text, &p(true), &p(false), false).await;
+        anmelden();
         let vorher = p(false);
+        assert!(vorher.netz_erlaubt().await);
         for i in 0..256 {
-            freie_stimme_aus_speicher(&store, &format!("pt-stimme-frei-{i}"), Some(&g));
+            freie_stimme_aus_speicher(&store, &format!("pt-stimme-frei-{i}"), Some(&g)).unwrap();
         }
         assert!(!stimmen().iter().any(|l| l.id == id));
-        beide_stimmen(text, &p(true), &vorher, true).await;
+        beide_stimmen(text, &p(true), &vorher, false).await;
+        anmelden();
+        beide_stimmen(text, &p(true), &p(false), true).await;
         let conn = rusqlite::Connection::open(&pfad).unwrap();
         conn.execute(
             "UPDATE conversations SET scope = ?1 WHERE id = ?2",
             rusqlite::params![serde_json::json!({"project_id": P}).to_string(), &g],
         )
         .unwrap();
-        beide_stimmen(text, &p(true), &vorher, false).await;
+        beide_stimmen(text, &p(true), &p(false), false).await;
+        assert!(!vorher.netz_erlaubt().await);
     });
 }
 
@@ -2206,9 +2219,79 @@ fn netzstimme_kennung_satzfolge_quellen_und_herabstufung() {
 }
 
 #[test]
-fn netzstimme_freier_lauf_und_alte_zeile_nur_mit_nachweis() {
+fn netzstimme_nach_neustart_ohne_nachweis_bleibt_lokal() {
     lauf(async {
         let store = Arc::new(ConversationStore::open_in_memory().unwrap());
+        let frei = store.create(None).unwrap().id;
+        let g = store.create_in_project(None, P).unwrap().id;
+        let s = leerer_raum("PERSONAL", false, ziel(true));
+        s.kontext
+            .setzen(&[("s1", Klasse::Internal, BELEG)], &[], "st1");
+        let bote = FakeBote::default();
+        durchlauf(
+            &s.tor,
+            FakeWeg::mit(&[ANTWORT]).as_ref(),
+            &bote,
+            anfrage(P, &g, Art::Chat, "pt-neustart", verlauf(FRAGE)),
+        )
+        .await
+        .unwrap();
+        let text = bote.ausgabe();
+        assert_eq!(text, FREIGEGEBEN);
+        stimmen().clear();
+        for id in [None, Some(""), Some("pt-neustart"), Some("pt-unbekannt")] {
+            let p = |satz| stimmpruefung(&store, &s.tor, Some(&frei), id, &text, satz);
+            beide_stimmen(&text, &p(true), &p(false), false).await;
+        }
+    });
+}
+
+#[test]
+fn netzstimme_gleicher_satz_im_projekt_und_im_freien_lauf() {
+    lauf(async {
+        let store = Arc::new(ConversationStore::open_in_memory().unwrap());
+        let frei = store.create(None).unwrap().id;
+        let g = store.create_in_project(None, P).unwrap().id;
+        let s = leerer_raum("PERSONAL", false, ziel(true));
+        let text = "Ja, gerne.";
+        s.kontext
+            .setzen(&[("s1", Klasse::Internal, text)], &[], "st1");
+        let bote = FakeBote::default();
+        durchlauf(
+            &s.tor,
+            FakeWeg::mit(&["Ja, gerne. [Q:1]"]).as_ref(),
+            &bote,
+            anfrage(P, &g, Art::Chat, "pt-kurz-projekt", verlauf(FRAGE)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sprechfassung(&bote.ausgabe()), text);
+        let projekt = stimmpruefung(
+            &store,
+            &s.tor,
+            Some(&g),
+            Some("pt-kurz-projekt"),
+            text,
+            true,
+        );
+        netzhaeppchen(text, &projekt, false).await;
+        let id = "pt-kurz-frei";
+        let lauf = freie_stimme_aus_speicher(&store, id, Some(&frei)).unwrap();
+        lauf.ausliefern(text, StimmText::Satz(Some(0)));
+        lauf.ausliefern(text, StimmText::Zeile);
+        let p = |satz| stimmpruefung(&store, &s.tor, Some(&frei), Some(id), text, satz);
+        beide_stimmen(text, &p(true), &p(false), true).await;
+        let fremd = |satz| stimmpruefung(&store, &s.tor, Some(&g), Some(id), text, satz);
+        beide_stimmen(text, &fremd(true), &fremd(false), false).await;
+    });
+}
+
+#[test]
+fn netzstimme_freier_lauf_und_alte_zeile_nur_mit_nachweis() {
+    lauf(async {
+        let dir = tempfile::tempdir().unwrap();
+        let pfad = dir.path().join("gespraeche.db");
+        let store = Arc::new(ConversationStore::open(&pfad).unwrap());
         let g = store.create(None).unwrap().id;
         let s = leerer_raum("INTERNAL", false, ziel(true));
         let text = "Eine Antwort.";
@@ -2227,15 +2310,41 @@ fn netzstimme_freier_lauf_und_alte_zeile_nur_mit_nachweis() {
         );
         let stimme = crate::managers::tts::attrappe::Gespraech::neu();
         stimme.netzstimme();
-        stimme
+        assert!(stimme
             .haeppchen_mit_schutz(text, &schutz, &p)
             .await
-            .unwrap();
-        assert_eq!(stimme.auftraege(), [text.to_string()]);
+            .unwrap_err()
+            .starts_with(CODE_KLASSE));
+        assert!(stimme.auftraege().is_empty());
         for (id, gespraech) in [("pt-frei", Some(g.as_str())), ("pt-ohne", None)] {
-            freie_stimme_aus_speicher(&store, id, gespraech);
+            let lauf = freie_stimme_aus_speicher(&store, id, gespraech).unwrap();
             let p = |satz| stimmpruefung(&store, &s.tor, gespraech, Some(id), text, satz);
+            beide_stimmen(text, &p(true), &p(false), false).await;
+            lauf.ausliefern(text, StimmText::Satz(Some(0)));
+            assert!(!p(false).netz_erlaubt().await);
+            let teil = "Wenn die erste Frage geklärt ist,";
+            lauf.ausliefern(teil, StimmText::Satz(None));
+            let pruefe = |wortlaut: &str| {
+                StimmPruefung::zuordnen(
+                    Some(store.clone()),
+                    gespraech,
+                    Some(id),
+                    wortlaut,
+                    StimmText::Satz(None),
+                    false,
+                )
+            };
+            netzhaeppchen(teil, &pruefe(teil), true).await;
+            netzhaeppchen(
+                "Wenn die erste Frage",
+                &pruefe("Wenn die erste Frage"),
+                false,
+            )
+            .await;
+            lauf.ausliefern(text, StimmText::Zeile);
             beide_stimmen(text, &p(true), &p(false), true).await;
+            let fremd = |satz| stimmpruefung(&store, &s.tor, gespraech, Some(id), FREMD, satz);
+            beide_stimmen(FREMD, &fremd(true), &fremd(false), false).await;
         }
         let eintrag = store
             .append_entry(
@@ -2247,10 +2356,18 @@ fn netzstimme_freier_lauf_und_alte_zeile_nur_mit_nachweis() {
             )
             .unwrap();
         let id = format!("entry-{}", eintrag.id);
+        stimmen().clear();
+        drop(store);
+        let store = Arc::new(ConversationStore::open(&pfad).unwrap());
         let alt = |text| stimmpruefung(&store, &s.tor, Some(&g), Some(&id), text, false);
         let stimme = crate::managers::tts::attrappe::Gespraech::neu();
         stimme.netzstimme();
         stimme.vorlesen(text, &alt(text)).await.unwrap();
+        assert!(
+            !stimmpruefung(&store, &s.tor, Some(&g), Some(&id), text, true)
+                .netz_erlaubt()
+                .await
+        );
         assert!(stimme
             .vorlesen(FREMD, &alt(FREMD))
             .await

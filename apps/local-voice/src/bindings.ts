@@ -1805,8 +1805,7 @@ async rechercheAdresseSetzen(adresse: string | null) : Promise<Result<RechercheS
 },
 /**
  * Chat-Werkzeug "recherche" (Modus Schnell). Der Kontext einer Besprechung ist mindestens
- * `PERSONAL`; die Klasse des Projekts hebt sie an. Ab `PERSONAL` haelt der Lauf an
- * (`status` = "freigabe") und wartet auf die Entscheidung in `recherche_freigabe_entscheiden`.
+ * `PERSONAL`; die Klasse des Projekts hebt sie an. Ab `PERSONAL` ist die Websuche gesperrt.
  * 
  * `mit_kontext` (lva#365 P4c-3): Die Recherche nimmt den Kontext des Projekts hinzu. Den liest das
  * Versandtor frisch, ebenso Klassen und Modell; die Oberflaeche bestimmt davon nichts. Der Lauf haelt

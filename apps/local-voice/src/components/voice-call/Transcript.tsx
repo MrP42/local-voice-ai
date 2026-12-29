@@ -182,8 +182,12 @@ export const Transcript: React.FC<{
     }
     heardSpeaking.current = false;
     setReading(id);
+    // Auch ohne Zuordnung bleibt die Zeile im Gesprächsweg. Nur Seiten und
+    // freier Vorlesetext dürfen beide Kennungen weglassen.
     const r = await commands.ttsSpeakText(
-      text, stimme?.conversationId ?? null, stimme?.requestId ?? "",
+      text,
+      stimme?.conversationId ?? null,
+      stimme?.requestId ?? "",
     ).catch((error: unknown) => ({ status: "error" as const, error }));
     if (r.status === "error") {
       const hinweis = hinweisAusFehler(r.error);

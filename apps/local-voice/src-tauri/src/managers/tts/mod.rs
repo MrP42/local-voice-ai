@@ -111,6 +111,8 @@ pub struct TtsCore {
     voice: Mutex<Option<String>>,
     /// Aktive Synthese-Engine (Dispatch siehe [`EngineImpl`]).
     engine: Mutex<EngineImpl>,
+    /// Nur für gesperrte Gesprächstexte, ohne Wechsel der globalen Stimme.
+    lokale_ersatzstimme: Mutex<Option<EngineImpl>>,
     /// Nach Vorrang geordnete Regeln. Ein Lesefehler sperrt die Synthese statt alte Regeln zu nutzen.
     lexikon: Mutex<Result<Vec<lexikon::LexikonEintrag>, String>>,
     /// Satz-Level-WAV-Cache: unveränderter Text (gleicher Satz, Seed und
@@ -207,22 +209,13 @@ enum EngineImpl {
 }
 
 impl EngineImpl {
-    async fn stimme_pruefen(&self, pruefung: Option<&StimmPruefung>) -> Result<(), String> {
-        let netz = match self {
+    fn ist_netzstimme(&self) -> bool {
+        match self {
             Self::Provider(p) => !p.is_local(),
             #[cfg(test)]
             Self::Mock(m) => m.netz.load(Ordering::Acquire),
             _ => false,
-        };
-        if let Some(p) = pruefung {
-            if netz && !p.netz_erlaubt().await {
-                return Err(format!(
-                    "{}: Netzstimme gesperrt.",
-                    crate::projekte::tor::CODE_KLASSE
-                ));
-            }
         }
-        Ok(())
     }
 
     fn kind(&self) -> TtsEngineKind {
@@ -421,6 +414,7 @@ impl TtsCore {
             output_device: Mutex::new(None),
             voice: Mutex::new(None),
             engine: Mutex::new(EngineImpl::Fish),
+            lokale_ersatzstimme: Mutex::new(None),
             lexikon: Mutex::new(Ok(Vec::new())),
             wav_cache: Mutex::new(WavCache::new()),
             cache_dir: Mutex::new(None),
@@ -553,6 +547,22 @@ impl TtsCore {
     /// Konsistenter Schnappschuss der aktiven Engine — siehe [`EngineImpl`].
     fn engine_snapshot(&self) -> EngineImpl {
         self.engine.lock().unwrap().clone()
+    }
+
+    async fn engine_fuer(&self, pruefung: Option<&StimmPruefung>) -> Result<EngineImpl, String> {
+        let engine = self.engine_snapshot();
+        if let Some(p) = pruefung {
+            if engine.ist_netzstimme() && !p.netz_erlaubt().await {
+                let lokal = self.lokale_ersatzstimme.lock().unwrap().clone();
+                return lokal.filter(|e| !e.ist_netzstimme()).ok_or_else(|| {
+                    format!(
+                        "{}: Netzstimme gesperrt.",
+                        crate::projekte::tor::CODE_KLASSE
+                    )
+                });
+            }
+        }
+        Ok(engine)
     }
 
     /// Die ausdruecklich genannte Stimme eines Satzes (Sprecher aus dem Skript) in
@@ -1133,8 +1143,7 @@ impl TtsCore {
         // Satzes stammen garantiert aus derselben Engine — ein
         // Settings-Wechsel währenddessen kann keine Bytes mehr unter
         // fremdem Tag ablegen (TOCTOU-Befund aus dem A3/E1-Review).
-        let engine = self.engine_snapshot();
-        engine.stimme_pruefen(pruefung).await?;
+        let engine = self.engine_fuer(pruefung).await?;
         let voice = self.effective_voice(&engine, voice);
         // Guardrails eines Registry-Anbieters VOR dem Cache: auch schon
         // synthetisiertes Audio eines inzwischen gesperrten Anbieters wird
@@ -3090,6 +3099,21 @@ impl TtsManager {
             Some(id) => providers::speakers::voice_is_chosen(settings.tts_providers.voices.get(id)),
             None => fish_voice_chosen,
         };
+        *self.core.lokale_ersatzstimme.lock().unwrap() = provider_pick.as_ref().and_then(|_| {
+            let piper = piper::PiperEngine::resolve_auto(
+                self.data_base_dir().as_deref(),
+                settings.tts_piper_voice.as_deref(),
+                settings.tts_piper_auto_language,
+            );
+            if piper.unavailable_reason().is_none() {
+                return Some(EngineImpl::Piper(piper));
+            }
+            availability::fish_ready(
+                std::path::Path::new(&settings.tts_fish_dir),
+                availability::current_platform_id(),
+            )
+            .then_some(EngineImpl::Fish)
+        });
         match provider_pick {
             Some(id) => {
                 self.core
@@ -3306,8 +3330,7 @@ impl TtsManager {
         raw: &str,
         pruefung: Option<&StimmPruefung>,
     ) -> Result<u32, String> {
-        let engine = self.core.engine_snapshot();
-        engine.stimme_pruefen(pruefung).await?;
+        let engine = self.core.engine_fuer(pruefung).await?;
         if matches!(engine, EngineImpl::Provider(ref p) if !p.is_local()) {
             return Ok(0);
         }
@@ -3504,8 +3527,12 @@ impl TtsManager {
     /// Pfad-Check — es gibt keinen Server, und der Fish-GPU-Server darf bei
     /// aktiver Piper-Engine NIRGENDS anlaufen.
     pub async fn ensure_engine_ready(&self) -> Result<(), String> {
+        self.ensure_engine(self.core.engine_snapshot()).await
+    }
+
+    async fn ensure_engine(&self, engine: EngineImpl) -> Result<(), String> {
         let _activity = crate::background_activity::tts_starting();
-        match self.core.engine_snapshot() {
+        match engine {
             EngineImpl::Fish => self.ensure_server().await,
             EngineImpl::Piper(p) => p.ensure_ready().await,
             EngineImpl::Provider(p) => p.ensure_ready().await,
@@ -3602,11 +3629,10 @@ impl TtsManager {
                 self.core.engine_caps().voice_switching,
                 single,
             );
-            let engine = self.core.engine_snapshot();
-            engine.stimme_pruefen(pruefung.as_deref()).await?;
+            let engine = self.core.engine_fuer(pruefung.as_deref()).await?;
             let cache_only = self.core.playback_cached(&engine, &current, start);
             if !cache_only {
-                self.ensure_engine_ready().await?;
+                self.ensure_engine(engine).await?;
             }
             // Standardstimme an ihre Referenz binden, damit sie ueber Saetze
             // hinweg dieselbe bleibt (siehe ensure_seed_reference).
@@ -4484,8 +4510,8 @@ impl TtsManager {
         pruefung: Option<&StimmPruefung>,
     ) -> Result<Vec<u8>, String> {
         self.refresh_from_settings();
-        self.core.engine_snapshot().stimme_pruefen(pruefung).await?;
-        self.ensure_engine_ready().await?;
+        let engine = self.core.engine_fuer(pruefung).await?;
+        self.ensure_engine(engine).await?;
         let wav = self
             .core
             .wav_fuer_gespraech_geprueft(text, schutz, cancel, pruefung)
@@ -8400,6 +8426,56 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
                 "mock|B|Satz drei."
             ])
         );
+    }
+
+    #[tokio::test]
+    async fn gesperrte_netzstimme_spricht_lokal_auf_beiden_wegen() {
+        let stage = stage("A");
+        let core = &stage.core;
+        let netz = Arc::new(MockEngine::tagged("netz"));
+        netz.netz.store(true, Ordering::Release);
+        *core.engine.lock().unwrap() = EngineImpl::Mock(netz.clone());
+        *core.lokale_ersatzstimme.lock().unwrap() = Some(EngineImpl::Mock(stage.engine.clone()));
+        let text = "Ein Satz.";
+        let pruefung = StimmPruefung::zuordnen(
+            None,
+            None,
+            None,
+            text,
+            crate::voice_call::projekt::StimmText::Zeile,
+            false,
+        );
+        core.wav_fuer_gespraech_geprueft(text, &Schutz::leer(), None, Some(&pruefung))
+            .await
+            .unwrap();
+        core.speak_sentence_run_paragraphs(
+            single_voice(vec![text.into()]),
+            &[],
+            0,
+            None,
+            None,
+            None,
+            Some(&pruefung),
+        )
+        .await
+        .unwrap();
+        assert_eq!(netz.calls.load(Ordering::Acquire), 0);
+        assert_eq!(stage.engine.calls.load(Ordering::Acquire), 1);
+        assert_eq!(stage.player.started().len(), 1);
+        // Ohne Gespräch bleibt die aktive Netzstimme für eine Seite verfügbar.
+        core.speak_sentence_run_paragraphs(
+            single_voice(vec![text.into()]),
+            &[],
+            0,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(netz.calls.load(Ordering::Acquire), 1);
+        assert_eq!(stage.player.started().len(), 2);
     }
 
     #[tokio::test]

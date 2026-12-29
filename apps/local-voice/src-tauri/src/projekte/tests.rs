@@ -154,6 +154,7 @@ impl AuditSenke for Mitschnitt {
 struct Env {
     _dir: tempfile::TempDir,
     _meetings_dir: tempfile::TempDir,
+    _szene: super::tests_p4c::Szene,
     store: Arc<MeetingStore>,
     p: Principal,
     projekte: Arc<ProjektDienst>,
@@ -220,11 +221,13 @@ async fn env_mit(konfiguriert: bool, modelle: Arc<dyn ModellQuelle>) -> Env {
     let start = Instant::now();
     let zeit = Arc::new(Mutex::new(Duration::ZERO));
     let uhr_zeit = zeit.clone();
+    let szene = super::tests_p4c::szene();
     let dienst = Arc::new(
         RechercheDienst::open(rstore.clone(), projekte.clone(), modelle, web, p.clone())
             .await
             .unwrap()
             .with_audit(audit.clone())
+            .with_projekt_ki(szene.tor.clone(), super::tests_p4c3::FakeWeg::neu())
             .with_uhr(Arc::new(move || start + *uhr_zeit.lock().unwrap())),
     );
     if konfiguriert {
@@ -233,6 +236,7 @@ async fn env_mit(konfiguriert: bool, modelle: Arc<dyn ModellQuelle>) -> Env {
     Env {
         _dir: dir,
         _meetings_dir: meetings_dir,
+        _szene: szene,
         store,
         p,
         projekte,
@@ -416,9 +420,10 @@ async fn geloeschte_besprechung_verschwindet_aus_dem_projektordner() {
 #[tokio::test]
 async fn loeschkaskade_recherche_und_suite_projekt() {
     let e = env(true).await;
-    let (ordner, _m, suite) = verknuepft(&e, true).await;
-    let id = freigeben_und_laufen(&e, &suite).await;
-    // Die Recherche liegt als Eintrag im Projektordner (Meeting plus Recherche).
+    let (ordner, _m, suite) = verknuepft_klasse(&e, true, Klasse::Internal).await;
+    mit_buch(&e, &suite).await;
+    let id = recherche_laufen(&e, &suite).await;
+    // Die Recherche liegt als Eintrag im Projektordner (Buch plus Recherche).
     let liste = e.projekte.eintraege(&suite).await.unwrap();
     assert_eq!(liste.len(), 2);
     assert!(liste
@@ -431,7 +436,7 @@ async fn loeschkaskade_recherche_und_suite_projekt() {
     assert!(e.dienst.liste(None).await.unwrap().is_empty());
 
     // Zweite Recherche, dann das Suite-Projekt loeschen: Recherchen und Verknuepfung gehen mit.
-    let id2 = freigeben_und_laufen(&e, &suite).await;
+    let id2 = recherche_laufen(&e, &suite).await;
     let r = e.projekte.loeschen(&suite).await.unwrap();
     assert_eq!(r.ordner_geloest, 1);
     assert_eq!(r.recherchen_geloescht, 1);
@@ -454,8 +459,9 @@ async fn loeschkaskade_recherche_und_suite_projekt() {
 #[tokio::test]
 async fn aufbewahrung_des_projekts_gilt_auch_fuer_recherchen() {
     let e = env(true).await;
-    let (_o, _m, suite) = verknuepft(&e, true).await;
-    let id = freigeben_und_laufen(&e, &suite).await;
+    let (_o, _m, suite) = verknuepft_klasse(&e, true, Klasse::Internal).await;
+    mit_buch(&e, &suite).await;
+    let id = recherche_laufen(&e, &suite).await;
     // Ohne retention_days bleibt alles.
     assert_eq!(e.projekte.aufbewahrung_recherchen().await.unwrap(), 0);
     // Projekt mit Aufbewahrung von 1 Tag, Dokument zwei Tage alt.
@@ -489,33 +495,31 @@ async fn aufbewahrung_des_projekts_gilt_auch_fuer_recherchen() {
 
 // ---------------------------------------------------------------- Recherche
 
-/// Startet eine Recherche im Projekt (Besprechungskontext PERSONAL), gibt alle Anfragen frei und
-/// liefert die Kennung des gespeicherten Dokuments.
-async fn freigeben_und_laufen(e: &Env, suite: &str) -> String {
-    let a = e
-        .dienst
-        .starten(FRAGE, "m1", Datenklasse::Personal, Some(suite.to_string()))
-        .await;
-    assert_eq!(a.status, "freigabe", "{a:?}");
-    let offen = e.dienst.freigaben();
-    let h = offen
-        .iter()
-        .find(|h| Some(&h.id) == a.recherche_id.as_ref())
-        .unwrap();
-    let alle: Vec<String> = h.queries.iter().map(|q| q.id.clone()).collect();
-    let f = e
-        .dienst
-        .freigabe_entscheiden(&h.id, &alle, FreigabeAktion::Senden)
+/// Ein internes Projekt kann ein Buch und die Recherche aufnehmen.
+async fn mit_buch(e: &Env, suite: &str) {
+    e.buecher.lock().unwrap().push(Inhalt {
+        id: "book_1730000000000".into(),
+        titel: "Beispielbuch".into(),
+    });
+    e.projekte
+        .buch_zuordnen(suite, "book_1730000000000")
         .await
         .unwrap();
-    assert_eq!(f.status, "fertig", "{f:?}");
-    f.recherche_id.unwrap()
+}
+
+async fn recherche_laufen(e: &Env, suite: &str) -> String {
+    let a = e
+        .dienst
+        .starten(FRAGE, "m1", Datenklasse::Internal, Some(suite.to_string()))
+        .await;
+    assert_eq!(a.status, "fertig", "{a:?}");
+    a.recherche_id.unwrap()
 }
 
 #[tokio::test]
 async fn ohne_suchadresse_ist_die_recherche_sauber_deaktiviert() {
     let e = env(false).await;
-    let (_o, _m, suite) = verknuepft(&e, true).await;
+    let (_o, _m, suite) = verknuepft_klasse(&e, true, Klasse::Internal).await;
     let hinweis = e.dienst.hinweis().expect("deaktiviert");
     assert!(hinweis.contains("SearXNG"), "{hinweis}");
     assert!(!e.dienst.status(&e.p).available);
@@ -558,23 +562,24 @@ async fn web_ist_ohne_verknuepftes_projekt_mit_freigabe_gesperrt() {
     assert_eq!(a.status, "fehler");
     assert!(e.suche.anfragen.lock().unwrap().is_empty());
     assert!(e.dienst.freigaben().is_empty());
-    // Mit Freigabe haelt der Lauf an, statt zu suchen.
+    // Auch mit Web-Freigabe bleibt PERSONAL gesperrt.
     e.projekte.web_freigabe(&suite, true).await.unwrap();
     let a = e
         .dienst
         .starten(FRAGE, "m1", Datenklasse::Personal, Some(suite))
         .await;
-    assert_eq!(a.status, "freigabe");
+    assert_eq!(a.code.as_deref(), Some(super::tor::CODE_KLASSE));
+    assert!(e.dienst.freigaben().is_empty());
     assert!(e.suche.anfragen.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn ab_personal_haelt_der_lauf_an_und_die_teilauswahl_sendet_nur_diese_anfrage() {
+async fn mit_kontext_haelt_der_lauf_an_und_die_teilauswahl_sendet_nur_diese_anfrage() {
     let e = env(true).await;
-    let (_o, _m, suite) = verknuepft(&e, true).await;
+    let (_o, _m, suite) = verknuepft_klasse(&e, true, Klasse::Internal).await;
     let a = e
         .dienst
-        .starten(FRAGE, "m1", Datenklasse::Personal, Some(suite.clone()))
+        .starten_mit_kontext(FRAGE, "m1", Datenklasse::Internal, Some(suite.clone()))
         .await;
     assert_eq!(a.status, "freigabe");
     assert!(
@@ -585,12 +590,12 @@ async fn ab_personal_haelt_der_lauf_an_und_die_teilauswahl_sendet_nur_diese_anfr
     assert_eq!(offen.len(), 1);
     assert_eq!(offen[0].question, FRAGE);
     assert!(offen[0].queries.len() >= 2);
-    assert_eq!(offen[0].data_class, "PERSONAL");
+    assert_eq!(offen[0].data_class, "INTERNAL");
     assert!(offen[0].expires_in_secs > 0);
     assert!(offen[0]
         .queries
         .iter()
-        .all(|q| q.hint_class.as_deref() == Some("PERSONAL")));
+        .all(|q| q.hint_class.as_deref() == Some("INTERNAL")));
 
     let id = offen[0].id.clone();
     let erste = offen[0].queries[0].id.clone();
@@ -623,11 +628,11 @@ async fn ab_personal_haelt_der_lauf_an_und_die_teilauswahl_sendet_nur_diese_anfr
 #[tokio::test]
 async fn ablehnen_und_nur_im_projekt_senden_nichts() {
     let e = env(true).await;
-    let (_o, _m, suite) = verknuepft(&e, true).await;
+    let (_o, _m, suite) = verknuepft_klasse(&e, true, Klasse::Internal).await;
     for aktion in [FreigabeAktion::Abbrechen, FreigabeAktion::NurProjekt] {
         let a = e
             .dienst
-            .starten(FRAGE, "m1", Datenklasse::Personal, Some(suite.clone()))
+            .starten_mit_kontext(FRAGE, "m1", Datenklasse::Internal, Some(suite.clone()))
             .await;
         let a = e
             .dienst
@@ -643,10 +648,10 @@ async fn ablehnen_und_nur_im_projekt_senden_nichts() {
 #[tokio::test]
 async fn unbekannte_und_leere_auswahl_sendet_nichts() {
     let e = env(true).await;
-    let (_o, _m, suite) = verknuepft(&e, true).await;
+    let (_o, _m, suite) = verknuepft_klasse(&e, true, Klasse::Internal).await;
     let a = e
         .dienst
-        .starten(FRAGE, "m1", Datenklasse::Personal, Some(suite))
+        .starten_mit_kontext(FRAGE, "m1", Datenklasse::Internal, Some(suite))
         .await;
     let id = a.recherche_id.unwrap();
     let err = e
@@ -662,10 +667,10 @@ async fn unbekannte_und_leere_auswahl_sendet_nichts() {
 #[tokio::test]
 async fn entzogene_webfreigabe_nach_dem_halt_blockt_das_senden_und_haelt_den_halt() {
     let e = env(true).await;
-    let (_o, _m, suite) = verknuepft(&e, true).await;
+    let (_o, _m, suite) = verknuepft_klasse(&e, true, Klasse::Internal).await;
     let a = e
         .dienst
-        .starten(FRAGE, "m1", Datenklasse::Personal, Some(suite.clone()))
+        .starten_mit_kontext(FRAGE, "m1", Datenklasse::Internal, Some(suite.clone()))
         .await;
     let id = a.recherche_id.unwrap();
     e.projekte.web_freigabe(&suite, false).await.unwrap();
@@ -683,10 +688,10 @@ async fn entzogene_webfreigabe_nach_dem_halt_blockt_das_senden_und_haelt_den_hal
 #[tokio::test]
 async fn halt_verfaellt_nach_der_frist_und_wird_protokolliert() {
     let e = env(true).await;
-    let (_o, _m, suite) = verknuepft(&e, true).await;
+    let (_o, _m, suite) = verknuepft_klasse(&e, true, Klasse::Internal).await;
     let a = e
         .dienst
-        .starten(FRAGE, "m1", Datenklasse::Personal, Some(suite))
+        .starten_mit_kontext(FRAGE, "m1", Datenklasse::Internal, Some(suite))
         .await;
     let id = a.recherche_id.unwrap();
     *e.zeit.lock().unwrap() = Duration::from_secs(24 * 3600);
@@ -759,11 +764,11 @@ async fn unbrauchbare_adresse_aendert_nichts_auch_fuer_admin() {
 #[tokio::test]
 async fn audit_enthaelt_nur_kennungen_und_zaehler_keine_inhalte() {
     let e = env(true).await;
-    let (ordner, _m, suite) = verknuepft(&e, true).await;
-    let _ = freigeben_und_laufen(&e, &suite).await;
+    let (ordner, _m, suite) = verknuepft_klasse(&e, true, Klasse::Internal).await;
+    let _ = recherche_laufen(&e, &suite).await;
     let a = e
         .dienst
-        .starten(FRAGE, "m1", Datenklasse::Personal, Some(suite.clone()))
+        .starten_mit_kontext(FRAGE, "m1", Datenklasse::Internal, Some(suite.clone()))
         .await;
     e.dienst
         .freigabe_entscheiden(&a.recherche_id.unwrap(), &[], FreigabeAktion::Abbrechen)
@@ -797,8 +802,8 @@ async fn audit_enthaelt_nur_kennungen_und_zaehler_keine_inhalte() {
 #[tokio::test]
 async fn fremde_recherchen_sind_fuer_andere_mandanten_unsichtbar() {
     let e = env(true).await;
-    let (_o, _m, suite) = verknuepft(&e, true).await;
-    let id = freigeben_und_laufen(&e, &suite).await;
+    let (_o, _m, suite) = verknuepft_klasse(&e, true, Klasse::Internal).await;
+    let id = recherche_laufen(&e, &suite).await;
     let fremd = person("anderer-mandant", Role::Admin);
     assert!(e.rstore.lesen(&fremd, &id).await.unwrap().is_none());
     assert!(!e.rstore.loeschen(&fremd, &id).await.unwrap());
@@ -893,8 +898,8 @@ async fn produktionspfad_mit_rueckruf_modell_liefert_gestuetzte_saetze() {
         }),
     )
     .await;
-    let (_o, _m, suite) = verknuepft(&e, true).await;
-    let id = freigeben_und_laufen(&e, &suite).await;
+    let (_o, _m, suite) = verknuepft_klasse(&e, true, Klasse::Internal).await;
+    let id = recherche_laufen(&e, &suite).await;
     let d = e.dienst.sicht(&id).await.unwrap();
     assert!(!d.answer.is_empty());
     assert!(d.answer.iter().all(|a| !a.unsupported), "{:?}", d.answer);
@@ -910,8 +915,8 @@ async fn produktionspfad_mit_rueckruf_modell_liefert_gestuetzte_saetze() {
         }),
     )
     .await;
-    let (_o, _m, suite) = verknuepft(&e, true).await;
-    let id = freigeben_und_laufen(&e, &suite).await;
+    let (_o, _m, suite) = verknuepft_klasse(&e, true, Klasse::Internal).await;
+    let id = recherche_laufen(&e, &suite).await;
     let d = e.dienst.sicht(&id).await.unwrap();
     assert!(
         d.answer
@@ -932,7 +937,7 @@ async fn cloud_modell_bei_personal_scheitert_im_lauf_ohne_suche() {
         }),
     )
     .await;
-    let (_o, _m, suite) = verknuepft(&e, true).await;
+    let (_o, _m, suite) = verknuepft_klasse(&e, true, Klasse::Internal).await;
     let a = e
         .dienst
         .starten(FRAGE, "m1", Datenklasse::Personal, Some(suite))
@@ -947,7 +952,7 @@ async fn cloud_modell_bei_personal_scheitert_im_lauf_ohne_suche() {
 #[tokio::test]
 async fn start_prueft_serverseitig_dass_das_projekt_zur_besprechung_gehoert() {
     let e = env(true).await;
-    let (_o, m, suite) = verknuepft(&e, true).await;
+    let (_o, m, suite) = verknuepft_klasse(&e, true, Klasse::Internal).await;
     // Zweite Besprechung in keinem Projekt, zweites Projekt mit Web.
     let fremd = ready_meeting(&e.store, "Fremde Besprechung", 1_750_000_100).id;
     let andere = e
@@ -967,7 +972,8 @@ async fn start_prueft_serverseitig_dass_das_projekt_zur_besprechung_gehoert() {
             Some(suite.clone()),
         )
         .await;
-    assert_eq!(ok.status, "freigabe", "{ok:?}");
+    assert_eq!(ok.code.as_deref(), Some(super::tor::CODE_KLASSE), "{ok:?}");
+    assert!(e.dienst.freigaben().is_empty());
     for (besprechung, projekt) in [(&fremd, &suite), (&m, &andere.id)] {
         let a = e
             .dienst
@@ -993,8 +999,8 @@ async fn start_prueft_serverseitig_dass_das_projekt_zur_besprechung_gehoert() {
 #[tokio::test]
 async fn verwaiste_recherche_dokumente_werden_aufgeraeumt() {
     let e = env(true).await;
-    let (_o, _m, suite) = verknuepft(&e, true).await;
-    let id = freigeben_und_laufen(&e, &suite).await;
+    let (_o, _m, suite) = verknuepft_klasse(&e, true, Klasse::Internal).await;
+    let id = recherche_laufen(&e, &suite).await;
     // Das Projekt verschwindet, ohne dass die Kaskade das Dokument erreicht (Absturz mittendrin).
     e.projekte
         .verz_fuer_test()

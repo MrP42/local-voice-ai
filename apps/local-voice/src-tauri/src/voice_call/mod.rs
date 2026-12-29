@@ -621,11 +621,16 @@ pub async fn voice_call_chat(
     if pruefung.geschuetzt && !local {
         return Err(diagnose::Code::NurLokal.fehler());
     }
-    projekt::freie_stimme(&app, &request_id, conversation_id.as_deref());
+    projekt::stimme_vergessen(&request_id);
+    let stimme = projekt::freie_stimme(&app, &request_id, conversation_id.as_deref());
     if let Some(antwort) = tor::modellantwort(&messages, sprache, &model, &provider.label) {
         assistent::schutz::abgeleitet_merken(&pruefung, &antwort, conversation_id.as_deref())
             .map_err(|_| diagnose::Code::SchutzGesperrt.fehler())?;
         tor::ausgabe_merken(conversation_id.as_deref(), &antwort);
+        if let Some(lauf) = &stimme {
+            lauf.ausliefern(&antwort, projekt::StimmText::Satz(Some(0)));
+            lauf.ausliefern(&antwort, projekt::StimmText::Zeile);
+        }
         direkte_antwort(&app, &request_id, &antwort, "sentence");
         return Ok(antwort);
     }
@@ -733,8 +738,12 @@ pub async fn voice_call_chat(
         let app = app.clone();
         let request_id = request_id.clone();
         let index = index.clone();
+        let stimme = stimme.clone();
         Arc::new(move |text: String| {
             let mut i = index.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(lauf) = &stimme {
+                lauf.ausliefern(&text, projekt::StimmText::Satz(Some(*i)));
+            }
             let _ = app.emit(
                 EVENT,
                 serde_json::json!({"kind": "sentence", "request_id": request_id, "index": *i, "text": text, "ohne_quelle": ohne_quelle}),
@@ -836,6 +845,9 @@ pub async fn voice_call_chat(
                     serde_json::json!({"kind": "failed", "request_id": request_id}),
                 );
                 return Err(diagnose::Code::SchutzGesperrt.fehler());
+            }
+            if let Some(lauf) = &stimme {
+                lauf.ausliefern(&freigegeben, projekt::StimmText::Zeile);
             }
             tor::ausgabe_merken(conversation_id.as_deref(), &freigegeben);
             let _ = app.emit(

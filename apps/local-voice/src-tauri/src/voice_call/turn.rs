@@ -34,8 +34,9 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::Notify;
 
-use super::{usage_payload, VoiceCallMessage, CANCELS, EARLY_CANCELS, EVENT};
 use super::diagnose::{self, Code};
+use super::projekt::StimmText;
+use super::{usage_payload, VoiceCallMessage, CANCELS, EARLY_CANCELS, EVENT};
 use crate::assistent::{schutz, tor};
 use crate::llm_client::{self, StreamMessage};
 use crate::managers::meetings::llm_call::ResolvedProvider;
@@ -205,7 +206,7 @@ pub async fn voice_call_turn(
     // Der Orchestrator hängt die Nummer des Modelldurchgangs an die Gesprächsanfrage.
     let id = request_id.rsplit_once('~').map_or(request_id.as_str(), |(id, _)| id);
     let id = id.strip_suffix(":sofort").unwrap_or(id);
-    super::projekt::freie_stimme(&app, id, conversation_id.as_deref());
+    let stimme = super::projekt::freie_stimme(&app, id, conversation_id.as_deref());
     if let Some(antwort) = tor::modellantwort(&messages, sprache, &model, &provider.label) {
         // Die Modellfrage beantwortet das eigentliche Gespraechsmodell, nicht der Sofort-Sprecher.
         if nur_sprecher {
@@ -214,6 +215,10 @@ pub async fn voice_call_turn(
         schutz::abgeleitet_merken(&pruefung, &antwort, conversation_id.as_deref())
             .map_err(|_| Code::SchutzGesperrt.fehler())?;
         tor::ausgabe_merken(conversation_id.as_deref(), &antwort);
+        if let Some(lauf) = &stimme {
+            lauf.ausliefern(&antwort, StimmText::Satz(None));
+            lauf.ausliefern(&antwort, StimmText::Zeile);
+        }
         super::direkte_antwort(&app, &request_id, &antwort, "delta");
         return Ok(antwort);
     }
@@ -248,11 +253,11 @@ pub async fn voice_call_turn(
         let request_id = request_id.clone();
         let tor_strom = tor_strom.clone();
         let puffer = puffer.clone();
+        let stimme = stimme.clone();
         move |delta: &str| {
-            let text = tor_strom
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .einspeisen(delta);
+            let mut strom = tor_strom.lock().unwrap_or_else(|e| e.into_inner());
+            let vorher = strom.prosa_stuecke().len();
+            let text = strom.einspeisen(delta);
             if text.is_empty() {
                 return;
             }
@@ -263,6 +268,11 @@ pub async fn voice_call_turn(
             else {
                 return;
             };
+            if let Some(lauf) = &stimme {
+                for satz in &strom.prosa_stuecke()[vorher..] {
+                    lauf.ausliefern(satz, StimmText::Satz(None));
+                }
+            }
             let _ = app.emit(
                 EVENT,
                 serde_json::json!({"kind": "delta", "request_id": request_id, "text": text, "ohne_quelle": ohne_quelle}),
@@ -328,6 +338,15 @@ pub async fn voice_call_turn(
                 .unwrap_or_else(|e| e.into_inner())
                 .abschliessen(gesichert, [rest])
                 .concat();
+            if gesichert {
+                if let Some(lauf) = &stimme {
+                    let strom = tor_strom.lock().unwrap_or_else(|e| e.into_inner());
+                    for satz in strom.prosa_stuecke() {
+                        lauf.ausliefern(satz, StimmText::Satz(None));
+                    }
+                    lauf.ausliefern(&prosa, StimmText::Zeile);
+                }
+            }
             if !hinaus.is_empty() {
                 let _ = app.emit(
                     EVENT,

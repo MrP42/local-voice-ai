@@ -8,9 +8,8 @@
 //! - **Web nur nach Freigabe, Default-Deny.** Jeder Lauf braucht ein verknuepftes Suite-Projekt, das das
 //!   Web freigegeben hat (`web_research_enabled`, Opt-in, protokolliert). Ohne Projekt gilt
 //!   `web_gesperrt`. Die Suchadresse aendert nur die Administration.
-//! - **Halt ab PERSONAL.** Ist die Klasse der Frage (Kontext, Projektklasse als Untergrenze, Art.-9-
-//!   Kennzeichen) `PERSONAL` oder hoeher, haelt `wai-recherche` mit `FreigabeToken` an, BEVOR etwas das
-//!   Haus verlaesst. Der Halt liegt im Speicher (`offen`, 15 Minuten, nach Neustart verfallen =
+//! - **Web nur bis INTERNAL.** Ab PERSONAL oder bei Art. 9 ist auch die Suche gesperrt.
+//!   Ein Halt mit Projektkontext liegt im Speicher (`offen`, 15 Minuten, nach Neustart verfallen =
 //!   fail-closed) und wird in der Oberflaeche (`RechercheFreigabe`) entschieden. Eine Teilauswahl der
 //!   Anfragen bekommt ein Token genau fuer diese Auswahl; alles andere sendet nichts. Vor dem Senden
 //!   werden die Projektregeln erneut geprueft.
@@ -919,8 +918,7 @@ impl RechercheDienst {
 
     // ---- Lauf
 
-    /// Fuehrt Modus Schnell aus. Gibt den Lauf bei `PERSONAL` und hoeher zur Freigabe an (`Halt`); mit
-    /// der Freigabe des Versandtors (Projektkontext) haelt er immer an (Plan E4).
+    /// Mit Projektkontext haelt der Lauf vor der Suche an (Plan E4).
     pub async fn lauf(&self, p: LaufParam<'_>) -> Result<LaufErgebnis, RechercheAbbruch> {
         let LaufParam {
             frage,
@@ -944,14 +942,13 @@ impl RechercheDienst {
                 "Die Frage fehlt oder ist zu lang.",
             ));
         }
-        let (mut klasse, besonders) =
-            match self.projektregeln(suite_projekt.as_deref(), klasse).await {
-                Ok(r) => r,
-                Err(a) => {
-                    self.protokoll("lauf", "ohne_lauf", "abgelehnt", a.code, 0);
-                    return Err(a);
-                }
-            };
+        let mut klasse = match self.projektregeln(suite_projekt.as_deref(), klasse).await {
+            Ok(r) => r,
+            Err(a) => {
+                self.protokoll("lauf", "ohne_lauf", "abgelehnt", a.code, 0);
+                return Err(a);
+            }
+        };
         let adresse = self.adresse().ok_or_else(|| {
             abbruch(
                 "nicht_eingerichtet",
@@ -964,21 +961,12 @@ impl RechercheDienst {
                 "Die hinterlegte Suchadresse ist unbrauchbar. Bitte in den Einstellungen prüfen.",
             )
         })?;
-        let leeres_stueck = || Kontextstueck {
-            text: String::new(),
-            data_class: Datenklasse::Special,
-            special_category: true,
-        };
         // Wer den Lauf bestimmt: ohne Kontext die Einstellung der Besprechungs-Recherche, mit Kontext
         // das Ziel des Tors.
         let (modell, stuecke, optionen, projekt, durch) = match freigabe {
             None => (
                 self.modelle.modell(model_id),
-                if besonders {
-                    vec![leeres_stueck()]
-                } else {
-                    Vec::new()
-                },
+                Vec::new(),
                 SchnellOptionen::default(),
                 None,
                 ZugeordnetDurch::Automation,
@@ -1012,7 +1000,7 @@ impl RechercheDienst {
                     self.protokoll("lauf", "ohne_lauf", "abgelehnt", CODE_KLASSE, 0);
                     return Err(abbruch_aus(&Abbruch::Klasse { code: CODE_KLASSE }));
                 }
-                let mut stuecke: Vec<Kontextstueck> = quellen
+                let stuecke: Vec<Kontextstueck> = quellen
                     .into_iter()
                     .map(|(_, text)| Kontextstueck {
                         text,
@@ -1020,9 +1008,6 @@ impl RechercheDienst {
                         special_category: art9,
                     })
                     .collect();
-                if stuecke.is_empty() && besonders {
-                    stuecke.push(leeres_stueck());
-                }
                 let optionen = SchnellOptionen {
                     freigabe_immer: true,
                     ..SchnellOptionen::default()
@@ -1154,7 +1139,7 @@ impl RechercheDienst {
         &self,
         suite: Option<&str>,
         klasse: Datenklasse,
-    ) -> Result<(Datenklasse, bool), RechercheAbbruch> {
+    ) -> Result<Datenklasse, RechercheAbbruch> {
         let Some(id) = suite else {
             return Err(abbruch(
                 "web_gesperrt",
@@ -1179,10 +1164,11 @@ impl RechercheDienst {
                 "Das Web ist für das Suite-Projekt nicht freigegeben. Die Person kann es in den Projekteinstellungen freigeben; die Recherche wurde nicht ausgeführt.",
             ));
         }
-        Ok((
-            wirksame_klasse(klasse, daten_von_klasse(pr.data_class), pr.special_category),
-            pr.special_category,
-        ))
+        let klasse = wirksame_klasse(klasse, daten_von_klasse(pr.data_class), pr.special_category);
+        if !klasse.web_erlaubt() {
+            return Err(abbruch_aus(&Abbruch::Klasse { code: CODE_KLASSE }));
+        }
+        Ok(klasse)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1200,6 +1186,10 @@ impl RechercheDienst {
     ) -> Result<LaufErgebnis, RechercheAbbruch> {
         let ms = start.elapsed().as_millis() as u64;
         match r.status.clone() {
+            Status::Klasse => {
+                self.protokoll("lauf", &r.dokument.id, "abgelehnt", CODE_KLASSE, ms);
+                Err(abbruch_aus(&Abbruch::Klasse { code: CODE_KLASSE }))
+            }
             Status::Fehler(m) => {
                 self.protokoll(
                     "lauf",
@@ -1602,11 +1592,20 @@ impl RechercheDienst {
             FreigabeToken::fuer_auswahl(&kontext.trace_id, &frage, &gewaehlt, token.verbraucht)
         };
         // Projektregeln erneut pruefen (Web-Freigabe kann inzwischen entzogen sein, Projekt archiviert).
-        let (aktuell, _) = match self
+        let aktuell = match self
             .projektregeln(suite.as_deref(), kontext.frage_klasse)
             .await
         {
             Ok(regeln) => regeln,
+            Err(a) if a.code == CODE_KLASSE => {
+                let _verbraucht = self
+                    .offen
+                    .lock()
+                    .map_err(|_| fehler("recherche.storage", "Interner Fehler."))?
+                    .remove(id)
+                    .ok_or_else(nicht_gefunden)?;
+                return Ok(self.abgelehnt(id, &Abbruch::Klasse { code: CODE_KLASSE }));
+            }
             Err(a) => {
                 self.protokoll("lauf", id, "fehler", a.code, 0);
                 return Ok(LaufAntwort {

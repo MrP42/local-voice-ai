@@ -57,7 +57,7 @@ pub struct SchnellOptionen {
     pub max_treffer: usize,
     pub sprache: Option<String>,
     /// Haelt jeden Lauf mit Suchanfragen vor dem ersten Abruf an (`FreigabeNoetig`), unabhaengig von der
-    /// Klasse. Vorgabe `false`: Halt nur ab PERSONAL.
+    /// Klasse. Vorgabe `false`: kein Halt.
     pub freigabe_immer: bool,
 }
 
@@ -212,7 +212,9 @@ impl FreigabeToken {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Status {
     Fertig,
-    /// Lauf angehalten: ab PERSONAL braucht die Websuche eine ausdrueckliche Freigabe fuer genau diese Anfragen.
+    /// Die wirksame Klasse verbietet den Webzugriff auch mit Freigabe.
+    Klasse,
+    /// Lauf angehalten: ausdrueckliche Freigabe fuer genau diese Anfragen.
     FreigabeNoetig {
         anfragen: Vec<Anfrage>,
         token: FreigabeToken,
@@ -603,6 +605,19 @@ async fn lauf(
     };
     const MODELL_FEHLER: &str = "Modellaufruf fehlgeschlagen";
 
+    // Beide Einstiege, auch mit einem bereits ausgestellten Freigabetoken.
+    if !klasse.web_erlaubt() {
+        return bauen(
+            &z,
+            Vec::new(),
+            Vec::new(),
+            leer(),
+            Some(Abschluss::Cancelled),
+            Status::Klasse,
+            false,
+        );
+    }
+
     // (a) Suchplan
     let plan: Vec<Anfrage> = match vorgegeben {
         Some((a, token)) => {
@@ -658,9 +673,7 @@ async fn lauf(
     };
     queries.extend(plan.iter().cloned());
 
-    // Freigabe: ab PERSONAL (oder mit `freigabe_immer`) darf nichts nach aussen, bevor die Person es fuer genau
-    // diese Anfragen erlaubt.
-    if (klasse >= Datenklasse::Personal || opt.freigabe_immer) && !freigabe && !queries.is_empty() {
+    if opt.freigabe_immer && !freigabe && !queries.is_empty() {
         let token = FreigabeToken {
             hash: anfragen_hash(&kontext.trace_id, frage, &queries),
             verbraucht: z.verbraucht(),
@@ -709,28 +722,21 @@ async fn lauf(
             if quellen.len() >= opt.max_quellen {
                 break;
             }
-            // Ab PERSONAL umfasst die Freigabe nur die Suchtexte. Auch leere Vorschauen
-            // loesen keinen Seitenabruf aus.
-            let (url, seite) = if klasse >= Datenklasse::Personal {
-                (t.url.clone(), Seite::aus_inhalt("text/plain", &t.auszug))
-            } else {
-                let a = match abruf.abrufen_mit_budget(&t.url, &mut z).await {
-                    Ok(a) => a,
-                    Err(RechercheFehler::BudgetErreicht(_)) => {
-                        abschluss = Abschluss::Budget;
-                        break;
-                    }
-                    Err(_) => continue,
-                };
-                if quellen.iter().any(|q| q.url == a.url) {
-                    continue;
+            let a = match abruf.abrufen_mit_budget(&t.url, &mut z).await {
+                Ok(a) => a,
+                Err(RechercheFehler::BudgetErreicht(_)) => {
+                    abschluss = Abschluss::Budget;
+                    break;
                 }
-                let seite = if a.inhaltstyp == "text/plain" {
-                    Seite::aus_inhalt(&a.inhaltstyp, &a.text)
-                } else {
-                    Seite::aus_html_async(a.text).await
-                };
-                (a.url, seite)
+                Err(_) => continue,
+            };
+            if quellen.iter().any(|q| q.url == a.url) {
+                continue;
+            }
+            let seite = if a.inhaltstyp == "text/plain" {
+                Seite::aus_inhalt(&a.inhaltstyp, &a.text)
+            } else {
+                Seite::aus_html_async(a.text).await
             };
             let alle = auszuege(&seite.text);
             let Some(auszug) = waehle_auszug(frage, alle.clone()) else {
@@ -738,7 +744,7 @@ async fn lauf(
             };
             let titel = seite.titel.as_deref().or(Some(t.titel.as_str()));
             let index = quellen.len() as u32 + 1;
-            if let Some(q) = quelle_bauen(index, titel, &url, &auszug, &kontext.jetzt) {
+            if let Some(q) = quelle_bauen(index, titel, &a.url, &auszug, &kontext.jetzt) {
                 quellen.push(q);
                 alle_auszuege.push(alle.into_iter().take(MAX_AUSZUEGE_PRUEFUNG).collect());
             }
