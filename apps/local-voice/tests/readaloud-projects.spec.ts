@@ -391,10 +391,11 @@ test("Seite per Ziehen auf ein Projekt legen, Esc bricht ab (lva#1242)", async (
   await open(page);
   await row(page, "all").click();
   const seite = page.locator('[data-page-row="s1"]');
-  const ziel = row(page, "projekt:p-a");
-  const ziehe = async () => {
+  // s1 liegt schon in Alpha (p-a), noch nicht in Beta (p-b).
+  const ziel = row(page, "projekt:p-b");
+  const ziehe = async (nach = ziel) => {
     const a = (await seite.boundingBox())!;
-    const b = (await ziel.boundingBox())!;
+    const b = (await nach.boundingBox())!;
     await page.mouse.move(a.x + 20, a.y + a.height / 2);
     await page.mouse.down();
     await page.mouse.move(a.x + 40, a.y + a.height / 2 + 14, { steps: 3 });
@@ -419,8 +420,14 @@ test("Seite per Ziehen auf ein Projekt legen, Esc bricht ab (lva#1242)", async (
   await expect(page.getByTestId("drag-ghost")).toHaveCount(0);
   await expect
     .poll(() => callsOf(page, "projekt_seite_zuordnen"))
-    .toEqual([{ suiteId: "p-a", seiteId: "s1" }]);
+    .toEqual([{ suiteId: "p-b", seiteId: "s1" }]);
   await expect(row(page, "all")).toHaveAttribute("aria-current", "true");
+
+  // Liegt die Seite schon im Projekt, geschieht nichts (keine Doppelzuordnung).
+  await ziehe(row(page, "projekt:p-a"));
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  expect(await callsOf(page, "projekt_seite_zuordnen")).toHaveLength(1);
 
   // „Alle Texte“ und „Ohne Projekt“ sind keine Ablageziele.
   await expect(row(page, "all")).not.toHaveAttribute("data-project-drop");
