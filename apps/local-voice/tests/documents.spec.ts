@@ -2,6 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { typesToShow } from "../src/components/settings/meetings/documents/docTypes";
 import { geheZu } from "./profilmenue";
+import { meetingRow } from "./meetingRow";
 
 // Dokumenttypen neben dem Protokoll (Entwurf 2026-10-13, Etappe 1): Typleiste im
 // Reiter, "Neues Dokument" mit den zehn Typen, Erzeugen mit eigenem Befehl und
@@ -365,7 +366,7 @@ const openDocuments = async (page: Page) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto("/");
   await page.getByRole("button", { name: "Gespräche", exact: true }).click();
-  await page.getByText("Kundentermin Meyer", { exact: true }).click();
+  await meetingRow(page, "Kundentermin Meyer").click();
   await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
   await expect(page.getByTestId("documents-panel")).toBeVisible();
 };

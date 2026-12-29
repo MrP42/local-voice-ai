@@ -689,11 +689,17 @@ test("Keine Anfrageschleife: libraryList-Aufrufe bleiben über Renders konstant"
   await openReadAloud(page);
   const folders = page.getByTestId("reader-folders");
   await pickBook(folders, "b1");
-  await page.waitForTimeout(500);
   const count = () =>
     page.evaluate(
       () => (window as unknown as { __lvLibCalls?: number }).__lvLibCalls ?? 0,
     );
+  // Der Fortschritts-Abgleich lädt die Bibliothek nach dem Öffnen einmal
+  // verzögert. Ausgangswert erst nehmen, wenn 2 s lang nichts mehr nachkam.
+  await expect(async () => {
+    const start = await count();
+    await page.waitForTimeout(2000);
+    expect(await count()).toBe(start);
+  }).toPass({ timeout: 20_000 });
   const before = await count();
   // Viele Renders ohne neue Seitenmenge: Reiter und Ordner wechseln. (Ein
   // Seitenwechsel lädt anderswo im Vorlesen die Bibliothek ohnehin neu und

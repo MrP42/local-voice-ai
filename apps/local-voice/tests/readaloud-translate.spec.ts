@@ -217,20 +217,23 @@ const finish = (page: Page, cmd: string, value: unknown, error?: string) =>
   );
 const calls = (page: Page) => page.evaluate(() => (window as unknown as { __calls: [string, unknown][] }).__calls);
 
-test("Übersetzung zeigt Block x von y und lässt sich abbrechen", async ({ page }) => {
+test("Übersetzung zeigt den Fortschritt in Abschnitten und lässt sich abbrechen", async ({ page }) => {
   await open(page);
   await page.getByRole("tab", { name: "Übersetzung" }).click();
   await page.getByTestId("tts-action-translate").click();
-  await expect(page.getByText("Übersetze …", { exact: true })).toBeVisible();
+  const fortschritt = page.getByTestId("tts-translate-progress");
+  await expect(fortschritt.getByText("Übersetze …", { exact: true })).toBeVisible();
   await emit(page, "tts-transform-progress", { kind: "translation", done: 1, total: 4 });
-  await expect(page.getByText("Übersetze … Block 2 von 4")).toBeVisible();
+  // Heutige Anzeige: Balken mit Prozent und „Abschnitt x von y fertig“.
+  await expect(fortschritt.getByRole("progressbar")).toBeVisible();
+  await expect(fortschritt.getByText("Abschnitt 1 von 4 fertig")).toBeVisible();
   await page.getByRole("button", { name: "Abbrechen" }).first().click();
   expect((await calls(page)).filter(([c]) => c === "tts_transform_cancel")).toEqual([
     ["tts_transform_cancel", { kind: "translation" }],
   ]);
   await finish(page, "tts_translate", null, "transform_cancelled");
   await expect(page.getByText("Abgebrochen.")).toBeVisible();
-  await expect(page.getByText("Übersetze … Block 2 von 4")).toHaveCount(0);
+  await expect(fortschritt).toHaveCount(0);
 });
 
 test("nach der Übersetzung werden die Sprecher gegen Stimmen der Zielsprache getauscht", async ({ page }) => {
