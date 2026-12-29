@@ -326,6 +326,11 @@ export interface CallCallbacks {
    * freigegeben hat, steht danach nirgends mehr, auch nicht als angefangene Antwort.
    */
   onVerwerfen?(): void;
+  /**
+   * lva#1355: Der Beitrag blieb ohne Antwort (Modellfehler, Limit, Frist) und bleibt trotzdem stehen; der nächste
+   * ersetzt ihn nicht. `false` nimmt das zurück: Der Nutzer spricht dieselbe Äußerung weiter, sie wird neu erkannt.
+   */
+  onOhneAntwort?(turnId: string, behalten: boolean): void;
 }
 
 interface ChatMessage {
@@ -1420,6 +1425,7 @@ export class VoiceCallEngine {
       // Der schnelle Schritt ist schon fertig: seinen KI-Verlauf ebenfalls ersetzen.
       this.carry = turn.prefix;
       this.history = withoutTurnHistory(this.history, turn.id);
+      this.cb.onOhneAntwort?.(turn.id, false);
       if (turn.metricsSent) this.cb.onMetricsVerwerfen?.(turn.id);
       this.ausgabeVergessen();
       if (!turn.finalSent) this.cb.onVerwerfen?.();
@@ -2667,6 +2673,7 @@ export class VoiceCallEngine {
         if (!projektStopp && this.modellFehlerId !== id)
           this.meldeProjekt(hinweisAusFehler("voiceCall.fehler.unbekannt"));
         if (run.partial) this.cb.onAssistant(run.partial, true, false);
+        else this.cb.onOhneAntwort?.(id, true);
         return;
       }
       marken.fertig = performance.now();
@@ -2688,7 +2695,10 @@ export class VoiceCallEngine {
       this.cb.onAssistant(answer, true, false);
       void this.reportCitations(id, answer, gctx, false, run.ohneQuelle);
     } catch (e) {
-      if (!stale()) this.meldeProjekt(hinweisAusFehler(e));
+      if (!stale()) {
+        this.meldeProjekt(hinweisAusFehler(e));
+        this.cb.onOhneAntwort?.(id, true);
+      }
     } finally {
       void invoke("voice_call_diagnose_ende", { requestId: id }).catch(() => undefined);
       this.sentenceHandlers.delete(id);
@@ -3096,6 +3106,7 @@ export class VoiceCallEngine {
             if (turn.auftrag) this.verwerfeAuftrag(turn.auftrag);
             if (this.turn === turn) this.cancelTurn(false);
             if (projekt) this.cb.onVerwerfen?.();
+            this.cb.onOhneAntwort?.(turn.id, true);
             return;
           }
           if ((e.kind === "done" || e.kind === "failed") && e.usage)
@@ -3721,6 +3732,8 @@ export class VoiceCallEngine {
   }
 
   private dropTurn(turn: Turn): void {
+    if (turn.userText && !turn.nachreichen)
+      this.cb.onOhneAntwort?.(turn.id, true);
     if (this.turn === turn) this.turn = null;
     if (this.held === turn) {
       // Der Schritt endet ohne Antwort, solange die Wiedergabe angehalten ist: die wartenden Häppchen

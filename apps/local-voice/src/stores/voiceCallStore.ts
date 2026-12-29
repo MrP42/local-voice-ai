@@ -146,6 +146,8 @@ export interface VoiceLine {
    * ersetzt sie nicht (nur in der laufenden Sitzung, nicht gespeichert).
    */
   fest?: boolean;
+  /** Der Beitrag blieb ohne Antwort (Modellfehler): der nächste ersetzt ihn nicht (lva#1355). */
+  ohneAntwort?: boolean;
   /**
    * Die Zeile ist das Ergebnis eines Auftrags (Kennung des Auftrags in der Engine): Quellen und spätere
    * Meldungen finden sie darüber, nicht über ihre Lage (nur in der laufenden Sitzung, nicht gespeichert).
@@ -584,7 +586,8 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
             if (
               kept.length &&
               kept[kept.length - 1].role === "user" &&
-              !kept[kept.length - 1].fest
+              !kept[kept.length - 1].fest &&
+              !kept[kept.length - 1].ohneAntwort
             )
               kept.pop();
             return {
@@ -603,7 +606,17 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
               ],
             };
           });
+          // Ein früherer Beitrag ohne Antwort ist jetzt endgültig: speichern, nicht erst beim Auflegen.
+          flushLines();
         },
+        onOhneAntwort: (turnId, behalten) =>
+          set((s) => ({
+            lines: s.lines.map((l) =>
+              l.role === "user" && l.turnId === turnId
+                ? { ...l, ohneAntwort: behalten }
+                : l,
+            ),
+          })),
         onAssistant: (text, final, interrupted, auftragVon) => {
           const last = get().lines[get().lines.length - 1];
           if (
@@ -972,8 +985,12 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       -1,
       ...pending.filter((l) => l.final).map((l) => l.id),
     );
+    const letzte = get().lines[get().lines.length - 1];
     const due = pending.filter(
-      (l) => l.final || (l.role === "user" && (all || l.id < lastFinal)),
+      (l) =>
+        l.final ||
+        (l.role === "user" &&
+          (all || l.id < lastFinal || (l.ohneAntwort && l !== letzte))),
     );
     if (due.length === 0) return;
     const model = get().ready?.llm ?? null;
@@ -1172,6 +1189,14 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       }
       const e = getEngine();
       set({ error: null });
+      // „Erneut versuchen“: derselbe Text ersetzt den unbeantworteten Beitrag, statt ihn zu verdoppeln.
+      set((s) => ({
+        lines: s.lines.map((l, i) =>
+          i === s.lines.length - 1 && l.ohneAntwort && l.text === clean
+            ? { ...l, ohneAntwort: false }
+            : l,
+        ),
+      }));
       typedNext = true;
       attachmentsNext = attachments?.length ? attachments : undefined;
       if (e.inCall) {
