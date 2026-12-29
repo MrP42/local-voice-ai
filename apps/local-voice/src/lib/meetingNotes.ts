@@ -481,10 +481,6 @@ export const hasEmptyEntry = (notes: EnhancedNotes): boolean =>
     section.entries.some((entry) => entry.text.trim() === ""),
   );
 
-/** Alle Eintrags-IDs, in Reihenfolge (Vergleich vor/nach dem Speichern). */
-export const entryIds = (notes: EnhancedNotes): string[] =>
-  notes.sections.flatMap((section) => section.entries.map((e) => e.id));
-
 const sameEntry = (a: EnhancedEntry, b: EnhancedEntry): boolean =>
   a.text === b.text && a.assignee === b.assignee && a.due === b.due;
 

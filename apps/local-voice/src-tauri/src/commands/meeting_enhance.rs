@@ -452,7 +452,8 @@ pub async fn meeting_notes_apply_instruction(
 /// Speichert eine handbearbeitete Fassung in die bestehende Version.
 /// `expected_updated_at` ist der Stempel, den die Oberflaeche geladen hat;
 /// weicht er ab (zweites Fenster, neuer Lauf), scheitert der Aufruf mit
-/// `stale_document`. Liefert den neuen Stempel.
+/// `stale_document`. Liefert das gespeicherte Dokument mit neuem Stempel und
+/// den endgueltigen IDs neuer Eintraege.
 #[tauri::command]
 #[specta::specta]
 pub async fn meeting_notes_update_enhanced(
@@ -461,10 +462,10 @@ pub async fn meeting_notes_update_enhanced(
     document_id: String,
     notes: EnhancedNotes,
     expected_updated_at: i64,
-) -> Result<i64, String> {
-    let stamp = enhance::update_enhanced(&store, &document_id, notes, expected_updated_at)?;
+) -> Result<MeetingDocument, String> {
+    let document = enhance::update_enhanced(&store, &document_id, notes, expected_updated_at)?;
     search_indexer::submit(&app, search_indexer::IndexJob::Backfill); // M4-P4b: Handbearbeitung
-    Ok(stamp)
+    Ok(document)
 }
 
 /// Die KI-Notizen als Markdown, zum Speichern oder Kopieren (die Ausgabe

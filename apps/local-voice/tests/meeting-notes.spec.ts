@@ -275,7 +275,7 @@ test.beforeEach(async ({ page }) => {
               }
               doc.body = JSON.stringify(args.notes);
               doc.updated_at += 1;
-              return doc.updated_at;
+              return { ...doc };
             }
             case "meeting_notes_enhance":
             case "meeting_notes_apply_instruction": {

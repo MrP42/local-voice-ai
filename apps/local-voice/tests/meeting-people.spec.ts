@@ -353,16 +353,26 @@ test.beforeEach(async ({ page }) => {
                 );
                 if (args.expectedUpdatedAt !== doc.updated_at)
                   throw "stale_document";
+                const notes = structuredClone(args.notes);
+                let nr = Math.max(
+                  0,
+                  ...notes.sections
+                    .flatMap((s: any) => s.entries)
+                    .map((e: any) => Number(/^E(\d+)$/.exec(e.id)?.[1] ?? 0)),
+                );
+                for (const s of notes.sections)
+                  for (const e of s.entries)
+                    if (e.id.startsWith("new-")) e.id = `E${++nr}`;
                 w.__documents = w.__documents.map((d: any) =>
                   d === doc
                     ? {
                         ...d,
-                        body: JSON.stringify(args.notes),
+                        body: JSON.stringify(notes),
                         updated_at: d.updated_at + 1,
                       }
                     : d,
                 );
-                return doc.updated_at + 1;
+                return w.__documents.find((d: any) => d.id === doc.id);
               }
               case "action_items_list":
               case "meeting_speakers_list":
@@ -1225,6 +1235,124 @@ test.describe("Personen", () => {
     await page.evaluate(() => (window as any).__releaseUpdate());
     await expect.poll(async () => (await antworten()).length).toBe(1);
     expect(await gespeicherterText(page)).toBe("Preis zu hoch (geprüft)");
+  });
+
+  test("Gescheitertes Sichern beim Schließen: hält das Beenden auf, der Entwurf kommt beim Öffnen zurück", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    await page.addInitScript(() => ((window as any).__failUpdate = true));
+    await tippeInKiNotiz(page);
+    const nav = page.getByRole("navigation", { name: "Hauptnavigation" });
+    await nav.getByRole("button", { name: "Verlauf", exact: true }).click();
+    await expect(page.getByTestId("enhanced-entry")).toHaveCount(0);
+    await expect
+      .poll(
+        async () => (await calls(page, "meeting_notes_update_enhanced")).length,
+      )
+      .toBeGreaterThan(0);
+    const antworten = async () =>
+      (await calls(page, "plugin:event|emit"))
+        .map((c) => c.args as any)
+        .filter((a) => a.event === "app-quit-ready")
+        .map((a) => a.payload.gesichert);
+    const beenden = (nummer: number) =>
+      page.evaluate(
+        (n) => (window as any).__emit("app-quit-requested", n),
+        nummer,
+      );
+    await beenden(1);
+    await expect.poll(antworten).toEqual([false]);
+    await page.evaluate(() => ((window as any).__failUpdate = false));
+    await nav.getByRole("button", { name: "Gespräche", exact: true }).click();
+    await meetingRow(page, "Kundentermin Meyer").click();
+    await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
+    await page.getByRole("tab", { name: "KI-Notizen", exact: true }).click();
+    await expect(eintrag(page)).toContainText("Preis zu hoch (geprüft)");
+    await beenden(2);
+    await expect.poll(antworten).toEqual([false, true]);
+    expect(await gespeicherterText(page)).toBe("Preis zu hoch (geprüft)");
+  });
+
+  test("Nach „Ohne Sichern wechseln“ hält der aufgegebene Entwurf das Beenden nicht auf", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    await page.addInitScript(() => ((window as any).__failUpdate = true));
+    await tippeInKiNotiz(page);
+    await filtereNachBernd(page);
+    await treffer(page, "Teamrunde").click();
+    await page.getByRole("button", { name: "Ohne Sichern wechseln" }).click();
+    await expect(titel(page)).toContainText("Teamrunde");
+    await page.evaluate(() => (window as any).__emit("app-quit-requested", 1));
+    await expect
+      .poll(async () =>
+        (await calls(page, "plugin:event|emit"))
+          .map((c) => c.args as any)
+          .filter((a) => a.event === "app-quit-ready")
+          .map((a) => a.payload.gesichert),
+      )
+      .toEqual([true]);
+  });
+
+  test("Neue Einträge behalten ihre endgültige Kennung, auch beim Weitertippen und bei fremdem Stand", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    await oeffneKiNotizen(page);
+    const gespeichert = () =>
+      page.evaluate(() =>
+        JSON.parse((window as any).__documents[0].body).sections[0].entries.map(
+          (e: any) => `${e.id} ${e.text}`,
+        ),
+      );
+    const neu = async (text: string) => {
+      await page.getByRole("button", { name: "Eintrag hinzufügen" }).click();
+      await page.keyboard.type(text);
+      await page.keyboard.press("Enter");
+    };
+    // Beide neuen Einträge gehen in einem Vorgang hinaus: der erste hängt.
+    await page.evaluate(() => ((window as any).__updateHold = true));
+    await neu("Rabatt anbieten");
+    await neu("Termin klären");
+    // Ab hier hängt auch jedes Nachladen.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__docsHold = true;
+      w.__updateHold = false;
+      w.__releaseUpdate();
+    });
+    await expect
+      .poll(gespeichert)
+      .toEqual(["E1 Preis zu hoch", "E2 Rabatt anbieten", "E3 Termin klären"]);
+    // Weitertippen, während ein zweites Fenster einen Eintrag ergänzt.
+    await page.getByText("Termin klären", { exact: true }).click();
+    await page.keyboard.type(" bis Freitag");
+    await page.evaluate(() => {
+      const w = window as any;
+      const doc = w.__documents[0];
+      const notes = JSON.parse(doc.body);
+      const entries = notes.sections[0].entries;
+      entries.push({ ...entries[0], id: "E4", text: "Fremder Eintrag" });
+      w.__documents = [
+        {
+          ...doc,
+          body: JSON.stringify(notes),
+          updated_at: doc.updated_at + 1,
+        },
+      ];
+      w.__docsHold = false;
+      w.__releaseDocs?.();
+    });
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(gespeichert)
+      .toEqual([
+        "E1 Preis zu hoch",
+        "E2 Rabatt anbieten",
+        "E3 Termin klären bis Freitag",
+        "E4 Fremder Eintrag",
+      ]);
   });
 
   const zweiFassungen = () => {
