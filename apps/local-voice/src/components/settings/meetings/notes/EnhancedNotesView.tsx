@@ -36,6 +36,7 @@ import {
   entryIds,
   exportFileName,
   hasEmptyEntry,
+  rebaseNotes,
   isAiText,
   isStale,
   lacksEvidence,
@@ -197,6 +198,8 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
   const stampRef = useRef(0);
   const serverIdsRef = useRef<string[]>([]);
   const dirtyRef = useRef(false);
+  /** Gespeicherter Stand, von dem die Eingaben ausgehen. */
+  const baseRef = useRef<EnhancedNotes | null>(null);
   /** Beim letzten Sichern galt schon eine andere Fassung (`stale_document`). */
   const conflictRef = useRef(false);
   const selectedIdRef = useRef<string | null>(null);
@@ -233,6 +236,7 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
     notesRef.current = parsed;
     docIdRef.current = doc?.id ?? null;
     stampRef.current = doc?.updated_at ?? 0;
+    baseRef.current = parsed;
     serverIdsRef.current = parsed ? entryIds(parsed) : [];
     dirtyRef.current = false;
     if (timerRef.current) {
@@ -388,6 +392,7 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
     if (docIdRef.current !== docId) return; // Version wurde gewechselt
     if (result.status === "ok") {
       stampRef.current = result.data;
+      baseRef.current = snapshot;
       const structural =
         entryIds(snapshot).join("|") !== serverIdsRef.current.join("|");
       if (notesRef.current === snapshot) {
@@ -405,18 +410,44 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
       return;
     }
     if (enhanceErrorCode(result.error) === "stale_document") {
-      // Zweites Fenster oder neuer Lauf war schneller: Serverstand laden, Hinweis zeigen.
+      // Zweites Fenster oder neuer Lauf war schneller: die Eingaben auf den
+      // Serverstand übertragen statt verwerfen (lva#1360), Hinweis zeigen.
       conflictRef.current = true;
-      safe(() => setReloaded(true));
-      await loadDocs(true);
-      void loadItems();
-      return;
+      const list = await commands.meetingsGetDocuments(meetingId);
+      const local = notesRef.current;
+      if (docIdRef.current !== docId || !local) return;
+      const doc =
+        list.status === "ok" ? list.data.find((d) => d.id === docId) : null;
+      const stored = doc ? parseEnhanced(doc.body) : null;
+      if (doc && stored && baseRef.current) {
+        const { notes, renamed, dirty } = rebaseNotes(
+          baseRef.current,
+          local,
+          stored,
+          false,
+          () => `new-${++newEntryCounter.current}`,
+        );
+        baseRef.current = stored;
+        stampRef.current = doc.updated_at;
+        serverIdsRef.current = entryIds(stored);
+        notesRef.current = notes;
+        dirtyRef.current = dirty;
+        safe(() => {
+          setReloaded(true);
+          setNotes(notes);
+          setEditingId((id) => (id === null ? id : (renamed.get(id) ?? id)));
+          setStatus(dirty ? "dirty" : "saved");
+        });
+        void loadItems();
+        return;
+      }
+      // Ohne Serverstand bleibt der Entwurf stehen.
     }
     safe(() => {
       setStatus("error");
       setError(result.error);
     });
-  }, [loadDocs, loadItems, safe]);
+  }, [meetingId, loadDocs, loadItems, safe]);
 
   const flush = useCallback(async (): Promise<void> => {
     if (timerRef.current) {

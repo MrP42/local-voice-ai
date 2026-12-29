@@ -173,10 +173,19 @@ export const MeetingsSettings: React.FC = () => {
   // bleibt die Besprechung mit dem Entwurf offen (Codex zu lva#1365). Es gilt nur
   // der jüngste Klick, und nur, solange nichts anderes geöffnet wurde.
   const wechselRef = useRef<object | null>(null);
+  const wechselMeldung = useRef<string | number | undefined>(undefined);
+  /** Neuer Wechsel: ein älterer samt seiner Meldung gilt nicht mehr. */
+  const neuerWechsel = useCallback(() => {
+    const wechsel = {};
+    wechselRef.current = wechsel;
+    if (wechselMeldung.current !== undefined)
+      toast.dismiss(wechselMeldung.current);
+    wechselMeldung.current = undefined;
+    return wechsel;
+  }, []);
   const verlassen = useCallback(
     async (weiter: () => void) => {
-      const wechsel = {};
-      wechselRef.current = wechsel;
+      const wechsel = neuerWechsel();
       const von = selectedRef.current?.id;
       if (von === undefined || !hatOffeneEntwuerfe()) {
         weiter();
@@ -189,19 +198,34 @@ export const MeetingsSettings: React.FC = () => {
         weiter();
         return;
       }
-      toast.error(t("meetings.enhanced.leaveBlocked"), {
-        id: "ki-notizen-ungesichert",
-        duration: 30_000,
-        action: {
-          label: t("meetings.enhanced.leaveAnyway"),
-          onClick: () => {
-            if (selectedRef.current?.id === von) weiter();
+      wechselMeldung.current = toast.error(
+        t("meetings.enhanced.leaveBlocked"),
+        {
+          duration: 30_000,
+          action: {
+            label: t("meetings.enhanced.leaveAnyway"),
+            onClick: () => {
+              if (
+                wechselRef.current === wechsel &&
+                selectedRef.current?.id === von
+              )
+                weiter();
+            },
           },
         },
-      });
+      );
     },
-    [t],
+    [t, neuerWechsel],
   );
+  /** Die offene Besprechung erneut gewählt: ihr Stand ist neuer als der einer
+   *  Listenzeile und bleibt; ein noch wartender Wechsel gilt nicht mehr. */
+  const offenLassen = (id: string): boolean => {
+    const offen = selectedRef.current;
+    if (offen?.id !== id) return false;
+    neuerWechsel();
+    select(offen);
+    return true;
+  };
   // Chat ueber viele Besprechungen: steht im Reiter "Fragen" der rechten
   // Spalte und bleibt stehen, wenn ein Beleg die Besprechung daneben oeffnet.
   const [globalFilter, setGlobalFilter] = useState<ScopeFilter | null>(null);
@@ -833,8 +857,7 @@ export const MeetingsSettings: React.FC = () => {
     },
   ];
   const openFromCommand = ({ meeting, source, query }: MeetingTarget) => {
-    const oeffnen = () => {
-      select(meeting);
+    const zeigen = () => {
       layout.drawer.setOpen(false);
       if (source === "transcript") {
         // Reiter Transkript, Suche im Transkript mit dem Suchwort (springt zum ersten
@@ -846,8 +869,14 @@ export const MeetingsSettings: React.FC = () => {
         setCenterTab(source === "ai_notes" ? "minutes" : "notes");
       }
     };
-    if (meeting.id === selected?.id) oeffnen();
-    else void verlassen(oeffnen);
+    if (offenLassen(meeting.id)) {
+      zeigen();
+      return;
+    }
+    void verlassen(() => {
+      select(meeting);
+      zeigen();
+    });
   };
   const goToProject = (id: string) => {
     projects.select(id);
@@ -951,12 +980,14 @@ export const MeetingsSettings: React.FC = () => {
             drag={drag}
             actionsEl={projectsActionsEl}
             onSelect={(meeting) => {
-              const oeffnen = () => {
+              if (offenLassen(meeting.id)) {
+                layout.drawer.setOpen(false);
+                return;
+              }
+              void verlassen(() => {
                 select(meeting);
                 layout.drawer.setOpen(false);
-              };
-              if (meeting.id === selected?.id) oeffnen();
-              else void verlassen(oeffnen);
+              });
             }}
             selected={selected}
             onDeleted={(id) => {

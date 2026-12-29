@@ -485,6 +485,111 @@ export const hasEmptyEntry = (notes: EnhancedNotes): boolean =>
 export const entryIds = (notes: EnhancedNotes): string[] =>
   notes.sections.flatMap((section) => section.entries.map((e) => e.id));
 
+const sameEntry = (a: EnhancedEntry, b: EnhancedEntry): boolean =>
+  a.text === b.text && a.assignee === b.assignee && a.due === b.due;
+
+export interface RebasedNotes {
+  notes: EnhancedNotes;
+  /** Neue ID je lokalem Eintrag, dessen ID sich geaendert hat (offenes Feld). */
+  renamed: Map<string, string>;
+  /** Weicht das Ergebnis vom gespeicherten Stand ab (noch zu speichern)? */
+  dirty: boolean;
+}
+
+/**
+ * Lokale Eingaben auf einen frisch gelesenen gespeicherten Stand uebertragen.
+ * `base` ist der Stand, von dem die Eingaben ausgingen, `local` der Editor,
+ * `remote` das Gelesene. Nichts wird still verworfen:
+ *
+ * - `ownSave` (`remote` ist das eben gespeicherte `base`): neue Eintraege haben
+ *   ihre endgueltige ID bekommen, zugeordnet ueber die Stelle im Abschnitt.
+ *   Seither Getipptes gilt.
+ * - sonst (`stale_document`): nur lokal Geaendertes wird uebernommen. Haben beide
+ *   Seiten denselben Eintrag geaendert, bleibt der gespeicherte stehen und der
+ *   lokale steht als eigener Eintrag direkt darunter.
+ */
+export const rebaseNotes = (
+  base: EnhancedNotes,
+  local: EnhancedNotes,
+  remote: EnhancedNotes,
+  ownSave: boolean,
+  freshId: () => string,
+): RebasedNotes => {
+  const renamed = new Map<string, string>();
+  let dirty = false;
+  const sections = remote.sections.map((section) => {
+    const before =
+      base.sections.find((s) => s.id === section.id)?.entries ?? [];
+    const mine = local.sections.find((s) => s.id === section.id)?.entries ?? [];
+    const mineById = new Map(mine.map((e) => [e.id, e]));
+    const byPosition = ownSave && before.length === section.entries.length;
+    const handled = new Set<string>();
+    const entries: EnhancedEntry[] = [];
+    const copy = (entry: EnhancedEntry) => {
+      const id = freshId();
+      renamed.set(entry.id, id);
+      dirty = true;
+      entries.push({
+        ...entry,
+        id,
+        origin: "user",
+        note_id: null,
+        source_segment_ids: [],
+        source_slide_ids: [],
+        flags: { ...entry.flags, unsupported: false, edited: true },
+      });
+    };
+    section.entries.forEach((stored, index) => {
+      const old = byPosition
+        ? before[index]
+        : before.find((e) => e.id === stored.id);
+      if (!old) {
+        entries.push(stored); // von anderer Seite hinzugefuegt
+        return;
+      }
+      handled.add(old.id);
+      const own = mineById.get(old.id);
+      const untouched = ownSave || sameEntry(old, stored);
+      if (!own) {
+        // Lokal geloescht: gilt, solange die andere Seite ihn nicht geaendert hat.
+        if (untouched) dirty = true;
+        else entries.push(stored);
+        return;
+      }
+      if (sameEntry(own, old) || sameEntry(own, stored) || untouched) {
+        if (own.id !== stored.id) renamed.set(own.id, stored.id);
+        if (sameEntry(own, old) || sameEntry(own, stored)) {
+          entries.push(stored);
+        } else {
+          dirty = true;
+          entries.push({
+            ...stored,
+            text: own.text,
+            assignee: own.assignee,
+            due: own.due,
+            flags: { ...stored.flags, edited: true },
+          });
+        }
+        return;
+      }
+      entries.push(stored);
+      if (own.text.trim() !== "") copy(own);
+    });
+    for (const own of mine) {
+      if (handled.has(own.id)) continue;
+      const old = before.find((e) => e.id === own.id);
+      if (!old) {
+        dirty = true;
+        entries.push(own); // lokal neu, noch nie gespeichert
+      } else if (!sameEntry(own, old) && own.text.trim() !== "") {
+        copy(own); // anderswo geloescht, hier geaendert
+      }
+    }
+    return { ...section, entries };
+  });
+  return { notes: { ...remote, sections }, renamed, dirty };
+};
+
 /** Dateiname-tauglicher Titel fuer den Export. */
 export const exportFileName = (title: string): string =>
   `${title.replace(/[\\/:*?"<>|]/g, "_").trim() || "besprechung"}`;

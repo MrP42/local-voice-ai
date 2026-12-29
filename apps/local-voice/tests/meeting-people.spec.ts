@@ -27,6 +27,8 @@ const calls = (page: Page, cmd: string) =>
 
 test.beforeEach(async ({ page }) => {
   page.on("pageerror", (error) => {
+    // Nur der Test mit `__listenFail` lässt die Anmeldung der Hörer scheitern.
+    if (error.message.includes("listen_failed")) return;
     throw error;
   });
   await page.clock.setFixedTime(NOW);
@@ -250,6 +252,7 @@ test.beforeEach(async ({ page }) => {
               case "plugin:app|version":
                 return "0.14.0";
               case "plugin:event|listen": {
+                if (w.__listenFail === args.event) throw "listen_failed";
                 (listeners[args.event as string] ??= []).push(
                   args.handler as number,
                 );
@@ -1007,6 +1010,107 @@ test.describe("Personen", () => {
     expect(await gespeicherterText(page)).toBe("Preis zu hoch (geprüft)");
   });
 
+  test("Nach A → B gescheitert und Klick auf C wirkt „Ohne Sichern wechseln“ zu B nicht mehr", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    await page.addInitScript(() => ((window as any).__failUpdate = true));
+    const entry = await tippeInKiNotiz(page);
+    await page.evaluate(() => {
+      const w = window as any;
+      const m2 = w.__meetings.find((m: any) => m.id === "m2");
+      w.__meetings.push({ ...m2, id: "m3", title: "Nachbesprechung" });
+      w.__participants.m3 = w.__participants.m1;
+    });
+    await filtereNachBernd(page);
+    await treffer(page, "Teamrunde").click();
+    const knopf = page.getByRole("button", { name: "Ohne Sichern wechseln" });
+    await expect(knopf).toBeVisible();
+    await page.evaluate(() => ((window as any).__updateHold = true));
+    // Klick auf C und sofort der alte Knopf, noch bevor er verschwinden kann.
+    const alt = await knopf.elementHandle();
+    await treffer(page, "Nachbesprechung").evaluate((zeile, alt) => {
+      (zeile as HTMLElement).click();
+      (alt as HTMLElement).click();
+    }, alt);
+    await expect(knopf).toHaveCount(0);
+    await expect(titel(page)).toContainText("Kundentermin Meyer");
+    await expect(entry).toContainText("Preis zu hoch (geprüft)");
+    // Das Sichern scheitert auch für C: die neue Meldung führt zu C.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__updateHold = false;
+      w.__releaseUpdate();
+    });
+    await knopf.click();
+    await expect(titel(page)).toContainText("Nachbesprechung");
+  });
+
+  test("Erneuter Klick auf die offene Besprechung übernimmt keine veraltete Listenzeile", async ({
+    page,
+  }) => {
+    await openDetail(page);
+    await filtereNachBernd(page);
+    await page.evaluate(() => {
+      const w = window as any;
+      const invoke = w.__TAURI_INTERNALS__.invoke;
+      const alt = w.__meetings.find((m: any) => m.id === "m1");
+      w.__meetings[w.__meetings.indexOf(alt)] = {
+        ...alt,
+        status: "processing",
+      };
+      // Die Listenantwort stammt von vor dem Statuswechsel und kommt zuletzt.
+      w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
+        const antwort = await invoke(cmd, args);
+        if (cmd !== "meetings_search") return antwort;
+        await new Promise<void>((r) => (w.__releaseListe = r));
+        setTimeout(() => setTimeout(() => (w.__listeDa = true), 0), 0);
+        return {
+          ...antwort,
+          items: antwort.items.map((i: any) =>
+            i.meeting.id === "m1" ? { ...i, meeting: alt } : i,
+          ),
+        };
+      };
+      w.__emit("meeting-event", {
+        kind: "state",
+        meeting_id: "m1",
+        status: "processing",
+      });
+    });
+    const status = page.getByTestId("status-chip");
+    await expect(status).toHaveAttribute("data-state", "processing");
+    await expect
+      .poll(() => page.evaluate(() => !!(window as any).__releaseListe))
+      .toBe(true);
+    await page.evaluate(() => (window as any).__releaseListe());
+    await expect
+      .poll(() => page.evaluate(() => !!(window as any).__listeDa))
+      .toBe(true);
+    await treffer(page, "Kundentermin Meyer").click();
+    await page.waitForTimeout(500);
+    await expect(status).toHaveAttribute("data-state", "processing");
+  });
+
+  test("Ohne Ereignis-Hörer lädt das Öffnen trotzdem den aktuellen Status", async ({
+    page,
+  }) => {
+    await openRecordings(page);
+    const zeile = meetingRow(page, "Kundentermin Meyer");
+    await expect(zeile).toBeVisible();
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__listenFail = "meeting-event";
+      const i = w.__meetings.findIndex((m: any) => m.id === "m1");
+      w.__meetings[i] = { ...w.__meetings[i], status: "processing" };
+    });
+    await zeile.click();
+    await expect(page.getByTestId("status-chip")).toHaveAttribute(
+      "data-state",
+      "processing",
+    );
+  });
+
   // lva#1360: eine neue Fassung legt sich als erste in die Liste.
   const neueFassung = (page: Page) =>
     page.evaluate(() => {
@@ -1087,6 +1191,36 @@ test.describe("Personen", () => {
     await page.evaluate(() => window.dispatchEvent(new Event("blur")));
     // Vor Ablauf der Entprellung: der Aufruf ist schon unterwegs.
     expect(await calls(page, "meeting_notes_update_enhanced")).toHaveLength(1);
+  });
+
+  test("Zweites Fenster war schneller: der Entwurf wird übertragen statt verworfen", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    const entry = await tippeInKiNotiz(page);
+    // Derselbe Eintrag wurde anderswo geändert und zuerst gespeichert.
+    await page.evaluate(() => {
+      const w = window as any;
+      const doc = w.__documents[0];
+      const notes = JSON.parse(doc.body);
+      notes.sections[0].entries[0].text = "Preis ist verhandelbar";
+      w.__documents = [
+        { ...doc, body: JSON.stringify(notes), updated_at: doc.updated_at + 5 },
+      ];
+    });
+    await expect(entry).toContainText("Preis ist verhandelbar");
+    await expect(
+      page.getByText("Preis zu hoch (geprüft)", { exact: false }),
+    ).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          JSON.parse(
+            (window as any).__documents[0].body,
+          ).sections[0].entries.map((e: any) => e.text),
+        ),
+      )
+      .toEqual(["Preis ist verhandelbar", "Preis zu hoch (geprüft)"]);
   });
 
   test("„Fragen“ öffnet den Chat über diese Person (person_id im Scope)", async ({
