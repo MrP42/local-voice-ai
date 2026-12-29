@@ -947,7 +947,9 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
       },
       // Ohne Hoerer wenigstens den gespeicherten Stand zeigen.
       () => {
-        if (!cancelled) void loadSegmentsRef.current();
+        if (cancelled) return;
+        void loadSegmentsRef.current();
+        void ladeDatensatz();
       },
     );
     return () => {
