@@ -1,0 +1,257 @@
+//! K1. Zeitangaben an der Schnittstelle in Unix-Millisekunden.
+//! Der Bestand wird bei jedem Import neu ermittelt. Auftragskennungen gelten
+//! nur fuer die Laufzeit eines Befehls, auch bei Abbruch des wartenden Clients.
+
+mod media;
+mod scan;
+mod storage;
+#[cfg(test)]
+mod tests;
+mod transfer;
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use tauri::{AppHandle, Emitter};
+
+use super::store::MeetingStore;
+use crate::managers::calendar::model::CalEvent;
+
+pub type Result<T> = std::result::Result<T, String>;
+
+#[derive(Clone, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct Quelle {
+    pub id: String,
+    pub pfad: String,
+    pub name: String,
+    pub projekt_id: Option<String>,
+    pub automatisch: bool,
+    pub ab_ms: Option<i64>,
+    pub dauerbestaetigt_ms: Option<i64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum Zustand {
+    Neu,
+    Vorhanden,
+    Papierkorb,
+    InWarteschlange,
+    NurOnline,
+    NichtLesbar,
+    VermutlichVorhanden,
+}
+
+#[derive(Clone, Copy, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum Zeitquelle {
+    Metadaten,
+    Aenderungszeit,
+}
+
+#[derive(Serialize, Type)]
+pub struct Aufnahme {
+    pub quelle_id: Option<String>,
+    pub pfad: String,
+    pub name: String,
+    pub groesse: Option<u64>,
+    pub beginn_ms: Option<i64>,
+    pub zeitquelle: Option<Zeitquelle>,
+    pub dauer_ms: Option<u64>,
+    pub sha256: Option<String>,
+    pub zustand: Zustand,
+    pub meeting_id: Option<String>,
+    pub titel: Option<String>,
+}
+
+#[derive(Serialize, Type)]
+pub struct Bestand {
+    pub aufnahmen: Vec<Aufnahme>,
+    pub gruppen: Vec<Vec<String>>,
+}
+
+#[derive(Deserialize, Type)]
+pub struct Auswahl {
+    pub pfad: String,
+    pub sha256: String,
+}
+
+#[derive(Clone, Serialize)]
+struct Fortschritt<'a> {
+    auftrag: &'a str,
+    phase: &'static str,
+    fertig: usize,
+    gesamt: usize,
+    bloecke: u64,
+}
+
+static AUFTRAEGE: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
+static SCAN: Mutex<()> = Mutex::new(());
+
+fn auftraege() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
+    AUFTRAEGE.get_or_init(Default::default)
+}
+
+pub fn abbrechen(id: &str) -> bool {
+    let Ok(liste) = auftraege().lock() else {
+        return false;
+    };
+    let Some(flag) = liste.get(id) else {
+        return false;
+    };
+    flag.store(true, Ordering::Relaxed);
+    true
+}
+
+pub struct Auftrag {
+    id: String,
+    flag: Arc<AtomicBool>,
+    app: Option<AppHandle>,
+}
+
+impl Drop for Auftrag {
+    fn drop(&mut self) {
+        if let Ok(mut liste) = auftraege().lock() {
+            liste.remove(&self.id);
+        }
+    }
+}
+
+impl Auftrag {
+    pub fn neu(id: String, app: Option<AppHandle>) -> Result<Self> {
+        if id.is_empty()
+            || id.len() > 80
+            || !id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+        {
+            return Err("auftrag_ungueltig".into());
+        }
+        let mut liste = auftraege().lock().map_err(|_| "intern")?;
+        if liste.contains_key(&id) {
+            return Err("beschaeftigt".into());
+        }
+        let flag = Arc::new(AtomicBool::new(false));
+        liste.insert(id.clone(), flag.clone());
+        Ok(Self { id, flag, app })
+    }
+
+    fn abgebrochen(&self) -> bool {
+        self.flag.load(Ordering::Relaxed)
+    }
+
+    fn pruefen(&self) -> Result<()> {
+        if self.abgebrochen() {
+            Err("abgebrochen".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn melden(&self, phase: &'static str, fertig: usize, gesamt: usize, bloecke: u64) {
+        if let Some(app) = &self.app {
+            let _ = app.emit(
+                "meeting-sources-progress",
+                Fortschritt {
+                    auftrag: &self.id,
+                    phase,
+                    fertig,
+                    gesamt,
+                    bloecke,
+                },
+            );
+        }
+    }
+
+    pub fn ausfuehren<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        let _sperre = SCAN.try_lock().map_err(|_| "beschaeftigt")?;
+        self.pruefen()?;
+        f()
+    }
+}
+
+pub use storage::{entfernen, liste, speichern};
+pub use transfer::{alle, auswahl};
+
+pub fn bestand(dir: &Path, store: &MeetingStore, job: &Auftrag, ids: &[String]) -> Result<Bestand> {
+    let quellen = storage::quellen(dir, ids)?;
+    let kandidaten = scan::ordner(&quellen, job)?;
+    pruefen(dir, store, job, kandidaten)
+}
+
+pub fn pfade(
+    dir: &Path,
+    store: &MeetingStore,
+    job: &Auftrag,
+    pfade: Vec<String>,
+) -> Result<Bestand> {
+    let kandidaten = pfade.into_iter().map(|pfad| (pfad, None)).collect();
+    pruefen(dir, store, job, kandidaten)
+}
+
+fn pruefen(
+    dir: &Path,
+    store: &MeetingStore,
+    job: &Auftrag,
+    kandidaten: Vec<scan::Kandidat>,
+) -> Result<Bestand> {
+    let aufnahmen = scan::bestand(dir, store, job, kandidaten)?;
+    let mut neu: Vec<_> = aufnahmen
+        .iter()
+        .filter(|a| a.zustand == Zustand::Neu && a.beginn_ms.is_some())
+        .collect();
+    neu.sort_by_key(|a| a.beginn_ms);
+    let gruppen = if let (Some(erste), Some(letzte)) = (neu.first(), neu.last()) {
+        let termine = store
+            .calendar_events_between(
+                erste.beginn_ms.unwrap(),
+                letzte.beginn_ms.unwrap() + 1,
+                false,
+            )
+            .map_err(|_| "datenbank")?;
+        vorschlaege(&neu, &termine)
+    } else {
+        Vec::new()
+    };
+    Ok(Bestand { aufnahmen, gruppen })
+}
+
+// Kalenderintervalle und Pausen auf der UTC-Zeitachse. Bei ueberlappenden
+// Aufnahmen zaehlt das spaeteste Ende. Ohne Dauer ist keine Pause belegbar.
+fn vorschlaege(neu: &[&Aufnahme], termine: &[CalEvent]) -> Vec<Vec<String>> {
+    let mut gruppen = Vec::new();
+    let mut gruppe = Vec::new();
+    let mut ende: Option<i64> = None;
+    let mut gemeinsam = HashSet::new();
+    for a in neu {
+        let Some(start) = a.beginn_ms else { continue };
+        let aktuell: HashSet<_> = termine
+            .iter()
+            .filter(|t| !t.all_day && t.starts_at <= start && start < t.ends_at)
+            .map(|t| &t.key)
+            .collect();
+        if gemeinsam.is_disjoint(&aktuell)
+            && !ende.is_some_and(|e| start <= e.saturating_add(1_800_000))
+        {
+            if gruppe.len() > 1 {
+                gruppen.push(std::mem::take(&mut gruppe));
+            }
+            gruppe.clear();
+            ende = None;
+        }
+        gemeinsam = aktuell;
+        gruppe.push(a.pfad.clone());
+        if let Some(dauer) = a.dauer_ms.and_then(|d| i64::try_from(d).ok()) {
+            ende = ende.max(Some(start.saturating_add(dauer)));
+        }
+    }
+    if gruppe.len() > 1 {
+        gruppen.push(gruppe);
+    }
+    gruppen
+}

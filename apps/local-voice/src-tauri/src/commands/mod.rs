@@ -28,6 +28,7 @@ pub mod meeting_notice; // G2 (#497): Hinweis an Teilnehmende
 pub mod meeting_prep; // G4 (#499)
 pub mod meeting_parts; // Mehrere Audiodateien je Besprechung
 pub mod meeting_queue; // U7
+pub mod meeting_sources;
 pub mod meeting_search;
 pub mod meeting_slides; // D1 (#70, M7)
 pub mod meeting_speakers; // M3-P3c
