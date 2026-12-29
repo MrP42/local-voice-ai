@@ -77,6 +77,13 @@ const installVorlesenProjekte = async (page: Page) => {
       calls: [] as { cmd: string; args: any }[],
       seq: 0,
     });
+    // Verzögerungen je Befehl (Millisekunden), von Tests gesetzt.
+    // Eine Liste gilt je Aufruf (der erste Wert für den nächsten Aufruf).
+    const warte = (was: string) => {
+      const v = (s as any).verzoegerung?.[was];
+      const ms = Array.isArray(v) ? (v.shift() ?? 0) : (v ?? 0);
+      return new Promise((r) => setTimeout(r, ms));
+    };
     w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
       const log = () => s.calls.push({ cmd, args });
       switch (cmd) {
@@ -97,6 +104,7 @@ const installVorlesenProjekte = async (page: Page) => {
           }));
         case "projekt_umbenennen": {
           log();
+          await warte("umbenennen");
           const taken = s.projekte.some(
             (p) =>
               p.id !== args.id &&
@@ -109,10 +117,15 @@ const installVorlesenProjekte = async (page: Page) => {
             if (f.projekt_id === args.id) f.name = args.titel;
           return { ...p };
         }
-        case "meeting_folders_list":
-          return s.ordner.map((f, i) => ({ ...f, sort: i + 1 }));
+        case "meeting_folders_list": {
+          // Momentaufnahme beim Aufruf: eine verzögerte Antwort ist dann alt.
+          const stand = s.ordner.map((f, i) => ({ ...f, sort: i + 1 }));
+          await warte("liste");
+          return stand;
+        }
         case "meeting_folders_reorder":
           log();
+          await warte("reorder");
           s.ordner = args.ids.map((id: string) =>
             s.ordner.find((f) => f.id === id)!,
           );
@@ -274,6 +287,62 @@ test("Sortieren mit Alt+Pfeil, Menü ohne Löschen", async ({ page }) => {
     "Neue Seite hier",
     "Projektraum öffnen",
     "Umbenennen",
+  ]);
+});
+
+test("Umbenennen: Enter und Blur speichern einmal, Fokus kehrt zurück (Codex 1337)", async ({
+  page,
+}) => {
+  await open(page);
+  await page.evaluate(() => {
+    (window as any).__vp.verzoegerung = { umbenennen: 400 };
+  });
+  const input = page.getByTestId("project-edit-row").getByRole("textbox");
+  await row(page, "projekt:p-a").press("F2");
+  await input.fill("Alpha Neu");
+  await input.press("Enter");
+  // Während das Speichern läuft, verlässt der Fokus das Feld (blur).
+  await page.keyboard.press("Tab");
+  await expect(row(page, "projekt:p-a")).toContainText("Alpha Neu");
+  expect(await callsOf(page, "projekt_umbenennen")).toEqual([
+    { id: "p-a", titel: "Alpha Neu" },
+  ]);
+
+  // Per Tastatur beendet: der Fokus steht wieder auf der Zeile.
+  await page.evaluate(() => {
+    (window as any).__vp.verzoegerung = {};
+  });
+  await row(page, "projekt:p-b").press("F2");
+  await input.fill("Beta Neu");
+  await input.press("Enter");
+  await expect(row(page, "projekt:p-b")).toContainText("Beta Neu");
+  await expect(row(page, "projekt:p-b")).toBeFocused();
+  await row(page, "projekt:p-b").press("F2");
+  await input.press("Escape");
+  await expect(row(page, "projekt:p-b")).toBeFocused();
+});
+
+test("Sortieren: schnelle Tauschfolge, alte Listenantwort überschreibt nichts (Codex 1337)", async ({
+  page,
+}) => {
+  await open(page);
+  await page.evaluate(() => {
+    // Die erste Listenabfrage nach dem ersten Tausch antwortet zuletzt, mit
+    // dem Stand dazwischen.
+    (window as any).__vp.verzoegerung = { reorder: 250, liste: [1200] };
+  });
+  await row(page, "projekt:p-b").focus();
+  await page.keyboard.press("Alt+ArrowDown");
+  await page.keyboard.press("Alt+ArrowUp");
+  await expect
+    .poll(() => callsOf(page, "meeting_folders_reorder"))
+    .toEqual([{ ids: ["fa", "fb"] }, { ids: ["fb", "fa"] }]);
+  // Nach allen verspäteten Antworten steht die zuletzt gewählte Reihenfolge.
+  await page.waitForTimeout(2000);
+  await expect(names(page)).toHaveText([
+    "Beta Kunde",
+    "Alpha Lesekreis",
+    "Gamma Archiv",
   ]);
 });
 
