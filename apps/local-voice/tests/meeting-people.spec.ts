@@ -654,6 +654,47 @@ test.describe("Personen", () => {
     await expect(inOverview("Kundentermin Meyer")).toHaveCount(1);
   });
 
+  test("Verspätete Abfrage nach A → B öffnet A nicht wieder und lässt den Entwurf in B stehen", async ({
+    page,
+  }) => {
+    await openDetail(page);
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__getHold = true;
+      const invoke = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
+        if (cmd === "meetings_list" && w.__getHold)
+          await new Promise((r) => (w.__releaseGet = r));
+        return invoke(cmd, args);
+      };
+      w.__emit("meeting-event", {
+        kind: "state",
+        meeting_id: "m1",
+        status: "ready",
+      });
+    });
+    await expect
+      .poll(() => page.evaluate(() => typeof (window as any).__releaseGet))
+      .toBe("function");
+    await meetingRow(page, "Teamrunde").click();
+    await expect(page.getByTestId("participants-chip")).toHaveText(
+      "Teilnehmende hinzufügen",
+    );
+    await page.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
+    await page.getByTestId("note-starter").click();
+    await page.keyboard.type("Entwurf in B");
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__getHold = false;
+      w.__releaseGet();
+    });
+    await page.waitForTimeout(500);
+    await expect(page.getByTestId("participants-chip")).toHaveText(
+      "Teilnehmende hinzufügen",
+    );
+    await expect(page.getByText("Entwurf in B")).toBeVisible();
+  });
+
   test("„Fragen“ öffnet den Chat über diese Person (person_id im Scope)", async ({
     page,
   }) => {
