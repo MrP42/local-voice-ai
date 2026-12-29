@@ -98,6 +98,7 @@ function renderWorkspace(text, { mode = "narrow", detailActive = false, overview
     "../../ui/TabList": { TabList: "tabs" },
     "./people/prepSlot": { PrepSlotContext: { Provider: "provider" } },
     "./ask/AskFloat": { AskFloat: "ask" },
+    "./RecordingCapsule": { RecordingCapsuleSlot: { Provider: "provider" } },
     "./useStableSlot": { useStableSlot: () => {
       const slot = { host: noop.bind(null), el: {} };
       slots.push(slot);
