@@ -127,7 +127,7 @@ export const ChatGuide: React.FC<ChatGuideProps> = ({
       return;
     }
     spoke.current = true;
-    enqueue(() => commands.ttsSpeakText(caption));
+    enqueue(() => commands.ttsSpeakText(caption, null, null));
   }, [open, voice, caption, stopOwnSpeech]);
 
   useEffect(() => {

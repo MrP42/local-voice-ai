@@ -1179,7 +1179,17 @@ pub async fn book_talk_ask(
         preview: preview_check.is_some(),
     };
     let emit_app = app.clone();
+    let sprache = req.input == BookTalkInput::Voice;
     let emit = move |event: BookTalkEvent| {
+        if sprache {
+            if let BookTalkEvent::Sentence {
+                request_id,
+                sentence,
+            } = &event
+            {
+                crate::voice_call::projekt::buchstimme(request_id, &sentence.speech);
+            }
+        }
         let _ = event.emit(&emit_app);
     };
     let answer = run(&index, &params, model, &cancel, &emit)
@@ -1191,6 +1201,24 @@ pub async fn book_talk_ask(
         return Err(fail(CODE_CANCELLED));
     }
     finish_turn(&dir, &req, &answer, &cancel).map_err(|e| fail(e.code))?;
+    if sprache {
+        // bookSide liefert fehlende Ereignisse und den Nachsatz aus der Rückgabe.
+        let mut saetze: Vec<_> = answer.sentences.iter().collect();
+        saetze.sort_by_key(|s| s.index);
+        for s in &saetze {
+            crate::voice_call::projekt::buchstimme(&req.request_id, &s.speech);
+        }
+        let gesprochen = saetze
+            .iter()
+            .map(|s| s.speech.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if let Some(rest) = answer.speech.strip_prefix(&gesprochen) {
+            if !rest.trim().is_empty() {
+                crate::voice_call::projekt::buchstimme(&req.request_id, rest.trim());
+            }
+        }
+    }
     Ok(answer)
 }
 

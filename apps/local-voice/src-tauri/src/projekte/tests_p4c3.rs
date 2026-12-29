@@ -261,12 +261,20 @@ impl Suchanbieter for ZaehlSuche {
             h();
         }
         tokio::task::yield_now().await;
-        Ok(vec![Treffer {
-            titel: "Treffer a".into(),
-            url: format!("http://127.0.0.1:{}/a", self.port),
-            auszug: "x".into(),
-            datum: None,
-        }])
+        Ok(vec![
+            Treffer {
+                titel: "Treffer a".into(),
+                url: format!("http://127.0.0.1:{}/a", self.port),
+                auszug: format!("{SATZ} Vorschau aus dem Suchindex."),
+                datum: None,
+            },
+            Treffer {
+                titel: "Ohne Vorschau".into(),
+                url: format!("http://127.0.0.1:{}/leer", self.port),
+                auszug: String::new(),
+                datum: None,
+            },
+        ])
     }
 }
 
@@ -986,6 +994,99 @@ async fn widerruf_waehrend_der_websuche_speichert_nichts() {
 }
 
 #[tokio::test]
+async fn personal_und_hoeher_nur_gewaehlte_suche_und_vorschau_auch_bei_doppelklick() {
+    for klasse in [Klasse::Personal, Klasse::Special, Klasse::Restricted] {
+        let r = aufbau(klasse).await;
+        r.e.ziele.setzen(ziel(true));
+        let id = r.halt().await;
+        assert_eq!(r.suche.anzahl(), 0);
+        let (a, b) = tokio::join!(r.senden(&id, &["a2"]), r.senden(&id, &["a2"]));
+        let (ok, fehler) = if a.is_ok() { (a, b) } else { (b, a) };
+        assert_eq!(fehler.unwrap_err().code, "recherche.not_found");
+        let ok = ok.unwrap();
+        assert_eq!(ok.status, "fertig", "{ok:?}");
+        assert_eq!(r.suche.texte(), PLAN[1]);
+        let d = r.dienst.lesen(&ok.recherche_id.unwrap()).await.unwrap();
+        assert_eq!(d.budget_used.searches, 1);
+        assert_eq!(d.budget_used.fetches, 0);
+        assert_eq!(d.sources.len(), 1);
+        assert!(d.sources[0].excerpt.contains("Vorschau aus dem Suchindex"));
+        assert!(r.weg.alles().contains("Vorschau aus dem Suchindex"));
+        assert_eq!(r.gespeichert().await, 1);
+    }
+}
+
+#[tokio::test]
+async fn art9_bei_leerem_kontext_zeigt_special_und_erfordert_neue_freigabe() {
+    for mit_kontext in [false, true] {
+        let r = aufbau(Klasse::Internal).await;
+        r.ausschalten().await;
+        r.e.ziele.setzen(ziel(true));
+        let starten = || async {
+            let a = if mit_kontext {
+                r.start().await
+            } else {
+                r.dienst
+                    .starten(FRAGE, "m", Datenklasse::Personal, Some(r.p.clone()))
+                    .await
+            };
+            assert_eq!(a.status, "freigabe", "{a:?}");
+            a.recherche_id.unwrap()
+        };
+        let id = starten().await;
+        let alt = r.e.dienst.projekt(&r.p).await.unwrap();
+        r.e.dienst
+            .verzeichnis()
+            .projekt_aendern(
+                &lokaler_principal(),
+                &r.p,
+                alt.revision,
+                wai_projekte::Aenderung {
+                    special_category: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let a = r.senden(&id, &["a1"]).await.unwrap();
+        assert_eq!(a.code.as_deref(), Some(CODE_KONTEXT_GEAENDERT));
+        assert!(!a.halt_bleibt);
+        assert_eq!(r.suche.anzahl(), 0);
+        assert_eq!(r.dienst.offene_halte(), 0);
+        let id = starten().await;
+        let offen = r.dienst.freigaben();
+        assert_eq!(offen[0].data_class, "SPECIAL");
+        assert!(offen[0]
+            .queries
+            .iter()
+            .all(|q| q.hint_class.as_deref() == Some("SPECIAL")));
+        let a = r.senden(&id, &["a1"]).await.unwrap();
+        let d = r.dienst.lesen(&a.recherche_id.unwrap()).await.unwrap();
+        assert!(d.special_category);
+        assert_eq!(d.data_class, Datenklasse::Special);
+        assert_eq!(d.budget_used.fetches, 0);
+    }
+}
+
+#[tokio::test]
+async fn geaenderte_suchadresse_verbraucht_den_halt_ohne_versand() {
+    let r = aufbau(Klasse::Personal).await;
+    r.e.ziele.setzen(ziel(true));
+    let id = r.halt().await;
+    r.dienst
+        .konfigurieren(&lokaler_principal(), Some("https://neu.example.test"))
+        .await
+        .unwrap();
+    let a = r.senden(&id, &["a1"]).await.unwrap();
+    assert_eq!(a.code.as_deref(), Some(CODE_KONTEXT_GEAENDERT));
+    assert!(!a.halt_bleibt);
+    assert_eq!(r.suche.anzahl(), 0);
+    assert_eq!(r.gespeichert().await, 0);
+    assert_eq!(r.dienst.offene_halte(), 0);
+    assert_eq!(r.e.tor.offene_laeufe(), 0);
+}
+
+#[tokio::test]
 async fn doppelklick_auf_die_freigabe_fuehrt_genau_einmal_aus() {
     let r = aufbau(Klasse::Internal).await;
     let id = r.halt().await;
@@ -995,6 +1096,14 @@ async fn doppelklick_auf_die_freigabe_fuehrt_genau_einmal_aus() {
     let fehler = ergebnisse.iter().find_map(|x| x.as_ref().err()).unwrap();
     assert_eq!(fehler.code, "recherche.not_found");
     assert_eq!(r.suche.anzahl(), 2, "die zwei gewählten Anfragen, einmal");
+    let a = ergebnisse.iter().find_map(|x| x.as_ref().ok()).unwrap();
+    let d = r
+        .dienst
+        .lesen(a.recherche_id.as_ref().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(d.budget_used.fetches, 2);
+    assert_eq!(d.sources[0].excerpt, SATZ);
     assert_eq!(r.gespeichert().await, 1);
     assert_eq!(r.e.tor.offene_laeufe(), 0);
 }

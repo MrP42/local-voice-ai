@@ -1056,6 +1056,25 @@ impl ConversationStore {
         }
     }
 
+    /// Für alte Vorlesezeilen nur die gespeicherte Antwort eines projektfreien Gesprächs lesen.
+    /// Auch ein alter Scope ohne die übrigen Felder ist hier ausreichend.
+    pub(crate) fn projektfreie_antwort(&self, gespraech: &str, eintrag: &str) -> Option<String> {
+        if !valid_id(gespraech) || !valid_id(eintrag) {
+            return None;
+        }
+        self.lock()
+            .query_row(
+                &format!(
+                    "SELECT e.text FROM conversation_entries e
+                JOIN conversations c ON c.id = e.conversation_id
+                WHERE c.id = ?1 AND e.id = ?2 AND e.role = 'assistant' AND {OHNE_PROJEKT}"
+                ),
+                params![gespraech, eintrag],
+                |r| r.get(0),
+            )
+            .ok()
+    }
+
     pub fn append_entry(
         &self,
         conversation_id: &str,

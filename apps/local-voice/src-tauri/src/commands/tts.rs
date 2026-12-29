@@ -19,16 +19,49 @@ pub async fn tts_wort_probe(app: AppHandle, text: String) -> Result<Vec<u8>, Str
     let (text, schutz) = crate::managers::tts::lexikon::probe_schutz(&text)?;
     let _update_start = crate::update_gate::pruefe_start(&app, crate::update_gate::Grund::Vorlesen)?;
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
-    tts.synthesize_wav(&text, &schutz, None).await
+    tts.synthesize_wav(&text, &schutz, None, None)
+        .await
         .map_err(|_| "Aussprache-Probe fehlgeschlagen.".into())
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn tts_speak_text(app: AppHandle, text: String) -> Result<(), String> {
+pub async fn tts_speak_text(
+    app: AppHandle,
+    text: String,
+    conversation_id: Option<String>,
+    request_id: Option<String>,
+) -> Result<(), String> {
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
-    // speak_text sichert selbst: Cache-Offline-Pfad oder Serverstart.
-    tts.speak_text(&text).await.map(|_| ())
+    let pruefung = vorlese_pruefung(
+        &app,
+        &text,
+        conversation_id.as_deref(),
+        request_id.as_deref(),
+    )
+    .await;
+    tts.speak_text_at(&text, 0, pruefung).await.map(|_| ())
+}
+
+async fn vorlese_pruefung(
+    app: &AppHandle,
+    text: &str,
+    gespraech: Option<&str>,
+    id: Option<&str>,
+) -> Option<Arc<crate::voice_call::projekt::StimmPruefung>> {
+    if gespraech.is_none() && id.is_none() {
+        return None;
+    }
+    let pruefung = crate::voice_call::projekt::StimmPruefung::neu(
+        app,
+        gespraech,
+        id,
+        text,
+        crate::voice_call::projekt::StimmText::Zeile,
+        false,
+    )
+    .await;
+    Some(Arc::new(pruefung))
 }
 
 /// Den ganzen Text vorlesen, beginnend beim Satz `sentence_index` (nullbasiert).
@@ -43,7 +76,7 @@ pub async fn tts_speak_text_at(
     sentence_index: u32,
 ) -> Result<(), String> {
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
-    tts.speak_text_at(&text, sentence_index as usize)
+    tts.speak_text_at(&text, sentence_index as usize, None)
         .await
         .map(|_| ())
 }
@@ -118,10 +151,25 @@ pub fn tts_prewarm_cancel(app: AppHandle) -> Result<(), String> {
 /// vorberechnen. Kehrt sofort zurueck.
 #[tauri::command]
 #[specta::specta]
-pub fn tts_prefetch_head(app: AppHandle, text: String) -> Result<(), String> {
+pub async fn tts_prefetch_head(
+    app: AppHandle,
+    text: String,
+    conversation_id: Option<String>,
+    request_id: Option<String>,
+) -> Result<(), String> {
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
+    let pruefung = vorlese_pruefung(
+        &app,
+        &text,
+        conversation_id.as_deref(),
+        request_id.as_deref(),
+    )
+    .await;
+    if let Some(p) = pruefung {
+        return tts.prefetch_head(&text, Some(&p)).await.map(|_| ());
+    }
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = tts.prefetch_head(&text).await {
+        if let Err(e) = tts.prefetch_head(&text, None).await {
             log::warn!("prefetch: {e}");
         }
     });
@@ -135,7 +183,7 @@ pub async fn tts_speak_clipboard(app: AppHandle) -> Result<(), String> {
         .clipboard()
         .read_text()
         .map_err(|e| format!("clipboard read failed: {e}"))?;
-    tts_speak_text(app, text).await
+    tts_speak_text(app, text, None, None).await
 }
 
 #[tauri::command]

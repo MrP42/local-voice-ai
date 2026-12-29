@@ -90,6 +90,20 @@ pub struct RechercheKontext {
     pub optionen: SchnellOptionen,
 }
 
+impl RechercheKontext {
+    /// Gemeinsame Klasse fuer Freigabe, Suche und Antwort, auch bei leerem Kontext.
+    pub fn wirksame_klasse(&self) -> Datenklasse {
+        let mut klasse = self.frage_klasse.max(Datenklasse::Internal);
+        for stueck in &self.stuecke {
+            klasse = klasse.max(stueck.data_class);
+            if stueck.special_category {
+                klasse = klasse.max(Datenklasse::Special);
+            }
+        }
+        klasse
+    }
+}
+
 impl std::fmt::Debug for RechercheKontext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RechercheKontext")
@@ -522,17 +536,7 @@ async fn lauf(
 ) -> Recherche {
     let opt = &kontext.optionen;
     let besonders = kontext.stuecke.iter().any(|s| s.special_category);
-    let mut klasse = kontext
-        .stuecke
-        .iter()
-        .map(|s| s.data_class)
-        .max()
-        .unwrap_or(Datenklasse::Internal)
-        .max(kontext.frage_klasse)
-        .max(Datenklasse::Internal);
-    if besonders {
-        klasse = klasse.max(Datenklasse::Special);
-    }
+    let klasse = kontext.wirksame_klasse();
     let bisher = vorgegeben
         .as_ref()
         .map(|(_, t)| t.verbraucht)
@@ -705,21 +709,28 @@ async fn lauf(
             if quellen.len() >= opt.max_quellen {
                 break;
             }
-            let a = match abruf.abrufen_mit_budget(&t.url, &mut z).await {
-                Ok(a) => a,
-                Err(RechercheFehler::BudgetErreicht(_)) => {
-                    abschluss = Abschluss::Budget;
-                    break;
-                }
-                Err(_) => continue,
-            };
-            if quellen.iter().any(|q| q.url == a.url) {
-                continue;
-            }
-            let seite = if a.inhaltstyp == "text/plain" {
-                Seite::aus_inhalt(&a.inhaltstyp, &a.text)
+            // Ab PERSONAL umfasst die Freigabe nur die Suchtexte. Auch leere Vorschauen
+            // loesen keinen Seitenabruf aus.
+            let (url, seite) = if klasse >= Datenklasse::Personal {
+                (t.url.clone(), Seite::aus_inhalt("text/plain", &t.auszug))
             } else {
-                Seite::aus_html_async(a.text).await
+                let a = match abruf.abrufen_mit_budget(&t.url, &mut z).await {
+                    Ok(a) => a,
+                    Err(RechercheFehler::BudgetErreicht(_)) => {
+                        abschluss = Abschluss::Budget;
+                        break;
+                    }
+                    Err(_) => continue,
+                };
+                if quellen.iter().any(|q| q.url == a.url) {
+                    continue;
+                }
+                let seite = if a.inhaltstyp == "text/plain" {
+                    Seite::aus_inhalt(&a.inhaltstyp, &a.text)
+                } else {
+                    Seite::aus_html_async(a.text).await
+                };
+                (a.url, seite)
             };
             let alle = auszuege(&seite.text);
             let Some(auszug) = waehle_auszug(frage, alle.clone()) else {
@@ -727,7 +738,7 @@ async fn lauf(
             };
             let titel = seite.titel.as_deref().or(Some(t.titel.as_str()));
             let index = quellen.len() as u32 + 1;
-            if let Some(q) = quelle_bauen(index, titel, &a.url, &auszug, &kontext.jetzt) {
+            if let Some(q) = quelle_bauen(index, titel, &url, &auszug, &kontext.jetzt) {
                 quellen.push(q);
                 alle_auszuege.push(alle.into_iter().take(MAX_AUSZUEGE_PRUEFUNG).collect());
             }

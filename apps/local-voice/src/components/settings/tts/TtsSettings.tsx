@@ -1945,6 +1945,7 @@ export const TtsSettings = () => {
       ? lexikonKontextFehler()
       : await commands.ttsSpeakText(
       canonicalizeTags(toSpokenScript(spokenText)),
+      null, null,
     );
     if (result.status === "error") {
       endPartSession(session);
@@ -3340,6 +3341,7 @@ export const TtsSettings = () => {
         if (!nextText.trim()) return;
         void commands.ttsPrefetchHead(
           canonicalizeTags(toSpokenScript(nextText)),
+          null, null,
         );
       })
       .catch(() => {
@@ -3920,6 +3922,7 @@ export const TtsSettings = () => {
       ? lexikonKontextFehler()
       : await commands.ttsSpeakText(
       canonicalizeTags(toSpokenScript(script)),
+      null, null,
     );
     if (result.status === "error") setLastError(result.error);
   };

@@ -76,7 +76,7 @@ impl Suchanbieter for FakeSuche {
         Ok(vec![Treffer {
             titel: "Treffer a".into(),
             url: format!("http://127.0.0.1:{}/a", self.port),
-            auszug: "x".into(),
+            auszug: "Die kommunale Waermeplanung ist bis 2028 verpflichtend.".into(),
             datum: None,
         }])
     }

@@ -322,7 +322,32 @@ pub struct Versandschein {
     registrieren: bool,
 }
 
+/// Herkunft der freigegebenen Antwort ohne Klartext und ohne laufende Wache.
+pub(crate) struct Stimmbeleg {
+    pub projekt: String,
+    stand: String,
+    klasse: Klasse,
+    ablage: Option<AblageKlasse>,
+    inhalte: Vec<String>,
+    ablage_marken: Vec<String>,
+    anbieter: ZielAnbieter,
+    merkmal: String,
+}
+
 impl Versandschein {
+    pub(crate) fn stimmbeleg(&self) -> Stimmbeleg {
+        Stimmbeleg {
+            projekt: self.projekt.clone(),
+            stand: self.stand.clone(),
+            klasse: self.klasse_projekt,
+            ablage: self.klasse_ablage,
+            inhalte: self.inhalte.clone(),
+            ablage_marken: self.ablage_marken.clone(),
+            anbieter: self.anbieter.clone(),
+            merkmal: String::new(),
+        }
+    }
+
     pub fn request_id(&self) -> &str {
         &self.wache.request_id
     }
@@ -1045,15 +1070,18 @@ impl ProjektTor {
         let eintraege: Vec<Option<&Eintrag>> = historie
             .iter()
             .map(|n| match n.rolle {
-                Rolle::Antwort | Rolle::Nutzer => nachschlagen(&bestand, &gespraech, &n.text),
+                Rolle::Antwort => nachschlagen(&bestand, &gespraech, &n.text).filter(|e| e.antwort),
+                Rolle::Nutzer => nachschlagen(&bestand, &gespraech, &n.text),
                 _ => None,
             })
             .collect();
         let zw_eintraege: Vec<Option<&Eintrag>> = zwischenstaende
             .iter()
-            .map(|t| nachschlagen(&bestand, &gespraech, t))
+            .map(|t| nachschlagen(&bestand, &gespraech, t).filter(|e| e.antwort))
             .collect();
-        let frage_eintrag = nachschlagen(&bestand, &gespraech, &frage);
+        // Die aktuelle Frage gibt die Person bewusst neu ein. Nur eine frühere Antwort bringt ihre Herkunft
+        // mit, eine gleichlautende frühere Frage nicht.
+        let frage_eintrag = nachschlagen(&bestand, &gespraech, &frage).filter(|e| e.antwort);
         // Alle Ablage-Marken, die zu prüfen sind: die der bekannten Texte und die in den übrigen Texten
         // (Nutzer, Zwischenstände, Frage).
         let mut marken: BTreeSet<String> = BTreeSet::new();
@@ -1096,11 +1124,14 @@ impl ProjektTor {
         };
         // Ein registrierter Text gilt, solange das Projekt dasselbe ist, Klassen und Ziel zusammenpassen
         // und alle seine Quellen noch gelten.
-        let gueltig = |e: &Eintrag| {
+        let klasse_erlaubt = |e: &Eintrag| {
             e.projekt == bindung.projekt
                 && klasse_zulaessig(e.klasse_projekt, &ziel)
                 && e.klasse_ablage
                     .is_none_or(|k| ki::klasse_erlaubt(k, &ziel.anbieter, true))
+        };
+        let gueltig = |e: &Eintrag| {
+            klasse_erlaubt(e)
                 && e.inhalte
                     .iter()
                     .all(|m| pruefer.frische.contains(m.as_str()))
@@ -1110,6 +1141,13 @@ impl ProjektTor {
         let mut behalten: Vec<&Eintrag> = Vec::new();
         let mut bereinigte: Vec<Nachricht> = Vec::with_capacity(historie.len());
         for (n, e) in historie.iter().zip(eintraege.iter().copied()) {
+            // Für die Cloud muss die Herkunft jeder früheren Frage feststehen.
+            if n.rolle == Rolle::Nutzer
+                && !ziel.anbieter.lokal
+                && !e.is_some_and(|e| e.frage && klasse_erlaubt(e))
+            {
+                zurueckgesetzt = true;
+            }
             match (n.rolle, e) {
                 (Rolle::Antwort, _) if n.text.trim().is_empty() => bereinigte.push(n.clone()),
                 (_, Some(e)) if gueltig(e) => {
@@ -1155,17 +1193,18 @@ impl ProjektTor {
             behalten.clear();
         }
         // Die Frage ist ein Nutzertext: Gibt sie eine bekannte Antwort wieder, gilt deren Herkunft.
+        let original = frage;
         let frage = match frage_eintrag {
             Some(e) if gueltig(e) => {
                 behalten.push(e);
-                frage
+                original.clone()
             }
             Some(_) => {
                 entzogen = entzogen.saturating_add(1);
                 ENTZOGEN_ANTWORT_PROJEKT.to_string()
             }
             None => {
-                let b = pruefer.bereinigen(&frage);
+                let b = pruefer.bereinigen(&original);
                 entzogen = entzogen.saturating_add(b.entzogen);
                 b.text
             }
@@ -1262,6 +1301,26 @@ impl ProjektTor {
             !kontext.ablage.is_empty() || !marken.is_empty() || !ablage_marken.is_empty();
         wache.ausstellen(nutzt_ablage, (klasse_projekt, klasse_ablage))?;
         let stand = kontext.uebersicht.stand.clone();
+        // Vor dem Versand sichern, auch wenn der Lauf danach abbricht. Die Frage trägt die
+        // Klassen des Scheins, aber nur ihre eigenen Marken. Die Antwort erbt den ganzen Kontext.
+        if registrieren && frage == original {
+            let neu = Neu {
+                gespraech: gespraech.clone(),
+                antwort: original,
+                projekt: bindung.projekt.clone(),
+                stand: stand.clone(),
+                inhalte: Vec::new(),
+                ablage: ki::marken_finden(&frage),
+                klasse_projekt,
+                klasse_ablage,
+            };
+            let r = self.register.clone();
+            tokio::task::spawn_blocking(move || r.frage_eintragen(neu))
+                .await
+                .map_err(|_| Abbruch::RegisterDefekt)?
+                .map_err(|_| Abbruch::RegisterDefekt)?;
+            wache.pruefen()?;
+        }
         let sitzung = sitzung_von(&gespraech, &stand);
         Ok(Freigabe {
             schein: Versandschein {
@@ -1289,6 +1348,100 @@ impl ProjektTor {
             abbruch: notify,
             sitzung,
             frage,
+        })
+    }
+
+    /// Erst nach dem Abschluss das Merkmal der registrierten Antwort übernehmen.
+    pub(crate) async fn stimme_binden(
+        &self,
+        mut beleg: Stimmbeleg,
+        gespraech: &str,
+        antwort: &str,
+    ) -> Option<Stimmbeleg> {
+        let bestand = self.register_laden().await.ok()?;
+        let e = bestand.finden(gespraech, antwort)?;
+        if !e.antwort || e.projekt != beleg.projekt || e.stand != beleg.stand {
+            return None;
+        }
+        beleg.merkmal = e.merkmal.clone();
+        Some(beleg)
+    }
+
+    /// Für feste Ansagen und geprüfte Seitenantworten gilt die aktuelle Raumklasse.
+    pub(crate) async fn netzstimme_raum(&self, projekt: &str) -> bool {
+        if !self.kontext.freigegeben() {
+            return false;
+        }
+        let Ok(p) = self.kontext.projekt(projekt).await else {
+            return false;
+        };
+        let Some(raum) = klasse_aus_text(&p.data_class) else {
+            return false;
+        };
+        !p.archived && klasse_wirksam(Klasse::Public, raum, p.special_category) <= Klasse::Internal
+    }
+
+    /// Für jeden Netzabruf den Raum, die Antwort und alle vererbten Quellen neu prüfen.
+    pub(crate) async fn netzstimme_erlaubt(&self, gespraech: &str, beleg: &Stimmbeleg) -> bool {
+        if !self.kontext.freigegeben()
+            || beleg.klasse > Klasse::Internal
+            || beleg.ablage > Some(AblageKlasse::Internal)
+        {
+            return false;
+        }
+        let Ok(p) = self.kontext.projekt(&beleg.projekt).await else {
+            return false;
+        };
+        let Some(raum) = klasse_aus_text(&p.data_class) else {
+            return false;
+        };
+        if p.archived || klasse_wirksam(beleg.klasse, raum, p.special_category) > Klasse::Internal {
+            return false;
+        }
+        let Ok(k) = self.kontext.kontext(&beleg.projekt).await else {
+            return false;
+        };
+        let Ok(bestand) = self.register_laden().await else {
+            return false;
+        };
+        let Some(e) = bestand
+            .eintraege_von(gespraech, &beleg.projekt)
+            .find(|e| e.antwort && e.merkmal == beleg.merkmal)
+        else {
+            return false;
+        };
+        if bestand.lage == Lage::Defekt
+            || e.stand != beleg.stand
+            || e.stand != k.uebersicht.stand
+            || e.klasse_projekt > Klasse::Internal
+            || e.klasse_ablage > Some(AblageKlasse::Internal)
+            || k.texte.iter().any(|t| t.klasse > Klasse::Internal)
+            || !beleg.inhalte.iter().all(|m| e.inhalte.contains(m))
+            || !beleg.ablage_marken.iter().all(|m| e.ablage.contains(m))
+            || (!e.ablage.is_empty() && e.klasse_ablage.is_none())
+            || !e
+                .inhalte
+                .iter()
+                .all(|m| k.texte.iter().any(|t| &t.marke == m))
+        {
+            return false;
+        }
+        if e.ablage.is_empty() {
+            return true;
+        }
+        let (q, m, v, z) = (
+            self.ablage.clone(),
+            e.ablage.clone(),
+            k.ablage,
+            beleg.anbieter.clone(),
+        );
+        let Ok(urteile) = blockierend(move || q.herkunft_pruefen(&m, &v, &z)).await else {
+            return false;
+        };
+        e.ablage.iter().all(|m| {
+            urteile
+                .iter()
+                .any(|u| &u.marke == m && u.urteil == Urteil::Berechtigt)
         })
     }
 
@@ -1408,8 +1561,7 @@ impl ProjektTor {
         self.abschliessen(s, text).await
     }
 
-    /// Gibt den Schein ohne Antwort zurück (Abbruch, Fehler): Der Lauf wird ausgetragen, nichts wird
-    /// registriert.
+    /// Gibt den Schein ohne Antwort zurück. Die bereits eingetragene Frage bleibt erhalten.
     pub fn verwerfen(&self, s: Versandschein) {
         drop(s);
     }

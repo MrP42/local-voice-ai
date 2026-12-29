@@ -621,6 +621,7 @@ pub async fn voice_call_chat(
     if pruefung.geschuetzt && !local {
         return Err(diagnose::Code::NurLokal.fehler());
     }
+    projekt::freie_stimme(&app, &request_id, conversation_id.as_deref());
     if let Some(antwort) = tor::modellantwort(&messages, sprache, &model, &provider.label) {
         assistent::schutz::abgeleitet_merken(&pruefung, &antwort, conversation_id.as_deref())
             .map_err(|_| diagnose::Code::SchutzGesperrt.fehler())?;
@@ -886,6 +887,7 @@ pub fn voice_call_frist(request_id: String) {
 #[tauri::command]
 #[specta::specta]
 pub fn voice_call_cancel(request_id: String) -> bool {
+    projekt::stimme_vergessen(&request_id);
     unmark_context(&request_id);
     let registered = CANCELS
         .lock()
@@ -973,6 +975,9 @@ pub async fn voice_call_synthesize(
     text: String,
     request_id: Option<String>,
     teile: Option<Vec<AusspracheTeil>>,
+    conversation_id: Option<String>,
+    sentence_index: Option<u32>,
+    book_id: Option<String>,
 ) -> Result<String, String> {
     // Vor der Anmeldung: ein widersprüchliches `teile` meldet sich als Fehler, ohne dass eine
     // Anmeldung oder Synthese entsteht.
@@ -987,10 +992,54 @@ pub async fn voice_call_synthesize(
             return Err("abgebrochen".into());
         }
     }
-    let wav = tts.synthesize_wav(&text, &schutz, Some(&cancel)).await;
+    // Die eigenständige Buch-Engine hat keinen Gesprächseintrag. Vor
+    // Buchbefehlen gibt es auch noch keinen Satz aus book_talk_ask.
+    if conversation_id.is_none() && sentence_index.is_none() && schutz.ist_leer() {
+        if let (Some(buch), Some(id)) = (book_id.as_deref(), request_id.as_deref()) {
+            if projekt::feste_ansage(&text) && crate::commands::pages::page_path(&app, buch).is_ok()
+            {
+                projekt::buchstimme(id, &text);
+            }
+        }
+    }
+    let pruefung = projekt::StimmPruefung::neu(
+        &app,
+        conversation_id.as_deref(),
+        request_id.as_deref(),
+        &text,
+        projekt::StimmText::Satz(sentence_index),
+        !schutz.ist_leer(),
+    )
+    .await;
+    let wav = tts
+        .synthesize_wav(&text, &schutz, Some(&cancel), Some(&pruefung))
+        .await;
     if let Some(id) = &request_id {
         synth_abmelden(id, &cancel);
     }
+    if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err("abgebrochen".into());
+    }
+    Ok(B64.encode(wav?))
+}
+
+/// Hörprobe im Assistenteneditor außerhalb eines Gesprächs.
+#[tauri::command]
+#[specta::specta]
+pub async fn voice_call_hoerprobe(
+    app: AppHandle,
+    text: String,
+    request_id: String,
+) -> Result<String, String> {
+    let tts = app.state::<Arc<TtsManager>>().inner().clone();
+    let cancel = Arc::new(AtomicBool::new(false));
+    if synth_anmelden(&request_id, &cancel) {
+        return Err("abgebrochen".into());
+    }
+    let wav = tts
+        .synthesize_wav(&text, &Schutz::leer(), Some(&cancel), None)
+        .await;
+    synth_abmelden(&request_id, &cancel);
     if cancel.load(std::sync::atomic::Ordering::SeqCst) {
         return Err("abgebrochen".into());
     }
@@ -1778,7 +1827,7 @@ mod tests {
         let schritte = [
             "schutz_fuer(&text, teile.as_deref())?",
             "synth_anmelden(",
-            "tts.synthesize_wav(&text, &schutz, Some(&cancel))",
+            "tts.synthesize_wav(&text, &schutz, Some(&cancel), Some(&pruefung))",
             "synth_abmelden(",
             "cancel.load(",
             "B64.encode(",

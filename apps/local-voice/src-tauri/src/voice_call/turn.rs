@@ -202,6 +202,10 @@ pub async fn voice_call_turn(
                 e
             }
         })?;
+    // Der Orchestrator hängt die Nummer des Modelldurchgangs an die Gesprächsanfrage.
+    let id = request_id.rsplit_once('~').map_or(request_id.as_str(), |(id, _)| id);
+    let id = id.strip_suffix(":sofort").unwrap_or(id);
+    super::projekt::freie_stimme(&app, id, conversation_id.as_deref());
     if let Some(antwort) = tor::modellantwort(&messages, sprache, &model, &provider.label) {
         // Die Modellfrage beantwortet das eigentliche Gespraechsmodell, nicht der Sofort-Sprecher.
         if nur_sprecher {

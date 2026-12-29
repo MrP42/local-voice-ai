@@ -5008,9 +5008,20 @@ async voiceCallInterfaceUtterance(conversationId: string, answerId: string, mode
  * Mit `teile` gelten Grenzen (höchstens 4096 Stücke, höchstens 64 KiB Text); eine Überschreitung ist ein Fehler
  * ohne Textinhalt, noch vor Anmeldung und Synthese.
  */
-async voiceCallSynthesize(text: string, requestId: string | null, teile: AusspracheTeil[] | null) : Promise<Result<string, string>> {
+async voiceCallSynthesize(text: string, requestId: string | null, teile: AusspracheTeil[] | null, conversationId: string | null, sentenceIndex: number | null, bookId: string | null) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("voice_call_synthesize", { text, requestId, teile }) };
+    return { status: "ok", data: await TAURI_INVOKE("voice_call_synthesize", { text, requestId, teile, conversationId, sentenceIndex, bookId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Hörprobe im Assistenteneditor außerhalb eines Gesprächs.
+ */
+async voiceCallHoerprobe(text: string, requestId: string) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("voice_call_hoerprobe", { text, requestId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -7129,9 +7140,9 @@ async changeMeetingPrepPrefetchSetting(enabled: boolean) : Promise<Result<null, 
     else return { status: "error", error: e  as any };
 }
 },
-async ttsSpeakText(text: string) : Promise<Result<null, string>> {
+async ttsSpeakText(text: string, conversationId: string | null, requestId: string | null) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_speak_text", { text }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_speak_text", { text, conversationId, requestId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -8165,9 +8176,9 @@ async ttsPrewarmCancel() : Promise<Result<null, string>> {
  * Anlauf fuer den naechsten Buchteil (lva#150): die ersten Saetze still
  * vorberechnen. Kehrt sofort zurueck.
  */
-async ttsPrefetchHead(text: string) : Promise<Result<null, string>> {
+async ttsPrefetchHead(text: string, conversationId: string | null, requestId: string | null) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_prefetch_head", { text }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_prefetch_head", { text, conversationId, requestId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };

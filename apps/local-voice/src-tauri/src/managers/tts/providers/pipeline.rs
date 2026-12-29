@@ -1459,7 +1459,7 @@ mod tests {
             let core = core_with(engine);
             let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let (ready, ready_rx) = tokio::sync::watch::channel(0usize);
-            let warm = core.warm_ahead(&saetze, &cancelled, ready_rx);
+            let warm = core.warm_ahead(&saetze, &cancelled, ready_rx, None);
             tokio::pin!(warm);
             // Bis der Puffer voll ist (oder sofort beim Netz-Anbieter), dann endet der
             // Vorpuffer mit dem Ende der Wiedergabe (Sender weg).

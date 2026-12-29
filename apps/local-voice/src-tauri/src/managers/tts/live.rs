@@ -382,9 +382,17 @@ impl TtsManager {
             });
             // Den Kern-Future zu Ende abwarten: er wartet auch auf den Audio-Thread
             // nach Abbruch. Kein abgelöster Player, der noch alte Ereignisse sendet.
-            self.core.fetch_and_play_pipelined(
-                &super::single_voice(parts), 0, run.cancel.clone(), Some(on_playing), None, &[],
-            ).await?;
+            self.core
+                .fetch_and_play_pipelined(
+                    &super::single_voice(parts),
+                    0,
+                    run.cancel.clone(),
+                    Some(on_playing),
+                    None,
+                    &[],
+                    None,
+                )
+                .await?;
             let mut queue = self.live_speech.inner.lock().unwrap();
             let payload = queue.complete(run, &item)?;
             let _ = self.app.emit("tts-speak-progress", payload);

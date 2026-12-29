@@ -606,6 +606,7 @@ pub fn pruefe_adresse(a: &str) -> Res<()> {
 // ---------------------------------------------------------------- Dienst
 
 struct Offen {
+    adresse: String,
     frage: String,
     kontext: RechercheKontext,
     anfragen: Vec<Anfrage>,
@@ -943,13 +944,14 @@ impl RechercheDienst {
                 "Die Frage fehlt oder ist zu lang.",
             ));
         }
-        let (klasse, besonders) = match self.projektregeln(suite_projekt.as_deref(), klasse).await {
-            Ok(r) => r,
-            Err(a) => {
-                self.protokoll("lauf", "ohne_lauf", "abgelehnt", a.code, 0);
-                return Err(a);
-            }
-        };
+        let (mut klasse, besonders) =
+            match self.projektregeln(suite_projekt.as_deref(), klasse).await {
+                Ok(r) => r,
+                Err(a) => {
+                    self.protokoll("lauf", "ohne_lauf", "abgelehnt", a.code, 0);
+                    return Err(a);
+                }
+            };
         let adresse = self.adresse().ok_or_else(|| {
             abbruch(
                 "nicht_eingerichtet",
@@ -1005,7 +1007,8 @@ impl RechercheDienst {
                 // Die Frage selbst kann hoeher sein als der Kontext (aus einer Besprechung: PERSONAL).
                 // Das Ziel muss die hoechste Klasse tragen; sonst scheiterte der Lauf erst im Modell, ohne
                 // den Code des Tors, und nach dem Versand der Frage.
-                if !klasse_zulaessig(klasse_von(wirksame_klasse(klasse, stufe, besonders)), &ziel) {
+                klasse = klasse.max(stufe);
+                if !klasse_zulaessig(klasse_von(klasse), &ziel) {
                     self.protokoll("lauf", "ohne_lauf", "abgelehnt", CODE_KLASSE, 0);
                     return Err(abbruch_aus(&Abbruch::Klasse { code: CODE_KLASSE }));
                 }
@@ -1067,6 +1070,7 @@ impl RechercheDienst {
         };
         self.auswerten(
             r,
+            &adresse,
             &frage,
             kontext,
             model_id,
@@ -1176,7 +1180,7 @@ impl RechercheDienst {
             ));
         }
         Ok((
-            klasse.max(daten_von_klasse(pr.data_class)),
+            wirksame_klasse(klasse, daten_von_klasse(pr.data_class), pr.special_category),
             pr.special_category,
         ))
     }
@@ -1185,6 +1189,7 @@ impl RechercheDienst {
     async fn auswerten(
         &self,
         r: Recherche,
+        adresse: &str,
         frage: &str,
         kontext: RechercheKontext,
         model_id: &str,
@@ -1227,6 +1232,7 @@ impl RechercheDienst {
                     offen.insert(
                         id.clone(),
                         Offen {
+                            adresse: adresse.to_string(),
                             frage: frage.to_string(),
                             kontext,
                             anfragen,
@@ -1484,12 +1490,7 @@ impl RechercheDienst {
             .iter()
             .filter(|(_, o)| o.halt.as_ref().is_none_or(|h| h.schein.is_some()))
             .map(|(id, o)| {
-                let stufe = o
-                    .kontext
-                    .stuecke
-                    .iter()
-                    .map(|s| s.data_class)
-                    .fold(o.kontext.frage_klasse, Datenklasse::max);
+                let stufe = o.kontext.wirksame_klasse();
                 FreigabeInfo {
                     id: id.clone(),
                     question: o.frage.clone(),
@@ -1601,32 +1602,25 @@ impl RechercheDienst {
             FreigabeToken::fuer_auswahl(&kontext.trace_id, &frage, &gewaehlt, token.verbraucht)
         };
         // Projektregeln erneut pruefen (Web-Freigabe kann inzwischen entzogen sein, Projekt archiviert).
-        if let Err(a) = self
+        let (aktuell, _) = match self
             .projektregeln(suite.as_deref(), kontext.frage_klasse)
             .await
         {
-            self.protokoll("lauf", id, "fehler", a.code, 0);
-            return Ok(LaufAntwort {
-                status: "fehler".into(),
-                recherche_id: None,
-                message: Some(format!(
-                    "{} Der Halt bleibt bestehen; Sie können ihn abbrechen.",
-                    a.text
-                )),
-                code: Some(a.code.into()),
-                halt_bleibt: true,
-            });
-        }
-        let Some(adresse) = self.adresse() else {
-            return Err(fehler(
-                "recherche.unavailable",
-                "Die Recherche ist nicht mehr eingerichtet.",
-            ));
+            Ok(regeln) => regeln,
+            Err(a) => {
+                self.protokoll("lauf", id, "fehler", a.code, 0);
+                return Ok(LaufAntwort {
+                    status: "fehler".into(),
+                    recherche_id: None,
+                    message: Some(format!(
+                        "{} Der Halt bleibt bestehen; Sie können ihn abbrechen.",
+                        a.text
+                    )),
+                    code: Some(a.code.into()),
+                    halt_bleibt: true,
+                });
+            }
         };
-        let anbieter = self
-            .web
-            .anbieter(&adresse)
-            .map_err(|_| fehler("recherche.unavailable", "Die Suchadresse ist unbrauchbar."))?;
         // Erst jetzt verbrauchen: wer den Halt nicht mehr vorfindet, war zu spaet (Doppelklick, Ablauf).
         let o = self
             .offen
@@ -1637,6 +1631,10 @@ impl RechercheDienst {
         if o.bis <= self.jetzt() {
             self.protokoll("lauf", id, "abgelaufen", "freigabe_abgelaufen", 0);
             return Err(nicht_gefunden());
+        }
+        // Die einmalige Freigabe gilt nur fuer die angezeigte Klasse und den Suchanbieter.
+        if aktuell > kontext.wirksame_klasse() {
+            return Ok(self.kontext_geaendert(id, 0));
         }
         // Mit Projektkontext prueft das Tor den Halt erneut (Widerruf, Stand, alle Marken) und bestimmt
         // das Ziel frisch: Zwischen Halt und Freigabe kann der lokale Server gestorben, das Modell
@@ -1659,16 +1657,7 @@ impl RechercheDienst {
                 let freigegeben = fortsetzung.freigegebenes_ziel();
                 let Fortsetzung { ziel, abbruch, .. } = fortsetzung;
                 // Das frische Ziel muss auch die Klasse der Frage tragen (Wechsel auf eine Cloud nach dem Halt).
-                let stufe = kontext
-                    .stuecke
-                    .iter()
-                    .map(|s| s.data_class)
-                    .fold(Datenklasse::Public, Datenklasse::max);
-                let besonders = kontext.stuecke.iter().any(|s| s.special_category);
-                if !klasse_zulaessig(
-                    klasse_von(wirksame_klasse(kontext.frage_klasse, stufe, besonders)),
-                    &ziel,
-                ) {
+                if !klasse_zulaessig(klasse_von(kontext.wirksame_klasse()), &ziel) {
                     return Ok(self.abgelehnt(id, &Abbruch::Klasse { code: CODE_KLASSE }));
                 }
                 let budget = match budget_mit_reserve(h.budget, &ziel, 0) {
@@ -1682,6 +1671,14 @@ impl RechercheDienst {
                 )
             }
         };
+        // Auch waehrend der Zielpruefung kann die Administration die Adresse aendern.
+        if self.adresse().as_deref() != Some(o.adresse.as_str()) {
+            return Ok(self.kontext_geaendert(id, 0));
+        }
+        let anbieter = self
+            .web
+            .anbieter(&o.adresse)
+            .map_err(|_| fehler("recherche.unavailable", "Die Suchadresse ist unbrauchbar."))?;
         let start = Instant::now();
         let r = bis_abbruch(
             notify.as_ref(),
@@ -1708,7 +1705,9 @@ impl RechercheDienst {
             ZugeordnetDurch::Person
         };
         match self
-            .auswerten(r, &frage, kontext, &model_id, suite, start, durch, schein)
+            .auswerten(
+                r, &o.adresse, &frage, kontext, &model_id, suite, start, durch, schein,
+            )
             .await
         {
             Ok(LaufErgebnis::Fertig { recherche, .. }) => Ok(LaufAntwort {
@@ -1855,8 +1854,7 @@ fn kontext_klasse(s: &Versandschein) -> Datenklasse {
     daten_von_klasse(s.klasse_projekt()).max(ablage)
 }
 
-/// Hoechste Klasse eines Laufs mit Projektkontext: die der Frage (mit Projektklasse als Untergrenze),
-/// die der Kontextstuecke und mit Art.-9-Kennzeichen mindestens `SPECIAL`.
+/// Klasse der Frage mit Projektklasse als Untergrenze, bei Art. 9 mindestens `SPECIAL`.
 fn wirksame_klasse(frage: Datenklasse, stufe: Datenklasse, besonders: bool) -> Datenklasse {
     let k = frage.max(stufe);
     if besonders {

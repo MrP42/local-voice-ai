@@ -234,7 +234,7 @@ export const startReading = (
   void run(token, () =>
     position > 0
       ? commands.ttsSpeakTextAt(text, position)
-      : commands.ttsSpeakText(text),
+      : commands.ttsSpeakText(text, null, null),
   );
 };
 

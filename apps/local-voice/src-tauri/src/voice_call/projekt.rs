@@ -25,12 +25,13 @@
 //! - Der Widerruf trifft genau die Anfragen, die `ProjektTor::widerrufen` nennt (`revoke_requests`).
 //! - Keine Inhalte in Logs oder Fehlertexten: Es gehen nur Codes, Zähler und Kennungen heraus.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use once_cell::sync::Lazy;
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Notify;
 use wai_assistent::Sprache;
@@ -43,7 +44,8 @@ use crate::conversations::store::{ConversationStore, ProjectBinding};
 use crate::llm_client::StreamMessage;
 use crate::managers::usage::{self, Purpose};
 use crate::projekte::tor::{
-    Abbruch, Bindung, Nachricht, ProjektTor, PromptTeile, Rolle, Versandauftrag, Weg, Ziel,
+    Abbruch, Bindung, Nachricht, ProjektTor, PromptTeile, Rolle, Stimmbeleg, Versandauftrag, Weg,
+    Ziel,
 };
 use crate::projekte::zustand::ProjekteZustand;
 
@@ -62,6 +64,345 @@ pub const HERZSCHLAG: Duration = Duration::from_secs(5);
 const MAX_GRABSTEINE: usize = 256;
 
 static GRABSTEINE_LISTE: Lazy<Mutex<VecDeque<String>>> = Lazy::new(Default::default);
+
+// Nur Merkmale der freigegebenen Sätze behalten. Die Freigabe endet mit dem Lauf.
+static STIMMEN: Lazy<Mutex<VecDeque<Arc<StimmLauf>>>> = Lazy::new(Default::default);
+// Eine Sperre darf durch Abbruch, Wiederverwendung der Kennung oder Verdrängung
+// nicht zur freien Freigabe werden. Nur gesalzene Merkmale für diese Sitzung.
+static PROJEKTMERKMALE: Lazy<Mutex<HashSet<[u8; 32]>>> = Lazy::new(Default::default);
+static SALZ: Lazy<[u8; 32]> = Lazy::new(rand::random);
+
+fn merkmal(text: &str) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(*SALZ);
+    h.update(text.as_bytes());
+    h.finalize().into()
+}
+
+struct StimmLauf {
+    id: String,
+    gespraech: Option<String>,
+    projekt: Option<Stimmbeleg>,
+    saetze: Vec<[u8; 32]>,
+    gesprochen: Vec<[u8; 32]>,
+    antwort: [u8; 32],
+    buch: Option<Mutex<Vec<[u8; 32]>>>,
+}
+
+impl StimmLauf {
+    fn buchtext(&self, text: &[u8; 32]) -> bool {
+        self.buch.as_ref().is_some_and(|saetze| {
+            saetze
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(text)
+        })
+    }
+}
+
+fn stimmen() -> std::sync::MutexGuard<'static, VecDeque<Arc<StimmLauf>>> {
+    STIMMEN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn stimme_merken(lauf: StimmLauf) {
+    let mut liste = stimmen();
+    liste.retain(|l| l.id != lauf.id);
+    liste.push_back(Arc::new(lauf));
+    if liste.len() > 256 {
+        liste.pop_front();
+    }
+}
+
+pub(super) fn stimme_vergessen(id: &str) {
+    stimmen().retain(|l| l.id != id);
+}
+
+/// Der gewöhnliche Modellweg meldet auch Läufe ohne Gesprächskennung an.
+pub(super) fn freie_stimme(app: &AppHandle, id: &str, gespraech: Option<&str>) {
+    let Some(store) = app.try_state::<Arc<ConversationStore>>() else {
+        return;
+    };
+    freie_stimme_aus_speicher(&store, id, gespraech);
+}
+
+fn freie_stimme_aus_speicher(store: &ConversationStore, id: &str, gespraech: Option<&str>) {
+    if gespraech.is_some_and(|g| !store.ausserhalb_projekt_lesbar(g) || ist_geloescht(g)) {
+        return;
+    }
+    stimme_merken(StimmLauf {
+        id: id.into(),
+        gespraech: gespraech.map(str::to_owned),
+        projekt: None,
+        saetze: Vec::new(),
+        gesprochen: Vec::new(),
+        antwort: [0; 32],
+        buch: None,
+    });
+}
+
+/// Die Buch-Engine hat keinen Gesprächsspeicher. Nur der Kern kennt die
+/// tatsächlich ausgegebenen Sprechfassungen, auch vor der fertigen Antwort.
+pub(crate) fn buchstimme(id: &str, text: &str) {
+    let mut liste = stimmen();
+    if let Some(lauf) = liste.iter().find(|l| l.id == id) {
+        if let Some(saetze) = &lauf.buch {
+            let mut saetze = saetze.lock().unwrap_or_else(|e| e.into_inner());
+            let m = merkmal(text);
+            if !saetze.contains(&m) {
+                saetze.push(m);
+            }
+        }
+        return;
+    }
+    liste.push_back(Arc::new(StimmLauf {
+        id: id.into(),
+        gespraech: None,
+        projekt: None,
+        saetze: Vec::new(),
+        gesprochen: Vec::new(),
+        antwort: [0; 32],
+        buch: Some(Mutex::new(vec![merkmal(text)])),
+    }));
+    if liste.len() > 256 {
+        liste.pop_front();
+    }
+}
+
+// Nur vollständige feste Texte. Die Belegregel für Ansagen kennt auch
+// dynamische Ortsangaben und wäre allein für die Stimme zu weit.
+pub(super) fn feste_ansage(text: &str) -> bool {
+    matches!(
+        text,
+        "Ich wiederhole."
+            | "I'll repeat that."
+            | "Ich habe noch nichts gesagt, das ich wiederholen kann."
+            | "I haven't said anything yet that I could repeat."
+            | "Lauter."
+            | "Louder."
+            | "Leiser."
+            | "Quieter."
+            | "Schneller."
+            | "Faster."
+            | "Langsamer."
+            | "Slower."
+            | "Lauter geht es nicht."
+            | "I can't go any louder."
+            | "Leiser geht es nicht."
+            | "I can't go any quieter."
+            | "Schneller geht es nicht."
+            | "I can't go any faster."
+            | "Langsamer geht es nicht."
+            | "I can't go any slower."
+            | "Die Lautstärke kann ich hier nicht ändern."
+            | "I can't change the volume here."
+            | "Das Tempo kann ich hier nicht ändern."
+            | "I can't change the speed here."
+            | "Gut, jetzt allgemein über alle freigegebenen Inhalte."
+            | "Gut, wieder nur im Buch."
+            | "Okay, now across all your shared content."
+            | "Okay, back to the book only."
+            | "Auch spätere Kapitel einbeziehen? Sag Ja."
+            | "Include later chapters too? Say yes."
+            | "Es gibt noch keine Stelle."
+            | "There is no passage yet."
+            | "Ganzes Buch einbezogen."
+            | "Whole book included."
+            | "Nur bis zu deiner Position."
+            | "Only up to your position."
+            | "Ich denke kurz nach."
+            | "Let me think for a moment."
+    ) || (!text.is_empty()
+        && crate::assistent::tabelle()
+            .absichten
+            .iter()
+            .any(|a| text == a.ansage_vorlage.de || text == a.ansage_vorlage.en))
+}
+
+// Wie speakable in globalContext.ts. Nur auf die freigegebenen Stücke
+// anwenden, damit die Oberfläche keine zusätzlichen Zeichen einschleusen kann.
+fn sprechfassung(text: &str) -> String {
+    static MARKEN: Lazy<regex::Regex> =
+        Lazy::new(|| regex::Regex::new(r"\s*\[Q[0-9]+\]").expect("Belegmarken"));
+    MARKEN.replace_all(text, "").into_owned()
+}
+
+/// Die Prüfung reist mit dem Text, auch wenn zwischen zwei Sätzen die Stimme wechselt.
+pub struct StimmPruefung {
+    store: Option<Arc<ConversationStore>>,
+    tor: Option<Arc<ProjektTor>>,
+    lauf: Option<Arc<StimmLauf>>,
+    gespraech: Option<String>,
+    id: Option<String>,
+    text: [u8; 32],
+    art: StimmText,
+    ersetzt: bool,
+    fest: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum StimmText {
+    Satz(Option<u32>),
+    Zeile,
+}
+
+impl StimmPruefung {
+    pub(crate) async fn neu(
+        app: &AppHandle,
+        gespraech: Option<&str>,
+        id: Option<&str>,
+        text: &str,
+        art: StimmText,
+        ersetzt: bool,
+    ) -> Self {
+        let store = app
+            .try_state::<Arc<ConversationStore>>()
+            .map(|s| s.inner().clone());
+        let mut pruefung = Self::zuordnen(store, gespraech, id, text, art, ersetzt);
+        if gespraech.is_some()
+            && (pruefung.fest
+                || pruefung
+                    .lauf
+                    .as_ref()
+                    .is_some_and(|l| l.projekt.is_some() || l.buch.is_some()))
+        {
+            pruefung.tor = tor_der_app(app).await.ok();
+        }
+        pruefung
+    }
+
+    pub(crate) fn zuordnen(
+        store: Option<Arc<ConversationStore>>,
+        gespraech: Option<&str>,
+        id: Option<&str>,
+        text: &str,
+        art: StimmText,
+        ersetzt: bool,
+    ) -> Self {
+        let id = id.filter(|s| !s.is_empty());
+        let lauf = id.and_then(|id| stimmen().iter().find(|l| l.id == id).cloned());
+        Self {
+            store,
+            tor: None,
+            lauf,
+            gespraech: gespraech.map(str::to_owned),
+            id: id.map(str::to_owned),
+            text: merkmal(text),
+            art,
+            ersetzt,
+            fest: !ersetzt && matches!(art, StimmText::Satz(None)) && feste_ansage(text),
+        }
+    }
+
+    fn projektmerkmal(&self) -> bool {
+        let merkmale = PROJEKTMERKMALE.lock().unwrap_or_else(|e| e.into_inner());
+        merkmale.contains(&self.text)
+            || self
+                .id
+                .as_ref()
+                .is_some_and(|id| merkmale.contains(&merkmal(id)))
+    }
+
+    pub(crate) async fn netz_erlaubt(&self) -> bool {
+        let Some(store) = &self.store else {
+            return false;
+        };
+        let Some(g) = &self.gespraech else {
+            if self.projektmerkmal() {
+                return false;
+            }
+            let Some(l) = &self.lauf else {
+                return false;
+            };
+            return l.gespraech.is_none()
+                && l.projekt.is_none()
+                && stimmen().iter().any(|aktuell| Arc::ptr_eq(aktuell, l))
+                && (l.buch.is_none() || (!self.ersetzt && l.buchtext(&self.text)));
+        };
+        if ist_geloescht(g) {
+            return false;
+        }
+        let (s, id) = (store.clone(), g.clone());
+        let alt = self
+            .id
+            .as_deref()
+            .and_then(|id| id.strip_prefix("entry-"))
+            .filter(|_| matches!(self.art, StimmText::Zeile))
+            .map(str::to_owned);
+        let text = self.text;
+        let Ok(Ok(bindung)) = tokio::task::spawn_blocking(move || {
+            let bindung = s.project_binding(&id)?;
+            if let Some(e) = alt {
+                if !s
+                    .projektfreie_antwort(&id, &e)
+                    .is_some_and(|t| merkmal(&t) == text)
+                {
+                    return Ok(ProjectBinding::Missing);
+                }
+            } else if matches!(bindung, ProjectBinding::None) && !s.ausserhalb_projekt_lesbar(&id) {
+                return Ok(ProjectBinding::Missing);
+            }
+            Ok::<_, anyhow::Error>(bindung)
+        })
+        .await
+        else {
+            return false;
+        };
+        match bindung {
+            ProjectBinding::Missing => false,
+            ProjectBinding::None => {
+                !self.projektmerkmal()
+                    && !self
+                        .lauf
+                        .as_ref()
+                        .is_some_and(|l| l.gespraech.is_some() && l.gespraech.as_deref() != Some(g))
+            }
+            ProjectBinding::Project(p) => self.projekt_erlaubt(g, &p).await,
+        }
+    }
+
+    async fn projekt_erlaubt(&self, g: &str, p: &str) -> bool {
+        let Some(tor) = &self.tor else {
+            return false;
+        };
+        if self.ersetzt || self.id.is_none() {
+            return false;
+        }
+        if self.fest {
+            if self
+                .lauf
+                .as_ref()
+                .is_some_and(|l| l.gespraech.is_some() && l.gespraech.as_deref() != Some(g))
+            {
+                return false;
+            }
+            return tor.netzstimme_raum(p).await;
+        }
+        let Some(l) = &self.lauf else {
+            return false;
+        };
+        if !stimmen().iter().any(|aktuell| Arc::ptr_eq(aktuell, l)) {
+            return false;
+        }
+        if matches!(self.art, StimmText::Satz(None)) && l.buchtext(&self.text) {
+            return !self.projektmerkmal() && tor.netzstimme_raum(p).await;
+        }
+        let Some(beleg) = &l.projekt else {
+            return false;
+        };
+        if l.gespraech.as_deref() != Some(g) || beleg.projekt != p {
+            return false;
+        }
+        let passt = match self.art {
+            StimmText::Satz(Some(i)) => {
+                l.saetze.get(i as usize) == Some(&self.text)
+                    || l.gesprochen.get(i as usize) == Some(&self.text)
+            }
+            StimmText::Satz(None) => false,
+            StimmText::Zeile => l.antwort == self.text,
+        };
+        passt && tor.netzstimme_erlaubt(g, beleg).await
+    }
+}
 
 fn grabsteine() -> std::sync::MutexGuard<'static, VecDeque<String>> {
     GRABSTEINE_LISTE.lock().unwrap_or_else(|e| e.into_inner())
@@ -524,6 +865,11 @@ async fn durchlauf_kern(
     // Abbruch und Widerruf zuerst eintragen, dann prüfen: Was dazwischen kommt, trifft die Anfrage.
     // Keine Meldung bei einer doppelten Kennung: Sie gälte dem schon laufenden Aufruf.
     let (mut anmeldung, cancel) = Anmeldung::neu(&id).map_err(|ab| ab.to_string())?;
+    PROJEKTMERKMALE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(merkmal(&id));
+    stimme_vergessen(&id);
 
     // Die Einstufung in Rust (ADR-0028 E4) gilt auch im Projekt: S0, ein Fehler, ein leerer oder zu
     // langer Text senden nichts.
@@ -669,7 +1015,14 @@ async fn durchlauf_kern(
             let mut stuecke =
                 std::mem::take(&mut *stuecke.lock().unwrap_or_else(|e| e.into_inner()));
             stuecke.extend(rest.into_iter().filter(|s| !s.is_empty()));
-            match tor.abschliessen(schein, &text).await {
+            let beleg = schein.stimmbeleg();
+            let abschluss = tor.abschliessen(schein, &text).await;
+            let beleg = if abschluss.is_ok() {
+                tor.stimme_binden(beleg, &a.gespraech, &text).await
+            } else {
+                None
+            };
+            match abschluss {
                 Ok(()) if super::was_cancelled(&id) => {
                     // Der Abbruch kam, während das Tor urteilte (nur im `select!` wirkt er sonst): Der
                     // Eintrag im Register wird zurückgenommen, nichts wird gemerkt oder gemeldet.
@@ -677,6 +1030,32 @@ async fn durchlauf_kern(
                     Ok(String::new())
                 }
                 Ok(()) => {
+                    // Auch wenn das Register nach dem Abschluss nicht mehr lesbar ist,
+                    // bleiben die ausgelieferten Texte für den freien Weg gesperrt.
+                    let saetze: Vec<_> = stuecke.iter().map(|s| merkmal(s)).collect();
+                    let gesprochen: Vec<_> =
+                        stuecke.iter().map(|s| merkmal(&sprechfassung(s))).collect();
+                    let zeile = stuecke.join(" ");
+                    let antwort = merkmal(&zeile);
+                    {
+                        let mut merkmale =
+                            PROJEKTMERKMALE.lock().unwrap_or_else(|e| e.into_inner());
+                        merkmale.insert(antwort);
+                        merkmale.insert(merkmal(&sprechfassung(&zeile)));
+                        merkmale.extend(saetze.iter().copied());
+                        merkmale.extend(gesprochen.iter().copied());
+                    }
+                    if let Some(beleg) = beleg {
+                        stimme_merken(StimmLauf {
+                            id: id.clone(),
+                            gespraech: Some(a.gespraech.clone()),
+                            projekt: Some(beleg),
+                            saetze,
+                            gesprochen,
+                            antwort,
+                            buch: None,
+                        });
+                    }
                     anmeldung.markierung_behalten = true;
                     rueckfrage_merken(&a.gespraech, &text);
                     ausliefern(bote, &id, a.art, &stuecke, &erfasst);

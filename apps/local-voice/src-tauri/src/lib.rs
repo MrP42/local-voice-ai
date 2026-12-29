@@ -2515,6 +2515,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             voice_call::schnittstellen::ipc::voice_call_interface_end,
             voice_call::schnittstellen::ipc::voice_call_interface_utterance,
             voice_call::voice_call_synthesize,
+            voice_call::voice_call_hoerprobe,
             // lva#556 (G2): Speicher der eigenen Assistenten-Profile (Dateien, nicht Inhalt)
             voice_call::assistenten::voice_assistants_list,
             voice_call::assistenten::voice_assistant_read,
