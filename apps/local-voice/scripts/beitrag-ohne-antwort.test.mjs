@@ -52,6 +52,8 @@ async function gespraech() {
     voice_call_chat: (args) => g.antwort(args),
   };
   await store.getState().openConversation(`k${++lauf}`);
+  // Das Öffnen speichert noch Offenes des vorigen Gesprächs: gehört nicht zu diesem Test.
+  g.gespeichert.length = 0;
   g.engine = globalThis.window.__voiceCallEngine;
   // Alle Tests teilen sich die Engine; der Versatz nach einem Neustart ist lva#1354, nicht dieser Fehler.
   g.engine.firstFrame = g.engine.frameIndex;
