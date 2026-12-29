@@ -551,8 +551,9 @@ interface Auftrag {
   entry?: NewEntry;
   /** Neue Fassung eines angehängten Beitrags. */
   update?: { text: string; status: "complete" | "interrupted" };
-  /** Gescheiterte Versuche. */
+  /** Gescheiterte Versuche von selbst und der letzte Fehler. */
   versuche: number;
+  fehler?: string;
 }
 const ausstand = new Map<number, Auftrag>();
 /** Nach einem Fehler von selbst noch einmal versuchen. */
@@ -560,6 +561,11 @@ const NEUVERSUCH_MS = 5000;
 /** So oft höchstens; danach stößt erst der nächste Beitrag einen Versuch an (manches lehnt der Kern dauerhaft ab). */
 const MAX_VERSUCHE = 3;
 let neuversuch: ReturnType<typeof setTimeout> | undefined;
+
+let letzteZeit = 0;
+/** Zeit einer neuen Zeile, nie zweimal dieselbe: die Datenbank ordnet danach, auch nach einem späten Nachholen. */
+const zeilenZeit = (): number =>
+  (letzteZeit = Math.max(Date.now(), letzteZeit + 1));
 
 /** Der Assistent, der an der Engine anliegt (`wirkungSignatur`), damit ein unverändertes Neuladen sie nicht anfasst. */
 let engineAssistent = "";
@@ -612,7 +618,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
               id: lineId++,
               role: "user",
               text,
-              at: Date.now(),
+              at: zeilenZeit(),
               mode,
               attachments,
               turnId,
@@ -693,7 +699,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
                   text,
                   final,
                   interrupted,
-                  at: Date.now(),
+                  at: zeilenZeit(),
                   mode: callRunning(s.state) ? "spoken" : "typed",
                   ...(auftragVon ? { auftragVon } : {}),
                   ...(denken ? { denken } : {}),
@@ -958,9 +964,10 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
 
   /**
    * Arbeitet den Ausstand ab. Scheitert ein Auftrag, bleibt er stehen; der nächste Versuch kommt mit dem nächsten
-   * Beitrag oder von selbst. Spätere Beiträge hält er nicht auf: geordnet wird nach `created_at`.
+   * Beitrag oder von selbst (`vonSelbst`, je Auftrag bis `MAX_VERSUCHE`). Spätere Beiträge hält er nicht auf:
+   * geordnet wird nach `created_at`.
    */
-  const speichern = (): void => {
+  const speichern = (vonSelbst = false): void => {
     clearTimeout(neuversuch);
     neuversuch = undefined;
     persistChain = persistChain.then(async () => {
@@ -969,6 +976,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       let geschrieben = false;
       for (const [lineKey, a] of [...ausstand]) {
         if (ausstand.get(lineKey) !== a) continue;
+        if (vonSelbst && a.versuche >= MAX_VERSUCHE) continue;
         try {
           if (a.entry) {
             await anhaengen(lineKey, a.t, a.entry);
@@ -992,14 +1000,16 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
           ausstand.delete(lineKey);
         } catch (e) {
           fehler = String(e);
-          a.versuche++;
+          a.fehler = fehler;
+          if (vonSelbst) a.versuche++;
           // Gelöschtes Gespräch oder gelöschter Beitrag: kein weiterer Versuch hilft.
           if (fehler.includes("gibt es nicht (mehr)")) ausstand.delete(lineKey);
         }
       }
-      set({ saveError: fehler });
-      if ([...ausstand.values()].some((a) => a.versuche > 0 && a.versuche < MAX_VERSUCHE))
-        neuversuch ??= setTimeout(speichern, NEUVERSUCH_MS);
+      const offen = [...ausstand.values()].filter((a) => a.fehler);
+      set({ saveError: fehler ?? offen[0]?.fehler ?? null });
+      if (offen.some((a) => a.versuche < MAX_VERSUCHE))
+        neuversuch ??= setTimeout(() => speichern(true), NEUVERSUCH_MS);
       // Die Liste hält den nächsten Schritt nicht auf.
       if (geschrieben) void loadConversations();
     });
@@ -1235,7 +1245,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
               id,
               role: "user",
               text: display ?? clean,
-              at: Date.now(),
+              at: zeilenZeit(),
               mode: "typed",
               attachments,
             },
@@ -1380,78 +1390,79 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       set({ switching: true });
       await endCall();
       flushLines();
+      // Das Laden ist ein Glied derselben Kette: währenddessen speichert nichts, Geladenes und Offenes passen zusammen.
+      // Darin darf nichts auf `persistChain` warten.
+      persistChain = persistChain.then(async () => {
+        try {
+          const detail = await invoke<ConversationDetail>("conversation_get", {
+            id,
+          });
+          if (run !== openRun) return;
+          // Was von diesem Gespräch noch nicht gespeichert ist, gehört mit in die Ansicht, unter derselben
+          // Zeilenkennung: sonst überschriebe ein später Versuch der alten Zeile eine neuere Korrektur.
+          const offen = [...ausstand].filter(([, a]) => a.t.id === id);
+          const lines = detail.entries
+            .filter(
+              (e) => (e.role === "user" || e.role === "assistant") && e.text,
+            )
+            .map((e) => {
+              const [key, a] =
+                offen.find(([k]) => entryIds.get(k) === e.id) ?? [];
+              const l = lineFromEntry({ ...e, ...a?.update }, key ?? lineId++);
+              entryIds.set(l.id, e.id);
+              return l;
+            });
+          for (const [key, { entry, update }] of offen)
+            if (entry)
+              lines.push({
+                ...lineFromEntry(
+                  {
+                    ...entry,
+                    ...update,
+                    id: `offen${key}`,
+                    conversation_id: id,
+                  },
+                  key,
+                ),
+                persisted: false,
+              });
+          lines.sort((a, b) => a.at - b.at);
+          const ziel: Target = {
+            id,
+            titled: detail.conversation.title !== DEFAULT_TITLE,
+            main: id === get().mainConversationId,
+            titelVon: offen[0]?.[1].t.titelVon,
+          };
+          for (const [, a] of offen) a.t = ziel;
+          // Das Limit des Ziels gilt schon beim Laden (Hauptgespräch: kompakt).
+          getEngine().setHistoryLimit(
+            id === get().mainConversationId ? MAIN_HISTORY_LIMIT : undefined,
+          );
+          getEngine().setHistory(
+            lines.map((l) => ({
+              role: l.role,
+              content: l.text,
+              turnId: l.turnId,
+            })),
+          );
+          switchTo(
+            ziel,
+            id,
+            lines,
+            usageFromEntries(detail.entries),
+            // Die Bindung kommt aus dem gespeicherten Gespräch. Der Stand der Auswahl ist unbekannt, bis
+            // die Person ihn sieht: ohne Stand prüft das Tor nur gegen den aktuellen Kontext.
+            detail.conversation.scope?.project_id ?? null,
+            null,
+          );
+        } catch (e) {
+          if (run === openRun) set({ error: String(e) });
+          void loadConversations();
+        } finally {
+          if (run === openRun) set({ switching: false });
+        }
+      });
       await persistChain;
-      // Was von diesem Gespräch noch nicht gespeichert ist, gehört mit in die Ansicht, unter derselben Zeilenkennung:
-      // sonst überschriebe ein später Versuch der alten Zeile eine neuere Korrektur.
-      const offen = [...ausstand]
-        .filter(([, a]) => a.t.id === id)
-        .map(([key, a]) => ({ key, a, entry: a.entry, update: a.update }));
-      try {
-        const detail = await invoke<ConversationDetail>("conversation_get", {
-          id,
-        });
-        if (run !== openRun) return;
-        const lines = detail.entries
-          .filter(
-            (e) => (e.role === "user" || e.role === "assistant") && e.text,
-          )
-          .map((e) => {
-            const o = offen.find((x) => entryIds.get(x.key) === e.id);
-            const l = lineFromEntry({ ...e, ...o?.update }, o?.key ?? lineId++);
-            entryIds.set(l.id, e.id);
-            return l;
-          });
-        const fehlend = offen.filter(
-          (o) => o.entry && !lines.some((l) => l.id === o.key),
-        );
-        for (const { key, a, entry, update } of fehlend)
-          lines.push({
-            ...lineFromEntry(
-              {
-                ...entry!,
-                ...update,
-                id: `offen${key}`,
-                conversation_id: id,
-              },
-              key,
-            ),
-            persisted: !a.entry,
-          });
-        if (fehlend.length > 0) lines.sort((a, b) => a.at - b.at);
-        const ziel: Target = {
-          id,
-          titled: detail.conversation.title !== DEFAULT_TITLE,
-          main: id === get().mainConversationId,
-          titelVon: offen[0]?.a.t.titelVon,
-        };
-        for (const o of offen) o.a.t = ziel;
-        // Das Limit des Ziels gilt schon beim Laden (Hauptgespräch: kompakt).
-        getEngine().setHistoryLimit(
-          id === get().mainConversationId ? MAIN_HISTORY_LIMIT : undefined,
-        );
-        getEngine().setHistory(
-          lines.map((l) => ({
-            role: l.role,
-            content: l.text,
-            turnId: l.turnId,
-          })),
-        );
-        switchTo(
-          ziel,
-          id,
-          lines,
-          usageFromEntries(detail.entries),
-          // Die Bindung kommt aus dem gespeicherten Gespräch. Der Stand der Auswahl ist unbekannt, bis
-          // die Person ihn sieht: ohne Stand prüft das Tor nur gegen den aktuellen Kontext.
-          detail.conversation.scope?.project_id ?? null,
-          null,
-        );
-      } catch (e) {
-        if (run === openRun) set({ error: String(e) });
-        void loadConversations();
-      } finally {
-        if (run === openRun) set({ switching: false });
-      }
     },
 
     rename: async (id, title) => {

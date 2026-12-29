@@ -40,7 +40,10 @@ async function gespraech() {
   tauri.handlers = {
     conversation_get: ({ id }) => ({
       conversation: { id, title: "Neues Gespräch" },
-      entries: structuredClone(ablage.get(id) ?? []),
+      // Wie der Kern: nach Zeit geordnet, bei Gleichstand nach Einfügen.
+      entries: structuredClone(ablage.get(id) ?? []).sort((a, b) =>
+        a.created_at.localeCompare(b.created_at),
+      ),
     }),
     conversations_list: () => [],
     conversation_create: () => ({ id: `neu${++lauf}` }),
@@ -612,7 +615,7 @@ test("Speichern scheitert, dann gewechselt: der Beitrag kommt nach, ins alte Ges
   assert.deepEqual(g.zeilen(), ["Eins"]);
 });
 
-test("der Kern lehnt einen Beitrag dauerhaft ab (51 Anhänge): nach drei Versuchen Ruhe, der Fehler bleibt, der nächste Beitrag stößt an", async () => {
+test("der Kern lehnt einen Beitrag dauerhaft ab (51 Anhänge): nach drei Versuchen von selbst Ruhe, der Fehler bleibt, der nächste Beitrag stößt an", async () => {
   const g = await gespraech();
   const echt = tauri.handlers.conversation_append_entry;
   const db = gestoert("conversation_append_entry");
@@ -631,14 +634,14 @@ test("der Kern lehnt einen Beitrag dauerhaft ab (51 Anhänge): nach drei Versuch
       versuche++;
       await db.nochmal();
     }
-    assert.equal(versuche, 2);
-    assert.equal(zahl("conversation_append_entry"), 3);
+    assert.equal(versuche, 3);
+    const bisher = zahl("conversation_append_entry");
     assert.equal(zahl("conversations_list"), listen, "Liste nicht neu geladen");
     assert.ok(S().saveError);
     await S().sendText("Zwei");
     await settle();
     assert.deepEqual(g.gespeichert(), ["Zwei"]);
-    assert.equal(zahl("conversation_append_entry"), 5);
+    assert.ok(zahl("conversation_append_entry") >= bisher + 2, "angestoßen");
     assert.ok(S().saveError);
     assert.equal(db.wartet(), false);
   } finally {
@@ -698,6 +701,96 @@ test("nie gespeicherter Beitrag, gewechselt, wieder geöffnet: er steht an seine
   await settle();
   assert.deepEqual(g.zeilen(), ["Eins", "Zwei"]);
   assert.deepEqual(g.gespeichert(), ["Eins", "Zwei"]);
+});
+
+test("zwei gescheiterte Beiträge: jeder wird von selbst genau dreimal versucht, der zweite verlängert den ersten nicht", async () => {
+  const g = await gespraech();
+  const db = gestoert("conversation_append_entry");
+  const zahl = (text) =>
+    tauri.calls.filter(
+      (c) =>
+        c.cmd === "conversation_append_entry" && c.args.entry.text === text,
+    ).length;
+  try {
+    await S().sendText("A");
+    await settle();
+    await db.nochmal();
+    await db.nochmal();
+    await S().sendText("B");
+    await settle();
+    const vorher = [zahl("A"), zahl("B")];
+    for (let i = 0; i < 10 && db.wartet(); i++) await db.nochmal();
+    assert.deepEqual([zahl("A"), zahl("B")], [vorher[0] + 1, vorher[1] + 3]);
+    assert.equal(db.wartet(), false);
+    assert.ok(S().saveError);
+  } finally {
+    db.heil();
+  }
+  await S().sendText("C");
+  await settle();
+  assert.deepEqual(g.gespeichert().sort(), ["A", "B", "C"]);
+  assert.equal(S().saveError, null);
+});
+
+test("ein Versuch von selbst fällt in das Öffnen des Gesprächs, die Bestätigung kommt spät: eine Zeile, ein Eintrag", async () => {
+  const g = await gespraech();
+  const db = gestoert("conversation_append_entry");
+  await S().sendText("Eins");
+  await settle();
+  await S().openConversation(`anderes${++lauf}`);
+  const laden = tauri.handlers.conversation_get;
+  let anhaengen;
+  tauri.handlers.conversation_get = async (args) => {
+    db.heil();
+    anhaengen = tauri.handlers.conversation_append_entry;
+    // Der Eintrag steht schon in der Datenbank, die Bestätigung kommt erst nach dem Laden.
+    tauri.handlers.conversation_append_entry = async (neu) => {
+      const e = anhaengen(neu);
+      await settle(40);
+      return e;
+    };
+    void db.nochmal();
+    await settle(5);
+    return laden(args);
+  };
+  await S().openConversation(g.id);
+  tauri.handlers.conversation_get = laden;
+  await settle(100);
+  tauri.handlers.conversation_append_entry = anhaengen;
+  assert.deepEqual(g.zeilen(), ["Eins"]);
+  await S().sendText("Zwei");
+  await settle();
+  assert.deepEqual(g.zeilen(), ["Eins", "Zwei"]);
+  assert.deepEqual(g.gespeichert(), ["Eins", "Zwei"]);
+  await S().openConversation(`anderes${++lauf}`);
+  await S().openConversation(g.id);
+  assert.deepEqual(g.zeilen(), ["Eins", "Zwei"]);
+});
+
+test("Beitrag und Antwort in derselben Millisekunde, der Beitrag wird nachgeholt: die Reihenfolge bleibt", async () => {
+  const g = await gespraech();
+  const uhr = Date.now;
+  const fest = uhr() + 1000;
+  Date.now = () => fest;
+  const db = gestoert("conversation_append_entry");
+  try {
+    g.antwort = ({ requestId }) => {
+      // Die Frage ist gescheitert, die Antwort lässt sich speichern.
+      db.heil();
+      ereignis({ request_id: requestId, kind: "sentence", text: "Antwort." });
+      ereignis({ request_id: requestId, kind: "done" });
+      return "Antwort.";
+    };
+    await S().sendText("Frage");
+    await settle();
+  } finally {
+    Date.now = uhr;
+  }
+  await S().openConversation(`anderes${++lauf}`);
+  await S().openConversation(g.id);
+  assert.deepEqual(g.zeilen(), ["Frage", "Antwort."]);
+  const zeiten = S().lines.map((l) => l.at);
+  assert.ok(zeiten[0] < zeiten[1]);
 });
 
 test("Speichern scheitert: der Beitrag bleibt offen und wird beim nächsten nachgeholt", async () => {
