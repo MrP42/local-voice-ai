@@ -853,6 +853,40 @@ for (const neues of [false, true])
     }
   });
 
+for (const [wie, ende] of [
+  ["wird abgelehnt", ablehnen("update_laeuft")],
+  ["bleibt ohne Antwort", () => new Promise(() => {})],
+])
+  test(`Auflegen, die Meldung an die Update-Sperre ${wie}: der Wechsel des Gesprächs bleibt möglich`, async () => {
+    const g = await gespraech();
+    tauri.handlers.update_call_begin = () => "7";
+    tauri.handlers.update_call_end = ende;
+    const oeffnen = async () => {
+      const id = `anderes${++lauf}`;
+      void S().openConversation(id);
+      await settle();
+      assert.equal(S().switching, false);
+      assert.equal(S().conversationId, id);
+      assert.equal(S().state, "idle");
+    };
+    await S().startCall();
+    g.ton(1000, 0, 0.01);
+    await g.sprich("Eins");
+    await oeffnen();
+    assert.deepEqual(g.gespeichert(), ["Eins"]);
+    assert.deepEqual(
+      tauri.calls.filter((c) => c.cmd === "update_call_end").map((c) => c.args),
+      [{ id: "7" }],
+    );
+    // Ein Start, der scheitert, meldet sich ebenso ab und bleibt nicht hängen.
+    tauri.handlers.voice_call_start = ablehnen("start");
+    void S().startCall();
+    await settle();
+    assert.equal(S().state, "idle");
+    assert.ok(S().error);
+    await oeffnen();
+  });
+
 test("Speichern scheitert: der Beitrag bleibt offen und wird beim nächsten nachgeholt", async () => {
   const g = await gespraech();
   const anhaengen = tauri.handlers.conversation_append_entry;
