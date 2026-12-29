@@ -476,12 +476,18 @@ pub struct JobHandle {
     /// `progress`, das auf einem anderen Thread gleichzeitig mit dem Ende entsteht, geht danach
     /// nie mehr hinaus (sonst haelt die Oberflaeche einen Geister-Auftrag mit laufender Uhr).
     ended: Mutex<bool>,
+    /// lva#1343: nur eine Reservierung ([`MeetingJobs::try_reserve`]), kein sichtbarer Auftrag.
+    reserved: bool,
 }
 
 impl JobHandle {
     /// Neuer Auftrag in der Phase `Prepare` ohne bekannte Groesse. Meldet sich
     /// nicht selbst: das erste Ereignis kommt mit [`JobHandle::begin_phase`].
     pub fn new(meeting_id: &str, emit: EmitFn) -> Arc<Self> {
+        Self::build(meeting_id, emit, false)
+    }
+
+    fn build(meeting_id: &str, emit: EmitFn, reserved: bool) -> Arc<Self> {
         Arc::new(Self {
             meeting_id: meeting_id.to_string(),
             emit,
@@ -498,6 +504,7 @@ impl JobHandle {
             stop_notify: tokio::sync::Notify::new(),
             on_stop: Mutex::new(None),
             ended: Mutex::new(false),
+            reserved,
         })
     }
 
@@ -848,11 +855,22 @@ impl MeetingJobs {
     /// laeuft: zwei Verarbeitungen derselben Besprechung schreiben sonst
     /// gleichzeitig ins Transkript.
     pub fn try_start(&self, meeting_id: &str, emit: EmitFn) -> Result<JobGuard, JobError> {
+        self.occupy(JobHandle::new(meeting_id, emit))
+    }
+
+    /// Belegt den Platz einer Besprechung fuer kurze interne Arbeit. Sperrt wie ein Auftrag
+    /// (`Busy` in beide Richtungen, `is_running`), meldet aber nichts und fehlt deshalb auch in
+    /// [`MeetingJobs::snapshots`]: die Oberflaeche erfuehre sonst nie vom Ende (lva#1343).
+    pub fn try_reserve(&self, meeting_id: &str) -> Result<JobGuard, JobError> {
+        self.occupy(JobHandle::build(meeting_id, Arc::new(|_| {}), true))
+    }
+
+    fn occupy(&self, handle: Arc<JobHandle>) -> Result<JobGuard, JobError> {
+        let meeting_id = handle.meeting_id();
         let mut map = self.lock();
         if map.contains_key(meeting_id) {
             return Err(JobError::Busy);
         }
-        let handle = JobHandle::new(meeting_id, emit);
         map.insert(meeting_id.to_string(), Arc::clone(&handle));
         Ok(JobGuard {
             jobs: self.clone(),
@@ -886,9 +904,14 @@ impl MeetingJobs {
         Some(handle.phase())
     }
 
-    /// Stand aller laufenden Auftraege (Hydrierung der Oberflaeche).
+    /// Stand aller laufenden Auftraege (Hydrierung der Oberflaeche), ohne Reservierungen.
     pub fn snapshots(&self) -> Vec<JobProgress> {
-        let handles: Vec<Arc<JobHandle>> = self.lock().values().cloned().collect();
+        let handles: Vec<Arc<JobHandle>> = self
+            .lock()
+            .values()
+            .filter(|h| !h.reserved)
+            .cloned()
+            .collect();
         let mut out: Vec<JobProgress> = handles.iter().map(|h| h.snapshot()).collect();
         out.sort_by(|a, b| a.meeting_id.cmp(&b.meeting_id));
         out

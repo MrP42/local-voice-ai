@@ -38,10 +38,9 @@ fn settle_and_list(
     meeting_id: &str,
 ) -> Result<Vec<TranscriptVariant>, String> {
     // lva#523: offenen Neu-Lauf nur unter einer eigenen Reservierung abschliessen
-    // (laeuft ein Auftrag, gehoert die Arbeitskopie ihm). Still: kein `JobEnded` an
-    // die Ansicht, die diese Liste gerade laedt.
-    let silent: job::EmitFn = Arc::new(|_| {});
-    if let Ok(_guard) = job::global().try_start(meeting_id, silent) {
+    // (laeuft ein Auftrag, gehoert die Arbeitskopie ihm). Unsichtbar fuer die Ansicht, die
+    // diese Liste gerade laedt: kein `JobEnded`, kein Eintrag unter den Auftraegen (lva#1343).
+    if let Ok(_guard) = job::global().try_reserve(meeting_id) {
         let idle = store
             .get_meeting(meeting_id)
             .ok()
@@ -436,10 +435,9 @@ mod tests {
             );
             std::thread::yield_now();
         }
-        let shown = tauri::async_runtime::block_on(
-            crate::commands::meeting_jobs::meetings_progress_list(),
-        )
-        .unwrap();
+        let shown =
+            tauri::async_runtime::block_on(crate::commands::meeting_jobs::meetings_progress_list())
+                .unwrap();
         let second = job::global().try_start(&meeting, collector().0).err();
         let still_reserved = job::global().is_running(&meeting);
         drop(hold);
