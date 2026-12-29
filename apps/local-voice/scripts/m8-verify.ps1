@@ -346,11 +346,11 @@ Invoke-Scenario 'log-privacy' {
                   Data = $d }
     }
 
-    # handy.log rotates at 500 KB (KeepOne), so probing only the current file
+    # handy.log rotates at 2 MB into handy_<date>.log, so probing only the current file
     # would be blind to a leak that has already rotated away. The sweep takes
-    # every handy.log* in the log directory - the rotated copies are just as
+    # every handy*.log* in the log directory - the rotated copies are just as
     # readable, and just as much a data leak.
-    $logFiles = @(Get-ChildItem -Path $LogDir -Filter 'handy.log*' -File -ErrorAction SilentlyContinue |
+    $logFiles = @(Get-ChildItem -Path $LogDir -Filter 'handy*.log*' -File -ErrorAction SilentlyContinue |
                   Sort-Object Name)
     if ($logFiles.Count -eq 0) { throw "no log files found in: $LogDir" }
 

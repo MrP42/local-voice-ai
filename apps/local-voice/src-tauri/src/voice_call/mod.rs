@@ -871,6 +871,13 @@ pub fn voice_call_diagnose_ende(request_id: String) {
     diagnose::ende(&request_id);
 }
 
+/// Eine Äußerung im Gespräch hat keinen Beitrag ergeben: nur Grund und Dauer, kein Inhalt.
+#[tauri::command]
+#[specta::specta]
+pub fn voice_call_aeusserung_verworfen(grund: diagnose::Verwerfgrund, dauer_ms: u32) {
+    diagnose::verworfen(grund, dauer_ms);
+}
+
 /// Meldet die abgelaufene Frist vor dem Abbruch; kein Inhalt und kein zusätzlicher Fehlereintrag.
 #[tauri::command]
 #[specta::specta]

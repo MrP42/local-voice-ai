@@ -69,6 +69,7 @@ mod text_aufbereiten; // lva#658: Struktur und Format von Text
 pub fn lva_extrakt_main(args: &[String]) -> i32 {
     ablage::extrakt::haupt(args)
 }
+mod protokolldatei; // lva#1350: Grenzen für handy.log
 mod projekte; // ADR-0026 PR-7: Suite-Projekte und Recherche
 pub mod provision;
 pub mod richtlinie; // lva#882: unveraenderliches Firmenprofil
@@ -2505,6 +2506,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             voice_call::voice_call_chat,
             voice_call::voice_call_frist,
             voice_call::voice_call_diagnose_ende,
+            voice_call::voice_call_aeusserung_verworfen,
             voice_call::turn::voice_call_turn,
             voice_call::voice_call_cancel,
             voice_call::vad::voice_call_vad_open,
@@ -3158,11 +3160,13 @@ pub fn run(cli_args: CliArgs) {
         .on_page_load(deep_link::page_started)
         .device_event_filter(tauri::DeviceEventFilter::Always)
         .plugin(tauri_plugin_dialog::init())
+        // Muss vor dem Log-Plugin laufen: danach ist die Datei offen.
+        .plugin(protokolldatei::altbestand_plugin(!headless_mode))
         .plugin(
             LogBuilder::new()
                 .level(log::LevelFilter::Trace) // Set to most verbose level globally
-                .max_file_size(500_000)
-                .rotation_strategy(RotationStrategy::KeepOne)
+                .max_file_size(protokolldatei::MAX_BYTES)
+                .rotation_strategy(RotationStrategy::KeepSome(protokolldatei::ARCHIVE))
                 .clear_targets()
                 .targets([
                     // Console output respects RUST_LOG environment variable. In
@@ -3191,7 +3195,7 @@ pub fn run(cli_args: CliArgs) {
                     })
                     .filter(|metadata| {
                         let file_level = FILE_LOG_LEVEL.load(Ordering::Relaxed);
-                        metadata.level() <= level_filter_from_u8(file_level)
+                        protokolldatei::erlaubt(metadata, level_filter_from_u8(file_level))
                     }),
                     // Stream logs to the webview (via the `log://log` event) so the
                     // debug panel's live log viewer can show them in real time. Only
@@ -3199,8 +3203,10 @@ pub fn run(cli_args: CliArgs) {
                     // file log level so the "Log Level" setting controls verbosity.
                     Target::new(TargetKind::Webview).filter(|metadata| {
                         WEBVIEW_LOG_STREAMING.load(Ordering::Relaxed)
-                            && metadata.level()
-                                <= level_filter_from_u8(FILE_LOG_LEVEL.load(Ordering::Relaxed))
+                            && protokolldatei::erlaubt(
+                                metadata,
+                                level_filter_from_u8(FILE_LOG_LEVEL.load(Ordering::Relaxed)),
+                            )
                     }),
                 ])
                 .build(),

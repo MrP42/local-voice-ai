@@ -4923,6 +4923,12 @@ async voiceCallDiagnoseEnde(requestId: string) : Promise<void> {
     await TAURI_INVOKE("voice_call_diagnose_ende", { requestId });
 },
 /**
+ * Eine Äußerung im Gespräch hat keinen Beitrag ergeben: nur Grund und Dauer, kein Inhalt.
+ */
+async voiceCallAeusserungVerworfen(grund: Verwerfgrund, dauerMs: number) : Promise<void> {
+    await TAURI_INVOKE("voice_call_aeusserung_verworfen", { grund, dauerMs });
+},
+/**
  * Ein Durchgang eines Modells als roher Textstrom (Ereignisse `delta`, am Ende `usage`).
  */
 async voiceCallTurn(requestId: string, messages: VoiceCallMessage[], modelId: string, stufe: string, forFunction: string | null, conversationId: string | null, expectedStand: string | null, nurSprecher: boolean | null) : Promise<Result<string, string>> {
@@ -17300,6 +17306,34 @@ export type Verdict = "allowed" |
  */
 "conditional" | "blocked"
 export type Verfuegbarkeit = "frei" | "vorlaeufig" | "belegt" | "abwesend" | "anderswo" | "unbekannt"
+/**
+ * Warum eine Äußerung im Gespräch keinen Beitrag ergeben hat (Stufe vor dem Turn).
+ */
+export type Verwerfgrund = 
+/**
+ * Laut genug für Sprache, aber Silero hat keinen Sprechbeginn erkannt.
+ */
+"kein_beginn" | 
+/**
+ * Weniger Sprache als die Mindestdauer.
+ */
+"zu_kurz" | 
+/**
+ * Während die KI sprach, ohne sie zu unterbrechen.
+ */
+"ki_spricht" | 
+/**
+ * Kein Ton mehr im Puffer.
+ */
+"kein_ton" | 
+/**
+ * Ohne Pause bis zur Höchstdauer.
+ */
+"hoechstdauer" | 
+/**
+ * Die Spracherkennung lieferte keinen verwertbaren Text.
+ */
+"ohne_text"
 export type VoiceCallMessage = { 
 /**
  * `system` | `user` | `assistant`
