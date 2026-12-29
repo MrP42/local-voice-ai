@@ -561,6 +561,8 @@ const NEUVERSUCH_MS = 5000;
 /** So oft höchstens; danach stößt erst der nächste Beitrag einen Versuch an (manches lehnt der Kern dauerhaft ab). */
 const MAX_VERSUCHE = 3;
 let neuversuch: ReturnType<typeof setTimeout> | undefined;
+/** So lange darf das Laden eines Gesprächs dauern: es steht in der Speicherkette und hielte sonst jedes Speichern auf. */
+const LADEFRIST_MS = 15_000;
 
 let letzteZeit = 0;
 /** Zeit einer neuen Zeile, nie zweimal dieselbe: die Datenbank ordnet danach, auch nach einem späten Nachholen. */
@@ -1393,10 +1395,20 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       // Das Laden ist ein Glied derselben Kette: währenddessen speichert nichts, Geladenes und Offenes passen zusammen.
       // Darin darf nichts auf `persistChain` warten.
       persistChain = persistChain.then(async () => {
+        let frist: ReturnType<typeof setTimeout> | undefined;
         try {
-          const detail = await invoke<ConversationDetail>("conversation_get", {
-            id,
-          });
+          const detail = await Promise.race([
+            invoke<ConversationDetail>("conversation_get", { id }),
+            new Promise<never>((_, reject) => {
+              frist = setTimeout(
+                () =>
+                  reject(
+                    "Das Gespräch ließ sich nicht laden: keine Antwort. Bitte noch einmal öffnen.",
+                  ),
+                LADEFRIST_MS,
+              );
+            }),
+          ]);
           if (run !== openRun) return;
           // Was von diesem Gespräch noch nicht gespeichert ist, gehört mit in die Ansicht, unter derselben
           // Zeilenkennung: sonst überschriebe ein später Versuch der alten Zeile eine neuere Korrektur.
@@ -1459,6 +1471,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
           if (run === openRun) set({ error: String(e) });
           void loadConversations();
         } finally {
+          clearTimeout(frist);
           if (run === openRun) set({ switching: false });
         }
       });

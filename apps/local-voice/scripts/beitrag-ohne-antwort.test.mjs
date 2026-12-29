@@ -793,6 +793,66 @@ test("Beitrag und Antwort in derselben Millisekunde, der Beitrag wird nachgeholt
   assert.ok(zeiten[0] < zeiten[1]);
 });
 
+for (const neues of [false, true])
+  test(`das Laden eines Gesprächs antwortet nie${neues ? ", dann „Neues Gespräch“" : ""}: nach der Frist speichert die Kette weiter, die späte Antwort ändert nichts`, async () => {
+    const g = await gespraech();
+    await S().sendText("Eins");
+    await settle();
+    const vorher = S().conversationId;
+    const laden = tauri.handlers.conversation_get;
+    const stellen = globalThis.setTimeout;
+    const loeschen = globalThis.clearTimeout;
+    const fristen = new Map();
+    let antworten;
+    globalThis.setTimeout = (fn, ms, ...rest) => {
+      const griff = stellen(ms === 15_000 ? () => {} : fn, ms, ...rest);
+      if (ms === 15_000) fristen.set(griff, fn);
+      return griff;
+    };
+    globalThis.clearTimeout = (griff) => {
+      fristen.delete(griff);
+      loeschen(griff);
+    };
+    try {
+      tauri.handlers.conversation_get = (args) =>
+        new Promise((r) => (antworten = () => r(laden(args))));
+      void S().openConversation(`anderes${++lauf}`);
+      await settle();
+      assert.equal(S().switching, true);
+      if (neues) await S().newConversation();
+      assert.equal(fristen.size, 1);
+      const [[griff, ablauf]] = fristen;
+      loeschen(griff);
+      ablauf();
+      await settle();
+      assert.equal(S().switching, false);
+      assert.equal(!!S().error, !neues, "überholt: kein Fehler mehr");
+      assert.equal(fristen.size, 0);
+      if (!neues) assert.equal(S().conversationId, vorher);
+
+      await S().sendText("Zwei");
+      await settle();
+      const zeilen = neues ? ["Zwei"] : ["Eins", "Zwei"];
+      assert.deepEqual(g.zeilen(), zeilen);
+      assert.ok(S().lines.every((l) => l.persisted));
+
+      const id = S().conversationId;
+      antworten();
+      await settle();
+      assert.equal(S().conversationId, id);
+      assert.deepEqual(g.zeilen(), zeilen);
+
+      // Kommt die Antwort rechtzeitig, bleibt kein Zeitgeber zurück.
+      tauri.handlers.conversation_get = laden;
+      await S().openConversation(`anderes${++lauf}`);
+      assert.equal(fristen.size, 0);
+    } finally {
+      globalThis.setTimeout = stellen;
+      globalThis.clearTimeout = loeschen;
+      tauri.handlers.conversation_get = laden;
+    }
+  });
+
 test("Speichern scheitert: der Beitrag bleibt offen und wird beim nächsten nachgeholt", async () => {
   const g = await gespraech();
   const anhaengen = tauri.handlers.conversation_append_entry;
