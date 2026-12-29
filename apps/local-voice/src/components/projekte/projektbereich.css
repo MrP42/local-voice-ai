@@ -978,3 +978,77 @@
     height: 44px;
   }
 }
+
+/* Quellen-Panel im laufenden Projektgespräch (lva#1242 X6): dieselbe eingebettete Quellenliste wie im
+   Raum; ihre Container-Schwellen stellen sie von selbst einspaltig. */
+.pr-panel {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: clamp(340px, 32%, 460px);
+  min-height: 0;
+  border-inline-start: 1px solid
+    color-mix(in srgb, var(--color-mid-gray) 30%, transparent);
+  background: var(--color-background);
+  color: var(--color-text);
+}
+.pr-panel--schublade {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  z-index: 30;
+  width: min(420px, 92%);
+  box-shadow: 0 0 32px rgb(0 0 0 / 0.3);
+}
+.pr-panel__kopf {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: none;
+  padding: 4px 4px 4px 16px;
+  border-bottom: 1px solid
+    color-mix(in srgb, var(--color-mid-gray) 30%, transparent);
+}
+.pr-panel__titel {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.pr-panel__titel h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 22px;
+}
+.pr-panel__titel span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+.pr-panel__inhalt {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
+}
+.pr-panel .pb-wrap--raum {
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+}
+.pr-panel .pb.pb--raum {
+  flex: 1 0 auto;
+}
+.pr-panel .pb-col {
+  border: 0;
+  border-radius: 0;
+  padding: 0 8px;
+}
+/* Die Überschrift „Quellen“ steht schon im Kopf des Panels. */
+.pr-panel .pb-phead__titel {
+  display: none;
+}

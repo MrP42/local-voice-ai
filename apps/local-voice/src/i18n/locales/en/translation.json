@@ -11912,6 +11912,29 @@
     }
   },
   "projektRaum": {
+    "panel": {
+      "schliessen": "Hide sources",
+      "standLaedt": "Loading the sources for this conversation. Sending is available again in a moment."
+    },
+    "verschieben": {
+      "menue": "Move to project…",
+      "titel": "Move “{{title}}” to a project?",
+      "projekt": "Project",
+      "folgen": "The conversation then follows the project’s rules. All messages stay visible. Earlier answers are no longer passed to the model, and earlier questions only to a local model. It cannot be moved back.",
+      "hauptgespraech": "This is the main conversation. The footer starts a new one next time.",
+      "keine": "There is no project yet. Create one with “New project” first.",
+      "bestaetigen": "Move",
+      "erfolg": "Conversation moved to “{{projekt}}”.",
+      "ablegen": "Drop on a project",
+      "fehlgeschlagen": "The conversation was not moved. Reason: {{grund}}",
+      "fehlercode": {
+        "projekt.ungueltig": "The project is no longer available. The conversation stays where it was.",
+        "projekt.klasse_unbekannt": "The project’s data class is unknown. The conversation stays where it was.",
+        "gespraech.schon_im_projekt": "The conversation already belongs to a project.",
+        "gespraech.klasse_unbekannt": "The conversation’s data class is unknown. The conversation stays where it was.",
+        "gespraech.nicht_gespeichert": "The last question has not been saved yet. The conversation stays where it was; please try again in a moment."
+      }
+    },
     "titel": "Projects",
     "neu": "New project",
     "neuText": "A project groups conversations, books, texts, recordings and files around one topic. Inside a project the AI answers only from the sources you switch on.",

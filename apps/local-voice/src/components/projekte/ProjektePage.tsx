@@ -58,7 +58,12 @@ interface Kontext {
 export const ProjektePage: React.FC<{
   /** Das Projekt des Raums. */
   raum: string;
-}> = ({ raum }) => {
+  /**
+   * Stand der Auswahl, den die Person hier sieht (geladen oder selbst geschaltet). Das Quellen-Panel im
+   * laufenden Gespräch gibt ihn als Erwartung an das Versandtor weiter (lva#1242 X6).
+   */
+  onStand?: (projektId: string, stand: string) => void;
+}> = ({ raum, onStand }) => {
   const { t } = useTranslation();
   const stand = useProjekteStand();
   const fenster = useModellfenster();
@@ -119,6 +124,8 @@ export const ProjektePage: React.FC<{
    * (`expectedStand`); hat sich die Auswahl seitdem von außen geändert, schaltet das Backend nicht.
    */
   const standVon = useRef(new Map<string, string>());
+  const onStandRef = useRef(onStand);
+  onStandRef.current = onStand;
 
   useEffect(() => {
     aktuellRef.current = suiteId;
@@ -163,6 +170,7 @@ export const ProjektePage: React.FC<{
             if (gueltig() && g.schalt === sg) {
               standVon.current.set(s, u.stand);
               teilSetzen(s, { uebersicht: u });
+              onStandRef.current?.(s, u.stand);
             }
           } catch (e) {
             merke(e);
@@ -290,6 +298,8 @@ export const ProjektePage: React.FC<{
         );
         // Die Antwort ist der neue Stand des Projekts, auch wenn es nicht mehr angezeigt wird.
         standVon.current.set(s, neu.stand);
+        // Die Person hat selbst geschaltet: auch wenn das Panel schon zu ist, hat sie den Stand gesehen.
+        onStandRef.current?.(s, neu.stand);
         // Wird das Projekt nicht mehr angezeigt, wird nichts übernommen (es lädt beim nächsten Öffnen).
         if (istAktuell(s)) {
           teilSetzen(s, { uebersicht: neu });

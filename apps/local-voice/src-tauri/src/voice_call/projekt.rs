@@ -39,7 +39,7 @@ use super::{mark_context, unmark_context, usage_payload, VoiceCallMessage};
 use super::{CANCELLED, CANCELS, EVENT};
 use super::diagnose::{self, Code};
 use crate::assistent::tor::{self, Ausgabetor, StromTor};
-use crate::conversations::store::{ConversationStore, ProjectBinding};
+use crate::conversations::store::{Conversation, ConversationStore, ProjectBinding};
 use crate::llm_client::StreamMessage;
 use crate::managers::usage::{self, Purpose};
 use crate::projekte::tor::{
@@ -78,6 +78,21 @@ pub fn gespraech_geloescht(id: &str) {
             q.pop_front();
         }
     }
+}
+
+/// Ordnet ein gewöhnliches Gespräch einem Projekt zu (lva#1242 X6). Der Grabstein der alten Kennung
+/// kommt **vor** dem Verschieben: Ein Aufruf, der sie noch trägt, wäre danach „nicht gefunden“, also
+/// gewöhnlich, und bekäme den Verlauf der Oberfläche ohne das Tor des Projekts durch. Scheitert das
+/// Verschieben, bleibt der Grabstein harmlos.
+pub fn gespraech_verschieben(
+    store: &ConversationStore,
+    id: &str,
+    projekt: &str,
+    klasse: &str,
+    besonders: bool,
+) -> anyhow::Result<Conversation> {
+    gespraech_geloescht(id);
+    store.move_into_project(id, projekt, klasse, besonders)
 }
 
 /// Löscht ein Gespräch aus dem Speicher. Gehört es zu einem Projekt (oder lässt sich die Bindung nicht

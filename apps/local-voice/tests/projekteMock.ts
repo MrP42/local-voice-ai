@@ -1019,6 +1019,24 @@ export const installGespraechMock = async (page: Page) => {
           if (i >= 0) convs.splice(i, 1);
           return null;
         }
+        // lva#1242 X6: wie der Kern – nur Gespräche ohne Projekt, Beiträge wandern mit, neue Kennung.
+        case "conversation_move_to_project": {
+          merke(cmd, args);
+          if (w.__moveHalt) await w.__moveHalt;
+          if (w.__moveFehler) throw w.__moveFehler;
+          const c = find(args.id);
+          if (c.scope?.project_id)
+            throw "Das Gespräch gehört schon zu einem Projekt.";
+          const neu = {
+            ...c,
+            id: `conv_${String(++seq).padStart(26, "0")}`,
+            scope: { project_id: args.projectId },
+          };
+          convs.splice(convs.indexOf(c), 1, neu);
+          entries[neu.id] = entries[c.id] ?? [];
+          delete entries[c.id];
+          return neu;
+        }
         case "conversation_get":
           return {
             conversation: find(args.id),
@@ -1037,7 +1055,7 @@ export const installGespraechMock = async (page: Page) => {
             id: `entry_${String(++seq).padStart(26, "0")}`,
             conversation_id: c.id,
           };
-          entries[c.id].push(stored);
+          (entries[c.id] ??= []).push(stored);
           return stored;
         }
         case "conversation_update_entry": {

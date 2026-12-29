@@ -10,6 +10,7 @@ import {
   Archive,
   ArchiveRestore,
   Cloud,
+  FolderInput,
   MoreHorizontal,
   PanelLeftClose,
   Pencil,
@@ -64,6 +65,8 @@ export interface ConversationListLabels {
   archive: string;
   unarchive: string;
   delete: string;
+  /** Menüpunkt „In Projekt verschieben…“ (nur mit `onMove`). */
+  move?: string;
   openInCorporate: string;
   corporateHint: string;
   confirmDelete: (title: string) => string;
@@ -99,6 +102,13 @@ export interface ConversationListProps {
   now?: number;
   /** Inhalt über den Gruppen im scrollenden Teil (z. B. der Abschnitt „Projekte“, lva#826). */
   oben?: React.ReactNode;
+  /** Menüpunkt „In Projekt verschieben…“ (lva#1242 X6); ohne Angabe fehlt er. */
+  onMove?: (id: string) => void;
+  /** Zeiger auf einer Zeile gedrückt (Beginn des Ziehens auf ein Projekt). */
+  onRowPointerDown?: (
+    item: ConversationListItem,
+    event: React.PointerEvent,
+  ) => void;
 }
 
 export type ConversationGroupId = "pinned" | "today" | "week" | "older";
@@ -189,6 +199,8 @@ export const ConversationList: React.FC<ConversationListProps> = ({
   locale,
   now,
   oben,
+  onMove,
+  onRowPointerDown,
 }) => {
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -278,9 +290,10 @@ export const ConversationList: React.FC<ConversationListProps> = ({
     }
     const r = button.getBoundingClientRect();
     const below = r.bottom + 4;
+    const height = MENU_HEIGHT + (onMove ? 44 : 0);
     const top =
-      below + MENU_HEIGHT > window.innerHeight
-        ? Math.max(8, r.top - MENU_HEIGHT - 4)
+      below + height > window.innerHeight
+        ? Math.max(8, r.top - height - 4)
         : below;
     setMenu({
       id,
@@ -385,7 +398,10 @@ export const ConversationList: React.FC<ConversationListProps> = ({
         </button>
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto px-2 py-2">
+      <div
+        data-verlauf-scroll
+        className="flex-1 min-h-0 overflow-y-auto px-2 py-2"
+      >
         {oben}
         {groups.length === 0 && (
           <p className="m-0 px-2 py-4 text-sm text-text-muted">
@@ -461,6 +477,12 @@ export const ConversationList: React.FC<ConversationListProps> = ({
                     <li
                       key={item.id}
                       className={`group relative flex items-center rounded-md ${rowTone}`}
+                      onContextMenu={(e) => {
+                        const button = menuButtons.current.get(item.id);
+                        if (!button) return;
+                        e.preventDefault();
+                        if (menu?.id !== item.id) openMenu(item.id, button);
+                      }}
                     >
                       {renamingId === item.id ? (
                         <input
@@ -492,7 +514,17 @@ export const ConversationList: React.FC<ConversationListProps> = ({
                           }}
                           aria-current={active ? "true" : undefined}
                           onClick={() => onSelect(item.id)}
-                          className={`${rowButton} flex-1 min-w-0 flex items-center gap-2 ps-2 pe-1 text-sm text-text`}
+                          onPointerDown={(e) => onRowPointerDown?.(item, e)}
+                          onKeyDown={(e) => {
+                            const menuKey =
+                              e.key === "ContextMenu" ||
+                              (e.shiftKey && e.key === "F10");
+                            const button = menuButtons.current.get(item.id);
+                            if (!menuKey || !button) return;
+                            e.preventDefault();
+                            openMenu(item.id, button);
+                          }}
+                          className={`${rowButton} flex-1 min-w-0 flex items-center gap-2 ps-2 pe-1 text-sm text-text select-none`}
                         >
                           {item.pinned && (
                             <Pin
@@ -616,6 +648,18 @@ export const ConversationList: React.FC<ConversationListProps> = ({
                 )
               }
             />
+            {onMove && labels.move && (
+              <MenuButton
+                icon={<FolderInput className="w-4 h-4" aria-hidden="true" />}
+                label={labels.move}
+                onSelect={() => {
+                  setMenu(null);
+                  // Zuerst die Zeile: Der Dialog gibt den Fokus beim Schließen dorthin zurück.
+                  rowButtons.current.get(menuItem.id)?.focus();
+                  onMove(menuItem.id);
+                }}
+              />
+            )}
             <MenuButton
               icon={<Trash2 className="w-4 h-4" aria-hidden="true" />}
               label={labels.delete}

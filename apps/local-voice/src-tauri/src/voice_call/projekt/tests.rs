@@ -1819,3 +1819,117 @@ fn ueberbrueckung_faellt_vor_dem_register_weg_und_die_anschlussfrage_behaelt_die
         assert!(bote2.hinweis("projekt.entzogen").is_none());
     });
 }
+
+// ---------------------------------------------------------------- lva#1242 X6: in einen Raum verschieben
+
+/// Ein gewöhnliches Gespräch, in den Raum verschoben: (alte, neue) Kennung im Speicher.
+fn verschoben(s: &ConversationStore, p: &str, klasse: &str) -> (String, String) {
+    let alt = s.create(None).unwrap().id;
+    assert_eq!(bindung_aus_speicher(s, Some(&alt)), Ok(None));
+    let neu = gespraech_verschieben(s, &alt, p, klasse, false).unwrap().id;
+    assert_eq!(bindung_aus_speicher(s, Some(&neu)), Ok(Some(p.to_string())));
+    // Ein Aufruf, der noch die alte Kennung trägt, ist kein gewöhnliches Gespräch mehr.
+    assert!(bindung_aus_speicher(s, Some(&alt)).is_err());
+    (alt, neu)
+}
+
+/// Der Verlauf, wie ihn die Oberfläche nach dem Verschieben mitschickt.
+fn verlauf_von_vorher() -> Vec<VoiceCallMessage> {
+    vec![
+        nm("system", SYSTEM),
+        nm("user", "Wie lautet das Aktenzeichen?"),
+        nm("assistant", &geheime_antwort()),
+        nm("user", FRAGE),
+    ]
+}
+
+/// In einen Raum mit strengerer Klasse verschoben: Das Tor des Raums gilt beim nächsten Versand. An die
+/// Cloud geht nichts; lokal geht keine frühere Antwort mit.
+#[test]
+fn verschobenes_gespraech_unterliegt_der_klasse_des_raums() {
+    lauf(async {
+        for art in ARTEN {
+            let e = env().await;
+            let p = projekt_mit(&e, Klasse::Personal, &[("s1", BELEG)]).await;
+            let s = ConversationStore::open_in_memory().unwrap();
+            let (_, g) = verschoben(&s, &p, "PERSONAL");
+            let weg = FakeWeg::mit(&[ANTWORT]);
+            let bote = FakeBote::default();
+
+            e.ziele.setzen(ziel(false));
+            let fehler = durch(
+                &e,
+                &weg,
+                &bote,
+                anfrage(&p, &g, art, &format!("pt-v1-{art:?}"), verlauf_von_vorher()),
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                fehler.starts_with(&format!("{CODE_KLASSE}:")),
+                "{art:?}: {fehler}"
+            );
+            assert_eq!(weg.aufrufe(), 0, "{art:?}: nichts an die Cloud");
+
+            e.ziele.setzen(ziel(true));
+            durch(
+                &e,
+                &weg,
+                &bote,
+                anfrage(&p, &g, art, &format!("pt-v2-{art:?}"), verlauf_von_vorher()),
+            )
+            .await
+            .unwrap();
+            assert!(weg.gesehen(0).lokal);
+            assert!(!weg.prompt(0).contains(GEHEIM), "{art:?}");
+            assert!(weg.prompt(0).contains(ENTZOGEN_ANTWORT_PROJEKT), "{art:?}");
+        }
+    });
+}
+
+/// Auch in einem Raum, der die Cloud erlaubt, geht eine Antwort von vor dem Verschieben nicht mit.
+#[test]
+fn verschobenes_gespraech_schickt_alte_antworten_nicht_an_die_cloud() {
+    lauf(async {
+        let e = env().await;
+        let p = projekt_mit(&e, Klasse::Internal, &[("s1", BELEG)]).await;
+        let s = ConversationStore::open_in_memory().unwrap();
+        let (_, g) = verschoben(&s, &p, "INTERNAL");
+        let weg = FakeWeg::mit(&[ANTWORT]);
+        e.ziele.setzen(ziel(false));
+        durch(
+            &e,
+            &weg,
+            &FakeBote::default(),
+            anfrage(&p, &g, Art::Chat, "pt-v3", verlauf_von_vorher()),
+        )
+        .await
+        .unwrap();
+        assert!(!weg.gesehen(0).lokal);
+        assert!(!weg.prompt(0).contains(GEHEIM));
+        assert!(weg.prompt(0).contains(ENTZOGEN_ANTWORT_PROJEKT));
+    });
+}
+
+/// Ein Raum ohne Inhalte: Auch dort darf eine Frage aus einem personenbezogenen Raum nicht in die Cloud.
+#[test]
+#[ignore = "wartet auf lva#1324 (Raumklasse ohne Quellen und Anweisungen)"]
+fn verschobenes_gespraech_im_leeren_raum_bleibt_lokal() {
+    lauf(async {
+        let e = env().await;
+        let p = projekt(&e, Klasse::Personal).await;
+        let s = ConversationStore::open_in_memory().unwrap();
+        let (_, g) = verschoben(&s, &p, "PERSONAL");
+        let weg = FakeWeg::mit(&[ANTWORT]);
+        e.ziele.setzen(ziel(false));
+        let ergebnis = durch(
+            &e,
+            &weg,
+            &FakeBote::default(),
+            anfrage(&p, &g, Art::Chat, "pt-v4", verlauf_von_vorher()),
+        )
+        .await;
+        assert_eq!(weg.aufrufe(), 0, "nichts an die Cloud");
+        assert!(ergebnis.is_err());
+    });
+}

@@ -468,6 +468,22 @@ interface VoiceCallStore {
   ) => Promise<{ id: string; raumGen: number } | null>;
   /** Die Person hat die aktuelle Auswahl gesehen (nach „Auswahl geändert“): der Hinweis verschwindet. */
   setProjektStand: (stand: string | null) => void;
+  /**
+   * Die Person sieht im Quellen-Panel des offenen Projektgesprächs diesen Stand (lva#1242 X6); er geht
+   * als Erwartung mit dem nächsten Versand mit. Für ein anderes Projekt geschieht nichts.
+   */
+  projektStandGesehen: (projectId: string, stand: string) => void;
+  /**
+   * Das Quellen-Panel lädt den Stand des offenen Gesprächs neu (lva#1242 X6): bis dahin zeigt es
+   * vielleicht nicht, was mitgehen würde, und der Versand wartet.
+   */
+  quellenAusstehend: boolean;
+  setQuellenAusstehend: (ausstehend: boolean) => void;
+  /**
+   * Gespräch ohne Projekt in ein Projekt verschieben (lva#1242 X6). Der Kern legt es unter neuer Kennung
+   * im Projekt an; war es offen, bleibt es offen. Scheitert das, wirft die Funktion den Grund.
+   */
+  moveToProject: (id: string, projectId: string) => Promise<void>;
   dismissProjektHinweis: () => void;
   loadConversations: () => Promise<void>;
   /** Gespeichertes Gespräch öffnen (beendet einen laufenden Anruf). */
@@ -1108,6 +1124,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
     projectId: null,
     projektStand: null,
     projektHinweis: null,
+    quellenAusstehend: false,
     conversations: [],
     showArchived: false,
     switching: false,
@@ -1164,7 +1181,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
 
     sendText: async (text, display, attachments) => {
       const clean = text.trim();
-      if (!clean || get().switching) return;
+      if (!clean || get().switching || get().quellenAusstehend) return;
       const bereit = useAssistentStore.getState().bereit();
       if (bereit) {
         await bereit;
@@ -1307,6 +1324,50 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
     setProjektStand: (stand) =>
       set({ projektStand: stand, projektHinweis: null }),
     dismissProjektHinweis: () => set({ projektHinweis: null }),
+
+    setQuellenAusstehend: (ausstehend) => set({ quellenAusstehend: ausstehend }),
+
+    projektStandGesehen: (projectId, stand) => {
+      const s = get();
+      if (s.projectId !== projectId) return;
+      if (s.quellenAusstehend) set({ quellenAusstehend: false });
+      if (s.projektStand === stand) return;
+      set({
+        projektStand: stand,
+        ...(s.projektHinweis?.code === "projekt.stand_veraltet"
+          ? { projektHinweis: null }
+          : {}),
+      });
+    },
+
+    moveToProject: async (id, projectId) => {
+      const offen = get().conversationId === id;
+      const run = offen ? ++openRun : openRun;
+      if (offen) {
+        // Erst alles beenden und speichern: danach gibt es die alte Kennung nicht mehr.
+        set({ switching: true });
+        if (get().textBusy) get().stopText();
+        await endCall();
+        flushLines(true);
+      }
+      await persistChain;
+      let neu: ConversationRecord;
+      try {
+        neu = await invoke<ConversationRecord>("conversation_move_to_project", {
+          id,
+          projectId,
+        });
+      } finally {
+        if (offen && run === openRun) set({ switching: false });
+      }
+      if (id === get().mainConversationId) clearMain();
+      if (offen && run === openRun) {
+        await get().openConversation(neu.id);
+        // Ließ es sich nicht öffnen, bleibt nichts am gelöschten Gespräch hängen.
+        if (get().conversationId === id) await get().newConversation();
+      }
+      await loadConversations();
+    },
 
     loadConversations,
 
