@@ -551,10 +551,14 @@ interface Auftrag {
   entry?: NewEntry;
   /** Neue Fassung eines angehängten Beitrags. */
   update?: { text: string; status: "complete" | "interrupted" };
+  /** Gescheiterte Versuche. */
+  versuche: number;
 }
 const ausstand = new Map<number, Auftrag>();
 /** Nach einem Fehler von selbst noch einmal versuchen. */
 const NEUVERSUCH_MS = 5000;
+/** So oft höchstens; danach stößt erst der nächste Beitrag einen Versuch an (manches lehnt der Kern dauerhaft ab). */
+const MAX_VERSUCHE = 3;
 let neuversuch: ReturnType<typeof setTimeout> | undefined;
 
 /** Der Assistent, der an der Engine anliegt (`wirkungSignatur`), damit ein unverändertes Neuladen sie nicht anfasst. */
@@ -962,12 +966,14 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
     persistChain = persistChain.then(async () => {
       if (ausstand.size === 0) return;
       let fehler: string | null = null;
+      let geschrieben = false;
       for (const [lineKey, a] of [...ausstand]) {
         if (ausstand.get(lineKey) !== a) continue;
         try {
           if (a.entry) {
             await anhaengen(lineKey, a.t, a.entry);
             a.entry = undefined;
+            geschrieben = true;
           }
           // Während des Schreibens kann schon die nächste Fassung kommen.
           while (a.update) {
@@ -981,19 +987,21 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
                 () => undefined,
               );
             if (a.update === u) a.update = undefined;
+            geschrieben = true;
           }
           ausstand.delete(lineKey);
         } catch (e) {
           fehler = String(e);
+          a.versuche++;
           // Gelöschtes Gespräch oder gelöschter Beitrag: kein weiterer Versuch hilft.
           if (fehler.includes("gibt es nicht (mehr)")) ausstand.delete(lineKey);
         }
       }
       set({ saveError: fehler });
-      if (fehler !== null && ausstand.size > 0)
+      if ([...ausstand.values()].some((a) => a.versuche > 0 && a.versuche < MAX_VERSUCHE))
         neuversuch ??= setTimeout(speichern, NEUVERSUCH_MS);
       // Die Liste hält den nächsten Schritt nicht auf.
-      void loadConversations();
+      if (geschrieben) void loadConversations();
     });
   };
 
@@ -1007,7 +1015,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
     let a = ausstand.get(lineKey);
     if (!a) {
       if (!entryIds.has(lineKey)) return;
-      ausstand.set(lineKey, (a = { t: target }));
+      ausstand.set(lineKey, (a = { t: target, versuche: 0 }));
     }
     a.update = { text: text.slice(0, MAX_ENTRY_CHARS), status };
     speichern();
@@ -1030,7 +1038,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
         model,
       );
       if (line.role === "assistant") pendingUsage = null;
-      if (entry) ausstand.set(line.id, { t: target, entry });
+      if (entry) ausstand.set(line.id, { t: target, entry, versuche: 0 });
     }
     if (ausstand.size > 0) speichern();
   };
@@ -1234,7 +1242,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
             null,
             null,
           );
-          if (entry) ausstand.set(id, { t, entry });
+          if (entry) ausstand.set(id, { t, entry, versuche: 0 });
           speichern();
           return;
         }
@@ -1373,6 +1381,11 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       await endCall();
       flushLines();
       await persistChain;
+      // Was von diesem Gespräch noch nicht gespeichert ist, gehört mit in die Ansicht, unter derselben Zeilenkennung:
+      // sonst überschriebe ein später Versuch der alten Zeile eine neuere Korrektur.
+      const offen = [...ausstand]
+        .filter(([, a]) => a.t.id === id)
+        .map(([key, a]) => ({ key, a, entry: a.entry, update: a.update }));
       try {
         const detail = await invoke<ConversationDetail>("conversation_get", {
           id,
@@ -1383,10 +1396,35 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
             (e) => (e.role === "user" || e.role === "assistant") && e.text,
           )
           .map((e) => {
-            const l = lineFromEntry(e, lineId++);
+            const o = offen.find((x) => entryIds.get(x.key) === e.id);
+            const l = lineFromEntry({ ...e, ...o?.update }, o?.key ?? lineId++);
             entryIds.set(l.id, e.id);
             return l;
           });
+        const fehlend = offen.filter(
+          (o) => o.entry && !lines.some((l) => l.id === o.key),
+        );
+        for (const { key, a, entry, update } of fehlend)
+          lines.push({
+            ...lineFromEntry(
+              {
+                ...entry!,
+                ...update,
+                id: `offen${key}`,
+                conversation_id: id,
+              },
+              key,
+            ),
+            persisted: !a.entry,
+          });
+        if (fehlend.length > 0) lines.sort((a, b) => a.at - b.at);
+        const ziel: Target = {
+          id,
+          titled: detail.conversation.title !== DEFAULT_TITLE,
+          main: id === get().mainConversationId,
+          titelVon: offen[0]?.a.t.titelVon,
+        };
+        for (const o of offen) o.a.t = ziel;
         // Das Limit des Ziels gilt schon beim Laden (Hauptgespräch: kompakt).
         getEngine().setHistoryLimit(
           id === get().mainConversationId ? MAIN_HISTORY_LIMIT : undefined,
@@ -1399,11 +1437,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
           })),
         );
         switchTo(
-          {
-            id,
-            titled: detail.conversation.title !== DEFAULT_TITLE,
-            main: id === get().mainConversationId,
-          },
+          ziel,
           id,
           lines,
           usageFromEntries(detail.entries),
@@ -1434,10 +1468,11 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       if (id === get().mainConversationId) clearMain();
       if (id === target.id) await get().newConversation();
       await persistChain;
-      // Nicht Gespeichertes eines gelöschten Gesprächs wird nicht mehr nachgeholt.
-      for (const [k, a] of ausstand) if (a.t.id === id) ausstand.delete(k);
       try {
         await invoke("conversation_delete", { id });
+        // Nicht Gespeichertes eines gelöschten Gesprächs wird nicht mehr nachgeholt.
+        for (const [k, a] of ausstand) if (a.t.id === id) ausstand.delete(k);
+        if (ausstand.size === 0) set({ saveError: null });
       } catch (e) {
         set({ error: String(e) });
       }

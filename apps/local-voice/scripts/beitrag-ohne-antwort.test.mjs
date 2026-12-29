@@ -541,12 +541,16 @@ function gestoert(befehl) {
     ms === 5000 ? ((versuch = fn), 0) : uhr(fn, ms, ...rest);
   tauri.handlers[befehl] = ablehnen("db");
   return {
+    /** Steht von selbst noch ein Versuch aus? */
+    wartet: () => versuch !== undefined,
     heil: () => {
       tauri.handlers[befehl] = echt;
       globalThis.setTimeout = uhr;
     },
     nochmal: async () => {
-      versuch();
+      const jetzt = versuch;
+      versuch = undefined;
+      jetzt();
       await settle();
     },
   };
@@ -606,6 +610,94 @@ test("Speichern scheitert, dann gewechselt: der Beitrag kommt nach, ins alte Ges
   assert.deepEqual(g.gespeichert(anderes), []);
   await S().openConversation(g.id);
   assert.deepEqual(g.zeilen(), ["Eins"]);
+});
+
+test("der Kern lehnt einen Beitrag dauerhaft ab (51 Anhänge): nach drei Versuchen Ruhe, der Fehler bleibt, der nächste Beitrag stößt an", async () => {
+  const g = await gespraech();
+  const echt = tauri.handlers.conversation_append_entry;
+  const db = gestoert("conversation_append_entry");
+  tauri.handlers.conversation_append_entry = (args) => {
+    if (args.entry.attachments?.length > 50) throw "Zu viele Anhänge";
+    return echt(args);
+  };
+  const zahl = (cmd) => tauri.calls.filter((c) => c.cmd === cmd).length;
+  const anhaenge = Array.from({ length: 51 }, (_, i) => ({ name: `${i}.txt` }));
+  try {
+    await S().sendText("Viele", undefined, anhaenge);
+    await settle();
+    const listen = zahl("conversations_list");
+    let versuche = 0;
+    while (db.wartet() && versuche < 10) {
+      versuche++;
+      await db.nochmal();
+    }
+    assert.equal(versuche, 2);
+    assert.equal(zahl("conversation_append_entry"), 3);
+    assert.equal(zahl("conversations_list"), listen, "Liste nicht neu geladen");
+    assert.ok(S().saveError);
+    await S().sendText("Zwei");
+    await settle();
+    assert.deepEqual(g.gespeichert(), ["Zwei"]);
+    assert.equal(zahl("conversation_append_entry"), 5);
+    assert.ok(S().saveError);
+    assert.equal(db.wartet(), false);
+  } finally {
+    db.heil();
+    await S().remove(g.id);
+  }
+  assert.equal(S().saveError, null);
+});
+
+test("Löschen scheitert: der offene Beitrag geht nicht verloren", async () => {
+  const g = await gespraech();
+  const db = gestoert("conversation_append_entry");
+  await S().sendText("Eins");
+  await settle();
+  tauri.handlers.conversation_delete = ablehnen("db");
+  await S().remove(g.id);
+  assert.ok(S().saveError);
+  db.heil();
+  await db.nochmal();
+  assert.deepEqual(g.gespeichert(), ["Eins"]);
+  assert.equal(S().saveError, null);
+});
+
+test("gescheiterte Fassung, gewechselt, wieder geöffnet, neu korrigiert: die neueste gewinnt", async () => {
+  const g = await gespraech();
+  await S().startCall();
+  g.ton(1000, 0, 0.01);
+  await g.anfang("Alt");
+  const db = gestoert("conversation_update_entry");
+  await g.sprich("Mittel");
+  await S().stopCall();
+  await S().openConversation(`anderes${++lauf}`);
+  await S().openConversation(g.id);
+  assert.deepEqual(g.zeilen(), ["Mittel"], "die offene Fassung ist zu sehen");
+  // Der alte Versuch scheitert noch einmal, die neue Korrektur gelingt.
+  await db.nochmal();
+  db.heil();
+  await S().editLine(S().lines[0].id, "Neu");
+  await settle();
+  assert.deepEqual(g.gespeichert(), ["Neu"]);
+  await S().sendText("Danach");
+  await settle();
+  assert.deepEqual(g.gespeichert(), ["Neu", "Danach"]);
+  assert.equal(S().saveError, null);
+});
+
+test("nie gespeicherter Beitrag, gewechselt, wieder geöffnet: er steht an seinem Platz und wird genau einmal gespeichert", async () => {
+  const g = await gespraech();
+  const db = gestoert("conversation_append_entry");
+  await S().sendText("Eins");
+  await settle();
+  await S().openConversation(`anderes${++lauf}`);
+  await S().openConversation(g.id);
+  assert.deepEqual(g.zeilen(), ["Eins"]);
+  db.heil();
+  await S().sendText("Zwei");
+  await settle();
+  assert.deepEqual(g.zeilen(), ["Eins", "Zwei"]);
+  assert.deepEqual(g.gespeichert(), ["Eins", "Zwei"]);
 });
 
 test("Speichern scheitert: der Beitrag bleibt offen und wird beim nächsten nachgeholt", async () => {
