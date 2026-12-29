@@ -295,7 +295,7 @@ fn erfassen(app: &AppHandle, cfg: &SyncConfig) -> Result<Erfasst, String> {
     let mut budget = u64::MAX;
     let lib = books::collect_library(app, &key, &mut led.files, &mut budget)?;
     let extra = book_files::collect(app, &key, &cfg.device_id, &cfg.device_name, &mut budget)?;
-    let index = pages::load_index(app)?;
+    let index = pages::load_index_streng(app)?;
     let mut e = Erfasst {
         objekte: Vec::new(),
         seite_im_buch: HashMap::new(),
@@ -1055,7 +1055,7 @@ pub async fn abmelden(app: &AppHandle, engine: &SyncEngine, entfernen: bool) -> 
         // Herkunft zuerst (verändert keine Nutzdaten); scheitert sie, bleibt alles wie es war.
         herkunft_schreiben(app, cfg)?;
         if entfernen {
-            let index = pages::load_index(app)?;
+            let index = pages::load_index_streng(app)?;
             let mut plan = Plan::default();
             plan.entfernen.extend(
                 index
@@ -1121,7 +1121,7 @@ pub fn kollision_aufloesen(
     }
     let mut plan = Plan::default();
     let index = serde_json::to_value(
-        pages::load_index(app)?
+        pages::load_index_streng(app)?
             .pages
             .iter()
             .map(|p| serde_json::json!({"id": p.id}))

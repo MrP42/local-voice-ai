@@ -3855,8 +3855,10 @@ fn absicht_laden(pfad: &Path, buch: &str) -> Result<Option<Loeschabsicht>, Strin
 /// Einträge dieser Seiten aus dem Seitenindex nehmen (atomar), aber nur, wenn die Seite
 /// dem gelöschten Buch gehört (Indexfeld `buch` leer, gleich `buch` oder verwaist) und
 /// nachweislich nirgends sonst liegt (anderes Buch in Bibliothek oder Papierkorb,
-/// `projects/`). Ein Fehler beim Nachweis bricht ab, ohne auszutragen. Ohne Index nichts
-/// zu tun. Liefert die Zahl der ausgetragenen Einträge. Der Aufrufer hält die Seitensperre.
+/// `projects/`). Liegt sie nur noch unter `projects/`, wird ihr Eintrag vom Buch gelöst
+/// (Feld `buch` entfernt) und bleibt als loser Text. Ein Fehler beim Nachweis bricht ab,
+/// ohne auszutragen. Ohne Index nichts zu tun. Liefert die Zahl der ausgetragenen
+/// Einträge. Der Aufrufer hält die Seitensperre.
 fn seiten_austragen(
     data: &Path,
     korb: &Path,
@@ -3935,15 +3937,26 @@ fn seiten_austragen(
         }
     }
     let mut weg: BTreeSet<&str> = BTreeSet::new();
+    // Liegt eine Seite dieses Buchs zusätzlich im alten Ablageort `projects/`, wird
+    // sie nicht gelöscht, sondern vom Buch gelöst: Sie bleibt als loser Text unter
+    // „Texte“ erhalten, statt nach dem Löschen still wieder im Buch aufzutauchen
+    // (lva#1312, Altseiten).
+    let mut loesen: BTreeSet<&str> = BTreeSet::new();
     for seite in seiten {
-        let mut anderswo = da(&absolut(data, &rel_von(seite)))?;
+        let mut anderes_buch = false;
         for (dir, genannt) in &andere {
-            if anderswo {
+            if anderes_buch {
                 break;
             }
-            anderswo = genannt.iter().any(|g| g == seite) || da(&dir.join(FASSUNGEN).join(seite))?;
+            anderes_buch =
+                genannt.iter().any(|g| g == seite) || da(&dir.join(FASSUNGEN).join(seite))?;
         }
-        if !anderswo {
+        if anderes_buch {
+            continue;
+        }
+        if da(&absolut(data, &rel_von(seite)))? {
+            loesen.insert(seite.as_str());
+        } else {
             weg.insert(seite.as_str());
         }
     }
@@ -3976,7 +3989,26 @@ fn seiten_austragen(
         !(eigenes && weg.contains(id))
     });
     let ausgetragen = vorher - eintraege.len();
-    if ausgetragen > 0 {
+    let mut geloest = 0;
+    for e in eintraege.iter_mut() {
+        let Some(id) = e.get("id").and_then(|i| i.as_str()) else {
+            continue;
+        };
+        if !loesen.contains(id) {
+            continue;
+        }
+        let Some(b) = e.get("buch").and_then(|b| b.as_str()) else {
+            continue;
+        };
+        if !eigen.get(b).copied().unwrap_or(false) {
+            continue;
+        }
+        if let Some(o) = e.as_object_mut() {
+            o.remove("buch");
+            geloest += 1;
+        }
+    }
+    if ausgetragen > 0 || geloest > 0 {
         let bytes = serde_json::to_vec_pretty(&index).map_err(|e| e.to_string())?;
         schreibe_atomar(&index_pfad(data), &bytes)?;
     }
@@ -6833,6 +6865,19 @@ mod tests {
             .filter_map(|p| p["id"].as_str())
             .collect();
         assert_eq!(ids, vec!["page_1", "page_2", "page_9"]);
+        // lva#1312 Altseiten: page_1 bleibt als loser Text (kein Buch mehr), sonst
+        // tauchte sie nach dem Löschen wieder im Buch auf; page_2 behält ihr Buch.
+        let buch_von = |id: &str| {
+            index["pages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["id"] == id)
+                .and_then(|p| p.get("buch").and_then(|b| b.as_str()).map(str::to_owned))
+        };
+        assert_eq!(buch_von("page_1"), None);
+        assert_eq!(buch_von("page_2").as_deref(), Some("book_2"));
+        assert!(data.join(PROJEKTE).join("page_1").is_dir());
         assert!(!absicht_pfad(&korb.join("book_1"), "book_1").exists());
         // Kein Buch-Ordner: abgelehnt, nichts gelöscht.
         assert!(buch_endgueltig_loeschen(&data, &data.join(PROJEKTE)).is_err());

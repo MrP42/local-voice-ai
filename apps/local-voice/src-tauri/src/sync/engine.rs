@@ -338,18 +338,15 @@ async fn cycle(app: &AppHandle, cfg: &SyncConfig) -> Result<Outcome, HubError> {
     let ruhend_seiten = books::ruhende_loeschungen(app).map_err(HubError::Other)?;
     let ruhend: std::collections::BTreeSet<String> = ruhend_seiten.keys().cloned().collect();
     let nur_lokal = lauf_sperre(&markiert, &ruhend_seiten);
+    // Streng und in jedem Lauf (lva#1312 B8): ein zerstörter Index hält den Lauf an,
+    // auch ohne Sperren; ein Neuaufbau aus den Ordnern könnte Seiten-Grabsteine auslösen.
     let seite_buch: std::collections::BTreeMap<String, String> =
-        if nur_lokal.einheiten.is_empty() && ruhend.is_empty() {
-            Default::default()
-        } else {
-            // Streng (lva#1312 B8): ein zerstörter Index hält den Lauf an.
-            crate::commands::pages::load_index_streng(app)
-                .map_err(HubError::Other)?
-                .pages
-                .into_iter()
-                .filter_map(|p| p.buch.map(|b| (p.id, b)))
-                .collect()
-        };
+        crate::commands::pages::load_index_streng(app)
+            .map_err(HubError::Other)?
+            .pages
+            .into_iter()
+            .filter_map(|p| p.buch.map(|b| (p.id, b)))
+            .collect();
     let buch_gesperrt = |collection: &str, id: &str| {
         (collection == "page"
             && (nur_lokal.einheit_gesperrt(id, &seite_buch)
@@ -719,105 +716,136 @@ async fn cycle(app: &AppHandle, cfg: &SyncConfig) -> Result<Outcome, HubError> {
         ));
     }
 
-    let mut chunks: Vec<&[(PushObject, String)]> = Vec::new();
-    let mut start = 0;
-    let mut bytes = 0;
-    for (i, (o, _)) in to_push.iter().enumerate() {
-        let size = o.payload.len() + 200;
-        if i > start && (i - start >= PUSH_BATCH || bytes + size > PUSH_BATCH_BYTES) {
-            chunks.push(&to_push[start..i]);
-            start = i;
-            bytes = 0;
-        }
-        bytes += size;
-    }
-    if start < to_push.len() {
-        chunks.push(&to_push[start..]);
-    }
-    for chunk in chunks {
-        let objs: Vec<PushObject> = chunk.iter().map(|(o, _)| o.clone()).collect();
-        let results = client.push(&cfg.device_id, &objs).await?;
-        for r in results {
-            let Some((sent, h)) = chunk
-                .iter()
-                .find(|(o, _)| o.collection == r.collection && o.object_id == r.object_id)
-            else {
-                continue;
-            };
-            match r.outcome.as_str() {
-                "accepted" => {
-                    led.set(
-                        &sent.collection,
-                        &sent.object_id,
-                        Entry {
-                            revision: r.revision,
-                            hash: h.clone(),
-                            deleted: sent.deleted,
-                        },
-                    );
+    // Grabsteine abhängiger Objekte (Seiten, Buchdateien, Fortschritte, Lesezeichen)
+    // gehen erst hinaus, wenn jeder Buch-Grabstein dieses Laufs angenommen ist. Kommt
+    // eine neuere Kontofassung eines Buchs zurück, werden sie nicht gesendet, sondern
+    // vergessen und neu eingelesen (lva#1312 Gegenrevision): sonst löschten sie Seiten
+    // und Dateien der zurückkehrenden Fassung auf allen Geräten.
+    let (abhaengig, erst): (Vec<_>, Vec<_>) = to_push
+        .into_iter()
+        .partition(|(o, _)| abhaengiger_grabstein(o));
+    let buchgraeber: Vec<String> = erst
+        .iter()
+        .filter(|(o, _)| o.deleted && o.collection == books::COLLECTION_BOOK)
+        .map(|(o, _)| o.object_id.clone())
+        .collect();
+    let mut buch_zurueck = false;
+    for (phase, to_push) in [erst, abhaengig].into_iter().enumerate() {
+        if phase == 1 {
+            match nach_buchgrab(to_push.is_empty(), &buchgraeber, &led, buch_zurueck) {
+                NachBuchgrab::Senden => {}
+                NachBuchgrab::Halten => {
+                    pending += to_push.len() as u32;
+                    break;
                 }
-                "superseded" => match r.current {
-                    Some(remote) => {
-                        if remote.key_id != my_key_id {
-                            return Ok(finish(
-                                app,
-                                led,
-                                changed,
-                                pending + 1,
-                                true,
-                                warning,
-                                removed,
-                            ));
-                        }
-                        // Auch Konfliktantworten erreichen ein ruhendes Buch nicht, weder
-                        // das Buch selbst noch Fortschritt, Lesezeichen oder Buchdateien
-                        // daran (lva#1312 B6).
-                        if konflikt_gesperrt(
-                            buch_gesperrt(&remote.collection, &remote.object_id),
-                            &nur_lokal,
-                            &geschuetzt,
-                            &seite_buch,
-                            &remote,
-                            &|r| decrypt(&key, cfg, r).ok(),
-                        ) {
-                            pending += 1;
-                            continue;
-                        }
-                        if settle(app, cfg, &key, &remote, &mut led, &mut removed)
-                            .map_err(HubError::Other)?
-                        {
-                            changed = true;
-                        }
-                    }
-                    None => {
-                        // Server kennt das Objekt nicht (mehr): nächster Lauf mit Basis 0.
+                NachBuchgrab::Vergessen => {
+                    gegenrevision_vorbereiten(&mut led, &to_push);
+                    ledger::save(app, &led).map_err(HubError::Other)?;
+                    break;
+                }
+            }
+        }
+        let mut chunks: Vec<&[(PushObject, String)]> = Vec::new();
+        let mut start = 0;
+        let mut bytes = 0;
+        for (i, (o, _)) in to_push.iter().enumerate() {
+            let size = o.payload.len() + 200;
+            if i > start && (i - start >= PUSH_BATCH || bytes + size > PUSH_BATCH_BYTES) {
+                chunks.push(&to_push[start..i]);
+                start = i;
+                bytes = 0;
+            }
+            bytes += size;
+        }
+        if start < to_push.len() {
+            chunks.push(&to_push[start..]);
+        }
+        for chunk in chunks {
+            let objs: Vec<PushObject> = chunk.iter().map(|(o, _)| o.clone()).collect();
+            let results = client.push(&cfg.device_id, &objs).await?;
+            for r in results {
+                let Some((sent, h)) = chunk
+                    .iter()
+                    .find(|(o, _)| o.collection == r.collection && o.object_id == r.object_id)
+                else {
+                    continue;
+                };
+                match r.outcome.as_str() {
+                    "accepted" => {
                         led.set(
                             &sent.collection,
                             &sent.object_id,
                             Entry {
-                                revision: 0,
-                                hash: String::new(),
-                                deleted: false,
+                                revision: r.revision,
+                                hash: h.clone(),
+                                deleted: sent.deleted,
                             },
                         );
+                    }
+                    "superseded" => match r.current {
+                        Some(remote) => {
+                            buch_zurueck |= buch_kehrt_zurueck(sent, &remote);
+                            if remote.key_id != my_key_id {
+                                return Ok(finish(
+                                    app,
+                                    led,
+                                    changed,
+                                    pending + 1,
+                                    true,
+                                    warning,
+                                    removed,
+                                ));
+                            }
+                            // Auch Konfliktantworten erreichen ein ruhendes Buch nicht, weder
+                            // das Buch selbst noch Fortschritt, Lesezeichen oder Buchdateien
+                            // daran (lva#1312 B6).
+                            if konflikt_gesperrt(
+                                buch_gesperrt(&remote.collection, &remote.object_id),
+                                &nur_lokal,
+                                &geschuetzt,
+                                &seite_buch,
+                                &remote,
+                                &|r| decrypt(&key, cfg, r).ok(),
+                            ) {
+                                pending += 1;
+                                continue;
+                            }
+                            if settle(app, cfg, &key, &remote, &mut led, &mut removed)
+                                .map_err(HubError::Other)?
+                            {
+                                changed = true;
+                            }
+                        }
+                        None => {
+                            // Server kennt das Objekt nicht (mehr): nächster Lauf mit Basis 0.
+                            led.set(
+                                &sent.collection,
+                                &sent.object_id,
+                                Entry {
+                                    revision: 0,
+                                    hash: String::new(),
+                                    deleted: false,
+                                },
+                            );
+                            pending += 1;
+                        }
+                    },
+                    "rejected" => {
+                        led.mark_dead(
+                            &sent.collection,
+                            &sent.object_id,
+                            h,
+                            r.reason.as_deref().unwrap_or("rejected"),
+                        );
+                    }
+                    _ => {
+                        // retry / unbekannt: beim nächsten Lauf erneut.
                         pending += 1;
                     }
-                },
-                "rejected" => {
-                    led.mark_dead(
-                        &sent.collection,
-                        &sent.object_id,
-                        h,
-                        r.reason.as_deref().unwrap_or("rejected"),
-                    );
-                }
-                _ => {
-                    // retry / unbekannt: beim nächsten Lauf erneut.
-                    pending += 1;
                 }
             }
+            ledger::save(app, &led).map_err(HubError::Other)?;
         }
-        ledger::save(app, &led).map_err(HubError::Other)?;
     }
 
     // ---- Pull -----------------------------------------------------------
@@ -825,22 +853,9 @@ async fn cycle(app: &AppHandle, cfg: &SyncConfig) -> Result<Outcome, HubError> {
     // mehr ruht (lva#1312 B7).
     let (bleibt, nachholen) = nachholen_planen(&led.nachholen, &ruhend);
     led.nachholen = bleibt;
-    if nachholen {
-        led.rescan = 0;
-    }
     // Einmal alles neu einlesen: früher übersprungene Objekte kommen so an.
     // Bekannte Stände werden dabei nicht erneut angewendet (keine Konfliktkopien).
-    let rescanning = led.rescan < ledger::RESCAN_LEVEL;
-    if rescanning {
-        led.cursor = 0;
-        led.rescan = ledger::RESCAN_LEVEL;
-        // iPhone-Bücher (`book_<ms>_<hex>`) wurden bisher übersprungen, aber als
-        // gesehen verbucht: diese Einträge vergessen, damit sie jetzt ankommen.
-        led.objects.retain(|k, _| {
-            !k.strip_prefix("book/book_")
-                .is_some_and(|rest| rest.contains('_'))
-        });
-    }
+    let rescanning = neu_einlesen(&mut led, nachholen);
     let mut since = led.cursor;
     let mut key_mismatch = false;
     let mut reset_done = false;
@@ -1281,6 +1296,98 @@ fn apply_remote(
     }
 }
 
+/// Neueinlesen vorbereiten; liefert, ob dieser Lauf vom Anfang liest und bekannte
+/// Stände überspringt. Die einmalige Neueinlese-Regel (`rescan`) vergisst dazu die
+/// gesehenen iPhone-Bücher; das Nachholen nach ruhenden Löschungen (lva#1312 B7) setzt
+/// nur den Cursor zurück und vergisst nichts, sonst würden schon verarbeitete
+/// Fassungen erneut angewendet.
+fn neu_einlesen(led: &mut Ledger, nachholen: bool) -> bool {
+    let regel = led.rescan < ledger::RESCAN_LEVEL;
+    if regel {
+        led.rescan = ledger::RESCAN_LEVEL;
+        // iPhone-Bücher (`book_<ms>_<hex>`) wurden bisher übersprungen, aber als
+        // gesehen verbucht: diese Einträge vergessen, damit sie jetzt ankommen.
+        led.objects.retain(|k, _| {
+            !k.strip_prefix("book/book_")
+                .is_some_and(|rest| rest.contains('_'))
+        });
+    }
+    if regel || nachholen {
+        led.cursor = 0;
+    }
+    regel || nachholen
+}
+
+/// Vormerkung, die ein Neueinlesen im selben Lauf auslöst, ohne ein Buch zu nennen.
+const NACHHOLEN_GEGENREVISION: &str = "*gegenrevision";
+
+/// Grabstein eines Objekts, das an einem Buch hängen kann (lva#1312 Gegenrevision).
+fn abhaengiger_grabstein(o: &PushObject) -> bool {
+    o.deleted
+        && matches!(
+            o.collection.as_str(),
+            collect::COLLECTION_PAGE
+                | book_files::COLLECTION_BOOK_FILE
+                | books::COLLECTION_PROGRESS
+                | books::COLLECTION_BOOKMARK
+        )
+}
+
+/// Ist ein Buch-Grabstein dieses Laufs nicht als gelöscht bestätigt (abgewiesen,
+/// später erneut, oder eine neuere Kontofassung kam zurück)?
+fn buchgrab_offen(buchgraeber: &[String], led: &Ledger) -> bool {
+    buchgraeber.iter().any(|id| {
+        !led.get(books::COLLECTION_BOOK, id)
+            .is_some_and(|e| e.deleted)
+    })
+}
+
+/// Was mit den zurückgehaltenen Grabsteinen abhängiger Objekte geschieht, nachdem die
+/// Buch-Grabsteine dieses Laufs beantwortet sind (lva#1312 Gegenrevision).
+#[derive(Debug, PartialEq, Eq)]
+enum NachBuchgrab {
+    /// Alle Buch-Grabsteine bestätigt (oder keine): senden.
+    Senden,
+    /// Ein Buch-Grabstein ist offen (später erneut, abgewiesen): nicht senden, nichts
+    /// vergessen; der nächste Lauf entscheidet neu.
+    Halten,
+    /// Eine neuere Kontofassung kam zurück: nicht senden, vergessen, neu einlesen.
+    Vergessen,
+}
+
+fn nach_buchgrab(
+    gehalten_leer: bool,
+    buchgraeber: &[String],
+    led: &Ledger,
+    buch_zurueck: bool,
+) -> NachBuchgrab {
+    if gehalten_leer || !buchgrab_offen(buchgraeber, led) {
+        NachBuchgrab::Senden
+    } else if buch_zurueck {
+        NachBuchgrab::Vergessen
+    } else {
+        NachBuchgrab::Halten
+    }
+}
+
+/// Konfliktantwort auf einen Buch-Grabstein mit einer lebendigen Kontofassung.
+fn buch_kehrt_zurueck(gesendet: &PushObject, konto: &RemoteObject) -> bool {
+    gesendet.deleted && gesendet.collection == books::COLLECTION_BOOK && !konto.deleted
+}
+
+/// Eine neuere Kontofassung eines gelöschten Buchs kam zurück: die zurückgehaltenen
+/// Grabsteine abhängiger Objekte nicht senden, ihre Einträge vergessen (kein
+/// Grabstein in späteren Läufen) und im selben Lauf neu einlesen, damit Seiten und
+/// Dateien der zurückkehrenden Fassung wieder ankommen. Löschen verliert gegen
+/// Bearbeiten; nichts geht verloren.
+fn gegenrevision_vorbereiten(led: &mut Ledger, gehalten: &[(PushObject, String)]) {
+    for (o, _) in gehalten {
+        led.objects
+            .remove(&ledger::key(&o.collection, &o.object_id));
+    }
+    led.nachholen.insert(NACHHOLEN_GEGENREVISION.to_string());
+}
+
 /// Ledger-Schlüssel abhängiger Objekte, die in diesem Lauf als vorhanden gelten,
 /// weil ein Buch ruht (lva#1312 B8).
 fn abhaengige_halten<'a>(
@@ -1358,6 +1465,9 @@ fn lauf_sperre(
 ) -> super::uebernahme_kern::NurLokal {
     let mut sperre = markiert.clone();
     sperre.einheiten.extend(ruhend.keys().cloned());
+    // Auch die Seiten, die nur die Absicht nennt: ohne Buchzuordnung im Index wären
+    // ihre Fortschritte und Lesezeichen sonst frei (lva#1312 B6).
+    sperre.einheiten.extend(ruhend.values().flatten().cloned());
     sperre
 }
 
@@ -1467,9 +1577,11 @@ mod ruhend_tests {
             [("page_2".to_string(), "book_1".to_string())].into();
         let sperre = lauf_sperre(&markiert, &ruhend);
         let leer = HashSet::new();
-        let werte: [(&str, &str, serde_json::Value); 4] = [
+        let werte: [(&str, &str, serde_json::Value); 5] = [
             ("progress", "p1", serde_json::json!({"key": "audio:book_1"})),
             ("progress", "p2", serde_json::json!({"key": "text:page_2"})),
+            // page_1 nennt nur die Absicht, der Index ordnet sie keinem Buch zu.
+            ("progress", "p4", serde_json::json!({"key": "text:page_1"})),
             (
                 "bookmark",
                 "m1",
@@ -1521,6 +1633,174 @@ mod ruhend_tests {
             &r,
             &|_| None
         ));
+    }
+
+    /// lva#1312 B7: Nachholen liest vom Anfang und überspringt Bekanntes, vergisst aber
+    /// keine Revision, auch keine eines iPhone-Buchs. Nur die einmalige Regel vergisst.
+    #[test]
+    fn nachholen_vergisst_keine_revision() {
+        let eintrag = |revision| Entry {
+            revision,
+            hash: "h".into(),
+            deleted: false,
+        };
+        let mut led = Ledger::default();
+        led.rescan = ledger::RESCAN_LEVEL;
+        led.cursor = 42;
+        led.set(books::COLLECTION_BOOK, "book_1_abc", eintrag(5));
+        led.set(collect::COLLECTION_PAGE, "page_1", eintrag(3));
+        assert!(!neu_einlesen(&mut led, false));
+        assert_eq!(led.cursor, 42);
+        assert!(neu_einlesen(&mut led, true));
+        assert_eq!(led.cursor, 0);
+        assert_eq!(led.rescan, ledger::RESCAN_LEVEL);
+        assert_eq!(
+            led.get(books::COLLECTION_BOOK, "book_1_abc")
+                .map(|e| e.revision),
+            Some(5)
+        );
+        assert_eq!(
+            led.get(collect::COLLECTION_PAGE, "page_1")
+                .map(|e| e.revision),
+            Some(3)
+        );
+        // Die einmalige Regel vergisst die gesehenen iPhone-Bücher weiterhin.
+        led.rescan = 0;
+        assert!(neu_einlesen(&mut led, false));
+        assert!(led.get(books::COLLECTION_BOOK, "book_1_abc").is_none());
+        assert!(led.get(collect::COLLECTION_PAGE, "page_1").is_some());
+    }
+
+    fn grab(collection: &str, id: &str) -> (PushObject, String) {
+        (
+            PushObject {
+                collection: collection.into(),
+                object_id: id.into(),
+                base_revision: 4,
+                payload: String::new(),
+                key_id: "k1".into(),
+                deleted: true,
+                blob_refs: None,
+            },
+            String::new(),
+        )
+    }
+
+    /// lva#1312 Gegenrevision: Grabsteine von Seiten, Dateien, Fortschritten und
+    /// Lesezeichen warten auf den Buch-Grabstein. Kommt eine neuere Fassung des Buchs
+    /// zurück, gehen sie nicht hinaus (keine Teillöschung), ihre Einträge werden
+    /// vergessen und im selben Lauf neu eingelesen; danach entsteht kein Grabstein mehr.
+    #[test]
+    fn gegenrevision_loescht_nichts_von_der_neueren_fassung() {
+        let eintrag = |revision, deleted| Entry {
+            revision,
+            hash: "h".into(),
+            deleted,
+        };
+        let alle = vec![
+            grab(books::COLLECTION_BOOK, "book_1"),
+            grab(collect::COLLECTION_PAGE, "page_1"),
+            grab(book_files::COLLECTION_BOOK_FILE, "f1"),
+            grab(books::COLLECTION_PROGRESS, "p1"),
+            grab(books::COLLECTION_BOOKMARK, "m1"),
+        ];
+        let (abhaengig, erst): (Vec<_>, Vec<_>) = alle
+            .into_iter()
+            .partition(|(o, _)| abhaengiger_grabstein(o));
+        assert_eq!(erst.len(), 1);
+        assert_eq!(abhaengig.len(), 4);
+        let buchgraeber = vec!["book_1".to_string()];
+
+        // Neuere Kontofassung kam zurück (settle hat sie verbucht, nicht gelöscht).
+        let mut led = Ledger::default();
+        led.rescan = ledger::RESCAN_LEVEL;
+        led.cursor = 99;
+        led.set(books::COLLECTION_BOOK, "book_1", eintrag(9, false));
+        for (o, _) in &abhaengig {
+            led.set(&o.collection, &o.object_id, eintrag(4, false));
+        }
+        assert!(buchgrab_offen(&buchgraeber, &led));
+        gegenrevision_vorbereiten(&mut led, &abhaengig);
+        for (o, _) in &abhaengig {
+            assert!(
+                led.get(&o.collection, &o.object_id).is_none(),
+                "{}",
+                o.object_id
+            );
+        }
+        // Noch im selben Lauf: Nachholen fällig, vom Anfang, ohne iPhone-Regel.
+        let (bleibt, faellig) = nachholen_planen(&led.nachholen, &Default::default());
+        assert!(faellig);
+        led.nachholen = bleibt;
+        assert!(neu_einlesen(&mut led, faellig));
+        assert_eq!(led.cursor, 0);
+        assert!(led.nachholen.is_empty());
+
+        // Angenommen: der Buch-Grabstein ist bestätigt, die übrigen dürfen hinaus.
+        let mut led = Ledger::default();
+        led.set(books::COLLECTION_BOOK, "book_1", eintrag(10, true));
+        assert!(!buchgrab_offen(&buchgraeber, &led));
+        // Später erneut / nicht beantwortet: offen, aber nichts vergessen.
+        let led = Ledger::default();
+        assert!(buchgrab_offen(&buchgraeber, &led));
+        // Ohne Buch-Grabstein hält nichts.
+        assert!(!buchgrab_offen(&[], &led));
+    }
+
+    /// lva#1312 Gegenrevision, Verdrahtung: welche Konfliktantwort zählt als
+    /// zurückkehrendes Buch, und was folgt daraus für die zurückgehaltenen Grabsteine.
+    #[test]
+    fn gegenrevision_entscheidet_je_antwort() {
+        let (buchgrab, _) = grab(books::COLLECTION_BOOK, "book_1");
+        let (seitengrab, _) = grab(collect::COLLECTION_PAGE, "page_1");
+        let mut lebendig = entfernt(books::COLLECTION_BOOK, "book_1");
+        assert!(buch_kehrt_zurueck(&buchgrab, &lebendig));
+        assert!(!buch_kehrt_zurueck(&seitengrab, &lebendig));
+        lebendig.deleted = true;
+        assert!(!buch_kehrt_zurueck(&buchgrab, &lebendig));
+        let mut neu = buchgrab.clone();
+        neu.deleted = false;
+        assert!(!buch_kehrt_zurueck(
+            &neu,
+            &entfernt(books::COLLECTION_BOOK, "book_1")
+        ));
+
+        let graeber = vec!["book_1".to_string()];
+        let offen = Ledger::default();
+        let mut bestaetigt = Ledger::default();
+        bestaetigt.set(
+            books::COLLECTION_BOOK,
+            "book_1",
+            Entry {
+                revision: 10,
+                hash: String::new(),
+                deleted: true,
+            },
+        );
+        assert_eq!(
+            nach_buchgrab(false, &graeber, &offen, true),
+            NachBuchgrab::Vergessen
+        );
+        assert_eq!(
+            nach_buchgrab(false, &graeber, &offen, false),
+            NachBuchgrab::Halten
+        );
+        assert_eq!(
+            nach_buchgrab(false, &graeber, &bestaetigt, false),
+            NachBuchgrab::Senden
+        );
+        assert_eq!(
+            nach_buchgrab(false, &graeber, &bestaetigt, true),
+            NachBuchgrab::Senden
+        );
+        assert_eq!(
+            nach_buchgrab(true, &graeber, &offen, true),
+            NachBuchgrab::Senden
+        );
+        assert_eq!(
+            nach_buchgrab(false, &[], &offen, false),
+            NachBuchgrab::Senden
+        );
     }
 
     #[test]
