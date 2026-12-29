@@ -8985,6 +8985,22 @@ async libraryAudioImportTracks(id: string, paths: string[], append: boolean) : P
  * `replace` ersetzen sie das vorhandene Hörbuch des Ziels (dessen Dateien
  * gehen erst nach erfolgreichem Schreiben weg, Fehler rollen alles zurück).
  */
+async libraryMergePreview(req: MergeRequest) : Promise<Result<MergePreview, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("library_merge_preview", { req }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async libraryMergeCopy(req: MergeRequest, token: string) : Promise<Result<LibraryBook, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("library_merge_copy", { req, token }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async libraryMergeAudio(targetId: string, sourceIds: string[], replace: boolean) : Promise<Result<LibraryBook, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("library_merge_audio", { targetId, sourceIds, replace }) };
@@ -13909,6 +13925,11 @@ export type LibraryBackupRestore = { dateien: number;
  * Papierkorb mit den Zielen, die weichen mussten (relativ zum Datenordner).
  */
 papierkorb: string | null }
+export type MergeLeftOut = { book: string; art: string; name: string }
+export type MergePart = { id: string; title: string; tracks: number; bytes: number }
+export type MergePreview = { order: MergePart[]; text: string | null; left_out: MergeLeftOut[]; token: string }
+export type MergeRequest = { sources: MergeSource[]; text_from: string | null; title: string }
+export type MergeSource = { id: string; folder: string | null }
 export type LibraryBook = { 
 /**
  * Aussprache-Regeln des Buchs (lva#943), vor dem globalen Lexikon.

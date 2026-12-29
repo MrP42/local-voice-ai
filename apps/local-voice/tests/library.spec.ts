@@ -369,6 +369,42 @@ test.beforeEach(async ({ page }) => {
             w.__books = [...list.filter((x) => x.id !== target.id && !gone.has(String(x.id))), merged];
             return merged;
           }
+          if (cmd === "library_merge_preview") {
+            const req = args?.req as { sources: { id: string }[]; text_from: string | null; title: string };
+            const order = req.sources.map((x) => {
+              const b = list.find((y) => y.id === x.id) as Record<string, any> | undefined;
+              return {
+                id: x.id,
+                title: String(b?.title ?? x.id),
+                tracks: b?.audio?.tracks?.length || (b?.audio ? 1 : 0),
+                bytes: 1000,
+              };
+            });
+            const fault = (w as { __mergePreviewError?: string }).__mergePreviewError;
+            if (fault) throw fault;
+            return {
+              order,
+              text: req.text_from ? `page_${req.text_from}` : null,
+              left_out: (w as { __mergeLeftOut?: unknown[] }).__mergeLeftOut ?? [],
+              token: `tok:${req.sources.map((x) => x.id).join(",")}`,
+            };
+          }
+          if (cmd === "library_merge_copy") {
+            const fault = (w as { __mergeCopyError?: string }).__mergeCopyError;
+            if (fault) throw fault;
+            const req = args?.req as { sources: { id: string }[]; title: string };
+            const first = list.find((x) => x.id === req.sources[0].id) as Record<string, any>;
+            const made = {
+              ...first,
+              id: "book_neu",
+              title: req.title,
+              text: null,
+              audio_path: "C:/lib/book_neu/audio/teil_001.mp3",
+              audio_paths: req.sources.map((_, i) => `C:/lib/book_neu/audio/teil_${String(i + 1).padStart(3, "0")}.mp3`),
+            };
+            w.__books = [...list, made];
+            return made;
+          }
           // Das Vorlesen nach „Lesen“/Play braucht seine Grunddaten.
           if (cmd === "tts_server_status") return { phase: "stopped", message: null };
           if (cmd === "pages_list")
@@ -1499,6 +1535,8 @@ test("Zusammenführen gesperrt (lva#1297): Hinweisbalken zeigt die Meldung, nich
   await page.waitForTimeout(600);
   await page.screenshot({ path: shot("merge-gesperrt-1440.png") });
   expect(await calls(page, "library_merge_audio")).toHaveLength(0);
+  expect(await calls(page, "library_merge_preview")).toHaveLength(0);
+  expect(await calls(page, "library_merge_copy")).toHaveLength(0);
   expect(await calls(page, "library_save")).toHaveLength(0);
   await expect(cards).toHaveCount(before);
   await expect(bar).toHaveCount(1);
@@ -1518,6 +1556,8 @@ test("Zusammenführen gesperrt (lva#1297): auch aus der Auswahl nur die Meldung"
   await expect(page.getByText(MERGE_DISABLED_TEXT)).toBeVisible();
   await expect(page.getByTestId("library-merge-dialog")).toHaveCount(0);
   expect(await calls(page, "library_merge_audio")).toHaveLength(0);
+  expect(await calls(page, "library_merge_preview")).toHaveLength(0);
+  expect(await calls(page, "library_merge_copy")).toHaveLength(0);
   expect(await calls(page, "library_save")).toHaveLength(0);
   expect(await calls(page, "meetings_delete")).toHaveLength(0);
 });
@@ -3601,194 +3641,138 @@ test("Mehrfachauswahl: drei Einträge entfernen, Leiste zeigt die Zahl", async (
   expect((await calls(page, "library_trash"))[0].ids).toHaveLength(3);
 });
 
-test("Zusammenführen von Hand: Teile mit Transkript werden ein Text mit Zeitachse", async ({
-  page,
-}) => {
-  const titles = [2, 1].map(
-    (n) => `Robert Kiyosaki - Rich Dad Poor Dad Disc 3 - ${pad(n)} - Track ${pad(n)}`,
-  );
-  await addBooks(page, [
-    partWithTranscript("book_t2", titles[0], 60_000),
-    partWithTranscript("book_t1", titles[1], 30_000),
-  ]);
-  await page.addInitScript((titles) => {
-    const w = window as unknown as { __pageText: Record<string, string> };
-    w.__pageText.page_book_t1 = `# ${titles[1]}\n\nAnfang des Buchs.`;
-    w.__pageText.page_book_t2 = `# ${titles[0]}\n\nZweiter Teil.`;
-  }, titles);
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await unlockMerge(page);
-  await page.goto("/");
-  // Der Vorschlag erscheint auch für Teile mit Transkript.
-  await expect(page.getByTestId("library-merge-bar")).toContainText("Rich Dad Poor Dad");
+/** Was das Zusammenführen als Kopie nie aufruft (lva#1297): es ändert und löscht nichts. */
+const MERGE_NEVER = [
+  "library_merge_audio",
+  "library_save",
+  "library_trash",
+  "pages_delete",
+  "pages_create",
+  "page_state_save",
+  "meetings_delete",
+];
+
+async function selectMerge(page: Page, ids: string[]) {
   await page.getByTestId("library-select-start").click();
-  for (const id of ["book_t1", "book_t2"])
+  for (const id of ids)
     await page.locator(`[data-drop-book="${id}"] [data-testid="library-select"]`).check();
   await page.getByTestId("library-select-merge").click();
-  const order = page.getByTestId("library-merge-item");
-  await expect(order).toHaveCount(2);
-  await expect(order.nth(0)).toContainText("Track 01");
-  await expect(page.getByRole("dialog")).toContainText(
-    "Zu einem Hörbuch zusammenführen: Rich Dad Poor Dad",
-  );
-  await expect(page.getByTestId("library-merge-transcripts")).toContainText(
-    "zu einem Text in dieser Reihenfolge verbunden",
-  );
-  await page.screenshot({ path: shot("zusammenfuehren-hand-1440.png") });
-  await page.getByTestId("library-merge-confirm").click();
-  await expect
-    .poll(async () => await calls(page, "library_merge_audio"))
-    .toEqual([{ targetId: "book_t1", sourceIds: ["book_t2"], replace: false }]);
-  // Gemeinsamer Text in der Seite des ersten Teils, Teil 2 mit Versatz 30 s.
-  await expect
-    .poll(async () =>
-      (await calls(page, "page_state_save")).filter((a) => a.id === "page_book_t1").length,
-    )
-    .toBe(1);
-  const saved = (await calls(page, "page_state_save")).find((a) => a.id === "page_book_t1")!;
-  const text = JSON.parse(String(saved.state)).text as string;
-  expect(text).toContain("## Teil 1\n\nAnfang des Buchs.\n\n## Teil 2\n\nZweiter Teil.");
-  const last = (await calls(page, "library_save")).at(-1)!.book as {
-    text: { page_id: string };
-    audio: { sync: { chars: number; ms: number }[] };
-  };
-  expect(last.text.page_id).toBe("page_book_t1");
-  expect(last.audio.sync.map((p) => p.ms)).toEqual([0, 30_000]);
-  expect(last.audio.sync[1].chars).toBe(text.indexOf("Zweiter Teil."));
-  // Die Seite des zweiten Teils ist im gemeinsamen Text aufgegangen.
-  await expect
-    .poll(async () => (await calls(page, "pages_delete")).map((a) => a.id))
-    .toEqual(["page_book_t2"]);
-});
+}
 
-/**
- * lva#568: Ein Teil, dessen Transkriptseite sich nicht lesen lässt (Lesefehler,
- * Ablehnung des Aufrufs, kaputtes oder fremdes JSON, Rohtext, leerer Zustand),
- * bricht das Zusammenführen ab, bevor etwas geändert wird. Früher fiel der Teil
- * still aus dem Text, danach wurde seine Seite gelöscht.
- */
 const MERGE_TITLES = [2, 1].map(
   (n) => `Robert Kiyosaki - Rich Dad Poor Dad Disc 3 - ${pad(n)} - Track ${pad(n)}`,
 );
 
-/** Was `page_state_load` für die Seite des zweiten Teils liefert (`none` = der Mock). */
-const BROKEN_PAGES = {
-  none: null,
-  "Fehlerstatus": { throws: "Seite nicht lesbar" },
-  "abgelehnter Aufruf (Error)": { rejects: "Seite nicht lesbar" },
-  "kaputtes JSON": { returns: "{kaputt" },
-  "Array als JSON": { returns: "[]" },
-  "null als JSON": { returns: "null" },
-  "Zahl als JSON": { returns: "42" },
-  "Rohtext (Altformat)": { returns: "Nur Rohtext ohne JSON." },
-  "leerer Zustand": { returns: "" },
-} as const;
-type Broken = keyof typeof BROKEN_PAGES;
-
-/** Bücher und Seitentexte des Mocks, vollständig, zum Vergleichen vorher/nachher. */
-const mergeSnapshot = (page: Page) =>
-  page.evaluate(() => {
-    const w = window as unknown as Record<string, unknown>;
-    return JSON.stringify({ books: w.__books, pages: w.__pageText });
-  });
-
-async function startManualMerge(page: Page, broken: Broken) {
+async function transcriptParts(page: Page) {
   await addBooks(page, [
     partWithTranscript("book_t2", MERGE_TITLES[0], 60_000),
     partWithTranscript("book_t1", MERGE_TITLES[1], 30_000),
   ]);
-  await page.addInitScript(
-    ([titles, fault]) => {
-      const w = window as unknown as Record<string, any>;
-      w.__pageText.page_book_t1 = `# ${titles[1]}\n\nAnfang des Buchs.`;
-      w.__pageText.page_book_t2 = `# ${titles[0]}\n\nZweiter Teil.`;
-      const internals = w.__TAURI_INTERNALS__;
-      const orig = internals.invoke;
-      internals.invoke = async (cmd: string, args: Record<string, any>) => {
-        if (cmd === "page_state_load" && args.id === "page_book_t2" && fault) {
-          if ("throws" in fault) throw fault.throws;
-          if ("rejects" in fault) throw new Error(fault.rejects);
-          return fault.returns;
-        }
-        return orig(cmd, args);
-      };
-    },
-    [MERGE_TITLES, BROKEN_PAGES[broken]] as const,
-  );
   await page.setViewportSize({ width: 1440, height: 900 });
   await unlockMerge(page);
-  await page.goto("/");
-  await page.getByTestId("library-select-start").click();
-  for (const id of ["book_t1", "book_t2"])
-    await page.locator(`[data-drop-book="${id}"] [data-testid="library-select"]`).check();
-  await page.getByTestId("library-select-merge").click();
-  const before = await mergeSnapshot(page);
-  await page.getByTestId("library-merge-confirm").click();
-  return before;
 }
 
-for (const broken of Object.keys(BROKEN_PAGES).filter((b) => b !== "none") as Broken[])
-  test(`Zusammenführen: ${broken} der Transkriptseite eines Teils bricht ab, nichts wird verändert`, async ({
-    page,
-  }) => {
-    const before = await startManualMerge(page, broken);
-    const toast = page.locator("[data-sonner-toast]").first();
-    await expect(toast).toContainText("Das Transkript von „");
-    await expect(toast).toContainText(MERGE_TITLES[0]);
-    await expect(toast).toContainText("lässt sich nicht lesen");
-    await expect(toast).toContainText("Das Zusammenführen wurde abgebrochen");
-    await expect(toast).toContainText("Es wurde nichts verändert");
-    await expect(
-      page.locator('[data-drop-book="book_t1"], [data-drop-book="book_t2"]'),
-    ).toHaveCount(2);
-    // Nichts wurde gespeichert, zusammengeführt oder gelöscht.
-    for (const cmd of [
-      "library_save",
-      "library_merge_audio",
-      "pages_delete",
-      "meetings_delete",
-      "page_state_save",
-      "pages_create",
-    ])
-      expect(await calls(page, cmd), cmd).toEqual([]);
-    // Alle Bücher und Seitentexte bleiben vollständig, wie sie waren.
-    expect(JSON.parse(await mergeSnapshot(page))).toEqual(JSON.parse(before));
-  });
-
-test("Zusammenführen ohne Lesefehler läuft wie bisher: Audio zusammen, Seite des zweiten Teils weg, gemeinsamer Text mit Zeitachse, kein Fehler", async ({
+test("Zusammenführen als Kopie (lva#1297): Vorschau mit Auslassungen, neue Reihenfolge, neues Buch, nichts gelöscht", async ({
   page,
 }) => {
-  await startManualMerge(page, "none");
+  await transcriptParts(page);
+  await page.addInitScript(() => {
+    (window as unknown as { __mergeLeftOut: unknown[] }).__mergeLeftOut = [
+      { book: "book_t2", art: "pdf", name: "Begleitheft.pdf" },
+      { book: "book_t1", art: "progress", name: "Hörstelle 12:30" },
+      { book: "book_t1", art: "edition", name: "English" },
+    ];
+  });
+  await page.goto("/");
+  await expect(page.getByTestId("library-merge-bar")).toContainText("Rich Dad Poor Dad");
+  await selectMerge(page, ["book_t1", "book_t2"]);
+  const order = page.getByTestId("library-merge-item");
+  await expect(order).toHaveCount(2);
+  await expect(order.nth(0)).toContainText("Track 01");
+  await expect(page.getByTestId("library-merge-summary")).toContainText("neues Hörbuch");
+  await expect(page.getByTestId("library-merge-transcripts")).toContainText("zu einem neuen Text");
+  const left = page.getByTestId("library-merge-left-out-item");
+  await expect(left).toHaveCount(3);
+  await expect(left.nth(0)).toContainText("PDF: Begleitheft.pdf");
+  await expect(left.nth(1)).toContainText("Lesestand: Hörstelle 12:30");
+  await expect(left.nth(2)).toContainText("Sprachfassung: English");
+  await expect(page.getByTestId("library-merge-dialog")).toContainText("bleiben unverändert");
+  expect((await calls(page, "library_merge_preview"))[0]).toEqual({
+    req: {
+      sources: [
+        { id: "book_t1", folder: null },
+        { id: "book_t2", folder: null },
+      ],
+      text_from: null,
+      title: "Rich Dad Poor Dad",
+    },
+  });
+  await page.screenshot({ path: shot("zusammenfuehren-kopie-1440.png") });
+  // Neue Reihenfolge: neue Vorschau, bestätigt wird mit ihrem Prüfwert.
+  await page.getByRole("button", { name: `„${MERGE_TITLES[1]}“ nach unten` }).click();
+  await expect.poll(async () => (await calls(page, "library_merge_preview")).length).toBe(2);
+  await expect(page.getByTestId("library-merge-confirm")).toBeEnabled();
+  await page.getByTestId("library-merge-confirm").click();
   await expect
-    .poll(async () => await calls(page, "library_merge_audio"))
-    .toEqual([{ targetId: "book_t1", sourceIds: ["book_t2"], replace: false }]);
-  await expect
-    .poll(async () => (await calls(page, "pages_delete")).map((a) => a.id))
-    .toEqual(["page_book_t2"]);
-  await expect(page.locator('[data-drop-book="book_t2"]')).toHaveCount(0);
-  await expect(page.locator('[data-drop-book="book_t1"]')).toHaveCount(1);
-  await expect(
-    page
-      .locator("[data-sonner-toast]")
-      .filter({ hasText: "lässt sich nicht lesen" }),
-  ).toHaveCount(0);
-  // Vollständiger Zieltext in der Seite des ersten Teils, Zeitachse mit Versatz 30 s.
-  const saves = (await calls(page, "page_state_save")).filter((a) => a.id === "page_book_t1");
-  expect(saves).toHaveLength(1);
-  const text = JSON.parse(String(saves[0].state)).text as string;
-  expect(text).toBe(
-    "# Rich Dad Poor Dad\n\nvon Robert Kiyosaki\n\n## Teil 1\n\nAnfang des Buchs.\n\n## Teil 2\n\nZweiter Teil.",
-  );
-  const last = (await calls(page, "library_save")).at(-1)!.book as {
-    text: { page_id: string };
-    audio: { sync: { chars: number; ms: number }[] };
-  };
-  expect(last.text.page_id).toBe("page_book_t1");
-  expect(last.audio.sync).toEqual([
-    { chars: text.indexOf("Anfang des Buchs."), ms: 0 },
-    { chars: text.indexOf("Zweiter Teil."), ms: 30_000 },
-  ]);
+    .poll(async () => await calls(page, "library_merge_copy"))
+    .toEqual([
+      {
+        req: {
+          sources: [
+            { id: "book_t2", folder: null },
+            { id: "book_t1", folder: null },
+          ],
+          text_from: null,
+          title: "Rich Dad Poor Dad",
+        },
+        token: "tok:book_t2,book_t1",
+      },
+    ]);
+  await expect(page.locator('[data-drop-book="book_neu"]')).toHaveCount(1);
+  await expect(page.locator('[data-drop-book="book_t1"], [data-drop-book="book_t2"]')).toHaveCount(2);
+  for (const cmd of MERGE_NEVER) expect(await calls(page, cmd), cmd).toEqual([]);
 });
+
+test("Zusammenführen als Kopie: ohne Vorschau keine Bestätigung", async ({ page }) => {
+  await transcriptParts(page);
+  await page.addInitScript(() => {
+    (window as unknown as { __mergePreviewError: string }).__mergePreviewError = "library_merge_source";
+  });
+  await page.goto("/");
+  await selectMerge(page, ["book_t1", "book_t2"]);
+  await expect(page.getByTestId("library-merge-preview-error")).toContainText(
+    "Ein Teil fehlt, ist verlinkt oder wird gerade transkribiert",
+  );
+  await expect(page.getByTestId("library-merge-confirm")).toBeDisabled();
+  expect(await calls(page, "library_merge_copy")).toEqual([]);
+  for (const cmd of MERGE_NEVER) expect(await calls(page, cmd), cmd).toEqual([]);
+});
+
+const COPY_FAULTS: Record<string, string> = {
+  library_merge_changed: "Die Auswahl hat sich seit der Vorschau geändert",
+  library_merge_busy: "Der Abgleich läuft gerade",
+  library_merge_source: "Ein Teil fehlt, ist verlinkt oder wird gerade transkribiert",
+  library_merge_write: "Beim Kopieren ist ein Fehler aufgetreten",
+  library_merge_disabled: "Hörbücher zusammenführen ist vorübergehend gesperrt",
+};
+
+for (const [code, text] of Object.entries(COPY_FAULTS))
+  test(`Zusammenführen als Kopie: ${code} meldet verständlich, nichts wird angelegt oder gelöscht`, async ({
+    page,
+  }) => {
+    await transcriptParts(page);
+    await page.addInitScript((code) => {
+      (window as unknown as { __mergeCopyError: string }).__mergeCopyError = code;
+    }, code);
+    await page.goto("/");
+    await selectMerge(page, ["book_t1", "book_t2"]);
+    await expect(page.getByTestId("library-merge-confirm")).toBeEnabled();
+    await page.getByTestId("library-merge-confirm").click();
+    await expect(page.locator("[data-sonner-toast]").first()).toContainText(text);
+    await expect(page.locator('[data-drop-book="book_t1"], [data-drop-book="book_t2"]')).toHaveCount(2);
+    await expect(page.locator('[data-drop-book="book_neu"]')).toHaveCount(0);
+    for (const cmd of MERGE_NEVER) expect(await calls(page, cmd), cmd).toEqual([]);
+  });
 
 test("Titel bereinigen: Hinweis, alt → neu, Speichern ohne ASIN und Format", async ({ page }) => {
   await addBooks(page, [
@@ -3812,7 +3796,7 @@ test("Titel bereinigen: Hinweis, alt → neu, Speichern ohne ASIN und Format", a
   await expect(page.getByTestId("library-clean-bar")).toHaveCount(0);
 });
 
-test("Text und Hörbuch eines Titels: Zusammenführen hängt das Hörbuch ans Buch", async ({
+test("Text und Hörbuch eines Titels: das neue Hörbuch bekommt eine Kopie des Buchtexts", async ({
   page,
 }) => {
   await addBooks(page, [
@@ -3821,15 +3805,15 @@ test("Text und Hörbuch eines Titels: Zusammenführen hängt das Hörbuch ans Bu
   await page.setViewportSize({ width: 1440, height: 900 });
   await unlockMerge(page);
   await page.goto("/");
-  await page.getByTestId("library-select-start").click();
-  await page.locator('[data-drop-book="book_1"] [data-testid="library-select"]').check();
-  await page.locator('[data-drop-book="book_a"] [data-testid="library-select"]').check();
-  await page.getByTestId("library-select-merge").click();
+  await selectMerge(page, ["book_1", "book_a"]);
   await expect(page.getByTestId("library-merge-target")).toContainText("„Effi Briest“");
   await page.getByTestId("library-merge-confirm").click();
   await expect
-    .poll(async () => await calls(page, "library_merge_audio"))
-    .toEqual([{ targetId: "book_1", sourceIds: ["book_a"], replace: false }]);
+    .poll(async () => (await calls(page, "library_merge_copy")).map((a) => a.req))
+    .toEqual([
+      { sources: [{ id: "book_a", folder: null }], text_from: "book_1", title: "Effi Briest" },
+    ]);
+  for (const cmd of MERGE_NEVER) expect(await calls(page, cmd), cmd).toEqual([]);
 });
 
 test("390 px: Auswahl-Leiste und Rückfrage ohne waagerechte Scrollleiste, Ziele ≥ 44 px", async ({
@@ -4768,71 +4752,6 @@ test("Anhängen scheitert und rollt zurück: eine zwischendurch geänderte Seite
   expect(JSON.parse(after).text).toBe("Fremd geändert.");
 });
 
-test("Zusammenführen: eine zwischendurch geänderte Seite des Ziels behält ihren Text", async ({
-  page,
-}) => {
-  test.fail(true, "vorbestehend auf main (Text bei fremden Schreibern), lva#546");
-  const titles = [2, 1].map(
-    (n) => `Robert Kiyosaki - Rich Dad Poor Dad Disc 3 - ${pad(n)} - Track ${pad(n)}`,
-  );
-  await addBooks(page, [
-    partWithTranscript("book_t2", titles[0], 60_000),
-    partWithTranscript("book_t1", titles[1], 30_000),
-  ]);
-  await page.addInitScript((titles) => {
-    const w = window as unknown as Record<string, any>;
-    w.__pageText.page_book_t1 = `# ${titles[1]}\n\nAnfang des Buchs.`;
-    w.__pageText.page_book_t2 = `# ${titles[0]}\n\nZweiter Teil.`;
-    // Zustand der Seiten wie im Kern; nachdem die Texte gelesen sind (beim
-    // Zusammenführen der Hörbücher), ändert ein Fremdschreiber die Seite des Ziels.
-    const internals = w.__TAURI_INTERNALS__;
-    const orig = internals.invoke;
-    const store: Record<string, string> = {};
-    internals.invoke = async (cmd: string, args: Record<string, any>) => {
-      if (cmd === "page_state_load" && store[args.id]) {
-        await orig(cmd, args);
-        return store[args.id];
-      }
-      if (cmd === "page_state_save") {
-        const result = await orig(cmd, args);
-        store[args.id] = args.state;
-        if (args.id === "page_book_t1") w.__gespeichert = args.state;
-        return result;
-      }
-      if (cmd === "library_merge_audio")
-        store["page_book_t1"] = JSON.stringify({
-          text: "Fremd geändert.",
-          tab: "original",
-        });
-      return orig(cmd, args);
-    };
-  }, titles);
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await unlockMerge(page);
-  await page.goto("/");
-  await page.getByTestId("library-select-start").click();
-  for (const id of ["book_t1", "book_t2"])
-    await page.locator(`[data-drop-book="${id}"] [data-testid="library-select"]`).check();
-  await page.getByTestId("library-select-merge").click();
-  await page.getByTestId("library-merge-confirm").click();
-  await expect
-    .poll(
-      async () =>
-        page.evaluate(() => (window as unknown as { __gespeichert?: string }).__gespeichert ?? null),
-      { timeout: 15_000 },
-    )
-    .not.toBeNull();
-  const saved = await page.evaluate(
-    () => (window as unknown as { __gespeichert: string }).__gespeichert,
-  );
-  expect(JSON.parse(saved).text).toContain("Fremd geändert.");
-});
-
-/**
- * lva#530: Das Zurückrollen eines gescheiterten Anhängens stellt den Text wie
- * bisher auf den Stand von vorher, dreht aber gesicherte Rohfassungen
- * (`einfuegungen`) nicht zurück, die inzwischen an der Seite hängen.
- */
 test("Anhängen scheitert und rollt zurück: gesicherte Rohfassungen der Seite bleiben", async ({
   page,
 }) => {

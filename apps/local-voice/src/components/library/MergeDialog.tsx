@@ -6,22 +6,37 @@ import { ArrowDown, ArrowUp } from "lucide-react";
 import { IconButton } from "../ui/IconButton";
 import { BookCover } from "./BookCover";
 import type { SplitGroup } from "@/lib/library/audioGroups";
-import { partCount, type MergePlan } from "@/lib/library/merge";
+import type { MergePlan } from "@/lib/library/merge";
+import type { MergePreview } from "@/bindings";
 
 /**
- * Rückfrage vor dem Zusammenführen: Anzahl, Titel und die Reihenfolge der
- * Teile. Hat das Zielwerk schon ein Hörbuch, sagt der Dialog, dass es ersetzt
- * wird.
+ * Rückfrage vor dem Zusammenführen (lva#1297): Es entsteht ein neues Buch aus
+ * Kopien, die Einträge bleiben. Vor der Bestätigung zeigt der Dialog die
+ * Reihenfolge, die Textwahl und alles, was nicht übernommen wird (Vorschau des
+ * Kerns). Ohne Vorschau lässt er sich nicht bestätigen.
  */
 export const MergeDialog: React.FC<{
   group: SplitGroup | null;
   plan: MergePlan | null;
+  /** Vorschau des Kerns; `null` = wird geladen. */
+  preview: MergePreview | null;
+  /** Vorschau nicht möglich (Meldung); dann keine Bestätigung. */
+  previewError?: string | null;
   busy: boolean;
   onConfirm(): void;
   onCancel(): void;
   /** Reihenfolge ändern (Teil `from` an Stelle `to`). */
   onMove?(from: number, to: number): void;
-}> = ({ group, plan, busy, onConfirm, onCancel, onMove }) => {
+}> = ({
+  group,
+  plan,
+  preview,
+  previewError,
+  busy,
+  onConfirm,
+  onCancel,
+  onMove,
+}) => {
   const { t } = useTranslation();
   const open = !!group && !!plan;
   const total = group?.books.length ?? 0;
@@ -41,7 +56,7 @@ export const MergeDialog: React.FC<{
           <Button
             variant="primary"
             onClick={onConfirm}
-            disabled={busy}
+            disabled={busy || !preview || !!previewError}
             data-testid="library-merge-confirm"
           >
             {busy ? t("library.merge.working") : t("library.merge.confirm")}
@@ -60,21 +75,9 @@ export const MergeDialog: React.FC<{
                   title: plan.title,
                 })}
               </p>
-              {plan.existing && (
+              {preview?.text && plan.existing && (
                 <p className="library-meta" data-testid="library-merge-target">
-                  {t("library.merge.intoExisting", {
-                    title: plan.target.title,
-                  })}
-                </p>
-              )}
-              {plan.replacesAudio && (
-                <p data-testid="library-merge-replaces">
-                  <strong>
-                    {t("library.merge.replaces", {
-                      title: plan.target.title,
-                      count: partCount(plan.target),
-                    })}
-                  </strong>
+                  {t("library.merge.textCopy", { title: plan.target.title })}
                 </p>
               )}
             </div>
@@ -115,14 +118,53 @@ export const MergeDialog: React.FC<{
               </li>
             ))}
           </ol>
-          {plan.transcripts !== "none" && (
+          {plan.transcripts !== "none" && !plan.existing && (
             <p data-testid="library-merge-transcripts">
-              {plan.transcripts === "join"
-                ? t("library.merge.joinTranscripts")
-                : t("library.merge.dropTranscripts", {
-                    title: plan.target.title,
-                  })}
+              {t("library.merge.joinTranscripts")}
             </p>
+          )}
+          {previewError && (
+            <p role="alert" data-testid="library-merge-preview-error">
+              {previewError}
+            </p>
+          )}
+          {!preview && !previewError && (
+            <p
+              className="library-meta"
+              data-testid="library-merge-preview-loading"
+            >
+              {t("library.merge.previewLoading")}
+            </p>
+          )}
+          {preview && (
+            <div data-testid="library-merge-left-out">
+              <p>
+                <strong>
+                  {preview.left_out.length
+                    ? t("library.merge.leftOut")
+                    : t("library.merge.leftOutNone")}
+                </strong>
+              </p>
+              {preview.left_out.length > 0 && (
+                <ul className="library-merge__left-out">
+                  {preview.left_out.map((x, i) => (
+                    <li
+                      key={`${x.book}:${x.art}:${x.name}:${i}`}
+                      data-testid="library-merge-left-out-item"
+                    >
+                      {t(`library.merge.art.${x.art}`, { defaultValue: x.art })}
+                      {": "}
+                      {x.name}
+                      <small className="library-meta">
+                        {" · "}
+                        {group.books.find((b) => b.id === x.book)?.title ??
+                          plan.target.title}
+                      </small>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           )}
           <p className="library-meta">{t("library.merge.keepHint")}</p>
         </div>
