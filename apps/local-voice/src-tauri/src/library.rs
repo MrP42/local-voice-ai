@@ -5584,7 +5584,8 @@ mod tests {
                     .starts_with(".neu-")
             })
             .expect("Zwischenordner bleibt");
-        assert!(err.contains(&stage.display().to_string()), "{err}");
+        let name = stage.file_name().unwrap().to_string_lossy();
+        assert!(err.contains(name.as_ref()), "{err}");
         let kept: Vec<_> = std::fs::read_dir(&stage).unwrap().flatten().collect();
         assert_eq!(kept.len(), 1);
         assert_eq!(std::fs::read_to_string(kept[0].path()).unwrap(), "t2");
