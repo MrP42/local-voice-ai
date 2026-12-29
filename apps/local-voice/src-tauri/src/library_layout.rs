@@ -285,6 +285,70 @@ pub fn buecher(data: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Für den Versand darf ein Lesefehler keine leere Zuordnung vortäuschen.
+/// Auch ältere, noch nicht umgezogene Seiten und geteilte Fassungen erfassen.
+pub(crate) fn versand_buecher(data: &Path, id: &str) -> Option<BTreeMap<String, BTreeSet<String>>> {
+    let mut buecher = BTreeMap::<String, BTreeSet<String>>::new();
+    if let Some(index) = index_laden(data).ok()? {
+        let index: crate::commands::pages::PagesIndex = serde_json::from_value(index).ok()?;
+        for seite in index.pages {
+            if let Some(buch) = seite.buch {
+                if !gueltiges_buch(&buch) {
+                    return None;
+                }
+                buecher.entry(buch).or_default().insert(seite.id);
+            }
+        }
+    }
+    for ordner in [BIBLIOTHEK, "books"] {
+        let eintraege = match fs::read_dir(data.join(ordner)) {
+            Ok(eintraege) => eintraege,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        for eintrag in eintraege {
+            let eintrag = eintrag.ok()?;
+            let name = eintrag.file_name().into_string().ok()?;
+            if !gueltiges_buch(&name) {
+                continue;
+            }
+            if !eintrag.file_type().ok()?.is_dir() {
+                return None;
+            }
+            let pfad = eintrag.path();
+            let roh = fs::read(pfad.join(BUCH_JSON)).ok()?;
+            let seiten = buecher.entry(name.clone()).or_default();
+            if ordner == "books" {
+                let buch: crate::books::Book = serde_json::from_slice(&roh).ok()?;
+                if buch.id != name {
+                    return None;
+                }
+                seiten.extend(buch.page_ids);
+                continue;
+            }
+            let buch: crate::library::LibraryBook = serde_json::from_slice(&roh).ok()?;
+            if buch.id != name {
+                return None;
+            }
+            let wert = serde_json::from_slice(&roh).ok()?;
+            seiten.extend(seiten_aus_buch(&wert));
+            let fassungen = pfad.join(FASSUNGEN);
+            if gueltiges_buch(id) && name == id && fassungen.try_exists().ok()? {
+                for fassung in fs::read_dir(fassungen).ok()? {
+                    let fassung = fassung.ok()?;
+                    let seite = fassung.file_name().into_string().ok()?;
+                    if gueltige_seite(&seite) && fassung.file_type().ok()?.is_dir() {
+                        seiten.insert(seite);
+                    }
+                }
+            } else if gueltige_seite(id) && fassungen.join(id).try_exists().ok()? {
+                seiten.insert(id.to_owned());
+            }
+        }
+    }
+    Some(buecher)
+}
+
 /// Seiten eines Buchs laut `buch.json`: `text.page_id` und `editions[].text.page_id`.
 /// Ungültige Kennungen werden übergangen; ein unlesbares `buch.json` liefert nichts.
 pub fn buch_seiten(data: &Path, buch: &str) -> Vec<String> {

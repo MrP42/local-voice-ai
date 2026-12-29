@@ -301,7 +301,11 @@ async fn finish_engine_start(
 impl TtsManager {
     /// A2b wählt vorher die Zielstimme über die bestehenden TTS-Einstellungen.
     /// Aufruf läuft bis zum Quellende; push darf währenddessen nachliefern.
-    pub async fn live_speak(self: &Arc<Self>, request: LiveSpeechRequest) -> Result<(), String> {
+    pub(crate) async fn live_speak(
+        self: &Arc<Self>,
+        request: LiveSpeechRequest,
+        pruefung: Option<Arc<super::StimmPruefung>>,
+    ) -> Result<(), String> {
         let _update_start = crate::update_gate::pruefe_start(&self.app, crate::update_gate::Grund::Vorlesen)?;
         let units = validate(&request)?;
         let (run, generation) = {
@@ -322,7 +326,7 @@ impl TtsManager {
         };
         *self.speak_session.lock().unwrap() = None;
         self.provider_preview.cancel_active();
-        let result = self.run_live_speech(&run).await;
+        let result = self.run_live_speech(&run, pruefung.as_deref()).await;
         let mut queue = self.live_speech.inner.lock().unwrap();
         if self.core.generation.load(Ordering::Acquire) == generation {
             *self.core.last_used.lock().unwrap() = std::time::Instant::now();
@@ -341,7 +345,11 @@ impl TtsManager {
         result
     }
 
-    async fn run_live_speech(self: &Arc<Self>, run: &Run) -> Result<(), String> {
+    async fn run_live_speech(
+        self: &Arc<Self>,
+        run: &Run,
+        pruefung: Option<&super::StimmPruefung>,
+    ) -> Result<(), String> {
         while let Some(item) = self.live_speech.next(run).await? {
             // Keine Sprecher-Tags aus Modellantworten auswerten. Lange Zieltexte
             // vollständig teilen; alle Stücke gehören weiter zu EINEM Originalsatz.
@@ -351,7 +359,13 @@ impl TtsManager {
             loop {
                 let epoch = self.core.voice_epoch();
                 self.refresh_from_settings();
-                finish_engine_start(&run.cancel, self.ensure_server_for(&parts)).await?;
+                let engine = self.core.engine_fuer(pruefung).await?;
+                if !self
+                    .core
+                    .playback_cached(&engine, &super::single_voice(parts.clone()), 0)
+                {
+                    finish_engine_start(&run.cancel, self.ensure_engine(engine)).await?;
+                }
                 self.bind_seed_voice().await;
                 if self.core.voice_epoch() == epoch {
                     break;
@@ -390,7 +404,7 @@ impl TtsManager {
                     Some(on_playing),
                     None,
                     &[],
-                    None,
+                    pruefung,
                 )
                 .await?;
             let mut queue = self.live_speech.inner.lock().unwrap();

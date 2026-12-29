@@ -233,8 +233,8 @@ export const startReading = (
   });
   void run(token, () =>
     position > 0
-      ? commands.ttsSpeakTextAt(text, position)
-      : commands.ttsSpeakText(text, null, null),
+      ? commands.ttsSpeakTextAt(text, position, "frei")
+      : commands.ttsSpeakText(text, "frei"),
   );
 };
 
@@ -300,7 +300,7 @@ export const startExport = async (
   ensureListeners();
   setExport({ key, position: 0, total: 0, path: target });
   try {
-    const result = await commands.ttsSpeakToFile(text, target);
+    const result = await commands.ttsSpeakToFile(text, target, "frei");
     if (result.status === "error") {
       setExport(null);
       toast.error(

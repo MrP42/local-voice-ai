@@ -1909,6 +1909,67 @@ async fn netzhaeppchen(text: &str, p: &StimmPruefung, erlaubt: bool) {
 }
 
 #[test]
+fn buchstimme_klasse_und_zuordnung_im_lauf() {
+    lauf(async {
+        use wai_projekte::Klasse;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(ConversationStore::open(&dir.path().join("gespraeche.db")).unwrap());
+        let text = "Ein Satz aus dem Buch.";
+        for klasse in [Klasse::Public, Klasse::Internal, Klasse::Personal] {
+            let (seite, aktuell) = Seitenbindung::test(klasse);
+            let id = format!("pt-buch-{klasse:?}");
+            buchstimme(&id, text, &seite);
+            let p = StimmPruefung::zuordnen(
+                Some(store.clone()),
+                None,
+                Some(&id),
+                text,
+                StimmText::Satz(None),
+                false,
+            );
+            netzhaeppchen(text, &p, klasse <= Klasse::Internal).await;
+            aktuell.store(
+                Klasse::Personal.zahl(),
+                std::sync::atomic::Ordering::Release,
+            );
+            netzhaeppchen(text, &p, false).await;
+        }
+    });
+}
+
+#[test]
+fn vorlesen_ohne_kennung_und_sofort_mit_steuermarke() {
+    lauf(async {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(ConversationStore::open(&dir.path().join("gespraeche.db")).unwrap());
+        let g = store.create(None).unwrap().id;
+        let id = "pt-sofort-kennung";
+        let lauf = freie_stimme_aus_speicher(&store, id, Some(&g)).unwrap();
+        let roh = "**ANTWORT:**  Guten\n Morgen! WEITER: später";
+        crate::voice_call::turn::sofort_freigeben(&lauf, roh);
+        let text = "Guten Morgen!";
+        for art in [StimmText::Satz(None), StimmText::Zeile] {
+            let p =
+                StimmPruefung::zuordnen(Some(store.clone()), Some(&g), Some(id), text, art, false);
+            netzhaeppchen(text, &p, true).await;
+        }
+        let roh_pruefung = StimmPruefung::zuordnen(
+            Some(store.clone()),
+            Some(&g),
+            Some(id),
+            roh,
+            StimmText::Satz(None),
+            false,
+        );
+        netzhaeppchen(roh, &roh_pruefung, false).await;
+        let mut ohne =
+            StimmPruefung::zuordnen(Some(store), None, None, &text, StimmText::Zeile, false);
+        ohne.vorlese_kennung();
+        netzhaeppchen(&text, &ohne, false).await;
+    });
+}
+
+#[test]
 fn netzstimme_seiten_und_feste_ansagen_vor_dem_modelllauf() {
     lauf(async {
         let store = Arc::new(ConversationStore::open_in_memory().unwrap());
@@ -1937,11 +1998,12 @@ fn netzstimme_seiten_und_feste_ansagen_vor_dem_modelllauf() {
         // Ein Buchbefehl wird erst nach der Prüfung der Seite und des Wortlauts gemerkt.
         let befehl = "Auch spätere Kapitel einbeziehen? Sag Ja.";
         assert!(feste_ansage(befehl));
-        buchstimme("pt-buchbefehl", befehl);
+        let (seite, _) = Seitenbindung::test(wai_projekte::Klasse::Public);
+        buchstimme("pt-buchbefehl", befehl, &seite);
         netzhaeppchen(befehl, &p(None, "pt-buchbefehl", befehl), true).await;
-        buchstimme(id, text);
+        buchstimme(id, text, &seite);
         let buch = p(None, id, text);
-        buchstimme(id, "Eine weitere Seite.");
+        buchstimme(id, "Eine weitere Seite.", &seite);
         netzhaeppchen(text, &buch, true).await;
         netzhaeppchen(FREMD, &p(None, id, FREMD), false).await;
         for (klasse, art9, erlaubt) in [

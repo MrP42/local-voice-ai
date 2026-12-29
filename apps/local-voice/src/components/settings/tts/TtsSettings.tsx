@@ -538,6 +538,11 @@ export const TtsSettings = () => {
   // für eine andere Seite begonnen wurden, setzen nichts mehr: bei gleichem
   // Text landete sonst Text der alten Seite per Autosave auf der neuen.
   const textSeite = useRef<string | null>(null);
+  // Mit dem Text dieses Renders festhalten, auch wenn der Aufruf erst nach
+  // dem Speichern-Dialog oder dem Laden des Lexikons erfolgt.
+  const vorleseHerkunft = textSeite.current
+    ? { seite: { page_id: textSeite.current } }
+    : ("frei" as const);
   /** Fortlaufende Nummer jedes gelungenen Ladens (lva#1249). Ein Auftrag merkt sie
    *  sich beim Start; nur bei gleicher Nummer darf sein Ergebnis übernommen,
    *  gespeichert oder rückgängig gemacht werden. Das trennt auch A, B, A. */
@@ -1822,6 +1827,7 @@ export const TtsSettings = () => {
       canon.text,
       canon.offset,
       onlyOne,
+      vorleseHerkunft,
     );
     if (result.status === "error") {
       endPartSession(session);
@@ -1901,6 +1907,7 @@ export const TtsSettings = () => {
       ? lexikonKontextFehler()
       : await commands.ttsPrewarm(
       canonicalizeTags(toSpokenScript(spokenText)),
+      vorleseHerkunft,
     );
     if (result.status === "error") {
       setPrewarm(null);
@@ -1945,7 +1952,7 @@ export const TtsSettings = () => {
       ? lexikonKontextFehler()
       : await commands.ttsSpeakText(
       canonicalizeTags(toSpokenScript(spokenText)),
-      null, null,
+      vorleseHerkunft,
     );
     if (result.status === "error") {
       endPartSession(session);
@@ -2099,6 +2106,7 @@ export const TtsSettings = () => {
       : await commands.ttsSpeakToFile(
       canonicalizeTags(toSpokenScript(spokenText)),
       target,
+      vorleseHerkunft,
     );
     if (result.status === "error") {
       setSaving(false);
@@ -3341,7 +3349,7 @@ export const TtsSettings = () => {
         if (!nextText.trim()) return;
         void commands.ttsPrefetchHead(
           canonicalizeTags(toSpokenScript(nextText)),
-          null, null,
+          { seite: { page_id: nextPart.id } },
         );
       })
       .catch(() => {
@@ -3922,7 +3930,7 @@ export const TtsSettings = () => {
       ? lexikonKontextFehler()
       : await commands.ttsSpeakText(
       canonicalizeTags(toSpokenScript(script)),
-      null, null,
+      vorleseHerkunft,
     );
     if (result.status === "error") setLastError(result.error);
   };

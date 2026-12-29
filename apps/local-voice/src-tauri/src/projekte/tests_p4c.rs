@@ -638,6 +638,67 @@ pub(crate) async fn projekt(e: &Env, klasse: Klasse) -> String {
         .id
 }
 
+#[tokio::test]
+async fn seitenklasse_strengstes_projekt_und_art9() {
+    let e = env().await;
+    let id = "page_test";
+    seite(&e, id, "Text");
+    let klasse = || e.dienst.seitenklasse(&e.ordner, id);
+    assert_eq!(klasse().await, Klasse::Public);
+    for k in [Klasse::Personal, Klasse::Internal] {
+        let p = projekt(&e, k).await;
+        e.dienst.seite_zuordnen(&p, id).await.unwrap();
+        assert_eq!(klasse().await, Klasse::Personal);
+    }
+    let p = e
+        .dienst
+        .anlegen("Art. 9", Klasse::Internal, true)
+        .await
+        .unwrap();
+    e.dienst.seite_zuordnen(&p.id, id).await.unwrap();
+    assert_eq!(klasse().await, Klasse::Special);
+}
+
+#[tokio::test]
+async fn seitenklasse_buch_fassungen_teile_und_lesefehler() {
+    let e = env().await;
+    let id = "book_123";
+    buch(&e, id, None, "Text");
+    let p = projekt(&e, Klasse::Personal).await;
+    e.dienst.buch_zuordnen(&p, id).await.unwrap();
+    let dir = e.ordner.join("library").join(id);
+    std::fs::create_dir_all(dir.join("fassungen/page_unterseite")).unwrap();
+    let buch = crate::library::LibraryBook {
+        id: id.into(),
+        text: Some(crate::library::TextVersion {
+            page_id: "page_lesen".into(),
+            ..Default::default()
+        }),
+        audio: Some(crate::library::AudioVersion {
+            transcript_page_id: Some("page_hoerbuch".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let pfad = dir.join("buch.json");
+    std::fs::write(&pfad, serde_json::to_vec(&buch).unwrap()).unwrap();
+    for seite in [id, "page_lesen", "page_hoerbuch", "page_unterseite"] {
+        assert_eq!(
+            e.dienst.seitenklasse(&e.ordner, seite).await,
+            Klasse::Personal
+        );
+    }
+    assert_eq!(
+        e.dienst.seitenklasse(&e.ordner, "page_frei").await,
+        Klasse::Public
+    );
+    std::fs::write(&pfad, b"{").unwrap();
+    assert_eq!(
+        e.dienst.seitenklasse(&e.ordner, "page_lesen").await,
+        Klasse::Restricted
+    );
+}
+
 fn real_auftrag<'a>(
     req: &'a str,
     p: &str,

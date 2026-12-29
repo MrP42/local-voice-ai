@@ -1010,11 +1010,12 @@ pub async fn voice_call_synthesize(
         if let (Some(buch), Some(id)) = (book_id.as_deref(), request_id.as_deref()) {
             if projekt::feste_ansage(&text) && crate::commands::pages::page_path(&app, buch).is_ok()
             {
-                projekt::buchstimme(id, &text);
+                let seite = crate::projekte::zustand::Seitenbindung::neu(&app, buch).await;
+                projekt::buchstimme(id, &text, &seite);
             }
         }
     }
-    let pruefung = projekt::StimmPruefung::neu(
+    let mut pruefung = projekt::StimmPruefung::neu(
         &app,
         conversation_id.as_deref(),
         request_id.as_deref(),
@@ -1023,6 +1024,9 @@ pub async fn voice_call_synthesize(
         !schutz.ist_leer(),
     )
     .await;
+    if let Some(buch) = book_id.as_deref() {
+        pruefung.buch_binden(buch);
+    }
     let wav = tts
         .synthesize_wav(&text, &schutz, Some(&cancel), Some(&pruefung))
         .await;

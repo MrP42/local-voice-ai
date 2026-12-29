@@ -119,6 +119,39 @@ fn resolve(
 /// Fehler, wenn der Sofort-Sprecher in einem Projekt- oder Notizbuchgespraech gefragt wird.
 pub const SOFORT_GESPERRT: &str = "sofort_gesperrt";
 
+/// Sprechfassung der Steuerzeile wie in liesSofort. Die Entscheidung, ob der
+/// Sprecher tatsächlich zum Zug kommt, bleibt bei der Gesprächssteuerung.
+fn sofort_sprechtext(roh: &str) -> Option<String> {
+    static MARKE: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+        regex::Regex::new(
+            r#"(?i)^[*_"„“'`]* *(ANTWORT|WEITER|SUCHE|ABBRUCH) *[*_"“”'`]* *[:：] *[*_"“”'`]* *"#,
+        )
+        .expect("MARKE")
+    });
+    static ZWEITE: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+        regex::Regex::new(r"(^|[.!?…] +)(?:ANTWORT|WEITER|SUCHE|ABBRUCH) *[:：]").expect("ZWEITE")
+    });
+    let zeile = roh
+        .split(|c: char| (c.is_whitespace() && c as u32 != 0x85) || c as u32 == 0xfeff)
+        .filter(|teil| !teil.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let text = &zeile[MARKE.find(&zeile)?.end()..];
+    let ende = ZWEITE
+        .captures(text)
+        .and_then(|treffer| treffer.get(1))
+        .map_or(text.len(), |grenze| grenze.end());
+    let text = text[..ende].trim_end_matches(' ');
+    (!text.is_empty() && text.encode_utf16().count() <= 280).then(|| text.to_owned())
+}
+
+pub(super) fn sofort_freigeben(lauf: &super::projekt::StimmLauf, ausgabe: &str) {
+    if let Some(text) = sofort_sprechtext(ausgabe) {
+        lauf.text_freigeben(&text, StimmText::Satz(None));
+        lauf.text_freigeben(&text, StimmText::Zeile);
+    }
+}
+
 /// Ein Durchgang eines Modells als roher Textstrom (Ereignisse `delta`, am Ende `usage`).
 #[tauri::command]
 #[specta::specta]
@@ -268,7 +301,7 @@ pub async fn voice_call_turn(
             else {
                 return;
             };
-            if let Some(lauf) = &stimme {
+            if let Some(lauf) = stimme.as_ref().filter(|_| !nur_sprecher) {
                 for satz in &strom.prosa_stuecke()[vorher..] {
                     lauf.text_freigeben(satz, StimmText::Satz(None));
                 }
@@ -340,11 +373,15 @@ pub async fn voice_call_turn(
                 .concat();
             if gesichert {
                 if let Some(lauf) = &stimme {
-                    let strom = tor_strom.lock().unwrap_or_else(|e| e.into_inner());
-                    for satz in strom.prosa_stuecke() {
-                        lauf.text_freigeben(satz, StimmText::Satz(None));
+                    if nur_sprecher {
+                        sofort_freigeben(lauf, &ausgabe);
+                    } else {
+                        let strom = tor_strom.lock().unwrap_or_else(|e| e.into_inner());
+                        for satz in strom.prosa_stuecke() {
+                            lauf.text_freigeben(satz, StimmText::Satz(None));
+                        }
+                        lauf.text_freigeben(&prosa, StimmText::Zeile);
                     }
-                    lauf.text_freigeben(&prosa, StimmText::Zeile);
                 }
             }
             if !hinaus.is_empty() {

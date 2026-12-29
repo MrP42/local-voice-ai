@@ -396,6 +396,55 @@ impl ProjektDienst {
             .map_or(0, |e| e.len() as u32)
     }
 
+    /// Links aus der Datenbank lesen, ohne den Abgleich oder die Sichtfilter der UI.
+    pub(crate) async fn seitenklasse(&self, data: &Path, id: &str) -> Klasse {
+        self.seitenklasse_lesen(data, id)
+            .await
+            .unwrap_or(Klasse::Restricted)
+    }
+
+    async fn seitenklasse_lesen(&self, data: &Path, id: &str) -> Option<Klasse> {
+        use crate::library_layout::{gueltige_seite, gueltiges_buch, versand_buecher};
+        if !gueltige_seite(id) && !gueltiges_buch(id) {
+            return None;
+        }
+        let zuordnungen = self.verz.zuordnungsklassen(&self.principal).await.ok()?;
+        let mut links = HashSet::from([seite_link(id), buch_link(id)]);
+        let mut hat_buch = false;
+        for (link, ..) in &zuordnungen {
+            if let Some(buch) = buch_id(link) {
+                if !gueltiges_buch(buch) {
+                    return None;
+                }
+                hat_buch = true;
+            } else if super::herkunft::seite_id(link).is_none() {
+                return None;
+            }
+        }
+        if gueltiges_buch(id) || hat_buch {
+            let buecher = versand_buecher(data, id)?;
+            if gueltiges_buch(id) {
+                links.extend(buecher.get(id)?.iter().map(|seite| seite_link(seite)));
+            } else {
+                for (buch, seiten) in buecher {
+                    if seiten.contains(id) {
+                        links.insert(buch_link(&buch));
+                    }
+                }
+            }
+        }
+        Some(
+            zuordnungen
+                .into_iter()
+                .filter(|(link, ..)| links.contains(link))
+                .map(|(_, eintrag, projekt, art9)| {
+                    super::tor::klasse_wirksam(eintrag, projekt, art9)
+                })
+                .max()
+                .unwrap_or(Klasse::Public),
+        )
+    }
+
     pub async fn projekte(&self) -> Res<Vec<SuiteProjekt>> {
         let h = self.herkunft().await?;
         let alle = self.verz.projekte_auflisten(&self.principal, true).await?;

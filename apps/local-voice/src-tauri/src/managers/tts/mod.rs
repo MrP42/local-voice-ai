@@ -550,7 +550,14 @@ impl TtsCore {
     }
 
     async fn engine_fuer(&self, pruefung: Option<&StimmPruefung>) -> Result<EngineImpl, String> {
-        let engine = self.engine_snapshot();
+        self.engine_pruefen(self.engine_snapshot(), pruefung).await
+    }
+
+    async fn engine_pruefen(
+        &self,
+        engine: EngineImpl,
+        pruefung: Option<&StimmPruefung>,
+    ) -> Result<EngineImpl, String> {
         if let Some(p) = pruefung {
             if engine.ist_netzstimme() && !p.netz_erlaubt().await {
                 let lokal = self.lokale_ersatzstimme.lock().unwrap().clone();
@@ -1144,7 +1151,25 @@ impl TtsCore {
         // Settings-Wechsel währenddessen kann keine Bytes mehr unter
         // fremdem Tag ablegen (TOCTOU-Befund aus dem A3/E1-Review).
         let engine = self.engine_fuer(pruefung).await?;
-        let voice = self.effective_voice(&engine, voice);
+        self.fetch_wav_mit(
+            engine, port, seed, text, voice, cancel, fetch, schutz, pruefung,
+        )
+        .await
+    }
+
+    async fn fetch_wav_mit(
+        &self,
+        engine: EngineImpl,
+        port: u16,
+        seed: i64,
+        rohtext: &str,
+        sprecher: Option<&str>,
+        cancel: Option<&Arc<AtomicBool>>,
+        fetch: Fetch,
+        schutz: &Schutz,
+        pruefung: Option<&StimmPruefung>,
+    ) -> Result<Vec<u8>, String> {
+        let voice = self.effective_voice(&engine, sprecher);
         // Guardrails eines Registry-Anbieters VOR dem Cache: auch schon
         // synthetisiertes Audio eines inzwischen gesperrten Anbieters wird
         // nicht mehr ausgeliefert (Lizenz-Opt-in, Zustimmung, Fernzugriff).
@@ -1160,7 +1185,7 @@ impl TtsCore {
         // ihren bisherigen Schluessel. Eingesetzte Aussprachen (`schutz`) werden hier
         // verbraucht: der Schluessel entsteht allein aus dem fertigen Engine-Text, und es
         // folgt keine weitere Aufbereitung.
-        let text = self.spoken_text_geschuetzt(&engine, text, schutz)?;
+        let text = self.spoken_text_geschuetzt(&engine, rohtext, schutz)?;
         let text = text.as_str();
         // Unveränderter Satz + gleiche Stimme/Seed/Engine → aus dem Cache,
         // ohne Server. Der Cache-Lookup bleibt VOR der Engine: was schon
@@ -1207,6 +1232,18 @@ impl TtsCore {
         }
         // Cache-Miss: durch den Engine-Schnappschuss (Fish: der bisherige
         // HTTP-POST; Piper: ein Subprozess).
+        // Während des Wartens auf den Cache kann die Seite zugeordnet worden
+        // sein. Die Ersatzstimme braucht ihren eigenen Text und Cache-Schlüssel.
+        if engine.ist_netzstimme() && pruefung.is_some() {
+            let aktuell = self.engine_pruefen(engine.clone(), pruefung).await?;
+            if !aktuell.ist_netzstimme() {
+                drop(_claim);
+                return Box::pin(self.fetch_wav_mit(
+                    aktuell, port, seed, rohtext, sprecher, cancel, fetch, schutz, pruefung,
+                ))
+                .await;
+            }
+        }
         let bytes = self
             .engine_synthesize(&engine, port, seed, text, voice.as_deref(), cancel)
             .await?;
@@ -3214,6 +3251,7 @@ impl TtsManager {
         raw: &str,
         char_offset: usize,
         only_one: bool,
+        pruefung: Option<Arc<StimmPruefung>>,
     ) -> Result<usize, String> {
         let _update_start = crate::update_gate::pruefe_start(&self.app, crate::update_gate::Grund::Vorlesen)?;
         // Ganzer Text wie in `speak_text_at`: die Grenze gilt je Satz, sonst
@@ -3239,14 +3277,14 @@ impl TtsManager {
             (sentences, paragraphs, index)
         };
         *self.speak_session.lock().unwrap() = Some(SpeakSession {
-            pruefung: None,
+            pruefung: pruefung.clone(),
             book_page: if only_one { None } else { self.book_page() },
             timing: timing::BookTiming::default(),
             sentences: session_sentences.clone(),
             paragraph_ends: session_paragraphs.clone(),
             position: start,
         });
-        self.run_speak_session(session_sentences, session_paragraphs, start, None)
+        self.run_speak_session(session_sentences, session_paragraphs, start, pruefung)
             .await
     }
 
@@ -3255,11 +3293,17 @@ impl TtsManager {
     /// Text aus dem Cache, auch wenn der Server laengst beendet ist. Laeuft
     /// auch waehrend des Vorlesens (ein Aufruf zur Zeit; ein neuer Lauf
     /// storniert den vorigen). Meldet Fortschritt ueber `tts-prewarm-progress`.
-    pub async fn prewarm(self: &Arc<Self>, raw: &str) -> Result<u32, String> {
+    pub(crate) async fn prewarm(
+        self: &Arc<Self>,
+        raw: &str,
+        pruefung: Option<&StimmPruefung>,
+    ) -> Result<u32, String> {
         use tauri::Emitter;
         let max_chars = *self.core.max_chars.lock().unwrap();
         let utterances = self.utterances(raw.trim()).await;
         // Nur die Stuecke, die wirklich fehlen.
+        let engine = self.core.engine_fuer(pruefung).await?;
+        let seed = *self.core.seed.lock().unwrap();
         let mut jobs: Vec<(String, Option<String>)> = Vec::new();
         for (sentence, voice) in &utterances {
             let Some(part) = protocol::prepare_text(sentence, max_chars) else {
@@ -3267,7 +3311,10 @@ impl TtsManager {
             };
             for piece in protocol::split_pauses(&part.text) {
                 if let protocol::SpeechPart::Speak(text) = piece {
-                    if !self.core.has_cached_for(&text, voice.as_deref()) {
+                    if !self
+                        .core
+                        .has_cached_mit(&engine, &text, voice.as_deref(), seed)
+                    {
                         jobs.push((text, voice.clone()));
                     }
                 }
@@ -3292,7 +3339,8 @@ impl TtsManager {
         }
         emit(0, false);
         self.refresh_from_settings();
-        self.ensure_engine_ready().await?;
+        let engine = self.core.engine_fuer(pruefung).await?;
+        self.ensure_engine(engine).await?;
         self.bind_seed_voice().await;
         let port = *self.core.port.lock().unwrap();
         let seed = *self.core.seed.lock().unwrap();
@@ -3303,7 +3351,15 @@ impl TtsManager {
                 return Err("abgebrochen".to_string());
             }
             self.core
-                .fetch_wav(port, seed, &text, voice.as_deref())
+                .fetch_wav_geschuetzt(
+                    port,
+                    seed,
+                    &text,
+                    voice.as_deref(),
+                    Some(&cancel),
+                    &Schutz::leer(),
+                    pruefung,
+                )
                 .await?;
             done += 1;
             emit(done, false);
@@ -5005,6 +5061,7 @@ impl TtsManager {
         self: &Arc<Self>,
         raw: &str,
         out_path: &str,
+        pruefung: Option<&StimmPruefung>,
     ) -> Result<(usize, String), String> {
         let book_page = self.book_page();
         let max_chars = *self.core.max_chars.lock().unwrap();
@@ -5038,9 +5095,11 @@ impl TtsManager {
         // aus — genau dafuer gibt es den Cache. Dieselbe Entscheidung trifft
         // das Vorlesen seit jeher (`ensure_server_for`); nur der Export ging
         // bisher jedes Mal ueber die Engine.
-        let mut engine_started = !self.export_fully_cached(&utterances, max_chars);
+        let engine = self.core.engine_fuer(pruefung).await?;
+        let mut engine_started = !self.export_fully_cached(&utterances, max_chars)
+            || (pruefung.is_some() && !self.core.playback_cached(&engine, &utterances, 0));
         if engine_started {
-            self.ensure_engine_ready().await?;
+            self.ensure_engine(engine).await?;
         } else {
             log::info!("export served entirely from cache — no engine needed");
         }
@@ -5101,7 +5160,15 @@ impl TtsManager {
                 };
                 let bytes = match self
                     .core
-                    .fetch_wav(port, seed, &text, voice.as_deref())
+                    .fetch_wav_geschuetzt(
+                        port,
+                        seed,
+                        &text,
+                        voice.as_deref(),
+                        Some(&cancel),
+                        &Schutz::leer(),
+                        pruefung,
+                    )
                     .await
                 {
                     Ok(bytes) => bytes,
@@ -5113,11 +5180,20 @@ impl TtsManager {
                         log::warn!(
                             "export: Cache-Fehlschlag trotz Vorpruefung ({error}) — Engine wird nachtraeglich gestartet"
                         );
-                        self.ensure_engine_ready().await?;
+                        let engine = self.core.engine_fuer(pruefung).await?;
+                        self.ensure_engine(engine).await?;
                         engine_started = true;
                         port = *self.core.port.lock().unwrap();
                         self.core
-                            .fetch_wav(port, seed, &text, voice.as_deref())
+                            .fetch_wav_geschuetzt(
+                                port,
+                                seed,
+                                &text,
+                                voice.as_deref(),
+                                Some(&cancel),
+                                &Schutz::leer(),
+                                pruefung,
+                            )
                             .await?
                     }
                     Err(error) => return Err(error),
@@ -8426,6 +8502,84 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
                 "mock|B|Satz drei."
             ])
         );
+    }
+
+    #[tokio::test]
+    async fn seitenstimme_vorlesen_fortsetzen_vorberechnen_und_live() {
+        use crate::projekte::zustand::Seitenbindung;
+        use wai_projekte::Klasse;
+
+        for klasse in [
+            Klasse::Personal,
+            Klasse::Public,
+            Klasse::Internal,
+            Klasse::Restricted,
+        ] {
+            let stage = stage("A");
+            let core = &stage.core;
+            let netz = Arc::new(MockEngine::tagged("netz"));
+            netz.netz.store(true, Ordering::Release);
+            *core.engine.lock().unwrap() = EngineImpl::Mock(netz.clone());
+            *core.lokale_ersatzstimme.lock().unwrap() =
+                Some(EngineImpl::Mock(stage.engine.clone()));
+            let (seite, aktuell) = Seitenbindung::test(klasse);
+            let pruefung = StimmPruefung::seite(seite);
+            let cancel = Arc::new(AtomicBool::new(false));
+            for start in [0, 1] {
+                let saetze = single_voice(vec!["Erster Satz.".into(), "Zweiter Satz.".into()]);
+                core.speak_sentence_run_paragraphs(
+                    saetze,
+                    &[],
+                    start,
+                    None,
+                    None,
+                    None,
+                    Some(&pruefung),
+                )
+                .await
+                .unwrap();
+            }
+            core.fetch_wav_geschuetzt(
+                1,
+                42,
+                "Vorberechnen.",
+                None,
+                Some(&cancel),
+                &Schutz::leer(),
+                Some(&pruefung),
+            )
+            .await
+            .unwrap();
+            core.fetch_and_play_pipelined(
+                &single_voice(vec!["Live.".into()]),
+                0,
+                cancel,
+                None,
+                None,
+                &[],
+                Some(&pruefung),
+            )
+            .await
+            .unwrap();
+            let frei = klasse <= Klasse::Internal;
+            let netz_aufrufe = netz.calls.load(Ordering::Acquire);
+            assert_eq!(netz_aufrufe > 0, frei);
+            assert_eq!(stage.engine.calls.load(Ordering::Acquire) > 0, !frei);
+            aktuell.store(Klasse::Personal.zahl(), Ordering::Release);
+            core.fetch_wav_geschuetzt(
+                1,
+                42,
+                "Neu nach Zuordnung.",
+                None,
+                None,
+                &Schutz::leer(),
+                Some(&pruefung),
+            )
+            .await
+            .unwrap();
+            assert_eq!(netz.calls.load(Ordering::Acquire), netz_aufrufe);
+            assert!(stage.engine.calls.load(Ordering::Acquire) > 0);
+        }
     }
 
     #[tokio::test]

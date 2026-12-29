@@ -24,44 +24,89 @@ pub async fn tts_wort_probe(app: AppHandle, text: String) -> Result<Vec<u8>, Str
         .map_err(|_| "Aussprache-Probe fehlgeschlagen.".into())
 }
 
+/// Pflichtangabe für jeden Vorleseauftrag. Fehlende Gesprächskennungen
+/// werden als leere Zeichenketten übergeben und lassen nur lokale Stimmen zu.
+#[derive(serde::Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum VorleseHerkunft {
+    Seite {
+        page_id: String,
+    },
+    Gespraech {
+        conversation_id: String,
+        request_id: String,
+    },
+    Frei,
+}
+
+#[cfg(test)]
+mod herkunft_tests {
+    use super::VorleseHerkunft;
+    use serde_json::json;
+
+    #[test]
+    fn herkunft_ist_pflicht_und_gespraech_braucht_beide_felder() {
+        for wert in [
+            json!(null),
+            json!({}),
+            json!({"gespraech": {"request_id": "id"}}),
+            json!({"gespraech": {"conversation_id": "g"}}),
+            json!({"seite": {}}),
+        ] {
+            assert!(serde_json::from_value::<VorleseHerkunft>(wert).is_err());
+        }
+        for wert in [
+            json!("frei"),
+            json!({"seite": {"page_id": "page_test"}}),
+            json!({"gespraech": {"conversation_id": "", "request_id": ""}}),
+        ] {
+            assert!(serde_json::from_value::<VorleseHerkunft>(wert).is_ok());
+        }
+    }
+}
+
+impl VorleseHerkunft {
+    async fn pruefung(
+        self,
+        app: &AppHandle,
+        text: &str,
+    ) -> Option<Arc<crate::voice_call::projekt::StimmPruefung>> {
+        use crate::voice_call::projekt::{StimmPruefung, StimmText};
+        let pruefung = match self {
+            Self::Frei => return None,
+            Self::Seite { page_id } => {
+                let seite = crate::projekte::zustand::Seitenbindung::neu(app, &page_id).await;
+                StimmPruefung::seite(seite)
+            }
+            Self::Gespraech {
+                conversation_id,
+                request_id,
+            } => {
+                let mut pruefung = StimmPruefung::neu(
+                    app,
+                    Some(&conversation_id),
+                    Some(&request_id),
+                    text,
+                    StimmText::Zeile,
+                    false,
+                )
+                .await;
+                pruefung.vorlese_kennung();
+                pruefung
+            }
+        };
+        Some(Arc::new(pruefung))
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn tts_speak_text(
     app: AppHandle,
     text: String,
-    conversation_id: Option<String>,
-    request_id: Option<String>,
+    herkunft: VorleseHerkunft,
 ) -> Result<(), String> {
-    let tts = app.state::<Arc<TtsManager>>().inner().clone();
-    let pruefung = vorlese_pruefung(
-        &app,
-        &text,
-        conversation_id.as_deref(),
-        request_id.as_deref(),
-    )
-    .await;
-    tts.speak_text_at(&text, 0, pruefung).await.map(|_| ())
-}
-
-async fn vorlese_pruefung(
-    app: &AppHandle,
-    text: &str,
-    gespraech: Option<&str>,
-    id: Option<&str>,
-) -> Option<Arc<crate::voice_call::projekt::StimmPruefung>> {
-    if gespraech.is_none() && id.is_none() {
-        return None;
-    }
-    let pruefung = crate::voice_call::projekt::StimmPruefung::neu(
-        app,
-        gespraech,
-        id,
-        text,
-        crate::voice_call::projekt::StimmText::Zeile,
-        false,
-    )
-    .await;
-    Some(Arc::new(pruefung))
+    tts_speak_text_at(app, text, 0, herkunft).await
 }
 
 /// Den ganzen Text vorlesen, beginnend beim Satz `sentence_index` (nullbasiert).
@@ -74,9 +119,11 @@ pub async fn tts_speak_text_at(
     app: AppHandle,
     text: String,
     sentence_index: u32,
+    herkunft: VorleseHerkunft,
 ) -> Result<(), String> {
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
-    tts.speak_text_at(&text, sentence_index as usize, None)
+    let pruefung = herkunft.pruefung(&app, &text).await;
+    tts.speak_text_at(&text, sentence_index as usize, pruefung)
         .await
         .map(|_| ())
 }
@@ -90,9 +137,11 @@ pub async fn tts_speak_text_from(
     text: String,
     char_offset: u32,
     only_one: bool,
+    herkunft: VorleseHerkunft,
 ) -> Result<(), String> {
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
-    tts.speak_text_from(&text, char_offset as usize, only_one)
+    let pruefung = herkunft.pruefung(&app, &text).await;
+    tts.speak_text_from(&text, char_offset as usize, only_one, pruefung)
         .await
         .map(|_| ())
 }
@@ -101,9 +150,17 @@ pub async fn tts_speak_text_from(
 /// Der Aufruf endet am Quellende oder bei Abbruch. Offsets: UTF-16 im Original.
 #[tauri::command]
 #[specta::specta]
-pub async fn tts_live_speak(app: AppHandle, request: LiveSpeechRequest) -> Result<(), String> {
+pub async fn tts_live_speak(
+    app: AppHandle,
+    request: LiveSpeechRequest,
+    herkunft: VorleseHerkunft,
+) -> Result<(), String> {
+    if !matches!(&herkunft, VorleseHerkunft::Seite { page_id } if page_id == &request.page_id) {
+        return Err("tts_live:invalid_request".into());
+    }
+    let pruefung = herkunft.pruefung(&app, &request.text).await;
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
-    tts.live_speak(request).await
+    tts.live_speak(request, pruefung).await
 }
 
 /// Nach A1-Epochenprüfung durch den Reader mit der aktuellen SPRECH-Epoche liefern.
@@ -130,10 +187,15 @@ pub fn tts_live_cancel(app: AppHandle, session_id: String, session_generation: u
 /// Kehrt sofort zurueck; Fortschritt kommt ueber `tts-prewarm-progress`.
 #[tauri::command]
 #[specta::specta]
-pub async fn tts_prewarm(app: AppHandle, text: String) -> Result<(), String> {
+pub async fn tts_prewarm(
+    app: AppHandle,
+    text: String,
+    herkunft: VorleseHerkunft,
+) -> Result<(), String> {
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = tts.prewarm(&text).await {
+        let pruefung = herkunft.pruefung(&app, &text).await;
+        if let Err(e) = tts.prewarm(&text, pruefung.as_deref()).await {
             log::warn!("prewarm: {e}");
         }
     });
@@ -154,22 +216,12 @@ pub fn tts_prewarm_cancel(app: AppHandle) -> Result<(), String> {
 pub async fn tts_prefetch_head(
     app: AppHandle,
     text: String,
-    conversation_id: Option<String>,
-    request_id: Option<String>,
+    herkunft: VorleseHerkunft,
 ) -> Result<(), String> {
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
-    let pruefung = vorlese_pruefung(
-        &app,
-        &text,
-        conversation_id.as_deref(),
-        request_id.as_deref(),
-    )
-    .await;
-    if let Some(p) = pruefung {
-        return tts.prefetch_head(&text, Some(&p)).await.map(|_| ());
-    }
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = tts.prefetch_head(&text, None).await {
+        let pruefung = herkunft.pruefung(&app, &text).await;
+        if let Err(e) = tts.prefetch_head(&text, pruefung.as_deref()).await {
             log::warn!("prefetch: {e}");
         }
     });
@@ -183,7 +235,7 @@ pub async fn tts_speak_clipboard(app: AppHandle) -> Result<(), String> {
         .clipboard()
         .read_text()
         .map_err(|e| format!("clipboard read failed: {e}"))?;
-    tts_speak_text(app, text, None, None).await
+    tts_speak_text(app, text, VorleseHerkunft::Frei).await
 }
 
 #[tauri::command]
@@ -938,14 +990,23 @@ pub async fn tts_voicechange_file(app: AppHandle, wav_path: String) -> Result<St
 /// Einstellung `tts_export_format`, nicht die Endung des Zielpfads.
 #[tauri::command]
 #[specta::specta]
-pub fn tts_speak_to_file(app: AppHandle, text: String, out_path: String) -> Result<String, String> {
+pub fn tts_speak_to_file(
+    app: AppHandle,
+    text: String,
+    out_path: String,
+    herkunft: VorleseHerkunft,
+) -> Result<String, String> {
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
     // Denselben Pfad, den `speak_to_file` gleich selbst berechnet — hier
     // vorweg, weil der Lauf erst im Hintergrund faellt und die Oberflaeche
     // den Pfad SOFORT braucht. Die Regel steht nur einmal, im Manager.
     let written = tts.export_target_path(&out_path);
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = tts.speak_to_file(&text, &out_path).await {
+        let pruefung = herkunft.pruefung(&app, &text).await;
+        if let Err(e) = tts
+            .speak_to_file(&text, &out_path, pruefung.as_deref())
+            .await
+        {
             log::warn!("tts export failed: {e}");
             let _ = tauri::Emitter::emit(
                 &tts.app_handle(),

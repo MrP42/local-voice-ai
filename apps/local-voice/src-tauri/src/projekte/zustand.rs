@@ -36,6 +36,85 @@ pub struct ProjekteZustand {
     dienste: OnceCell<Arc<Dienste>>,
 }
 
+/// Jede Freigabe liest die aktuelle Zuordnung. Fehlende Dienste, Seiten oder
+/// unlesbare Bestände erlauben ausschließlich lokale Verarbeitung.
+pub(crate) async fn seitenklasse(app: &AppHandle, id: &str) -> wai_projekte::Klasse {
+    use crate::commands::pages;
+    use wai_projekte::Klasse;
+    let Some(zustand) = app.try_state::<ProjekteZustand>() else {
+        return Klasse::Restricted;
+    };
+    let Ok(dienste) = zustand.dienste().await else {
+        return Klasse::Restricted;
+    };
+    let Ok(data) = pages::data_root(app) else {
+        return Klasse::Restricted;
+    };
+    if crate::library_layout::gueltige_seite(id) && pages::page_path(app, id).is_err() {
+        return Klasse::Restricted;
+    }
+    dienste.projekte.seitenklasse(&data, id).await
+}
+
+/// Ein einmal geschützter Lauf bleibt geschützt. Ein zunächst freier Lauf
+/// braucht vor jeder weiteren Netznutzung eine frische Freigabe.
+#[derive(Clone)]
+pub(crate) struct Seitenbindung {
+    id: String,
+    quelle: Seitenquelle,
+    anfang: wai_projekte::Klasse,
+}
+
+#[derive(Clone)]
+enum Seitenquelle {
+    App(AppHandle),
+    #[cfg(test)]
+    Test(Arc<std::sync::atomic::AtomicI64>),
+}
+
+impl Seitenbindung {
+    pub(crate) async fn neu(app: &AppHandle, id: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            quelle: Seitenquelle::App(app.clone()),
+            anfang: seitenklasse(app, id).await,
+        }
+    }
+
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(crate) fn anfang_frei(&self) -> bool {
+        self.anfang <= wai_projekte::Klasse::Internal
+    }
+
+    pub(crate) async fn netz_erlaubt(&self) -> bool {
+        if !self.anfang_frei() {
+            return false;
+        }
+        let klasse = match &self.quelle {
+            Seitenquelle::App(app) => seitenklasse(app, &self.id).await,
+            #[cfg(test)]
+            Seitenquelle::Test(klasse) => {
+                wai_projekte::Klasse::aus_zahl(klasse.load(std::sync::atomic::Ordering::Acquire))
+            }
+        };
+        klasse <= wai_projekte::Klasse::Internal
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test(klasse: wai_projekte::Klasse) -> (Self, Arc<std::sync::atomic::AtomicI64>) {
+        let aktuell = Arc::new(std::sync::atomic::AtomicI64::new(klasse.zahl()));
+        let seite = Self {
+            id: "page_test".into(),
+            quelle: Seitenquelle::Test(aktuell.clone()),
+            anfang: klasse,
+        };
+        (seite, aktuell)
+    }
+}
+
 impl ProjekteZustand {
     pub fn neu(app: AppHandle) -> Self {
         Self {

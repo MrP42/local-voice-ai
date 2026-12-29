@@ -47,7 +47,7 @@ use crate::projekte::tor::{
     Abbruch, Bindung, Nachricht, ProjektTor, PromptTeile, Rolle, Stimmbeleg, Versandauftrag, Weg,
     Ziel,
 };
-use crate::projekte::zustand::ProjekteZustand;
+use crate::projekte::zustand::{ProjekteZustand, Seitenbindung};
 
 /// Code und Text, wenn ein Werkzeug in einem Projektgespräch gerufen wird.
 pub const WERKZEUGE_AUS: &str =
@@ -82,6 +82,11 @@ struct FreieTexte {
     zeilen: Vec<[u8; 32]>,
 }
 
+struct Buchbeleg {
+    seite: Seitenbindung,
+    saetze: Mutex<Vec<[u8; 32]>>,
+}
+
 pub(super) struct StimmLauf {
     id: String,
     gespraech: Option<String>,
@@ -89,7 +94,7 @@ pub(super) struct StimmLauf {
     saetze: Vec<[u8; 32]>,
     gesprochen: Vec<[u8; 32]>,
     antwort: [u8; 32],
-    buch: Option<Mutex<Vec<[u8; 32]>>>,
+    buch: Option<Buchbeleg>,
     frei: Option<Mutex<FreieTexte>>,
 }
 
@@ -122,8 +127,8 @@ impl StimmLauf {
     }
 
     fn buchtext(&self, text: &[u8; 32]) -> bool {
-        self.buch.as_ref().is_some_and(|saetze| {
-            saetze
+        self.buch.as_ref().is_some_and(|buch| {
+            buch.saetze
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .contains(text)
@@ -193,11 +198,18 @@ fn freie_stimme_aus_speicher(
 
 /// Die Buch-Engine hat keinen Gesprächsspeicher. Nur der Kern kennt die
 /// tatsächlich ausgegebenen Sprechfassungen, auch vor der fertigen Antwort.
-pub(crate) fn buchstimme(id: &str, text: &str) {
+pub(crate) fn buchstimme(id: &str, text: &str, seite: &Seitenbindung) {
     let mut liste = stimmen();
+    if !seite.anfang_frei() {
+        liste.retain(|lauf| lauf.id != id);
+        return;
+    }
     if let Some(lauf) = liste.iter().find(|l| l.id == id) {
-        if let Some(saetze) = &lauf.buch {
-            let mut saetze = saetze.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(buch) = &lauf.buch {
+            if buch.seite.id() != seite.id() {
+                return;
+            }
+            let mut saetze = buch.saetze.lock().unwrap_or_else(|e| e.into_inner());
             let m = merkmal(text);
             if !saetze.contains(&m) {
                 saetze.push(m);
@@ -214,7 +226,10 @@ pub(crate) fn buchstimme(id: &str, text: &str) {
             saetze: Vec::new(),
             gesprochen: Vec::new(),
             antwort: [0; 32],
-            buch: Some(Mutex::new(vec![merkmal(text)])),
+            buch: Some(Buchbeleg {
+                seite: seite.clone(),
+                saetze: Mutex::new(vec![merkmal(text)]),
+            }),
             frei: None,
         },
     );
@@ -280,6 +295,7 @@ fn sprechfassung(text: &str) -> String {
 
 /// Die Prüfung reist mit dem Text, auch wenn zwischen zwei Sätzen die Stimme wechselt.
 pub struct StimmPruefung {
+    seite: Option<Seitenbindung>,
     store: Option<Arc<ConversationStore>>,
     tor: Option<Arc<ProjektTor>>,
     lauf: Option<Arc<StimmLauf>>,
@@ -333,6 +349,7 @@ impl StimmPruefung {
         let id = id.filter(|s| !s.is_empty());
         let lauf = id.and_then(|id| stimmen().iter().find(|l| l.id == id).cloned());
         Self {
+            seite: None,
             store,
             tor: None,
             lauf,
@@ -343,6 +360,28 @@ impl StimmPruefung {
             ersetzt,
             fest: !ersetzt && matches!(art, StimmText::Satz(None)) && feste_ansage(text),
         }
+    }
+
+    pub(crate) fn seite(seite: Seitenbindung) -> Self {
+        let mut pruefung = Self::zuordnen(None, None, None, "", StimmText::Zeile, false);
+        pruefung.seite = Some(seite);
+        pruefung
+    }
+
+    pub(crate) fn vorlese_kennung(&mut self) {
+        self.ersetzt |= self
+            .gespraech
+            .as_deref()
+            .is_none_or(|g| g.trim().is_empty())
+            || self.id.as_deref().is_none_or(|id| id.trim().is_empty());
+    }
+
+    pub(crate) fn buch_binden(&mut self, id: &str) {
+        self.ersetzt |= !self
+            .lauf
+            .as_ref()
+            .and_then(|lauf| lauf.buch.as_ref())
+            .is_some_and(|buch| buch.seite.id() == id);
     }
 
     fn aktueller_lauf(&self) -> Option<&StimmLauf> {
@@ -357,20 +396,34 @@ impl StimmPruefung {
         let Some(lauf) = self.aktueller_lauf() else {
             return false;
         };
-        if matches!(self.art, StimmText::Satz(None)) && lauf.buchtext(&self.text) {
-            return true;
-        }
         lauf.gespraech == self.gespraech
             && lauf.frei.is_some()
             && (self.fest || lauf.freier_text(&self.text, self.art))
     }
 
     pub(crate) async fn netz_erlaubt(&self) -> bool {
+        if let Some(seite) = &self.seite {
+            return seite.netz_erlaubt().await;
+        }
         let (Some(store), Some(id)) = (&self.store, &self.id) else {
             return false;
         };
         if self.ersetzt {
             return false;
+        }
+        if let Some(buch) = self.lauf.as_ref().and_then(|lauf| lauf.buch.as_ref()) {
+            if !matches!(self.art, StimmText::Satz(None)) || !buch.seite.netz_erlaubt().await {
+                return false;
+            }
+            if !self
+                .aktueller_lauf()
+                .is_some_and(|lauf| lauf.buchtext(&self.text))
+            {
+                return false;
+            }
+            if self.gespraech.is_none() {
+                return true;
+            }
         }
         let Some(g) = &self.gespraech else {
             return self.frei_erlaubt();
@@ -400,7 +453,13 @@ impl StimmPruefung {
         };
         match bindung {
             ProjectBinding::Missing => false,
-            ProjectBinding::None => gespeichert || self.frei_erlaubt(),
+            ProjectBinding::None => {
+                gespeichert
+                    || self.frei_erlaubt()
+                    || self
+                        .aktueller_lauf()
+                        .is_some_and(|l| l.buchtext(&self.text))
+            }
             ProjectBinding::Project(p) => self.projekt_erlaubt(g, &p).await,
         }
     }
