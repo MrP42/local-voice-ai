@@ -10827,6 +10827,13 @@
     }
   },
   "projekte": {
+    "umbenennung": {
+      "titel": "Umbenennung nicht abgeschlossen",
+      "text": "Projekt und Ordner heißen gerade verschieden: „{{alt}}“ und „{{neu}}“. Welcher Name soll gelten?",
+      "alt": "„{{name}}“ behalten",
+      "neu": "„{{name}}“ übernehmen",
+      "beschaedigt": "Die Umbenennung von „{{name}}“ wurde unterbrochen und lässt sich hier nicht abschließen, weil der Vermerk dazu unvollständig ist. Projekt und Ordner bleiben unverändert."
+    },
     "menu": {
       "suiteProjekt": "Suite-Projekt …"
     },

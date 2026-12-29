@@ -13,6 +13,7 @@ import { BookCover } from "../../library/BookCover";
 import { Select } from "../../ui/Select";
 import { ContextMenu } from "../meetings/search/FolderChips";
 import { ProjectRow } from "../meetings/projects/ProjectRow";
+import { UmbenennungsKonflikte } from "./UmbenennungsKonflikte";
 import { projectEditItems } from "../meetings/projects/projectMenu";
 import { relativeTime } from "./WorkspaceSidebars";
 import {
@@ -254,6 +255,7 @@ export const ReaderFolders: React.FC<{
           startRename(id);
         }}
       >
+        <UmbenennungsKonflikte />
         {list != null && (
           <div className="relative mb-1">
             <Search
