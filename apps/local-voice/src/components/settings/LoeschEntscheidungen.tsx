@@ -52,11 +52,18 @@ export const LoeschEntscheidungen: React.FC<Props> = ({
 
   const entscheiden = async (k: string, senden: boolean) => {
     setLaeuft(k);
-    const r = senden
-      ? await commands.syncLoeschenSenden(k)
-      : await commands.syncBehalten(k);
-    setLaeuft(null);
-    setLoeschen(null);
+    let r: Awaited<ReturnType<typeof commands.syncBehalten>>;
+    try {
+      r = senden
+        ? await commands.syncLoeschenSenden(k)
+        : await commands.syncBehalten(k);
+    } catch (e) {
+      // Eine geworfene Ausnahme darf die Liste nicht dauerhaft sperren.
+      r = { status: "error", error: String(e) };
+    } finally {
+      setLaeuft(null);
+      setLoeschen(null);
+    }
     if (r.status === "error") {
       toast.error(t("sync.entscheidung.fehler"), { description: r.error });
     } else {

@@ -198,6 +198,10 @@ test.beforeEach(async ({ page }) => {
           // Unklare Löschungen (PR 1312): Entscheidung nimmt den Schlüssel aus der Liste.
           if (cmd === "sync_loeschen_senden" || cmd === "sync_behalten") {
             w.__calls.push([cmd, args]);
+            if (w.__entscheidungWirft) {
+              w.__entscheidungWirft = false;
+              throw new Error("IPC weg");
+            }
             const st = (window as any).__syncState;
             st.zur_entscheidung = st.zur_entscheidung.filter(
               (k: string) => k !== args?.schluessel,
@@ -583,10 +587,26 @@ test("Unklare Löschungen: Liste zeigt, was gelöscht wird und was bleibt; Sende
     .toEqual([["sync_loeschen_senden", { schluessel: "page/page_7" }]]);
   await expect(zeilen).toHaveCount(1);
 
+  await expect(
+    page.getByText(
+      "Löschung vorgemerkt, sie geht beim nächsten Abgleich hinaus",
+    ),
+  ).toBeVisible();
+
+  // Eine geworfene Ausnahme meldet den Fehler und sperrt die Liste nicht.
+  await page.evaluate(() => ((window as any).__entscheidungWirft = true));
+  await zeilen.nth(0).getByTestId("sync-entscheidung-behalten").click();
+  await expect(page.getByText("Entscheidung nicht gespeichert")).toBeVisible();
+  await expect(zeilen).toHaveCount(1);
+  await expect(
+    zeilen.nth(0).getByTestId("sync-entscheidung-behalten"),
+  ).toBeEnabled();
+
   // Behalten löscht nichts und fragt nicht nach.
   await zeilen.nth(0).getByTestId("sync-entscheidung-behalten").click();
   await expect.poll(entscheide).toEqual([
     ["sync_loeschen_senden", { schluessel: "page/page_7" }],
+    ["sync_behalten", { schluessel: "book/book_2" }],
     ["sync_behalten", { schluessel: "book/book_2" }],
   ]);
   await expect(liste).toHaveCount(0);

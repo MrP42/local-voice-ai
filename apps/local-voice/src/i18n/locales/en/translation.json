@@ -7265,7 +7265,7 @@
       "loeschenHinweis": "The entry is also deleted in the account and on all your other devices.",
       "loeschenTitel": "Delete in the account too?",
       "loeschenText": "{{art}} \"{{kennung}}\" is deleted in the account and on all connected devices, including the newer version there. Other entries stay unchanged. This cannot be undone.",
-      "gesendet": "Deletion sent",
+      "gesendet": "Deletion queued, it goes out at the next sync",
       "behalten": "The account's version is fetched again at the next sync",
       "fehler": "Decision not saved",
       "art": {

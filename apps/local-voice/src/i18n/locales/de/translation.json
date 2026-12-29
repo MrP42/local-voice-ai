@@ -7265,7 +7265,7 @@
       "loeschenHinweis": "Der Eintrag wird auch im Konto und auf allen anderen Geräten gelöscht.",
       "loeschenTitel": "Auch im Konto löschen?",
       "loeschenText": "{{art}} „{{kennung}}“ wird im Konto und auf allen verbundenen Geräten gelöscht, auch die dort neuere Fassung. Andere Einträge bleiben unverändert. Das lässt sich nicht rückgängig machen.",
-      "gesendet": "Löschung gesendet",
+      "gesendet": "Löschung vorgemerkt, sie geht beim nächsten Abgleich hinaus",
       "behalten": "Die Kontofassung wird beim nächsten Abgleich zurückgeholt",
       "fehler": "Entscheidung nicht gespeichert",
       "art": {
