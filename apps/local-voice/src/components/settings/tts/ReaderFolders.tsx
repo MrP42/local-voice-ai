@@ -94,7 +94,15 @@ export const ReaderFolders: React.FC<{
 }) => {
   const { t, i18n } = useTranslation();
   const [creating, setCreating] = useState(false);
-  const [renamingId, setRenamingId] = useState<string | null>(null);
+  // Offene Umbenennung mit Nummer: ein spätes Ende schließt nur die eigene
+  // Eingabe, nicht eine inzwischen neu geöffnete derselben Zeile (Codex 1337).
+  const [renaming, setRenaming] = useState<{ id: string; nr: number } | null>(
+    null,
+  );
+  const renameNr = useRef(0);
+  const renamingId = renaming?.id ?? null;
+  const setRenamingId = (id: string | null) =>
+    setRenaming(id ? { id, nr: ++renameNr.current } : null);
   const [projectMenu, setProjectMenu] = useState<{
     x: number;
     y: number;
@@ -352,9 +360,10 @@ export const ReaderFolders: React.FC<{
             editing: renamingId === p.id,
             onRenameStart: () => startRename(p.id),
             onCommit: async (name) => {
+              const nr = renaming?.nr;
               const failed = await onRenameProject(p.id, name);
               // Nur diese Eingabe schließen, nicht eine inzwischen andere.
-              if (!failed) setRenamingId((cur) => (cur === p.id ? null : cur));
+              if (!failed) setRenaming((cur) => (cur?.nr === nr ? null : cur));
               return failed;
             },
             onCancel: () => setRenamingId(null),

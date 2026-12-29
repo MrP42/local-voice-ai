@@ -85,19 +85,28 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
   // Enter/Escape beenden die Eingabe selbst; das folgende blur darf nicht
   // ein zweites Mal speichern.
   const settled = useRef(false);
-  // Speichern läuft: Enter und das folgende blur speichern nicht doppelt.
-  const saving = useRef(false);
+  // Jede Eingabe ist ein eigener Vorgang (Codex 1337): ein spätes Ende einer
+  // früheren Eingabe ändert die neue nicht.
+  const sitzung = useRef(0);
+  // Speichern läuft (Nummer der Eingabe): Enter und das folgende blur
+  // speichern nicht doppelt.
+  const saving = useRef(0);
   // Endete die Eingabe per Tastatur, kehrt der Fokus auf die Zeile zurück.
   const refocus = useRef(false);
   const rowRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (editing || !refocus.current) return;
     refocus.current = false;
+    // Nur, wenn der Fokus mit der Eingabe verschwunden ist: steht er inzwischen
+    // in einer anderen Eingabe, bleibt er dort (Codex 1337).
+    const aktiv = document.activeElement;
+    if (aktiv && aktiv !== document.body) return;
     rowRef.current?.focus();
   }, [editing]);
 
   useEffect(() => {
     if (!editing) return;
+    sitzung.current += 1;
     settled.current = false;
     setDraft(name);
     setError(null);
@@ -108,7 +117,8 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
   }, [editing]);
 
   const commit = async (byKey = false) => {
-    if (settled.current || saving.current) return;
+    const nr = sitzung.current;
+    if (settled.current || saving.current === nr) return;
     const value = draft.trim();
     if (value === "" || value === name) {
       settled.current = true;
@@ -116,14 +126,15 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
       onCancel?.();
       return;
     }
-    saving.current = true;
+    saving.current = nr;
     refocus.current = byKey;
     let failed: string | null | undefined;
     try {
       failed = await onCommit?.(value);
     } finally {
-      saving.current = false;
+      if (saving.current === nr) saving.current = 0;
     }
+    if (sitzung.current !== nr) return;
     if (failed) {
       refocus.current = false;
       // Die Eingabe bleibt offen: Namen korrigieren, statt alles zu verlieren.
@@ -135,7 +146,7 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
   };
 
   const cancel = () => {
-    if (saving.current) return;
+    if (saving.current === sitzung.current) return;
     settled.current = true;
     refocus.current = true;
     onCancel?.();
