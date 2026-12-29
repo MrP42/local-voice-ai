@@ -334,10 +334,19 @@ test.beforeEach(async ({ page }) => {
               case "meetings_segment_epoch":
                 return 1;
               case "meetings_get_documents":
+                if (w.__docsHold)
+                  await new Promise((r) => (w.__releaseDocs = r));
+                if (w.__failDocs) throw "io_error";
                 return args.meetingId === "m1" ? (w.__documents ?? []) : [];
               case "meeting_notes_update_enhanced": {
+                w.__speichertJetzt = (w.__speichertJetzt ?? 0) + 1;
+                w.__speichertHoechstens = Math.max(
+                  w.__speichertHoechstens ?? 0,
+                  w.__speichertJetzt,
+                );
                 if (w.__updateHold)
                   await new Promise((r) => (w.__releaseUpdate = r));
+                w.__speichertJetzt -= 1;
                 if (w.__failUpdate) throw "io_error";
                 const doc = w.__documents.find(
                   (d: any) => d.id === args.documentId,
@@ -1160,11 +1169,14 @@ test.describe("Personen", () => {
       (await calls(page, "plugin:event|emit"))
         .map((c) => c.args as any)
         .filter((a) => a.event === "app-quit-ready")
-        .map((a) => a.payload);
-    const beenden = () =>
-      page.evaluate(() => (window as any).__emit("app-quit-requested", null));
-    await beenden();
-    await expect.poll(antworten).toEqual([false]);
+        .map((a) => [a.payload.nummer, a.payload.gesichert]);
+    const beenden = (nummer: number) =>
+      page.evaluate(
+        (n) => (window as any).__emit("app-quit-requested", n),
+        nummer,
+      );
+    await beenden(7);
+    await expect.poll(antworten).toEqual([[7, false]]);
     await expect(
       page.getByText("Local Voice bleibt offen", { exact: false }),
     ).toBeVisible();
@@ -1175,14 +1187,156 @@ test.describe("Personen", () => {
       w.__updateHold = true;
       w.__releaseUpdate = undefined;
     });
-    await beenden();
+    await beenden(8);
     await expect
       .poll(() => page.evaluate(() => !!(window as any).__releaseUpdate))
       .toBe(true);
-    expect(await antworten()).toEqual([false]);
+    expect(await antworten()).toEqual([[7, false]]);
     await page.evaluate(() => (window as any).__releaseUpdate());
-    await expect.poll(antworten).toEqual([false, true]);
+    await expect.poll(antworten).toEqual([
+      [7, false],
+      [8, true],
+    ]);
     expect(await gespeicherterText(page)).toBe("Preis zu hoch (geprüft)");
+  });
+
+  test("Beenden wartet auch auf das Sichern einer eben geschlossenen Besprechung", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    await page.addInitScript(() => ((window as any).__updateHold = true));
+    await tippeInKiNotiz(page);
+    // Andere Seite: die Ansicht schließt, ihr letztes Sichern läuft noch.
+    await page
+      .getByRole("navigation", { name: "Hauptnavigation" })
+      .getByRole("button", { name: "Verlauf", exact: true })
+      .click();
+    await expect(page.getByTestId("enhanced-entry")).toHaveCount(0);
+    await expect
+      .poll(() => page.evaluate(() => !!(window as any).__releaseUpdate))
+      .toBe(true);
+    const antworten = async () =>
+      (await calls(page, "plugin:event|emit")).filter(
+        (c) => (c.args as any).event === "app-quit-ready",
+      );
+    await page.evaluate(() => (window as any).__emit("app-quit-requested", 1));
+    await page.waitForTimeout(500);
+    expect(await antworten()).toHaveLength(0);
+    await page.evaluate(() => (window as any).__releaseUpdate());
+    await expect.poll(async () => (await antworten()).length).toBe(1);
+    expect(await gespeicherterText(page)).toBe("Preis zu hoch (geprüft)");
+  });
+
+  const zweiFassungen = () => {
+    const w = window as any;
+    const notes = JSON.parse(w.__documents[0].body);
+    notes.sections[0].entries[0].text = "Neue Fassung";
+    w.__documents.push({
+      ...w.__documents[0],
+      id: "d2",
+      version: 2,
+      body: JSON.stringify(notes),
+    });
+  };
+  const waehleFassung = async (page: Page, nr: number) => {
+    await fassung(page).getByRole("combobox").click();
+    await page
+      .getByRole("option", { name: new RegExp(`Version ${nr}\\b`) })
+      .click();
+  };
+  const eintrag = (page: Page) =>
+    page.locator('[data-testid=enhanced-entry][data-entry-id="E1"]');
+  const oeffneKiNotizen = async (page: Page) => {
+    await openDetail(page);
+    await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
+    await page.getByRole("tab", { name: "KI-Notizen", exact: true }).click();
+    await expect(eintrag(page)).toBeVisible();
+  };
+
+  test("Fassungswechsel: Auswahl und Text wechseln gemeinsam, ein Ladefehler lässt beides stehen", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    await page.addInitScript(zweiFassungen);
+    await oeffneKiNotizen(page);
+    await expect(eintrag(page)).toContainText("Neue Fassung");
+    await waehleFassung(page, 1);
+    await expect(eintrag(page)).toContainText("Preis zu hoch");
+    // Zurück zur neuesten, das Laden hängt: noch gilt die alte, nur lesend.
+    await page.evaluate(() => ((window as any).__docsHold = true));
+    await waehleFassung(page, 2);
+    await expect
+      .poll(() => page.evaluate(() => !!(window as any).__releaseDocs))
+      .toBe(true);
+    await expect(fassung(page)).toContainText("Version 1");
+    await eintrag(page).getByText("Preis zu hoch").click();
+    await expect(page.getByTestId("entry-editor")).toHaveCount(0);
+    // Das Laden scheitert: weiter die alte Fassung.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__docsHold = false;
+      w.__failDocs = true;
+      w.__releaseDocs();
+    });
+    await expect(page.getByText("io_error", { exact: false })).toBeVisible();
+    await expect(fassung(page)).toContainText("Version 1");
+    await expect(eintrag(page)).toContainText("Preis zu hoch");
+    await page.evaluate(() => ((window as any).__failDocs = false));
+    await waehleFassung(page, 2);
+    await expect(fassung(page)).toContainText("Version 2");
+    await expect(eintrag(page)).toContainText("Neue Fassung");
+  });
+
+  test("Mehrere Wartende speichern nacheinander, nie zugleich", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    await page.addInitScript(() => ((window as any).__updateHold = true));
+    await tippeInKiNotiz(page);
+    const sichern = () =>
+      page.evaluate(() => window.dispatchEvent(new Event("blur")));
+    await sichern();
+    await page.keyboard.type(" und bestätigt");
+    // Zwei weitere Anstöße warten auf den ersten Vorgang.
+    await sichern();
+    await sichern();
+    await page.evaluate(() => (window as any).__releaseUpdate());
+    await expect
+      .poll(
+        async () => (await calls(page, "meeting_notes_update_enhanced")).length,
+      )
+      .toBeGreaterThan(1);
+    await page.waitForTimeout(300);
+    expect(
+      await page.evaluate(() => (window as any).__speichertHoechstens),
+    ).toBe(1);
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__updateHold = false;
+      w.__releaseUpdate();
+    });
+    await expect
+      .poll(() => gespeicherterText(page))
+      .toBe("Preis zu hoch (geprüft) und bestätigt");
+  });
+
+  test("Beenden sichert auch einen angefangenen neuen Eintrag", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    await oeffneKiNotizen(page);
+    await page.getByRole("button", { name: "Eintrag hinzufügen" }).click();
+    await page.keyboard.type("Rabatt anbieten");
+    await page.evaluate(() => (window as any).__emit("app-quit-requested", 1));
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          JSON.parse(
+            (window as any).__documents[0].body,
+          ).sections[0].entries.map((e: any) => e.text),
+        ),
+      )
+      .toEqual(["Preis zu hoch", "Rabatt anbieten"]);
   });
 
   test("Verlassen des Fensters sichert sofort", async ({ page }) => {

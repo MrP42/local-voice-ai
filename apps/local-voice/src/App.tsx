@@ -327,7 +327,7 @@ function App() {
   useEffect(() => installMainCallBridge(), []);
 
   // Beenden erst, wenn offene Entwürfe gesichert sind (lva#1360).
-  useEffect(() => installQuitGuard(t), [t]);
+  useEffect(() => installQuitGuard(), []);
 
   // "Vorbereiten" im Hinweisfenster (M5-P5e): das Hauptfenster kommt nach vorn
   // (Backend), hier wechselt es zu den Aufnahmen. Den Brief oeffnet dort die

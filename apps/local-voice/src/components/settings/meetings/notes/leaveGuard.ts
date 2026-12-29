@@ -15,6 +15,15 @@ export interface LeaveGuard {
 const FRIST_MS = 8000;
 
 const guards = new Set<LeaveGuard>();
+/** Sicherungen schon geschlossener Ansichten, die noch laufen. */
+const nachlauf = new Set<Promise<boolean>>();
+
+/** Beim Schließen einer Ansicht: ihr letztes Sichern zählt bis zum Ende mit. */
+export function nachlaufend(sicherung: Promise<boolean>): void {
+  const lauf = sicherung.catch(() => false);
+  nachlauf.add(lauf);
+  void lauf.then(() => nachlauf.delete(lauf));
+}
 
 export function useLeaveGuard(guard: LeaveGuard): void {
   useEffect(() => {
@@ -33,7 +42,10 @@ export const hatOffeneEntwuerfe = (): boolean =>
 export async function saveBeforeLeave(): Promise<boolean> {
   let frist: ReturnType<typeof setTimeout> | undefined;
   const results = await Promise.race([
-    Promise.all([...guards].map((guard) => guard.sichern().catch(() => false))),
+    Promise.all([
+      ...nachlauf,
+      ...[...guards].map((guard) => guard.sichern().catch(() => false)),
+    ]),
     new Promise<boolean[]>((resolve) => {
       frist = setTimeout(() => resolve([false]), FRIST_MS);
     }),
