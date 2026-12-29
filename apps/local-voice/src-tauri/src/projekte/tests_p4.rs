@@ -550,9 +550,10 @@ fn allowlist_modellaufrufe_alle_wege_ueber_das_tor() {
         "voice_call/projekt.rs",
         "projekte/zustand.rs",
     ];
-    const OHNE_PROJEKTKONTEXT: [&str; 9] = [
+    // Das Buchgespräch trägt keinen Projektkontext, sein Modell hängt aber an der Klasse der Seite.
+    const SEITENWEGE: [&str; 1] = ["book_ai/talk/mod.rs"];
+    const OHNE_PROJEKTKONTEXT: [&str; 8] = [
         "actions.rs",
-        "book_ai/talk/mod.rs",
         "books.rs",
         "managers/meetings/chat/controller.rs",
         "summarizer.rs",
@@ -575,15 +576,41 @@ fn allowlist_modellaufrufe_alle_wege_ueber_das_tor() {
         .collect();
     for rel in &mit_aufruf {
         assert!(
-            PROJEKTWEGE.contains(rel) || OHNE_PROJEKTKONTEXT.contains(rel),
-            "{rel}: neuer Modellaufruf. Hier einordnen: Projektweg (hinter vor_versand) oder ohne Projektkontext"
+            PROJEKTWEGE.contains(rel)
+                || SEITENWEGE.contains(rel)
+                || OHNE_PROJEKTKONTEXT.contains(rel),
+            "{rel}: neuer Modellaufruf. Hier einordnen: Projektweg (hinter vor_versand), Seitenweg (hinter netz_erlaubt) oder ohne Projektkontext"
         );
     }
-    for rel in PROJEKTWEGE.iter().chain(OHNE_PROJEKTKONTEXT.iter()) {
+    for rel in PROJEKTWEGE
+        .iter()
+        .chain(SEITENWEGE.iter())
+        .chain(OHNE_PROJEKTKONTEXT.iter())
+    {
         assert!(
             mit_aufruf.contains(rel),
             "{rel} ruft kein send_chat_completion* mehr: die Liste pflegen"
         );
+    }
+    // Seitenwege kennen vom Projektmodul nur die Bindung und fragen sie unmittelbar vor dem einzigen Versand.
+    for rel in SEITENWEGE {
+        let code = code_von(&dateien, rel);
+        let bindung = "use crate::projekte::zustand::Seitenbindung;";
+        assert_eq!(code.matches("projekte::").count(), 1, "{rel}");
+        assert!(code.contains(bindung), "{rel}");
+        for verboten in [
+            "wai_projekte",
+            "ProjektTor",
+            "kontext_fuer_ki",
+            "KontextQuelle",
+        ] {
+            assert!(!code.contains(verboten), "{rel}: `{verboten}` ohne Tor");
+        }
+        assert_eq!(code.matches("send_chat_completion").count(), 1, "{rel}");
+        let klasse = code
+            .find("!self.seite.netz_erlaubt().await")
+            .expect("Klassenprüfung fehlt");
+        assert!(klasse < code.find("send_chat_completion").unwrap(), "{rel}");
     }
     // Aufrufer ohne Projektkontext kennen weder das Tor noch den Kontext.
     for rel in OHNE_PROJEKTKONTEXT {
