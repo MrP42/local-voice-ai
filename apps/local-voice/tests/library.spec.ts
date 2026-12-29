@@ -3541,6 +3541,10 @@ test("Endgültig löschen: eigene Bestätigung mit Zahl und Größe, sofort samt
   await expect(page.getByTestId("library-remove-delete-hint")).toContainText(
     "gilt das Löschen auch für deine anderen Geräte",
   );
+  // lva#1312 Altseiten: auch die Pflichtbestätigung nennt, was als loser Text bleibt.
+  await expect(page.getByTestId("library-remove-sure")).toContainText(
+    "Was davon zusätzlich außerhalb des Eintrags gespeichert ist, bleibt unter „Texte“.",
+  );
   await page.getByTestId("library-remove-sure").check();
   await expect(confirm).toBeEnabled();
   await page.screenshot({ path: shot("endgueltig-loeschen-1440.png") });
@@ -3703,6 +3707,9 @@ test("Mehrfachauswahl: drei Einträge entfernen, Leiste zeigt die Zahl", async (
   await page.getByTestId("library-remove-scope-delete").check();
   await expect(page.getByTestId("library-remove-sure")).toContainText(
     "3 Einträge mit allen Sprachfassungen (",
+  );
+  await expect(page.getByTestId("library-remove-sure")).toContainText(
+    "außerhalb der Einträge gespeichert ist, bleibt unter „Texte“.",
   );
   await page.screenshot({ path: shot("endgueltig-mehrere-1440.png") });
   await page.getByTestId("library-remove-scope-trash").check();
