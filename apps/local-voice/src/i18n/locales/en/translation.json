@@ -11077,6 +11077,8 @@
       "projekte.storage": "The project directory could not be read or written.",
       "projekte.not_found": "Not found.",
       "projekte.stand_veraltet": "The selection changed since it was displayed. Please reload.",
+      "projekte.archived": "The project is archived and cannot be changed.",
+      "projekte.quelle": "A source of the project (page, folder or context) could not be read or changed.",
       "projekt.dokument_eingabe": "The task or the name is missing or too long. Nothing was sent.",
       "projekt.dokument_leer": "The model returned no text. No draft was created.",
       "projekt.dokument_ablage": "The draft could not be created. No file was written."

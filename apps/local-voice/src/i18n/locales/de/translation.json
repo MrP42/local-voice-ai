@@ -11077,6 +11077,8 @@
       "projekte.storage": "Das Projektverzeichnis konnte nicht gelesen oder geschrieben werden.",
       "projekte.not_found": "Nicht gefunden.",
       "projekte.stand_veraltet": "Die Auswahl hat sich seit der Anzeige geändert. Bitte neu laden.",
+      "projekte.archived": "Das Projekt ist archiviert und lässt sich nicht ändern.",
+      "projekte.quelle": "Eine Quelle des Projekts (Seite, Ordner oder Kontext) konnte nicht gelesen oder geändert werden.",
       "projekt.dokument_eingabe": "Auftrag oder Name fehlen oder sind zu lang. Es wurde nichts gesendet.",
       "projekt.dokument_leer": "Das Modell hat keinen Text geliefert. Es wurde kein Entwurf angelegt.",
       "projekt.dokument_ablage": "Der Entwurf konnte nicht angelegt werden. Es wurde keine Datei erstellt."
