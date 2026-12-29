@@ -1861,6 +1861,24 @@ fn tombstones_are_bounded() {
     assert!(!CancelRegistration::new("old-0").flag.is_cancelled());
 }
 
+/// Lehnt die Klasse der Seite das Cloudmodell ab, bleibt die Frage im Verlauf (lva#1355).
+#[tokio::test]
+async fn abgelehntes_modell_behaelt_die_buchfrage() {
+    let ix = index_of(&buch());
+    let im_lauf = Fake::failing(CODE_NO_MODEL);
+    for modell in [Model::Missing(CODE_NO_MODEL), Model::Ready(&im_lauf)] {
+        let dir = tempfile::tempdir().unwrap();
+        let req = plain_request(PLAIN_Q);
+        let out = ask_text(&ix, PLAIN_Q, None, BookTalkScope::Book, modell, &[]).await;
+        finish_turn(dir.path(), &req, out.answer(), &CancelFlag::default()).unwrap();
+        let verlauf = store::load(dir.path()).unwrap();
+        assert_eq!(verlauf.len(), 1);
+        assert_eq!(verlauf[0].question, PLAIN_Q);
+        assert!(verlauf[0].answer.found_only);
+        assert_eq!(verlauf[0].answer.reason.as_deref(), Some(CODE_NO_MODEL));
+    }
+}
+
 #[test]
 fn a_cancelled_answer_is_never_stored() {
     let dir = tempfile::tempdir().unwrap();
