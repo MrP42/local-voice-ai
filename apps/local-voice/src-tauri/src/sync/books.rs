@@ -2357,18 +2357,38 @@ mod tests {
             else {
                 panic!("Quellseite fehlt");
             };
-            let state: Value = serde_json::from_slice(&std::fs::read(page.join("state.json")).unwrap()).unwrap();
-            sender.0.insert(text.page_id.clone(), json!({"state": state}));
+            let state: Value =
+                serde_json::from_slice(&std::fs::read(page.join("state.json")).unwrap()).unwrap();
+            sender
+                .0
+                .insert(text.page_id.clone(), json!({"state": state}));
         }
         let mut cache = BTreeMap::new();
-        let built = build_book(&sender, &key, &dir, book, &Sidecar::default(), &mut cache, &mut u64::MAX).unwrap();
+        let built = build_book(
+            &sender,
+            &key,
+            &dir,
+            book,
+            &Sidecar::default(),
+            &mut cache,
+            &mut u64::MAX,
+        )
+        .unwrap();
         assert!(built.ready);
         let value = with_updated(&built.core_files, now_ms());
         let mut receiver = MemPages(BTreeMap::new(), to.to_path_buf());
         let mut cache = BTreeMap::new();
         apply_book_on(&receiver, &key, &book.id, Some(&value), None, &mut cache).unwrap();
-        for w in wanted_in(to).unwrap().into_iter().filter(|w| w.book_id == book.id) {
-            let upload = built.uploads.iter().find(|u| u.blob.blob == w.blob.blob).unwrap();
+        for w in wanted_in(to)
+            .unwrap()
+            .into_iter()
+            .filter(|w| w.book_id == book.id)
+        {
+            let upload = built
+                .uploads
+                .iter()
+                .find(|u| u.blob.blob == w.blob.blob)
+                .unwrap();
             let tmp = download_target(&w);
             std::fs::create_dir_all(tmp.parent().unwrap()).unwrap();
             match &upload.source {
@@ -2385,12 +2405,16 @@ mod tests {
             let found = crate::library_layout::aufloesen(data, &text.page_id, None, &map).unwrap();
             if matches!(found, crate::library_layout::Aufloesung::Fehlt) {
                 let page = &receiver.0[&text.page_id];
-                assert_eq!(page["state"]["text"], sender.0[&text.page_id]["state"]["text"]);
+                assert_eq!(
+                    page["state"]["text"],
+                    sender.0[&text.page_id]["state"]["text"]
+                );
                 let path = to.join(&book.id).join("fassungen").join(&text.page_id);
                 std::fs::create_dir_all(&path).unwrap();
                 std::fs::write(path.join("state.json"), page["state"].to_string()).unwrap();
                 let path = data.join("projects/index.json");
-                let mut index: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                let mut index: Value =
+                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
                 index["pages"].as_array_mut().unwrap().push(json!({
                     "id": text.page_id, "title": book.title, "buch": book.id
                 }));
@@ -2407,7 +2431,11 @@ mod tests {
             let _guard = library::sync_lock();
             book_hash_locked(&host, &key, &root.join(id), &mut cache).unwrap()
         };
-        assert!(apply_book_on(&host, &key, id, None, hash.as_deref(), &mut cache).unwrap().changed);
+        assert!(
+            apply_book_on(&host, &key, id, None, hash.as_deref(), &mut cache)
+                .unwrap()
+                .changed
+        );
     }
 
     impl Host for MemPages {

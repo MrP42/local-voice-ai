@@ -1681,10 +1681,29 @@ mod tests {
         assert!(new_keys
             .iter()
             .all(|k| saved.contains_key(&format!("progress.{k}"))));
-        for (local, remote, id, survivor) in [
-            (&root, &other, &old.id, &book.id),
-            (&other, &root, &book.id, &old.id),
-        ] {
+        // Je Richtung zwei frische Geräte: Das endgültige Löschen nimmt sonst der
+        // zweiten Richtung das Buch, dessen Überleben sie prüfen soll.
+        for altes_weg in [true, false] {
+            let (a, req) = fixture();
+            let (b, _) = fixture();
+            let book = run(a.path(), &req, &Disk).unwrap();
+            let root = a.path().join("library");
+            let other = b.path().join("library");
+            let old = read_book(&root.join("book_1")).unwrap();
+            crate::sync::books::test_transfer(&root, &other, &book);
+            let fassung = Path::new(&book.id)
+                .join("fassungen")
+                .join(&book.text.as_ref().unwrap().page_id)
+                .join("state.json");
+            let state = root.join(&fassung);
+            let remote_state = other.join(&fassung);
+            let text = fs::read_to_string(&state).unwrap();
+            let received = fs::read(&remote_state).unwrap();
+            let (local, remote, id, survivor) = if altes_weg {
+                (&root, &other, &old.id, &book.id)
+            } else {
+                (&other, &root, &book.id, &old.id)
+            };
             let keep = remote.join(survivor);
             let before = fs::read(keep.join("buch.json")).unwrap();
             trash_in(local, std::slice::from_ref(id)).unwrap();
@@ -1703,10 +1722,7 @@ mod tests {
             assert_eq!(fs::read(keep.join("buch.json")).unwrap(), before);
             if survivor == &book.id {
                 assert_eq!(fs::read_to_string(&state).unwrap(), text);
-                assert_eq!(
-                    fs::read(&remote_state).unwrap(),
-                    received.to_string().as_bytes()
-                );
+                assert_eq!(fs::read(&remote_state).unwrap(), received);
                 assert_eq!(
                     fs::read(keep.join("audio/teil_001.mp3")).unwrap(),
                     b"Teil 1"

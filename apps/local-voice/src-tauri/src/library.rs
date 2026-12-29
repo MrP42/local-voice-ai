@@ -3466,7 +3466,10 @@ mod tests {
         let src = include_str!("library.rs").replace("\r\n", "\n");
         let start = src.find("pub fn library_merge_audio(").unwrap();
         let body = &src[start..start + src[start..].find("\n}\n").unwrap()];
-        assert!(body.contains("merge_disabled(target_id, source_ids, replace)"), "{body}");
+        assert!(
+            body.contains("merge_disabled(target_id, source_ids, replace)"),
+            "{body}"
+        );
         for forbidden in ["library_root", "merge_audio_in", "read_book", "std::fs"] {
             assert!(!body.contains(forbidden), "{forbidden} in {body}");
         }
