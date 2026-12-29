@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { commands, type Folder, type SuiteProjekt } from "@/bindings";
@@ -21,11 +21,25 @@ export function useReaderProjects(
   active: boolean,
 ) {
   const { t } = useTranslation();
-  const [folders, setFolders] = useState<Folder[]>([]);
-  const reload = useCallback(async () => {
-    const result = await commands.meetingFoldersList().catch(() => null);
-    if (result?.status === "ok") setFolders(result.data ?? []);
+  const [folders, setFoldersState] = useState<Folder[]>([]);
+  // Stand für schnell hintereinander getauschte Zeilen (Alt+Pfeil gehalten).
+  const foldersRef = useRef<Folder[]>([]);
+  const setFolders = useCallback((next: (prev: Folder[]) => Folder[]) => {
+    foldersRef.current = next(foldersRef.current);
+    setFoldersState(foldersRef.current);
   }, []);
+  // Nur die jüngste Listenantwort zählt, und keine, solange noch eine neue
+  // Reihenfolge gespeichert wird: eine alte Antwort darf sie nicht überschreiben.
+  const loadSeq = useRef(0);
+  const writing = useRef(0);
+  const reload = useCallback(async () => {
+    const n = ++loadSeq.current;
+    const result = await commands.meetingFoldersList().catch(() => null);
+    if (n !== loadSeq.current || writing.current > 0) return;
+    if (result?.status === "ok") setFolders(() => result.data ?? []);
+  }, [setFolders]);
+  // Tauschvorgänge laufen nacheinander, jeder auf dem Stand des vorigen.
+  const chain = useRef<Promise<void>>(Promise.resolve());
   // `projekte` wechselt nach jedem Laden der Liste; das gleicht vorher Ordner
   // und Projekte an (ein neues Projekt hat dann seinen Ordner).
   useEffect(() => {
@@ -65,26 +79,54 @@ export function useReaderProjects(
   );
 
   const move = useCallback(
-    async (projectId: string, direction: -1 | 1) => {
-      // Getauscht wird mit dem sichtbaren Nachbarn; Ordner ohne sichtbares
-      // Projekt bleiben, wo sie sind.
-      const neighbor = movable[movable.indexOf(projectId) + direction];
-      const next = swappedOrder(
-        folders.map((f) => f.id),
-        folderOf.get(projectId)?.id ?? "",
-        neighbor ? folderOf.get(neighbor)?.id : undefined,
-      );
-      if (!next) return;
-      setFolders((prev) =>
-        next
-          .map((id) => prev.find((f) => f.id === id))
-          .filter((f): f is Folder => f !== undefined),
-      );
-      const result = await commands.meetingFoldersReorder(next);
-      if (result.status !== "ok") toast.error(folderErrorText(result.error, t));
-      meldeProjekte("projekte");
+    (projectId: string, direction: -1 | 1) => {
+      const step = async () => {
+        // Getauscht wird mit dem sichtbaren Nachbarn; Ordner ohne sichtbares
+        // Projekt bleiben, wo sie sind. Alles aus dem jüngsten Stand.
+        const current = foldersRef.current;
+        const ofProject = new Map<string, Folder>();
+        for (const f of current) {
+          if (f.projekt_id && !ofProject.has(f.projekt_id))
+            ofProject.set(f.projekt_id, f);
+        }
+        const rank = (id: string) => {
+          const folder = ofProject.get(id);
+          return folder ? current.indexOf(folder) : current.length;
+        };
+        const order = projekte
+          .map((p) => p.id)
+          .filter((id) => ofProject.has(id))
+          .sort((a, b) => rank(a) - rank(b));
+        const neighbor = order[order.indexOf(projectId) + direction];
+        const next = swappedOrder(
+          current.map((f) => f.id),
+          ofProject.get(projectId)?.id ?? "",
+          neighbor ? ofProject.get(neighbor)?.id : undefined,
+        );
+        if (!next) return;
+        setFolders((prev) =>
+          next
+            .map((id) => prev.find((f) => f.id === id))
+            .filter((f): f is Folder => f !== undefined),
+        );
+        writing.current += 1;
+        try {
+          const result = await commands.meetingFoldersReorder(next);
+          if (result.status !== "ok")
+            toast.error(folderErrorText(result.error, t));
+        } finally {
+          writing.current -= 1;
+        }
+      };
+      chain.current = chain.current.then(step, step).then(() => {
+        // Erst nach dem letzten Tausch neu laden und den anderen melden.
+        if (writing.current > 0) return;
+        meldeProjekte("projekte");
+        void reload();
+      });
+      return chain.current;
     },
-    [movable, folders, folderOf, t],
+    [projekte, setFolders, reload, t],
   );
 
   /** `null` = gespeichert, sonst der Fehlertext für die Eingabezeile. */

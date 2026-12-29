@@ -345,7 +345,8 @@ export const ReaderFolders: React.FC<{
             onRenameStart: () => startRename(p.id),
             onCommit: async (name) => {
               const failed = await onRenameProject(p.id, name);
-              if (!failed) setRenamingId(null);
+              // Nur diese Eingabe schließen, nicht eine inzwischen andere.
+              if (!failed) setRenamingId((cur) => (cur === p.id ? null : cur));
               return failed;
             },
             onCancel: () => setRenamingId(null),

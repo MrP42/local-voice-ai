@@ -85,6 +85,16 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
   // Enter/Escape beenden die Eingabe selbst; das folgende blur darf nicht
   // ein zweites Mal speichern.
   const settled = useRef(false);
+  // Speichern läuft: Enter und das folgende blur speichern nicht doppelt.
+  const saving = useRef(false);
+  // Endete die Eingabe per Tastatur, kehrt der Fokus auf die Zeile zurück.
+  const refocus = useRef(false);
+  const rowRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (editing || !refocus.current) return;
+    refocus.current = false;
+    rowRef.current?.focus();
+  }, [editing]);
 
   useEffect(() => {
     if (!editing) return;
@@ -97,16 +107,25 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
     // Nur beim Beginn der Eingabe: spaetere Namensaenderungen stoeren nicht.
   }, [editing]);
 
-  const commit = async () => {
-    if (settled.current) return;
+  const commit = async (byKey = false) => {
+    if (settled.current || saving.current) return;
     const value = draft.trim();
     if (value === "" || value === name) {
       settled.current = true;
+      refocus.current = byKey;
       onCancel?.();
       return;
     }
-    const failed = await onCommit?.(value);
+    saving.current = true;
+    refocus.current = byKey;
+    let failed: string | null | undefined;
+    try {
+      failed = await onCommit?.(value);
+    } finally {
+      saving.current = false;
+    }
     if (failed) {
+      refocus.current = false;
       // Die Eingabe bleibt offen: Namen korrigieren, statt alles zu verlieren.
       setError(failed);
       inputRef.current?.focus();
@@ -116,7 +135,9 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
   };
 
   const cancel = () => {
+    if (saving.current) return;
     settled.current = true;
+    refocus.current = true;
     onCancel?.();
   };
 
@@ -153,7 +174,7 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
             onKeyDown={(e) => {
               if (e.key === "Enter") {
                 e.preventDefault();
-                void commit();
+                void commit(true);
               } else if (e.key === "Escape") {
                 e.preventDefault();
                 e.stopPropagation();
@@ -174,6 +195,7 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
 
   return (
     <button
+      ref={rowRef}
       type="button"
       data-testid="project-row"
       data-project-id={id}
