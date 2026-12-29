@@ -141,13 +141,8 @@ export interface VoiceLine {
   attachments?: HistoryAttachment[];
   /** Denkprozess vor dieser Antwort (nur in der laufenden Sitzung, nicht gespeichert). */
   denken?: Denkprozess;
-  /**
-   * Die Frage gehört zu einem offenen Auftrag (Denker läuft im Hintergrund weiter): eine neue Äußerung
-   * ersetzt sie nicht (nur in der laufenden Sitzung, nicht gespeichert).
-   */
-  fest?: boolean;
-  /** Der Beitrag blieb ohne Antwort (Modellfehler): der nächste ersetzt ihn nicht (lva#1355). */
-  ohneAntwort?: boolean;
+  /** Der Schritt des Beitrags ist zu Ende, mit oder ohne Antwort: er wird gespeichert (lva#1355). */
+  beendet?: boolean;
   /**
    * Die Zeile ist das Ergebnis eines Auftrags (Kennung des Auftrags in der Engine): Quellen und spätere
    * Meldungen finden sie darüber, nicht über ihre Lage (nur in der laufenden Sitzung, nicht gespeichert).
@@ -437,11 +432,15 @@ interface VoiceCallStore {
   knowledgeChanged: () => void;
   startCall: () => Promise<void>;
   stopCall: () => Promise<void>;
-  /** `display`: was im Verlauf steht, wenn es vom gesendeten Text abweicht (Anhänge). */
+  /**
+   * `display`: was im Verlauf steht, wenn es vom gesendeten Text abweicht (Anhänge). `ersetzt`: Kennung des
+   * Beitrags, den ein erneuter Versuch ersetzt; ohne sie ist auch derselbe Text ein neuer Beitrag.
+   */
   sendText: (
     text: string,
     display?: string,
     attachments?: HistoryAttachment[],
+    ersetzt?: string,
   ) => Promise<void>;
   /**
    * Eigene erkannte Zeile verbessern: Anzeige, Verlauf (gespeicherter Beitrag, Kontext der KI)
@@ -568,55 +567,52 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
         },
         // Der Pegel läuft am Store vorbei: 50 Bilder je Sekunde gehören nicht in den Zustand.
         onLevel: (level) => levelListeners.forEach((fn) => fn(level)),
-        onUser: (text, turnId) => {
+        onUser: (text, turnId, ersetzt) => {
           const mode = typedNext ? "typed" : "spoken";
           const attachments = attachmentsNext;
           typedNext = false;
           attachmentsNext = undefined;
           set({ notice: null, toolStatus: null, projektHinweis: null });
-          set((s) => {
-            // Verworfene spekulative Vorarbeit (Weitersprechen) ersetzen.
-            const kept = [...s.lines];
-            while (
-              kept.length &&
-              kept[kept.length - 1].role === "assistant" &&
-              !kept[kept.length - 1].final
-            )
-              kept.pop();
-            if (
-              kept.length &&
-              kept[kept.length - 1].role === "user" &&
-              !kept[kept.length - 1].fest &&
-              !kept[kept.length - 1].ohneAntwort
-            )
-              kept.pop();
-            return {
-              lines: [
-                ...kept,
-                {
-                  id: lineId++,
-                  role: "user",
-                  text,
-                  at: Date.now(),
-                  mode,
-                  attachments,
-                  turnId,
-                  recognized: text,
-                },
-              ],
+          const kept = [...get().lines];
+          while (
+            kept.length &&
+            kept[kept.length - 1].role === "assistant" &&
+            !kept[kept.length - 1].final
+          )
+            kept.pop();
+          const neu = { text, at: Date.now(), mode, turnId, recognized: text } as const;
+          // Nur ein ausdrücklich ersetzter Beitrag verschwindet (lva#1355), und nur der letzte. Er behält seine
+          // Zeile; ist er schon gespeichert, ändert sich der gespeicherte Beitrag, statt doppelt dazustehen.
+          const i = kept.map((l) => l.role).lastIndexOf("user");
+          const alt = ersetzt && kept[i]?.turnId === ersetzt ? kept[i] : null;
+          if (alt) {
+            kept[i] = {
+              ...alt,
+              ...neu,
+              attachments: attachments ?? alt.attachments,
+              beendet: false,
             };
-          });
-          // Ein früherer Beitrag ohne Antwort ist jetzt endgültig: speichern, nicht erst beim Auflegen.
+            if (alt.persisted || inflight.has(alt.id))
+              enqueueUpdate(alt.id, text, "complete");
+          } else kept.push({ id: lineId++, role: "user", attachments, ...neu });
+          set({ lines: kept });
           flushLines();
         },
-        onOhneAntwort: (turnId, behalten) =>
-          set((s) => ({
-            lines: s.lines.map((l) =>
-              l.role === "user" && l.turnId === turnId
-                ? { ...l, ohneAntwort: behalten }
-                : l,
-            ),
-          })),
+        onBeitragEnde: (turnId) => {
+          set((s) => {
+            const i = s.lines.findIndex(
+              (l) => l.role === "user" && l.turnId === turnId,
+            );
+            if (i < 0) return {};
+            const lines = [...s.lines];
+            lines[i] = { ...lines[i], beendet: true };
+            const danach = lines[i + 1];
+            if (danach?.role === "assistant" && !danach.final)
+              lines.splice(i + 1, 1);
+            return { lines };
+          });
+          flushLines();
+        },
         onAssistant: (text, final, interrupted, auftragVon) => {
           const last = get().lines[get().lines.length - 1];
           if (
@@ -777,13 +773,9 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
           }
           if (e.art === "auftrag") {
             // Der Denker läuft ohne Vordergrund weiter: seine Anzeige wechselt in den Hintergrund, die Frage
-            // bleibt stehen (eine neue Äußerung ersetzt sie nicht).
+            // bleibt stehen.
             set((s) => {
-              let lines = s.lines.map((l) =>
-                l.role === "user" && l.turnId === e.turnId
-                  ? { ...l, fest: true }
-                  : l,
-              );
+              let lines = s.lines;
               // Der Prozess ist die laufende Anzeige oder, hat der Denker schon geliefert (noch nichts
               // zu hören), schon an die Antwortzeile gewandert: dann von dort zurückholen.
               let prozess =
@@ -902,7 +894,11 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
   };
 
   /** Reiht das Anhängen eines Beitrags ein; legt das Gespräch beim ersten an. */
-  const enqueueUpdate = (lineKey: number, text: string): void => {
+  const enqueueUpdate = (
+    lineKey: number,
+    text: string,
+    status: "complete" | "interrupted" = "interrupted",
+  ): void => {
     persistChain = persistChain.then(async () => {
       const id = entryIds.get(lineKey);
       // Ohne Kennung ist die Zeile noch nicht gespeichert: der nächste Versuch
@@ -912,7 +908,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
         await invoke("conversation_update_entry", {
           id,
           text: text.slice(0, MAX_ENTRY_CHARS),
-          status: "interrupted",
+          status,
         });
         await loadConversations();
       } catch (e) {
@@ -974,23 +970,21 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
 
   /**
    * Alle fertigen Zeilen, die noch nicht gespeichert sind, in Reihenfolge
-   * einreihen. Nutzerzeilen ohne Antwort gelten an den Grenzen (Anruf Ende,
-   * Wechsel, Seite verlassen) als fertig; `all` nimmt sie mit.
+   * einreihen. Eine Nutzerzeile ist fertig, wenn ihr Schritt zu Ende ist (`beendet`), etwas
+   * Fertiges folgt oder an den Grenzen (Anruf Ende, Wechsel, Seite verlassen: `all`).
    */
   const flushLines = (all = false): void => {
     const pending = get().lines.filter(
       (l) => !l.persisted && !inflight.has(l.id),
     );
-    const lastFinal = Math.max(
-      -1,
-      ...pending.filter((l) => l.final).map((l) => l.id),
+    // Bis hierher ist alles endgültig: die letzte fertige Zeile und jeder Beitrag vor dem jüngsten.
+    const nutzer = get().lines.filter((l) => l.role === "user");
+    const grenze = Math.max(
+      nutzer[nutzer.length - 2]?.id ?? -1,
+      ...pending.filter((l) => l.final || l.beendet).map((l) => l.id),
     );
-    const letzte = get().lines[get().lines.length - 1];
     const due = pending.filter(
-      (l) =>
-        l.final ||
-        (l.role === "user" &&
-          (all || l.id < lastFinal || (l.ohneAntwort && l !== letzte))),
+      (l) => l.final || (l.role === "user" && (all || l.id <= grenze)),
     );
     if (due.length === 0) return;
     const model = get().ready?.llm ?? null;
@@ -1177,9 +1171,10 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       await engine?.stop();
       set({ mainCall: false });
       flushLines(true);
+      await persistChain;
     },
 
-    sendText: async (text, display, attachments) => {
+    sendText: async (text, display, attachments, ersetzt) => {
       const clean = text.trim();
       if (!clean || get().switching) return;
       const bereit = useAssistentStore.getState().bereit();
@@ -1189,19 +1184,11 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       }
       const e = getEngine();
       set({ error: null });
-      // „Erneut versuchen“: derselbe Text ersetzt den unbeantworteten Beitrag, statt ihn zu verdoppeln.
-      set((s) => ({
-        lines: s.lines.map((l, i) =>
-          i === s.lines.length - 1 && l.ohneAntwort && l.text === clean
-            ? { ...l, ohneAntwort: false }
-            : l,
-        ),
-      }));
       typedNext = true;
       attachmentsNext = attachments?.length ? attachments : undefined;
       if (e.inCall) {
         try {
-          await e.sendText(clean, display);
+          await e.sendText(clean, display, ersetzt);
         } finally {
           typedNext = false;
           attachmentsNext = undefined;
@@ -1211,7 +1198,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       const run = ++textRun;
       set({ textBusy: true });
       try {
-        await e.sendText(clean, display);
+        await e.sendText(clean, display, ersetzt);
       } finally {
         typedNext = false;
         attachmentsNext = undefined;
