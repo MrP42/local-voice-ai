@@ -256,7 +256,9 @@ const openDetail = async (page: Page, remote = false) => {
  *  „Kopieren“ (`copy-menu-email`). */
 const openFollowup = async (page: Page) => {
   await page.getByTestId("meeting-copy-menu").click();
-  await page.getByTestId("copy-menu-email").click();
+  const email = page.getByTestId("copy-menu-email");
+  await expect(email).toBeEnabled();
+  await email.click();
 };
 
 const dialog = (page: Page) => page.getByTestId("followup-dialog");

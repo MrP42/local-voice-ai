@@ -278,8 +278,18 @@ test.beforeEach(async ({ page }) => {
                 return w.__recording
                   ? { meeting_id: "m1", position_ms: 195_000 }
                   : null;
-              case "meeting_notes_save":
-                return { revision: 1, updated_at: 1 };
+              // Speichert wirklich: erneutes Laden liefert den letzten Stand.
+              case "meeting_notes_save": {
+                w.__notes ??= {};
+                const revision = (w.__notes[args.meetingId]?.revision ?? 0) + 1;
+                w.__notes[args.meetingId] = {
+                  meeting_id: args.meetingId,
+                  blocks: args.blocks,
+                  revision,
+                  updated_at: revision,
+                };
+                return { revision, updated_at: revision };
+              }
               case "meetings_list":
                 return w.__meetings;
               case "meetings_search": {
@@ -322,12 +332,14 @@ test.beforeEach(async ({ page }) => {
               case "meeting_speaker_notices":
                 return [];
               case "meeting_notes_get":
-                return {
-                  meeting_id: args.meetingId,
-                  blocks: [],
-                  revision: 0,
-                  updated_at: 0,
-                };
+                return (
+                  w.__notes?.[args.meetingId] ?? {
+                    meeting_id: args.meetingId,
+                    blocks: [],
+                    revision: 0,
+                    updated_at: 0,
+                  }
+                );
               // Personen
               case "meeting_participants":
                 return w.__participants[args.meetingId] ?? [];
@@ -630,28 +642,24 @@ test.describe("Personen", () => {
     await openDetail(page);
     await openPeople(page);
     await chip(page, "Bernd Alt").getByTestId("person-meetings").click();
-    // Der Filter wechselt in die Übersicht; dort steht der Chip
-    // „Person: Bernd Alt“ (Codex zu lva#1259).
-    const overview = page.getByTestId("meeting-overview");
-    const inOverview = (title: string) =>
-      overview
-        .getByTestId("meeting-row")
-        .filter({ has: page.getByText(title, { exact: true }) });
-    await expect(overview.getByTestId("person-filter-chip")).toContainText(
+    // Die Liste links zeigt den Chip "Person: Bernd Alt"; die Detailansicht
+    // bleibt daneben offen.
+    const list = page.getByTestId("rec-sessions");
+    await expect(page.getByTestId("person-filter-chip")).toContainText(
       "Person: Bernd Alt",
     );
-    await expect(inOverview("Kundentermin Meyer")).toHaveCount(1);
-    await expect(inOverview("Teamrunde")).toHaveCount(0);
+    await expect(
+      list.getByText("Kundentermin Meyer", { exact: true }),
+    ).toBeVisible();
+    await expect(list.getByText("Teamrunde", { exact: true })).toHaveCount(0);
     const search = await calls(page, "meetings_search");
     expect(search[search.length - 1].args.filter).toMatchObject({
       person_id: "h2",
     });
-    // Chip entfernen: alle Besprechungen wieder, genau in der Übersicht
-    // (nicht nur unter „Zuletzt“ in der Leiste).
-    await overview.getByTestId("person-filter-remove").click();
+    // Chip entfernen: alle Besprechungen wieder.
+    await page.getByTestId("person-filter-remove").click();
     await expect(page.getByTestId("person-filter-chip")).toHaveCount(0);
-    await expect(inOverview("Teamrunde")).toHaveCount(1);
-    await expect(inOverview("Kundentermin Meyer")).toHaveCount(1);
+    await expect(list.getByText("Teamrunde", { exact: true })).toBeVisible();
   });
 
   test("„Fragen“ öffnet den Chat über diese Person (person_id im Scope)", async ({

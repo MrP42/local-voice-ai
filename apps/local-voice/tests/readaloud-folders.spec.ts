@@ -693,14 +693,13 @@ test("Keine Anfrageschleife: libraryList-Aufrufe bleiben über Renders konstant"
     page.evaluate(
       () => (window as unknown as { __lvLibCalls?: number }).__lvLibCalls ?? 0,
     );
-  // Der Fortschritts-Abgleich lädt die Bibliothek nach dem Öffnen einmal
-  // verzögert. Ausgangswert erst nehmen, wenn 2 s lang nichts mehr nachkam.
-  await expect(async () => {
-    const start = await count();
-    await page.waitForTimeout(2000);
-    expect(await count()).toBe(start);
-  }).toPass({ timeout: 20_000 });
+  await page.waitForTimeout(500);
+  const nachOeffnen = await count();
+  // Der Fortschritts-Abgleich (progressBridge) lädt die Bibliothek verzögert
+  // genau einmal nach. Mehr darf in dieser festen Zeit nicht dazukommen.
+  await page.waitForTimeout(4000);
   const before = await count();
+  expect(before - nachOeffnen).toBeLessThanOrEqual(1);
   // Viele Renders ohne neue Seitenmenge: Reiter und Ordner wechseln. (Ein
   // Seitenwechsel lädt anderswo im Vorlesen die Bibliothek ohnehin neu und
   // würde hier mitgezählt.)
