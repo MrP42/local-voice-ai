@@ -1038,7 +1038,12 @@ export const MeetingsSettings: React.FC = () => {
           onPrepSlot={setPrepSlot}
           chatOpen={chatOpen}
           onChatToggle={toggleChat}
-          onMeetingChange={setSelected}
+          onMeetingChange={(fresh) =>
+            // Verspätete Antworten öffnen keine schon verlassene Besprechung.
+            setSelected((current) =>
+              current?.id === fresh.id ? fresh : current,
+            )
+          }
           onDeleted={() => select(null)}
           jumpRequest={jump}
           findRequest={findRequest}
