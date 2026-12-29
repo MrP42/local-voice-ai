@@ -4,6 +4,11 @@ import { toast } from "sonner";
 import { commands, type Folder, type Meeting } from "@/bindings";
 import { notifyMeetingsChanged, useMeetingsChanged } from "@/lib/meetingsBus";
 import { meldeProjekte, useProjekteMeldung } from "@/lib/projekteBus";
+import {
+  listeNochGueltig,
+  reihenfolgeTauschen,
+  standDerReihenfolge,
+} from "@/lib/ordnerReihenfolge";
 import { folderErrorText } from "../search/FolderChips";
 import {
   NO_PROJECT,
@@ -35,7 +40,13 @@ export function useProjects() {
   const foldersRef = useRef(folders);
   foldersRef.current = folders;
 
+  // Nur die jüngste Antwort zählt, und keine Ordnerliste, die vor oder während
+  // eines Tauschs gelesen wurde (auch aus „Vorlesen“): sie wäre alt (Codex 1337).
+  const loadSeq = useRef(0);
+  const geladen = useRef(false);
   const reload = useCallback(async () => {
+    const n = ++loadSeq.current;
+    const gemerkt = standDerReihenfolge();
     // Eine Projektliste für Gespräche, Vorlesen und Start (lva#1211): das Laden
     // der Suite-Projekte gleicht vorher Ordner und Projekte an (legt etwa den
     // Ordner zu einem in Vorlesen angelegten Projekt an).
@@ -48,8 +59,17 @@ export function useProjects() {
       commands.meetingFoldersList(),
       commands.meetingFoldersCounts(),
     ]);
+    if (n !== loadSeq.current) return;
     // Aeltere Backends/Attrappen liefern `null`: dann eben keine Projekte.
-    if (list.status === "ok") setFolders(list.data ?? []);
+    // Vor dem ersten Stand zählt jede Liste: besser alt als leer, getauscht wird
+    // ohnehin aus dem frisch gelesenen Stand.
+    if (
+      list.status === "ok" &&
+      (!geladen.current || listeNochGueltig(gemerkt))
+    ) {
+      geladen.current = true;
+      setFolders(list.data ?? []);
+    }
     setCounts(
       count.status === "ok" && count.data
         ? { all: count.data.all, none: count.data.unfiled }
@@ -129,23 +149,22 @@ export function useProjects() {
 
   const move = useCallback(
     async (id: string, direction: -1 | 1) => {
-      const next = movedOrder(
-        foldersRef.current.map((f) => f.id),
-        id,
-        direction,
+      // Gemeinsame Warteschlange mit „Vorlesen“: jeder Tausch rechnet aus dem
+      // frisch gelesenen, zuletzt gespeicherten Stand (Codex 1337). Neu geladen
+      // wird nach dem letzten Tausch über die Meldung „projekte“.
+      const result = await reihenfolgeTauschen(
+        (current) =>
+          movedOrder(
+            current.map((f) => f.id),
+            id,
+            direction,
+          ),
+        (next) => setFolders(next),
       );
-      if (!next) return;
-      // Sofort umsortieren, das Backend bestaetigt mit dem naechsten Laden.
-      setFolders((prev) =>
-        next
-          .map((fid) => prev.find((f) => f.id === fid))
-          .filter((f): f is Folder => f !== undefined),
-      );
-      const result = await commands.meetingFoldersReorder(next);
-      if (result.status !== "ok") toast.error(errorText(result));
-      await reload();
+      if (result.status === "error")
+        toast.error(folderErrorText(result.error, t));
     },
-    [reload, errorText],
+    [t],
   );
 
   /**

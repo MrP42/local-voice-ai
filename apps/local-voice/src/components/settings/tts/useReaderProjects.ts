@@ -8,6 +8,11 @@ import { useMeetingsChanged } from "@/lib/meetingsBus";
 import { folderErrorText } from "../meetings/search/FolderChips";
 import { projectColor } from "../meetings/projects/overviewModel";
 import { swappedOrder } from "../meetings/projects/projectModel";
+import {
+  listeNochGueltig,
+  reihenfolgeTauschen,
+  standDerReihenfolge,
+} from "@/lib/ordnerReihenfolge";
 
 /**
  * Die Projekte im Vorlesen, so wie „Gespräche“ sie zeigt (lva#1242): Reihenfolge
@@ -28,18 +33,20 @@ export function useReaderProjects(
     foldersRef.current = next(foldersRef.current);
     setFoldersState(foldersRef.current);
   }, []);
-  // Nur die jüngste Listenantwort zählt, und keine, solange noch eine neue
-  // Reihenfolge gespeichert wird: eine alte Antwort darf sie nicht überschreiben.
+  // Nur die jüngste Listenantwort zählt, und keine, die vor oder während eines
+  // Tauschs gelesen wurde (auch aus „Gespräche“): sie wäre alt (Codex 1337).
   const loadSeq = useRef(0);
-  const writing = useRef(0);
+  const geladen = useRef(false);
   const reload = useCallback(async () => {
     const n = ++loadSeq.current;
+    const gemerkt = standDerReihenfolge();
     const result = await commands.meetingFoldersList().catch(() => null);
-    if (n !== loadSeq.current || writing.current > 0) return;
-    if (result?.status === "ok") setFolders(() => result.data ?? []);
+    if (n !== loadSeq.current || result?.status !== "ok") return;
+    // Vor dem ersten Stand zählt jede Liste: besser alt als leer.
+    if (geladen.current && !listeNochGueltig(gemerkt)) return;
+    geladen.current = true;
+    setFolders(() => result.data ?? []);
   }, [setFolders]);
-  // Tauschvorgänge laufen nacheinander, jeder auf dem Stand des vorigen.
-  const chain = useRef<Promise<void>>(Promise.resolve());
   // `projekte` wechselt nach jedem Laden der Liste; das gleicht vorher Ordner
   // und Projekte an (ein neues Projekt hat dann seinen Ordner).
   useEffect(() => {
@@ -79,54 +86,38 @@ export function useReaderProjects(
   );
 
   const move = useCallback(
-    (projectId: string, direction: -1 | 1) => {
-      const step = async () => {
-        // Getauscht wird mit dem sichtbaren Nachbarn; Ordner ohne sichtbares
-        // Projekt bleiben, wo sie sind. Alles aus dem jüngsten Stand.
-        const current = foldersRef.current;
-        const ofProject = new Map<string, Folder>();
-        for (const f of current) {
-          if (f.projekt_id && !ofProject.has(f.projekt_id))
-            ofProject.set(f.projekt_id, f);
-        }
-        const rank = (id: string) => {
-          const folder = ofProject.get(id);
-          return folder ? current.indexOf(folder) : current.length;
-        };
-        const order = projekte
-          .map((p) => p.id)
-          .filter((id) => ofProject.has(id))
-          .sort((a, b) => rank(a) - rank(b));
-        const neighbor = order[order.indexOf(projectId) + direction];
-        const next = swappedOrder(
-          current.map((f) => f.id),
-          ofProject.get(projectId)?.id ?? "",
-          neighbor ? ofProject.get(neighbor)?.id : undefined,
-        );
-        if (!next) return;
-        setFolders((prev) =>
-          next
-            .map((id) => prev.find((f) => f.id === id))
-            .filter((f): f is Folder => f !== undefined),
-        );
-        writing.current += 1;
-        try {
-          const result = await commands.meetingFoldersReorder(next);
-          if (result.status !== "ok")
-            toast.error(folderErrorText(result.error, t));
-        } finally {
-          writing.current -= 1;
-        }
-      };
-      chain.current = chain.current.then(step, step).then(() => {
-        // Erst nach dem letzten Tausch neu laden und den anderen melden.
-        if (writing.current > 0) return;
-        meldeProjekte("projekte");
-        void reload();
-      });
-      return chain.current;
+    async (projectId: string, direction: -1 | 1) => {
+      // Getauscht wird mit dem sichtbaren Nachbarn; Ordner ohne sichtbares
+      // Projekt bleiben, wo sie sind. Gerechnet wird in der gemeinsamen
+      // Warteschlange aus dem frisch gelesenen Stand (Codex 1337).
+      const result = await reihenfolgeTauschen(
+        (current) => {
+          const ofProject = new Map<string, Folder>();
+          for (const f of current) {
+            if (f.projekt_id && !ofProject.has(f.projekt_id))
+              ofProject.set(f.projekt_id, f);
+          }
+          const rank = (id: string) => {
+            const folder = ofProject.get(id);
+            return folder ? current.indexOf(folder) : current.length;
+          };
+          const order = projekte
+            .map((p) => p.id)
+            .filter((id) => ofProject.has(id))
+            .sort((a, b) => rank(a) - rank(b));
+          const neighbor = order[order.indexOf(projectId) + direction];
+          return swappedOrder(
+            current.map((f) => f.id),
+            ofProject.get(projectId)?.id ?? "",
+            neighbor ? ofProject.get(neighbor)?.id : undefined,
+          );
+        },
+        (next) => setFolders(() => next),
+      );
+      if (result.status === "error")
+        toast.error(folderErrorText(result.error, t));
     },
-    [projekte, setFolders, reload, t],
+    [projekte, setFolders, t],
   );
 
   /** `null` = gespeichert, sonst der Fehlertext für die Eingabezeile. */

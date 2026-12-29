@@ -120,6 +120,7 @@ const installVorlesenProjekte = async (page: Page) => {
           return { ...p };
         }
         case "projekt_umbenennungskonflikte":
+          if ((s as any).konflikteFehler) throw "projekte.unreadable";
           return s.konflikte.map((k) => ({ ...k }));
         case "projekt_umbenennung_klaeren": {
           log();
@@ -384,7 +385,9 @@ test("Offene Umbenennung: Wahl zwischen beiden Namen, beschädigter Vermerk ohne
   const zweiter = page.locator(
     '[data-testid="umbenennung-konflikt"][data-projekt="p-c"]',
   );
-  await expect(erster).toContainText("„Alpha Lesekreis“ und „Alpha Neu“");
+  await expect(erster.getByTestId("umbenennung-stand")).toHaveText(
+    "Das Projekt heißt gerade „Alpha Neu“, sein Ordner „Alpha Lesekreis“. Vermerkt ist eine Umbenennung von „Alpha Lesekreis“ zu „Alpha Neu“. Welcher Name soll gelten?",
+  );
   await expect(erster.getByTestId("umbenennung-wahl")).toHaveText([
     "„Alpha Lesekreis“ behalten",
     "„Alpha Neu“ übernehmen",
@@ -441,6 +444,154 @@ test("Sortieren: schnelle Tauschfolge, alte Listenantwort überschreibt nichts (
     "Alpha Lesekreis",
     "Gamma Archiv",
   ]);
+});
+
+test("Offene Umbenennung: tatsächlicher Stand, dritter Name, gleiche Namen, Ladefehler (Codex 1337)", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const w = window as any;
+    const setze = () => {
+      const s = w.__vp;
+      if (!s) return void setTimeout(setze, 0);
+      // Ordner hat inzwischen einen dritten Namen, der keiner der vermerkten ist.
+      s.ordner.find((f: any) => f.id === "fa").name = "Alpha Dritt";
+      s.konflikte = [
+        {
+          projektId: "p-a",
+          projektName: "Alpha Lesekreis",
+          ordnerName: "Alpha Dritt",
+          alt: "Alpha Lesekreis",
+          neu: "Alpha Neu",
+          beschaedigt: false,
+        },
+        {
+          projektId: "p-b",
+          projektName: "Alpha Lesekreis",
+          ordnerName: "Alpha Lesekreis",
+          alt: "Alpha Lesekreis",
+          neu: "Alpha Neu",
+          beschaedigt: false,
+        },
+        {
+          projektId: "p-c",
+          projektName: "Gamma Archiv",
+          ordnerName: "Gamma Archiv",
+          alt: "Gamma",
+          neu: "Gamma Archiv",
+          beschaedigt: false,
+        },
+      ];
+    };
+    setze();
+  });
+  await open(page);
+  const konflikt = (id: string) =>
+    page.locator(`[data-testid="umbenennung-konflikt"][data-projekt="${id}"]`);
+  const a = konflikt("p-a");
+  await expect(a.getByTestId("umbenennung-stand")).toContainText(
+    "Das Projekt heißt gerade „Alpha Lesekreis“, sein Ordner „Alpha Dritt“.",
+  );
+  await expect(a.getByTestId("umbenennung-verlust")).toHaveText(
+    "Achtung: „Alpha Dritt“ ist keiner der vermerkten Namen und wird bei jeder Wahl überschrieben.",
+  );
+  await expect(a.getByTestId("umbenennung-folge")).toHaveText([
+    "Ändert: Ordner „Alpha Dritt“ → „Alpha Lesekreis“",
+    "Ändert: Projekt „Alpha Lesekreis“ → „Alpha Neu“, Ordner „Alpha Dritt“ → „Alpha Neu“",
+  ]);
+  // Gleichlautende Konflikte tragen ihre Kennung, eindeutige nicht.
+  await expect(a.getByTestId("umbenennung-kennung")).toHaveText(
+    "Projektkennung: p-a",
+  );
+  await expect(konflikt("p-b").getByTestId("umbenennung-kennung")).toHaveText(
+    "Projektkennung: p-b",
+  );
+  const c = konflikt("p-c");
+  await expect(c.getByTestId("umbenennung-kennung")).toHaveCount(0);
+  // Gleiche Namen erscheinen nicht als verschieden.
+  await expect(c.getByTestId("umbenennung-stand")).toContainText(
+    "Projekt und Ordner heißen beide „Gamma Archiv“.",
+  );
+  await expect(c.getByTestId("umbenennung-verlust")).toHaveCount(0);
+  await expect(c.getByTestId("umbenennung-folge").last()).toHaveText(
+    "Ändert keinen Namen, schließt nur die Umbenennung ab.",
+  );
+
+  // Liste nicht lesbar: Meldung, alte Knöpfe gesperrt, bis sie wieder geladen ist.
+  await page.evaluate(() => {
+    (window as any).__vp.konflikteFehler = true;
+    window.dispatchEvent(
+      new CustomEvent("lva:projekte", { detail: { art: "projekte" } }),
+    );
+  });
+  await expect(page.getByTestId("umbenennung-ladefehler")).toBeVisible();
+  for (const b of await page.getByTestId("umbenennung-wahl").all())
+    await expect(b).toBeDisabled();
+  await page.evaluate(() => {
+    (window as any).__vp.konflikteFehler = false;
+  });
+  await page
+    .getByTestId("umbenennung-ladefehler")
+    .getByRole("button", { name: "Erneut laden" })
+    .click();
+  await expect(page.getByTestId("umbenennung-ladefehler")).toHaveCount(0);
+  await expect(a.getByTestId("umbenennung-wahl").first()).toBeEnabled();
+
+  // Die sichtbare Wahl überschreibt den dritten Namen, wie angekündigt.
+  await a.getByTestId("umbenennung-wahl").first().click();
+  await expect(a).toHaveCount(0);
+  expect((await callsOf(page, "projekt_umbenennung_klaeren")).at(-1)).toEqual({
+    projektId: "p-a",
+    projektName: "Alpha Lesekreis",
+    ordnerName: "Alpha Dritt",
+    name: "Alpha Lesekreis",
+  });
+});
+
+test("Sortieren: Tausch in „Gespräche“ während eines Tauschs in „Vorlesen“ geht nicht verloren (Codex 1337)", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const w = window as any;
+    const setze = () => {
+      const s = w.__vp;
+      if (!s) return void setTimeout(setze, 0);
+      s.ordner.push({
+        ...s.ordner[0],
+        id: "fc",
+        name: "Gamma Archiv",
+        projekt_id: "p-c",
+        color: null,
+      });
+    };
+    setze();
+  });
+  await open(page);
+  await page.evaluate(() => {
+    (window as any).__vp.verzoegerung = { reorder: [1500] };
+  });
+  // Vorlesen: Beta nach unten, die Antwort kommt spät.
+  await row(page, "projekt:p-b").focus();
+  await page.keyboard.press("Alt+ArrowDown");
+  // Gespräche: vom selben Ausgangsstand Gamma nach oben.
+  await page.getByRole("button", { name: "Gespräche", exact: true }).click();
+  const gamma = page.locator(
+    '[data-testid="project-row"][data-project-id="fc"]',
+  );
+  await expect(gamma).toBeVisible();
+  await gamma.focus();
+  await page.keyboard.press("Alt+ArrowUp");
+  // Beide Tausche bleiben: der zweite rechnet aus dem gespeicherten ersten.
+  await expect
+    .poll(() => callsOf(page, "meeting_folders_reorder"), { timeout: 8000 })
+    .toEqual([{ ids: ["fa", "fb", "fc"] }, { ids: ["fa", "fc", "fb"] }]);
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        ((window as any).__vp.ordner as { id: string }[]).map((f) => f.id),
+      ),
+    )
+    .toEqual(["fa", "fc", "fb"]);
 });
 
 test("„Neue Seite hier“ auf Projekt, „Alle Texte“ und „Ohne Projekt“", async ({
