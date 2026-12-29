@@ -141,8 +141,6 @@ export interface VoiceLine {
   attachments?: HistoryAttachment[];
   /** Denkprozess vor dieser Antwort (nur in der laufenden Sitzung, nicht gespeichert). */
   denken?: Denkprozess;
-  /** Der Schritt des Beitrags ist zu Ende, mit oder ohne Antwort: er wird gespeichert (lva#1355). */
-  beendet?: boolean;
   /**
    * Die Zeile ist das Ergebnis eines Auftrags (Kennung des Auftrags in der Engine): Quellen und spätere
    * Meldungen finden sie darüber, nicht über ihre Lage (nur in der laufenden Sitzung, nicht gespeichert).
@@ -521,6 +519,8 @@ interface Target {
   id: string | null;
   /** Das Gespräch trägt schon einen Titel aus der ersten Nutzernachricht (oder einen eigenen). */
   titled: boolean;
+  /** Zeile, aus der der Titel stammt: wird sie weitergesprochen, zieht er nach. */
+  titelVon?: number;
   /** Das Hauptgespräch: beim Anlegen wird seine Kennung gemerkt, der KI-Kontext bleibt kompakt. */
   main?: boolean;
 }
@@ -541,10 +541,21 @@ const entryIds = new Map<number, string>();
 let openRun = 0;
 /** Zählt Listenabfragen: nur die jüngste Antwort darf die Liste setzen. */
 let listRun = 0;
-/** Zeilen, deren Speichern gerade läuft (kein zweites Einreihen). */
-const inflight = new Set<number>();
-/** Verbrauch je Zeile, damit ein erneuter Versuch ihn nicht verliert. */
-const lineUsage = new Map<number, CallUsageEvent | null>();
+/**
+ * Was noch nicht in der Datenbank steht, je Zeile und in Reihenfolge. Ein Auftrag bleibt hier, bis er gelungen ist,
+ * auch wenn die Person das Gespräch inzwischen gewechselt hat (lva#1355).
+ */
+interface Auftrag {
+  t: Target;
+  /** Neuer Beitrag, noch nicht angehängt. */
+  entry?: NewEntry;
+  /** Neue Fassung eines angehängten Beitrags. */
+  update?: { text: string; status: "complete" | "interrupted" };
+}
+const ausstand = new Map<number, Auftrag>();
+/** Nach einem Fehler von selbst noch einmal versuchen. */
+const NEUVERSUCH_MS = 5000;
+let neuversuch: ReturnType<typeof setTimeout> | undefined;
 
 /** Der Assistent, der an der Engine anliegt (`wirkungSignatur`), damit ein unverändertes Neuladen sie nicht anfasst. */
 let engineAssistent = "";
@@ -563,7 +574,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
           // Endet ein Hauptgespräch (auch durch einen Fehler), die letzte Zeile mitspeichern.
           const wasMain = get().mainCall;
           set({ state, mainCall: false, denken: null, auftrag: null });
-          if (wasMain) flushLines(true);
+          if (wasMain) flushLines();
         },
         // Der Pegel läuft am Store vorbei: 50 Bilder je Sekunde gehören nicht in den Zustand.
         onLevel: (level) => levelListeners.forEach((fn) => fn(level)),
@@ -580,21 +591,29 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
             !kept[kept.length - 1].final
           )
             kept.pop();
-          const neu = { text, at: Date.now(), mode, turnId, recognized: text } as const;
-          // Nur ein ausdrücklich ersetzter Beitrag verschwindet (lva#1355), und nur der letzte. Er behält seine
-          // Zeile; ist er schon gespeichert, ändert sich der gespeicherte Beitrag, statt doppelt dazustehen.
+          // Nur ein ausdrücklich ersetzter Beitrag verschwindet (lva#1355), und nur der letzte. Zeile, Zeit, Anhänge
+          // und Herkunft (gesprochen oder getippt) bleiben, wie sie gespeichert sind; neu sind Text und Kennung.
           const i = kept.map((l) => l.role).lastIndexOf("user");
           const alt = ersetzt && kept[i]?.turnId === ersetzt ? kept[i] : null;
           if (alt) {
             kept[i] = {
               ...alt,
-              ...neu,
-              attachments: attachments ?? alt.attachments,
-              beendet: false,
+              text,
+              turnId,
+              recognized: mode === "typed" ? alt.recognized : text,
             };
-            if (alt.persisted || inflight.has(alt.id))
-              enqueueUpdate(alt.id, text, "complete");
-          } else kept.push({ id: lineId++, role: "user", attachments, ...neu });
+            if (text !== alt.text) enqueueUpdate(alt.id, text, "complete");
+          } else
+            kept.push({
+              id: lineId++,
+              role: "user",
+              text,
+              at: Date.now(),
+              mode,
+              attachments,
+              turnId,
+              recognized: text,
+            });
           set({ lines: kept });
           flushLines();
         },
@@ -604,14 +623,10 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
               (l) => l.role === "user" && l.turnId === turnId,
             );
             if (i < 0) return {};
-            const lines = [...s.lines];
-            lines[i] = { ...lines[i], beendet: true };
-            const danach = lines[i + 1];
-            if (danach?.role === "assistant" && !danach.final)
-              lines.splice(i + 1, 1);
-            return { lines };
+            const danach = s.lines[i + 1];
+            if (danach?.role !== "assistant" || danach.final) return {};
+            return { lines: s.lines.filter((l) => l !== danach) };
           });
-          flushLines();
         },
         onAssistant: (text, final, interrupted, auftragVon) => {
           const last = get().lines[get().lines.length - 1];
@@ -629,7 +644,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
                 l.id === last.id ? { ...l, text, interrupted: true } : l,
               ),
             }));
-            enqueueUpdate(last.id, text);
+            enqueueUpdate(last.id, text, "interrupted");
             return;
           }
           // Mit dem ersten Text endet die Denk-Anzeige; der Denkprozess hängt an der Antwort. Spricht
@@ -893,110 +908,131 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
     }
   };
 
-  /** Reiht das Anhängen eines Beitrags ein; legt das Gespräch beim ersten an. */
+  /** Hängt den Beitrag an und legt das Gespräch beim ersten an. */
+  const anhaengen = async (
+    lineKey: number,
+    t: Target,
+    entry: NewEntry,
+  ): Promise<void> => {
+    if (!t.id) {
+      const title = entry.role === "user" ? deriveTitle(entry.text) : null;
+      const created = await invoke<ConversationRecord>("conversation_create", {
+        title,
+      });
+      t.id = created.id;
+      t.titled = title !== null;
+      if (t.titled) t.titelVon = lineKey;
+      if (t.main) {
+        saveMainConversationId(created.id);
+        set({ mainConversationId: created.id });
+      }
+      if (target === t) set({ conversationId: created.id });
+    }
+    const stored = await invoke<{ id?: string } | null>(
+      "conversation_append_entry",
+      { conversationId: t.id, entry },
+    );
+    if (stored?.id) entryIds.set(lineKey, stored.id);
+    set((s) => ({
+      lines: s.lines.map((l) =>
+        l.id === lineKey ? { ...l, persisted: true } : l,
+      ),
+    }));
+    const title =
+      !t.titled && entry.role === "user" ? deriveTitle(entry.text) : null;
+    if (title) {
+      // Nur der Titel: scheitert er, versucht es der nächste Beitrag.
+      await invoke("conversation_update", { id: t.id, title }).then(
+        () => {
+          t.titled = true;
+          t.titelVon = lineKey;
+        },
+        () => undefined,
+      );
+    }
+  };
+
+  /**
+   * Arbeitet den Ausstand ab. Scheitert ein Auftrag, bleibt er stehen; der nächste Versuch kommt mit dem nächsten
+   * Beitrag oder von selbst. Spätere Beiträge hält er nicht auf: geordnet wird nach `created_at`.
+   */
+  const speichern = (): void => {
+    clearTimeout(neuversuch);
+    neuversuch = undefined;
+    persistChain = persistChain.then(async () => {
+      if (ausstand.size === 0) return;
+      let fehler: string | null = null;
+      for (const [lineKey, a] of [...ausstand]) {
+        if (ausstand.get(lineKey) !== a) continue;
+        try {
+          if (a.entry) {
+            await anhaengen(lineKey, a.t, a.entry);
+            a.entry = undefined;
+          }
+          // Während des Schreibens kann schon die nächste Fassung kommen.
+          while (a.update) {
+            const u = a.update;
+            const id = entryIds.get(lineKey);
+            if (id) await invoke("conversation_update_entry", { id, ...u });
+            const title =
+              a.t.titelVon === lineKey ? deriveTitle(u.text) : null;
+            if (title)
+              await invoke("conversation_update", { id: a.t.id, title }).catch(
+                () => undefined,
+              );
+            if (a.update === u) a.update = undefined;
+          }
+          ausstand.delete(lineKey);
+        } catch (e) {
+          fehler = String(e);
+          // Gelöschtes Gespräch oder gelöschter Beitrag: kein weiterer Versuch hilft.
+          if (fehler.includes("gibt es nicht (mehr)")) ausstand.delete(lineKey);
+        }
+      }
+      set({ saveError: fehler });
+      if (fehler !== null && ausstand.size > 0)
+        neuversuch ??= setTimeout(speichern, NEUVERSUCH_MS);
+      // Die Liste hält den nächsten Schritt nicht auf.
+      void loadConversations();
+    });
+  };
+
+  /** Neue Fassung einer Zeile speichern; ist sie noch gar nicht eingereiht, nimmt das Speichern den Text ohnehin mit. */
   const enqueueUpdate = (
     lineKey: number,
     text: string,
-    status: "complete" | "interrupted" = "interrupted",
+    status: "complete" | "interrupted",
   ): void => {
-    persistChain = persistChain.then(async () => {
-      const id = entryIds.get(lineKey);
-      // Ohne Kennung ist die Zeile noch nicht gespeichert: der nächste Versuch
-      // nimmt ihren geänderten Text ohnehin mit.
-      if (!id || !text.trim()) return;
-      try {
-        await invoke("conversation_update_entry", {
-          id,
-          text: text.slice(0, MAX_ENTRY_CHARS),
-          status,
-        });
-        await loadConversations();
-      } catch (e) {
-        set({ saveError: String(e) });
-      }
-    });
+    if (!text.trim()) return;
+    let a = ausstand.get(lineKey);
+    if (!a) {
+      if (!entryIds.has(lineKey)) return;
+      ausstand.set(lineKey, (a = { t: target }));
+    }
+    a.update = { text: text.slice(0, MAX_ENTRY_CHARS), status };
+    speichern();
   };
 
   /**
-   * Reiht das Anhängen eines Beitrags ein; legt das Gespräch beim ersten an.
-   * Als gespeichert gilt die Zeile erst nach Erfolg; bei einem Fehler bleibt sie
-   * offen und der nächste Flush versucht es erneut.
+   * Alle Zeilen, die noch nicht gespeichert sind, in Reihenfolge einreihen: Beiträge des Nutzers sofort (lva#1355;
+   * wird einer weitergesprochen, ändert `enqueueUpdate` ihn), Antworten, sobald sie fertig sind.
    */
-  const enqueueAppend = (entry: NewEntry, lineKey: number): void => {
-    const t = target;
-    inflight.add(lineKey);
-    persistChain = persistChain.then(async () => {
-      try {
-        if (!t.id) {
-          const title = entry.role === "user" ? deriveTitle(entry.text) : null;
-          const created = await invoke<ConversationRecord>(
-            "conversation_create",
-            { title },
-          );
-          t.id = created.id;
-          t.titled = title !== null;
-          if (t.main) {
-            saveMainConversationId(created.id);
-            set({ mainConversationId: created.id });
-          }
-          if (target === t) set({ conversationId: created.id });
-        }
-        const stored = await invoke<{ id?: string } | null>(
-          "conversation_append_entry",
-          { conversationId: t.id, entry },
-        );
-        if (stored?.id) entryIds.set(lineKey, stored.id);
-        set((s) => ({
-          saveError: null,
-          lines: s.lines.map((l) =>
-            l.id === lineKey ? { ...l, persisted: true } : l,
-          ),
-        }));
-        if (!t.titled && entry.role === "user") {
-          const title = deriveTitle(entry.text);
-          if (title) {
-            await invoke("conversation_update", { id: t.id, title });
-            t.titled = true;
-          }
-        }
-        await loadConversations();
-      } catch (e) {
-        set({ saveError: String(e) });
-      } finally {
-        inflight.delete(lineKey);
-      }
-    });
-  };
-
-  /**
-   * Alle fertigen Zeilen, die noch nicht gespeichert sind, in Reihenfolge
-   * einreihen. Eine Nutzerzeile ist fertig, wenn ihr Schritt zu Ende ist (`beendet`), etwas
-   * Fertiges folgt oder an den Grenzen (Anruf Ende, Wechsel, Seite verlassen: `all`).
-   */
-  const flushLines = (all = false): void => {
-    const pending = get().lines.filter(
-      (l) => !l.persisted && !inflight.has(l.id),
+  const flushLines = (): void => {
+    const due = get().lines.filter(
+      (l) =>
+        !l.persisted && !ausstand.has(l.id) && (l.final || l.role === "user"),
     );
-    // Bis hierher ist alles endgültig: die letzte fertige Zeile und jeder Beitrag vor dem jüngsten.
-    const nutzer = get().lines.filter((l) => l.role === "user");
-    const grenze = Math.max(
-      nutzer[nutzer.length - 2]?.id ?? -1,
-      ...pending.filter((l) => l.final || l.beendet).map((l) => l.id),
-    );
-    const due = pending.filter(
-      (l) => l.final || (l.role === "user" && (all || l.id <= grenze)),
-    );
-    if (due.length === 0) return;
     const model = get().ready?.llm ?? null;
     for (const line of due) {
-      if (line.role === "assistant" && !lineUsage.has(line.id)) {
-        lineUsage.set(line.id, pendingUsage);
-        pendingUsage = null;
-      }
-      const usage = lineUsage.get(line.id) ?? null;
-      const entry = entryFromLine(line, usage, model);
-      if (entry) enqueueAppend(entry, line.id);
+      const entry = entryFromLine(
+        line,
+        line.role === "assistant" ? pendingUsage : null,
+        model,
+      );
+      if (line.role === "assistant") pendingUsage = null;
+      if (entry) ausstand.set(line.id, { t: target, entry });
     }
+    if (ausstand.size > 0) speichern();
   };
 
   /** Läuft ein Anruf, dann beenden (Wechsel des Gesprächs). */
@@ -1170,17 +1206,38 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
     stopCall: async () => {
       await engine?.stop();
       set({ mainCall: false });
-      flushLines(true);
+      flushLines();
       await persistChain;
     },
 
     sendText: async (text, display, attachments, ersetzt) => {
       const clean = text.trim();
       if (!clean || get().switching) return;
+      const t = target;
       const bereit = useAssistentStore.getState().bereit();
       if (bereit) {
         await bereit;
-        if (get().switching) return;
+        if (t !== target || get().switching) {
+          // Inzwischen gewechselt: der Beitrag gehört ins alte Gespräch, ohne Antwort. Beim erneuten Versuch
+          // steht er dort schon.
+          if (ersetzt) return;
+          const id = lineId++;
+          const entry = entryFromLine(
+            {
+              id,
+              role: "user",
+              text: display ?? clean,
+              at: Date.now(),
+              mode: "typed",
+              attachments,
+            },
+            null,
+            null,
+          );
+          if (entry) ausstand.set(id, { t, entry });
+          speichern();
+          return;
+        }
       }
       const e = getEngine();
       set({ error: null });
@@ -1221,21 +1278,8 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
         ),
       }));
       engine?.correctUserText(line.turnId, next);
-      persistChain = persistChain.then(async () => {
-        const id = entryIds.get(lineKey);
-        // Ohne Kennung ist die Zeile noch nicht gespeichert: das Speichern nimmt den neuen Text mit.
-        if (!id) return;
-        try {
-          await invoke("conversation_update_entry", {
-            id,
-            text: next,
-            status: "complete",
-          });
-          await loadConversations();
-        } catch (e) {
-          set({ saveError: String(e) });
-        }
-      });
+      if (target.titelVon === lineKey) target.titelVon = undefined;
+      enqueueUpdate(lineKey, next, "complete");
       await persistChain;
       await sendFeedback(heard, next);
     },
@@ -1257,7 +1301,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       openRun++;
       set({ switching: false });
       await endCall();
-      flushLines(true);
+      flushLines();
       engine?.resetHistory();
       switchTo({ id: null, titled: false }, null, [], EMPTY_USAGE);
     },
@@ -1276,7 +1320,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       let angelegt: { id: string; raumGen: number } | null = null;
       set({ switching: true });
       await endCall();
-      flushLines(true);
+      flushLines();
       await persistChain;
       try {
         // Die Bindung setzt nur das Anlegen; das Projekt prüft Rust (es muss es geben, nicht archiviert).
@@ -1327,7 +1371,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       const run = ++openRun;
       set({ switching: true });
       await endCall();
-      flushLines(true);
+      flushLines();
       await persistChain;
       try {
         const detail = await invoke<ConversationDetail>("conversation_get", {
@@ -1377,6 +1421,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
     },
 
     rename: async (id, title) => {
+      if (target.id === id) target.titelVon = undefined;
       try {
         await invoke("conversation_update", { id, title });
       } catch (e) {
@@ -1389,6 +1434,8 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       if (id === get().mainConversationId) clearMain();
       if (id === target.id) await get().newConversation();
       await persistChain;
+      // Nicht Gespeichertes eines gelöschten Gesprächs wird nicht mehr nachgeholt.
+      for (const [k, a] of ausstand) if (a.t.id === id) ausstand.delete(k);
       try {
         await invoke("conversation_delete", { id });
       } catch (e) {
@@ -1437,7 +1484,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
         return;
       }
       await engine?.stop();
-      flushLines(true);
+      flushLines();
       if (visit !== left) return;
       await engine?.dispose();
       if (visit !== left) return;

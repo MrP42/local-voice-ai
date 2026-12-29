@@ -331,8 +331,8 @@ export interface CallCallbacks {
    */
   onVerwerfen?(): void;
   /**
-   * lva#1355: Der Schritt dieses Beitrags ist zu Ende, gleich wie (Antwort, Fehler, Sperre, Abbruch): der Beitrag ist
-   * endgültig und wird gespeichert, eine unfertige Antwortzeile dazu fällt weg.
+   * lva#1355: Der Schritt dieses Beitrags ist zu Ende, gleich wie (Antwort, Fehler, Sperre, Abbruch): der Beitrag
+   * bleibt stehen, eine unfertige Antwortzeile dazu fällt weg.
    */
   onBeitragEnde?(turnId: string): void;
 }
@@ -480,6 +480,11 @@ interface Turn {
    * eintrifft, bleibt gültig (`aeusserungGilt`): ein Timeout überholt keine Äußerung.
    */
   abgelaufen?: boolean;
+  /**
+   * Ein Widerruf der Freigabe hat den Schritt beendet, nicht der Nutzer: was er währenddessen gesagt hat, gilt als
+   * neuer Beitrag (`aeusserungGilt`).
+   */
+  entzogen?: boolean;
 }
 
 const PREROLL_FRAMES = 15;
@@ -1181,7 +1186,10 @@ export class VoiceCallEngine {
   private onContextRevoked(): void {
     // Ein offener Auftrag mit Kontext fällt weg; sein Ergebnis wird nie nachgereicht.
     if (this.auftrag?.turn.withContext) this.verwerfeAuftrag();
-    if (this.turn?.withContext) this.cancelTurn(false);
+    if (this.turn?.withContext) {
+      this.turn.entzogen = true;
+      this.cancelTurn(false);
+    }
     if (this.textRun?.withContext) this.cancelText(false);
     this.history = this.history.filter((m) => !m.ctx);
     this.globalContext.clear();
@@ -1737,12 +1745,16 @@ export class VoiceCallEngine {
   /**
    * Gilt eine erkannte Äußerung noch, deren Schritt `turn` ist? Ja, solange er läuft; ist er weg, nur wenn nichts
    * Neues begonnen hat und er von selbst zu Ende lief (Fehler, ausgesprochen) oder die Wartegrenze ihn beendet hat
-   * (`stueckFrist`): ein Timeout überholt keine Äußerung, die Erkennung durfte nur länger dauern. Nach Abbruch durch
+   * (`stueckFrist`): ein Timeout überholt keine Äußerung, die Erkennung durfte nur länger dauern. Ebenso, wenn ihn
+   * ein Widerruf der Freigabe beendet hat. Nach Abbruch durch
    * den Nutzer, Esc oder einen anderen Schritt gilt sie nicht mehr.
    */
   private aeusserungGilt(turn: Turn, laeuft: boolean): boolean {
     if (laeuft) return true;
-    return this.turn === null && (!turn.cancelled || !!turn.abgelaufen);
+    return (
+      this.turn === null &&
+      (!turn.cancelled || !!turn.abgelaufen || !!turn.entzogen)
+    );
   }
 
   /**
@@ -2046,9 +2058,9 @@ export class VoiceCallEngine {
       return;
     }
     const laeuft = this.turn === kandidat && !kandidat.cancelled;
-    // Der Schritt ist weg, weil ihn etwas anderes beendet hat (getippter Text, Esc, Widerruf): die Äußerung
+    // Der Schritt ist weg, weil ihn etwas anderes beendet hat (getippter Text, Esc): die Äußerung
     // gilt nicht mehr und darf weder den neuen Schritt abbrechen noch einen eigenen beginnen. Nur ein Schritt,
-    // der von selbst zu Ende lief (Fehler, ausgesprochen) oder dem die Wartegrenze ein Ende setzte, lässt sie
+    // der von selbst zu Ende lief (Fehler, ausgesprochen) oder dem Wartegrenze oder Widerruf ein Ende setzten, lässt sie
     // gelten (`aeusserungGilt`).
     if (!this.aeusserungGilt(kandidat, laeuft)) return;
     const d = entscheide(
@@ -2485,10 +2497,11 @@ export class VoiceCallEngine {
     const stale = () => this.textRun !== run || gen !== this.generation;
     const shown = display ?? text;
     try {
-      await this.ensureListener();
-      if (stale()) return;
+      // Zuerst annehmen, dann warten: ein Wechsel des Gesprächs dazwischen darf den Beitrag nicht verschlucken.
       this.cb.onUser(shown, id, ersetzt);
       this.cb.onDenken?.({ art: "start", turnId: id });
+      await this.ensureListener();
+      if (stale()) return;
       const marken: Marken = { start: performance.now() };
       // Was das Modell geliefert hat (ohne Vorlagen): Verlauf und „nichts geantwortet“.
       let modelPartial = "";
@@ -3161,6 +3174,7 @@ export class VoiceCallEngine {
             // Freigabe entzogen: Antwort und Sprachausgabe sofort beenden (ein offener Auftrag fällt weg).
             if (projekt) this.meldeProjekt({ code: "projekt.widerrufen" });
             finishStream();
+            turn.entzogen = true;
             if (turn.auftrag) this.verwerfeAuftrag(turn.auftrag);
             if (this.turn === turn) this.cancelTurn(false);
             if (projekt) this.cb.onVerwerfen?.();
@@ -3884,7 +3898,8 @@ export class VoiceCallEngine {
     this.turn = null;
     if (this.held === turn) {
       this.held = null;
-      this.holdRun++;
+      // Nach einem Widerruf gilt die laufende Erkennung weiter (`decideHeld`): sie ist ein neuer Beitrag.
+      if (!turn.entzogen) this.holdRun++;
       this.holdBusy = false;
     }
     this.globalContext.discard(turn.id);

@@ -19,6 +19,7 @@ const tauri = (globalThis.__tauri = {
 });
 const { useVoiceCallStore: store } =
   await import("../src/stores/voiceCallStore.ts");
+const { useAssistentStore } = await import("../src/stores/assistentStore.ts");
 const { FRAME_SAMPLES } = await import("./test-stubs/audio.ts");
 const { TUNING } = await import("../src/components/voice-call/engine.ts");
 const settle = (ms = 20) => new Promise((r) => setTimeout(r, ms));
@@ -55,6 +56,7 @@ async function gespraech() {
       Object.assign(e, { text, status });
       return e;
     },
+    conversation_update: ({ title }) => void (g.titel = title),
     voice_call_start: () => ({ llm_local: true, llm: "m" }),
     voice_call_transcribe: () =>
       typeof erkannt === "function" ? erkannt() : erkannt,
@@ -106,6 +108,16 @@ async function gespraech() {
   };
   g.denkt = () => (g.antwort = () => new Promise(() => {}));
   g.zeilen = () => store.getState().lines.map((l) => l.text);
+  /** Die nächste Äußerung wird erst erkannt, wenn der Test das Ergebnis liefert. */
+  g.erkenntSpaeter = async () => {
+    let liefern;
+    const text = new Promise((r) => (liefern = r));
+    await g.sprich(() => text);
+    return async (t) => {
+      liefern(t);
+      await settle();
+    };
+  };
   g.offen = () =>
     store.getState().lines.filter((l) => l.role === "assistant" && !l.final);
   g.gespeichert = (id = g.id) => (ablage.get(id) ?? []).map((e) => e.text);
@@ -170,6 +182,37 @@ const ENDEN = {
   "Modell gesperrt (blocked)": gesperrt,
 };
 const denkendDann = (tun) => ({ vor: (g) => g.denkt(), tun });
+/** Widerruf, während eine Unterbrechung noch erkannt wird: der Schritt endet, das Gesagte ist ein neuer Beitrag.
+ * Die entzogene Antwort bleibt weg. */
+const widerrufDabei = (vor, melden) => ({
+  vor,
+  rest: ["Unterbrechung"],
+  tun: async (g) => {
+    const erkannt = await g.erkenntSpaeter();
+    assert.ok(g.engine.turn, "der Schritt läuft während der Erkennung");
+    melden(g, g.engine.turn);
+    assert.equal(g.engine.turn, null, "der Widerruf beendet den Schritt");
+    delete g.engine.sofortStarten;
+    g.antwort = ablehnen("voiceCall.fehler.netz");
+    await erkannt("Unterbrechung");
+  },
+});
+const nachWeiter = (g) => {
+  nurUeberbrueckung(g);
+  g.denkt();
+};
+const antwortet = (g) => {
+  g.antwort = ({ requestId }) => {
+    ereignis({ request_id: requestId, kind: "sentence", text: "Halb." });
+    return new Promise(() => {});
+  };
+};
+const einSchritt = (g, turn) =>
+  ereignis({ request_id: turn.id, kind: "revoked" });
+const alleMitKontext = (g, turn) => {
+  turn.withContext = true;
+  ereignis({ request_id: "*", kind: "revoked" });
+};
 /** Dazu die Ausgänge, die der Nutzer im Anruf auslöst: `tun` nach dem Beitrag, `rest` = zusätzliche Zeilen. */
 const WEGE_ANRUF = {
   ...Object.fromEntries(Object.entries(ENDEN).map(([k, vor]) => [k, { vor }])),
@@ -189,6 +232,29 @@ const WEGE_ANRUF = {
     await S().startCall();
     g.engine.firstFrame = g.engine.frameIndex; // lva#1354
   }),
+  "Modell gewechselt während des Denkens, dann Esc": denkendDann((g) => {
+    S().setConfig((k) => ({
+      ...k,
+      orchestration: { ...k.orchestration, denkerModelId: `m${++lauf}` },
+    }));
+    g.engine.interrupt();
+  }),
+  "Widerruf beim Unterbrechen nach „WEITER“": widerrufDabei(
+    nachWeiter,
+    einSchritt,
+  ),
+  "Widerruf für alle beim Unterbrechen nach „WEITER“": widerrufDabei(
+    nachWeiter,
+    alleMitKontext,
+  ),
+  "Widerruf beim Unterbrechen der Antwort": widerrufDabei(
+    antwortet,
+    einSchritt,
+  ),
+  "Widerruf für alle beim Unterbrechen der Antwort": widerrufDabei(
+    antwortet,
+    alleMitKontext,
+  ),
   "weitergesprochen, neue Erkennung scheitert": {
     ohneFrage: true,
     tun: async (g) => {
@@ -392,6 +458,155 @@ for (const art of ["Anruf", "Text"])
       ["Frage", "Gute Antwort."],
     );
   });
+
+test("Text: Gespräch gleich nach dem Senden gewechselt: der Beitrag steht im alten Gespräch", async () => {
+  for (const warten of [false, true]) {
+    const g = await gespraech();
+    g.denkt();
+    // Der Hörer für die Antworten ist noch nicht bereit.
+    let bereit;
+    const echt = g.engine.ensureListener;
+    if (warten)
+      g.engine.ensureListener = () => new Promise((r) => (bereit = r));
+    void S().sendText(FRAGE);
+    await S().openConversation(`anderes${++lauf}`);
+    delete g.engine.ensureListener;
+    assert.equal(g.engine.ensureListener, echt);
+    bereit?.();
+    await settle();
+    assert.deepEqual(g.zeilen(), [], "nichts im neuen Gespräch");
+    await S().openConversation(g.id);
+    assert.deepEqual(g.zeilen(), [FRAGE]);
+    assert.deepEqual(g.gespeichert(), [FRAGE]);
+  }
+});
+
+test("Text: gewechselt, während der Assistent noch lädt: der Beitrag steht im alten Gespräch", async () => {
+  const g = await gespraech();
+  let geladen;
+  const bereit = useAssistentStore.getState().bereit;
+  useAssistentStore.setState({
+    bereit: () => new Promise((r) => (geladen = r)),
+  });
+  try {
+    const senden = S().sendText(FRAGE);
+    await S().openConversation(`anderes${++lauf}`);
+    geladen();
+    await senden;
+    await settle();
+  } finally {
+    useAssistentStore.setState({ bereit });
+  }
+  assert.deepEqual(g.zeilen(), []);
+  assert.equal(g.anfragen.length, 0, "keine Antwort ins falsche Gespräch");
+  assert.deepEqual(g.gespeichert(), [FRAGE]);
+});
+
+test("App-Ende: ein erkannter Beitrag ist gespeichert, sobald er dasteht, auch wenn man noch weitersprechen könnte", async () => {
+  const g = await gespraech();
+  g.denkt();
+  await S().startCall();
+  g.ton(1000, 0, 0.01);
+  await g.anfang("Ich möchte");
+  assert.deepEqual(g.gespeichert(), ["Ich möchte"]);
+  await g.sprich("Ich möchte Kaffee");
+  assert.deepEqual(g.gespeichert(), ["Ich möchte Kaffee"]);
+  assert.equal(g.titel, "Ich möchte Kaffee", "der Titel zieht nach");
+  await S().stopCall();
+});
+
+test("„Erneut versuchen“ einer gesprochenen Frage: sie bleibt gesprochen, vor und nach dem Wiederöffnen", async () => {
+  const g = await gespraech();
+  await S().startCall();
+  g.ton(1000, 0, 0.01);
+  await g.sprich(FRAGE);
+  const zeile = () => S().lines.map((l) => [l.text, l.mode]);
+  const vorher = zeile();
+  assert.deepEqual(vorher, [[FRAGE, "spoken"]]);
+  await S().sendText(FRAGE, undefined, undefined, S().lines[0].turnId);
+  await settle();
+  assert.deepEqual(zeile(), vorher);
+  await S().stopCall();
+  await S().openConversation(`anderes${++lauf}`);
+  await S().openConversation(g.id);
+  assert.deepEqual(zeile(), vorher);
+});
+
+/** Lässt einen Speicherbefehl scheitern, bis `heil()`; `nochmal()` löst den Versuch aus, der von selbst käme. */
+function gestoert(befehl) {
+  const echt = tauri.handlers[befehl];
+  const uhr = globalThis.setTimeout;
+  let versuch;
+  globalThis.setTimeout = (fn, ms, ...rest) =>
+    ms === 5000 ? ((versuch = fn), 0) : uhr(fn, ms, ...rest);
+  tauri.handlers[befehl] = ablehnen("db");
+  return {
+    heil: () => {
+      tauri.handlers[befehl] = echt;
+      globalThis.setTimeout = uhr;
+    },
+    nochmal: async () => {
+      versuch();
+      await settle();
+    },
+  };
+}
+
+for (const wie of ["mit dem nächsten Beitrag", "von selbst"])
+  test(`Speichern der neuen Fassung scheitert: sie wird ${wie} nachgeholt`, async () => {
+    const g = await gespraech();
+    await S().startCall();
+    g.ton(1000, 0, 0.01);
+    await g.anfang("Ich möchte");
+    const db = gestoert("conversation_update_entry");
+    await g.sprich("Ich möchte Kaffee");
+    assert.deepEqual(g.gespeichert(), ["Ich möchte"]);
+    assert.ok(S().saveError);
+    db.heil();
+    const alles = ["Ich möchte Kaffee"];
+    if (wie === "von selbst") await db.nochmal();
+    else {
+      await g.sprich("Zwei");
+      alles.push("Zwei");
+    }
+    assert.equal(S().saveError, null);
+    await S().stopCall();
+    await S().openConversation(`anderes${++lauf}`);
+    await S().openConversation(g.id);
+    assert.deepEqual(g.zeilen(), alles);
+  });
+
+test("Speichern der neuen Fassung scheitert weiter: der nächste Beitrag löscht die Fehlermeldung nicht", async () => {
+  const g = await gespraech();
+  await S().startCall();
+  g.ton(1000, 0, 0.01);
+  await g.anfang("Ich möchte");
+  const db = gestoert("conversation_update_entry");
+  await g.sprich("Ich möchte Kaffee");
+  await g.sprich("Zwei");
+  assert.deepEqual(g.gespeichert(), ["Ich möchte", "Zwei"]);
+  assert.ok(S().saveError);
+  db.heil();
+  await db.nochmal();
+  assert.deepEqual(g.gespeichert(), ["Ich möchte Kaffee", "Zwei"]);
+  await S().stopCall();
+});
+
+test("Speichern scheitert, dann gewechselt: der Beitrag kommt nach, ins alte Gespräch", async () => {
+  const g = await gespraech();
+  const db = gestoert("conversation_append_entry");
+  await S().sendText("Eins");
+  await settle();
+  const anderes = `anderes${++lauf}`;
+  await S().openConversation(anderes);
+  assert.deepEqual(g.gespeichert(), []);
+  db.heil();
+  await db.nochmal();
+  assert.deepEqual(g.gespeichert(), ["Eins"]);
+  assert.deepEqual(g.gespeichert(anderes), []);
+  await S().openConversation(g.id);
+  assert.deepEqual(g.zeilen(), ["Eins"]);
+});
 
 test("Speichern scheitert: der Beitrag bleibt offen und wird beim nächsten nachgeholt", async () => {
   const g = await gespraech();
