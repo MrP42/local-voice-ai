@@ -654,6 +654,52 @@ test.describe("Personen", () => {
     await expect(inOverview("Kundentermin Meyer")).toHaveCount(1);
   });
 
+  test("„Besprechungen mit …“ sichert ungesicherte Notizen", async ({
+    page,
+  }) => {
+    await openDetail(page);
+    await page.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
+    await page.getByTestId("note-starter").click();
+    await page.keyboard.type("Angebot bis Freitag", { delay: 10 });
+    expect(await calls(page, "meeting_notes_save")).toHaveLength(0);
+    await openPeople(page);
+    await chip(page, "Bernd Alt").getByTestId("person-meetings").click();
+    await expect(page.getByTestId("person-filter-chip")).toBeVisible();
+    await expect
+      .poll(async () => {
+        const saves = await calls(page, "meeting_notes_save");
+        const last = saves[saves.length - 1]?.args as any;
+        return last?.blocks?.[0]?.text ?? null;
+      })
+      .toBe("Angebot bis Freitag");
+    expect(
+      ((await calls(page, "meeting_notes_save")).at(-1)!.args as any).meetingId,
+    ).toBe("m1");
+  });
+
+  test("„Besprechungen mit …“ lässt eine laufende Aufnahme weiterlaufen", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      (window as any).__recording = true;
+    });
+    await openDetail(page);
+    await expect(page.getByTestId("rec-live")).toHaveAttribute(
+      "data-state",
+      "recording",
+    );
+    await openPeople(page);
+    await chip(page, "Bernd Alt").getByTestId("person-meetings").click();
+    await expect(page.getByTestId("person-filter-chip")).toBeVisible();
+    await page.waitForTimeout(500);
+    await expect(page.getByTestId("rec-live")).toHaveAttribute(
+      "data-state",
+      "recording",
+    );
+    expect(await calls(page, "meetings_stop")).toHaveLength(0);
+    expect(await calls(page, "meetings_pause")).toHaveLength(0);
+  });
+
   test("Verspätete Abfrage nach A → B öffnet A nicht wieder und lässt den Entwurf in B stehen", async ({
     page,
   }) => {

@@ -807,12 +807,14 @@ export const MeetingsSettings: React.FC = () => {
     projects.select(id);
     showOverview();
   };
-  const showOverview = () => {
+  /** Übersicht zeigen. `leisteOffen`: die Projektleiste (schmal ein Fach) bleibt
+   *  offen, weil dort weitergearbeitet wird, etwa beim Auswählen (lva#1259). */
+  const showOverview = (optionen?: { leisteOffen?: boolean }) => {
     select(null);
     setOpenPm(null);
     setOpenSuite(null);
     setRightTab(notesTabRef.current);
-    layout.drawer.setOpen(false);
+    if (!optionen?.leisteOffen) layout.drawer.setOpen(false);
   };
 
   const hint = (text: string) => (
@@ -925,6 +927,7 @@ export const MeetingsSettings: React.FC = () => {
             overviewEl={overview.el}
             onOverviewPrepSlot={setOverviewPrepSlot}
             onOverview={showOverview}
+            schmal={layout.mode === "narrow"}
             onAskAll={() => {
               askAll();
               layout.drawer.setOpen(false);
@@ -1024,7 +1027,11 @@ export const MeetingsSettings: React.FC = () => {
           onDeleted={() => select(null)}
           jumpRequest={jump}
           findRequest={findRequest}
-          onPersonFilter={setPersonFilter}
+          onPersonFilter={(person) => {
+            // Wie die Projektwahl: die gefilterte Liste steht in der Übersicht.
+            setPersonFilter(person);
+            showOverview();
+          }}
           onPersonAsk={(person) =>
             openGlobal({ ...EMPTY_SCOPE, person_id: person.id })
           }
