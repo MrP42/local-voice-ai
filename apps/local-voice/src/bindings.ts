@@ -14139,10 +14139,6 @@ export type LiveResult =
  * Vorrang vor Live; keine Zuordnung zu einzelnen Originalsätzen behaupten.
  */
 { kind: "existing"; translation: string } | { kind: "window"; sentences: number }
-export type VorleseHerkunft =
-  | { seite: { page_id: string } }
-  | { gespraech: { conversation_id: string; request_id: string } }
-  | "frei"
 export type LiveSpeechRequest = { session_id: string; 
 /**
  * Appweit aufsteigende Reader-Sitzung, wie bei A1.
@@ -17490,6 +17486,11 @@ size_mb: number }
  * Ergebnis von [`vorlage_anlegen`].
  */
 export type VorlageErgebnis = { template_id: string; meeting_id: string; abschnitte: number }
+/**
+ * Pflichtangabe für jeden Vorleseauftrag. Fehlende Gesprächskennungen
+ * werden als leere Zeichenketten übergeben und lassen nur lokale Stimmen zu.
+ */
+export type VorleseHerkunft = { seite: { page_id: string } } | { gespraech: { conversation_id: string; request_id: string } } | "frei"
 export type Vorschlag = { nr: number; start: number; ende: number; ortszeit?: Ortszeit | null }
 /**
  * Warum die wartenden Dateien nicht beginnen.
