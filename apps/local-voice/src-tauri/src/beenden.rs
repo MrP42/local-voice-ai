@@ -32,12 +32,17 @@ fn darf_enden(antwort: Result<bool, RecvTimeoutError>) -> bool {
     antwort.unwrap_or(true)
 }
 
+/// Ein weiterer Klick, während noch gesichert wird, ändert nichts: sonst ginge
+/// gerade der Entwurf verloren. Das Warten endet spätestens nach `FRIST`; ohne
+/// Sichern beendet nur die ausdrückliche Wahl in der Meldung (`quitGuard.ts`).
+fn darf_fragen(laeuft: &AtomicBool) -> bool {
+    !laeuft.swap(true, Ordering::SeqCst)
+}
+
 /// Fragt die Oberfläche und beendet die App. `zeigen` holt das Hauptfenster nach
 /// vorn, wenn ein Entwurf nicht gesichert werden konnte.
 pub fn anfordern(app: &AppHandle, zeigen: fn(&AppHandle)) {
-    // Zweiter Klick, während noch gewartet wird: sofort beenden.
-    if LAEUFT.swap(true, Ordering::SeqCst) {
-        app.exit(0);
+    if !darf_fragen(&LAEUFT) {
         return;
     }
     let nummer = NUMMER.fetch_add(1, Ordering::SeqCst) + 1;
@@ -69,6 +74,16 @@ pub fn anfordern(app: &AppHandle, zeigen: fn(&AppHandle)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ein_zweiter_klick_waehrend_des_sicherns_aendert_nichts() {
+        let laeuft = AtomicBool::new(false);
+        assert!(darf_fragen(&laeuft));
+        assert!(!darf_fragen(&laeuft));
+        // Entwurf nicht gesichert, die App blieb offen: wieder fragen.
+        laeuft.store(false, Ordering::SeqCst);
+        assert!(darf_fragen(&laeuft));
+    }
 
     #[test]
     fn nur_ein_offener_entwurf_haelt_die_app_offen() {

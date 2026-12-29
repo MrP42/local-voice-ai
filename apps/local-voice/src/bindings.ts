@@ -4720,9 +4720,10 @@ async meetingNotesApplyInstruction(documentId: string, instruction: string) : Pr
  * Speichert eine handbearbeitete Fassung in die bestehende Version.
  * `expected_updated_at` ist der Stempel, den die Oberflaeche geladen hat;
  * weicht er ab (zweites Fenster, neuer Lauf), scheitert der Aufruf mit
- * `stale_document`. Liefert den neuen Stempel.
+ * `stale_document`. Liefert das gespeicherte Dokument mit neuem Stempel und
+ * den endgueltigen IDs neuer Eintraege.
  */
-async meetingNotesUpdateEnhanced(documentId: string, notes: EnhancedNotes, expectedUpdatedAt: number) : Promise<Result<number, string>> {
+async meetingNotesUpdateEnhanced(documentId: string, notes: EnhancedNotes, expectedUpdatedAt: number) : Promise<Result<MeetingDocument, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("meeting_notes_update_enhanced", { documentId, notes, expectedUpdatedAt }) };
 } catch (e) {
