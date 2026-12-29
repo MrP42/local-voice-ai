@@ -10827,6 +10827,13 @@
     }
   },
   "projekte": {
+    "umbenennung": {
+      "titel": "Rename not finished",
+      "text": "The project and its folder currently have different names: “{{alt}}” and “{{neu}}”. Which name should apply?",
+      "alt": "Keep “{{name}}”",
+      "neu": "Use “{{name}}”",
+      "beschaedigt": "Renaming “{{name}}” was interrupted and cannot be finished here because its record is incomplete. The project and folder stay unchanged."
+    },
     "menu": {
       "suiteProjekt": "Suite project …"
     },

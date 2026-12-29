@@ -1593,6 +1593,22 @@ async projektUmbenennen(id: string, titel: string) : Promise<Result<SuiteProjekt
     else return { status: "error", error: e  as any };
 }
 },
+async projektUmbenennungskonflikte() : Promise<Result<UmbenennungsKonflikt[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("projekt_umbenennungskonflikte") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async projektUmbenennungKlaeren(projektId: string, projektName: string, ordnerName: string, name: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("projekt_umbenennung_klaeren", { projektId, projektName, ordnerName, name }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async projektLoeschen(id: string) : Promise<Result<LoeschErgebnis, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("projekt_loeschen", { id }) };
@@ -17387,6 +17403,10 @@ server_up: boolean }
 export type TuneRequest = { a: string; b: string | null; weight: number; character: number; label: string }
 export type TypingTool = "auto" | "wtype" | "kwtype" | "dotool" | "ydotool" | "xdotool"
 export type Uebernahme = { text: string | null; aufbereitung: Aufbereitung; warnung: string | null }
+/**
+ * Fehlende Werte kennzeichnen ein beschädigtes Journal oder eine gelöschte Seite.
+ */
+export type UmbenennungsKonflikt = { projektId: string; projektName: string | null; ordnerName: string | null; alt: string | null; neu: string | null; beschaedigt: boolean }
 export type UpdateGateFehler = { code: "belegt"; grund: Grund } | { code: "update_laeuft" } | { code: "nicht_verfuegbar" }
 export type UpdateGateStatus = { belegt: boolean; installation: boolean; grund?: Grund | null }
 export type UpdateSpaeter = { version: string; bis: number }

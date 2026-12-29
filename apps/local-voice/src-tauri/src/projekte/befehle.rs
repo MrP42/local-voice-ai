@@ -6,6 +6,7 @@
 use super::dateien::JournalLage;
 use super::dienst::{
     klasse_aus_text, EintragSicht, GefundeneDatei, LoeschErgebnis, SuiteProjekt, SyncBericht,
+    UmbenennungsKonflikt,
 };
 use super::dokument::{self, DokumentAuftrag, DokumentErgebnis, WegVersand};
 use super::kontext::{KontextForm, KontextUebersicht};
@@ -101,6 +102,30 @@ pub async fn projekt_umbenennen(
                 e.into()
             }
         })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn projekt_umbenennungskonflikte(
+    z: State<'_, ProjekteZustand>,
+) -> Antwort<Vec<UmbenennungsKonflikt>> {
+    Ok(z.dienste().await?.projekte.umbenennungskonflikte().await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn projekt_umbenennung_klaeren(
+    z: State<'_, ProjekteZustand>,
+    projekt_id: String,
+    projekt_name: String,
+    ordner_name: String,
+    name: String,
+) -> Antwort<()> {
+    Ok(z.dienste()
+        .await?
+        .projekte
+        .umbenennung_klaeren(&projekt_id, &projekt_name, &ordner_name, &name)
+        .await?)
 }
 
 #[tauri::command]

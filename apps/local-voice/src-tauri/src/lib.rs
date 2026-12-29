@@ -2160,6 +2160,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             projekte::befehle::projekt_web_freigabe,
             projekte::befehle::projekt_einstellungen,
             projekte::befehle::projekt_umbenennen,
+            projekte::befehle::projekt_umbenennungskonflikte,
+            projekte::befehle::projekt_umbenennung_klaeren,
             projekte::befehle::projekt_loeschen,
             projekte::befehle::projekt_eintraege,
             projekte::befehle::projekt_ordner_verknuepfen,

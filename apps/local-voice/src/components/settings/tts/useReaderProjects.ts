@@ -134,6 +134,9 @@ export function useReaderProjects(
     async (projectId: string, name: string): Promise<string | null> => {
       const result = await commands.projektUmbenennen(projectId, name);
       if (result.status !== "ok") {
+        // Offene Umbenennung: die Anzeige oben in der Leiste lädt sie (Codex 1337).
+        if (result.error.startsWith("projekte.conflict"))
+          meldeProjekte("projekte");
         return result.error.startsWith("folder_")
           ? folderErrorText(result.error, t)
           : fehlerText(result.error, t);

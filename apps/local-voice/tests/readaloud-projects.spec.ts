@@ -74,6 +74,8 @@ const installVorlesenProjekte = async (page: Page) => {
         },
       ],
       zuordnung: { "p-a": ["s1", "s2"] } as Record<string, string[]>,
+      // Offene Umbenennungen wie `projekt_umbenennungskonflikte` (Codex 1337).
+      konflikte: [] as any[],
       calls: [] as { cmd: string; args: any }[],
       seq: 0,
     });
@@ -116,6 +118,26 @@ const installVorlesenProjekte = async (page: Page) => {
           for (const f of s.ordner)
             if (f.projekt_id === args.id) f.name = args.titel;
           return { ...p };
+        }
+        case "projekt_umbenennungskonflikte":
+          return s.konflikte.map((k) => ({ ...k }));
+        case "projekt_umbenennung_klaeren": {
+          log();
+          await warte("klaeren");
+          const k = s.konflikte.find((x) => x.projektId === args.projektId);
+          const p = s.projekte.find((x) => x.id === args.projektId)!;
+          const f = s.ordner.find((x) => x.projekt_id === args.projektId)!;
+          if (
+            !k ||
+            p.title !== args.projektName ||
+            f.name !== args.ordnerName ||
+            (args.name !== k.alt && args.name !== k.neu)
+          )
+            throw "projekte.conflict: Umbenennung offen. Bitte den Namenskonflikt klären.";
+          p.title = args.name;
+          f.name = args.name;
+          s.konflikte = s.konflikte.filter((x) => x !== k);
+          return null;
         }
         case "meeting_folders_list": {
           // Momentaufnahme beim Aufruf: eine verzögerte Antwort ist dann alt.
@@ -320,6 +342,81 @@ test("Umbenennen: Enter und Blur speichern einmal, Fokus kehrt zurück (Codex 13
   await row(page, "projekt:p-b").press("F2");
   await input.press("Escape");
   await expect(row(page, "projekt:p-b")).toBeFocused();
+});
+
+test("Offene Umbenennung: Wahl zwischen beiden Namen, beschädigter Vermerk ohne Wahl (Codex 1337)", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const w = window as any;
+    const setze = () => {
+      const s = w.__vp;
+      if (!s) return void setTimeout(setze, 0);
+      // Absturz mitten im Umbenennen: Projekt schon neu, Ordner noch alt.
+      s.projekte.find((p: any) => p.id === "p-a").title = "Alpha Neu";
+      s.konflikte = [
+        {
+          projektId: "p-a",
+          projektName: "Alpha Neu",
+          ordnerName: "Alpha Lesekreis",
+          alt: "Alpha Lesekreis",
+          neu: "Alpha Neu",
+          beschaedigt: false,
+        },
+        {
+          projektId: "p-c",
+          projektName: "Gamma Archiv",
+          ordnerName: null,
+          alt: null,
+          neu: null,
+          beschaedigt: true,
+        },
+      ];
+    };
+    setze();
+  });
+  await open(page);
+  const konflikte = page.getByTestId("umbenennung-konflikt");
+  await expect(konflikte).toHaveCount(2);
+  const erster = page.locator(
+    '[data-testid="umbenennung-konflikt"][data-projekt="p-a"]',
+  );
+  const zweiter = page.locator(
+    '[data-testid="umbenennung-konflikt"][data-projekt="p-c"]',
+  );
+  await expect(erster).toContainText("„Alpha Lesekreis“ und „Alpha Neu“");
+  await expect(erster.getByTestId("umbenennung-wahl")).toHaveText([
+    "„Alpha Lesekreis“ behalten",
+    "„Alpha Neu“ übernehmen",
+  ]);
+  await expect(zweiter).toContainText("Gamma Archiv");
+  await expect(zweiter.getByTestId("umbenennung-wahl")).toHaveCount(0);
+
+  // Hat sich der Stand inzwischen geändert, lehnt der Kern ab: Meldung, Liste neu.
+  await page.evaluate(() => {
+    (window as any).__vp.ordner.find((f: any) => f.id === "fa").name =
+      "Alpha X";
+  });
+  await erster.getByTestId("umbenennung-wahl").first().click();
+  await expect(erster.getByRole("alert")).toContainText(
+    /Konflikt|konflikt|offen/,
+  );
+  await page.evaluate(() => {
+    const s = (window as any).__vp;
+    s.ordner.find((f: any) => f.id === "fa").name = "Alpha Lesekreis";
+  });
+
+  await erster.getByTestId("umbenennung-wahl").first().click();
+  await expect(erster).toHaveCount(0);
+  const klaeren = await callsOf(page, "projekt_umbenennung_klaeren");
+  expect(klaeren.at(-1)).toEqual({
+    projektId: "p-a",
+    projektName: "Alpha Neu",
+    ordnerName: "Alpha Lesekreis",
+    name: "Alpha Lesekreis",
+  });
+  await expect(row(page, "projekt:p-a")).toContainText("Alpha Lesekreis");
+  await expect(zweiter).toBeVisible();
 });
 
 test("Sortieren: schnelle Tauschfolge, alte Listenantwort überschreibt nichts (Codex 1337)", async ({
