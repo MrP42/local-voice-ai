@@ -113,6 +113,9 @@ pub(crate) fn start_hook(app: &AppHandle) {
         return;
     };
     {
+        let Ok(_schutz) = crate::projekte::versandschutz::bibliothek() else {
+            return;
+        };
         let _library = crate::library::sync_lock();
         let _pages = pages::lock();
         // Zuerst ein unterbrochenes Zurückspielen einer Sicherung zurücknehmen;
@@ -320,7 +323,9 @@ pub async fn library_layout_migrate(
     hintergrund(&engine)?;
     let _run = engine.account_guard().await;
     hintergrund(&engine)?;
+    let schutz = crate::projekte::versandschutz::bibliothek_schreiben().await;
     tauri::async_runtime::spawn_blocking(move || {
+        let _schutz = schutz;
         gesperrt(&app, |data| library_layout::migrieren(data, &optionen()))
     })
     .await
@@ -338,7 +343,11 @@ pub async fn library_layout_rollback(
     hintergrund(&engine)?;
     let _run = engine.account_guard().await;
     hintergrund(&engine)?;
-    tauri::async_runtime::spawn_blocking(move || gesperrt(&app, library_layout::rueckfall))
+    let schutz = crate::projekte::versandschutz::bibliothek_schreiben().await;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _schutz = schutz;
+        gesperrt(&app, library_layout::rueckfall)
+    })
         .await
         .map_err(|e| e.to_string())?
         .map(report)
@@ -396,7 +405,9 @@ pub async fn library_backup_restore(
     hintergrund(&engine)?;
     let _run = engine.account_guard().await;
     hintergrund(&engine)?;
+    let schutz = crate::projekte::versandschutz::bibliothek_schreiben().await;
     tauri::async_runtime::spawn_blocking(move || {
+        let _schutz = schutz;
         gesperrt(&app, |data| {
             library_layout::sicherung_zurueckspielen(data, &name, freier_platz(data))
         })
@@ -451,7 +462,9 @@ pub async fn library_backup_restore_best_effort(
     hintergrund(&engine)?;
     let _run = engine.account_guard().await;
     hintergrund(&engine)?;
+    let schutz = crate::projekte::versandschutz::bibliothek_schreiben().await;
     tauri::async_runtime::spawn_blocking(move || {
+        let _schutz = schutz;
         gesperrt(&app, |data| {
             library_layout::sicherung_zurueckspielen_nachsichtig(data, &name, freier_platz(data))
         })

@@ -410,15 +410,19 @@ pub async fn ask(
         });
         on_progress(ChatProgress::Stage(ChatStage::Answering, round));
         let system = system_prompt_for(&excerpts);
-        let raw = call_llm(
-            &provider,
-            api_key.clone(),
-            &model,
-            &system,
-            user_prompt,
-            on_progress,
-        )
-        .await?;
+        let nachweis = crate::projekte::versandschutz::Nachweis::besprechungen(
+            excerpts.iter().map(|e| e.meeting_id.clone()),
+        );
+        let raw = nachweis
+            .mit(call_llm(
+                &provider,
+                api_key.clone(),
+                &model,
+                &system,
+                user_prompt,
+                on_progress,
+            ))
+            .await?;
         // Inzwischen geloeschte Besprechungen: ihre Zitate fallen weg.
         let alive = drop_deleted(&store, &excerpts);
         let (text, citations, dropped, not_found) = postprocess(&raw, &alive);

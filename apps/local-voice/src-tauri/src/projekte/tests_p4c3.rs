@@ -2004,9 +2004,17 @@ const ROHTEXT: &str = "ROHTEXT-BUCH-4d21";
 
 /// Ein Buch ohne Kurzbuch im Projekt; liefert die Kennung des Eintrags.
 async fn buch_ohne_kurzbuch(e: &Env, p: &str) -> String {
-    buch(e, "b1", None, ROHTEXT);
-    e.dienst.buch_zuordnen(p, "b1").await.unwrap();
-    eintrag_zu(e, p, "wai://lva/buch/b1").await
+    let id = "book_1";
+    buch(e, id, None, ROHTEXT);
+    let ordner = e.ordner.join("library").join(id);
+    std::fs::create_dir_all(&ordner).unwrap();
+    let meta = crate::library::LibraryBook {
+        id: id.into(),
+        ..Default::default()
+    };
+    std::fs::write(ordner.join("buch.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+    e.dienst.buch_zuordnen(p, id).await.unwrap();
+    eintrag_zu(e, p, "wai://lva/buch/book_1").await
 }
 
 /// Der Eintrag liefert ab jetzt seinen Volltext (ausdrückliche Wahl): die Gegenprobe der Abnahme.

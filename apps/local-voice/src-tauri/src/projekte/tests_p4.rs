@@ -71,6 +71,24 @@ async fn env() -> Env {
     }
 }
 
+pub(crate) async fn versandumgebung() -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    Arc<ProjektDienst>,
+    String,
+) {
+    let e = env().await;
+    let p = e
+        .projekte
+        .anlegen("P", Klasse::Personal, false)
+        .await
+        .unwrap()
+        .id;
+    seite(&e, "page_test", "Beleg");
+    seite(&e, "page_frei", "Beleg");
+    (e._dir, e._mdir, e.projekte, p)
+}
+
 fn seite(e: &Env, id: &str, text: &str) {
     e.seiten.lock().unwrap().as_mut().unwrap().push(SeiteKurz {
         id: id.into(),
@@ -611,6 +629,7 @@ fn allowlist_modellaufrufe_alle_wege_ueber_das_tor() {
             .find("!self.seite.netz_erlaubt().await")
             .expect("Klassenprüfung fehlt");
         assert!(klasse < code.find("send_chat_completion").unwrap(), "{rel}");
+        assert!(code.contains("self.seite.nachweis().mit(call)"), "{rel}");
     }
     // Aufrufer ohne Projektkontext kennen weder das Tor noch den Kontext.
     for rel in OHNE_PROJEKTKONTEXT {
@@ -622,6 +641,20 @@ fn allowlist_modellaufrufe_alle_wege_ueber_das_tor() {
             "kontext_fuer_ki",
             "KontextQuelle",
         ] {
+            // Skripte dürfen ausschließlich den Buchnachweis des Kerns verwenden.
+            if rel == "books.rs" && verboten == "projekte::" {
+                assert_eq!(code.matches("projekte::").count(), 8);
+                assert_eq!(
+                    code.matches("versandschutz::bibliothek_schreiben()")
+                        .count(),
+                    5
+                );
+                assert!(code.contains("Nachweis::seite(&buch)"));
+                assert!(code.contains("Nachweis::ohne()"));
+                assert!(code.contains("Seitenbindung::neu(&app, id).await"));
+                assert!(code.contains(".mit(generate("));
+                continue;
+            }
             assert!(!code.contains(verboten), "{rel}: `{verboten}` ohne Tor");
         }
     }
@@ -718,5 +751,193 @@ fn projektzweig_vor_versand_steht_vor_jedem_modellaufruf() {
             .map(|(r, _)| r.as_str())
             .collect();
         assert_eq!(stellen, vec![rel], "{weg}");
+    }
+}
+
+#[tokio::test]
+async fn bestand_alle_klassen_leer_archiviert_und_ohne_projekte() {
+    use super::versandschutz::{Nachweis, TESTBESTAND};
+    for (klasse, art9, gesperrt) in [
+        (Klasse::Public, false, false),
+        (Klasse::Internal, false, false),
+        (Klasse::Personal, false, true),
+        (Klasse::Special, false, true),
+        (Klasse::Restricted, false, true),
+        (Klasse::Internal, true, true),
+    ] {
+        let e = env().await;
+        let data = e._dir.path().to_owned();
+        let d = &e.projekte;
+        assert!(!d.geschuetzter_bestand(&data).await);
+        assert!(d.verz_index.lock().await.is_none());
+        let p = d.anlegen("P", klasse, art9).await.unwrap().id;
+        assert!(!d.geschuetzter_bestand(&data).await);
+        seite(&e, "page_test", "Beleg");
+        if klasse == Klasse::Public {
+            // Die Seite selbst hat die Mindestklasse INTERNAL.
+            assert!(d.seite_zuordnen(&p, "page_test").await.is_err());
+        } else {
+            d.seite_zuordnen(&p, "page_test").await.unwrap();
+        }
+        d.archivieren_fuer_test(&p).await.unwrap();
+        assert_eq!(d.geschuetzter_bestand(&data).await, gesperrt);
+        let pruefung = TESTBESTAND
+            .scope((d.clone(), data), Nachweis::ohne().pruefen())
+            .await;
+        assert_eq!(pruefung.is_err(), gesperrt);
+    }
+}
+
+#[tokio::test]
+async fn mehrfachzuordnung_aendert_kontextstand_und_sperrt_den_neuversuch() {
+    use super::versandschutz::{Nachweis, TESTBESTAND};
+    let e = env().await;
+    let d = &e.projekte;
+    let data = e._dir.path().to_owned();
+    let p = projekt(&e).await;
+    let privat = d.anlegen("P", Klasse::Personal, false).await.unwrap().id;
+    seite(&e, "page_test", "Beleg");
+    d.seite_zuordnen(&p, "page_test").await.unwrap();
+    let k = d.kontext_fuer_test(&p).await.unwrap();
+    assert_eq!(k.texte[0].klasse, Klasse::Internal);
+    let (bindung, _) = super::zustand::Seitenbindung::test(Klasse::Internal);
+    let nachweis = Nachweis::seite(&bindung);
+    TESTBESTAND
+        .scope((d.clone(), data.clone()), async {
+            let mut anfragen = 0;
+            for versuch in 0..2 {
+                if versuch == 1 {
+                    d.seite_zuordnen(&privat, "page_test").await.unwrap();
+                }
+                if let Ok(_schutz) = nachweis.clone().pruefen().await {
+                    anfragen += 1;
+                }
+            }
+            assert_eq!(anfragen, 1);
+            assert!(Nachweis::ohne().pruefen().await.is_err());
+        })
+        .await;
+    let neu = d.kontext_fuer_test(&p).await.unwrap();
+    assert_eq!(neu.texte[0].klasse, Klasse::Personal);
+    assert_ne!(k.uebersicht.stand, neu.uebersicht.stand);
+    assert_eq!(d.seitenklasse(&data, "page_test").await, Klasse::Personal);
+}
+
+#[tokio::test]
+async fn unlesbarer_bestand_und_buchindex_mit_fassung() {
+    let e = env().await;
+    let d = &e.projekte;
+    let data = e._dir.path();
+    let p = projekt(&e).await;
+    let buch = data.join("books").join("book_test");
+    std::fs::create_dir_all(&buch).unwrap();
+    let meta = buch.join("buch.json");
+    std::fs::write(&meta, "{").unwrap();
+    assert_eq!(d.seitenklasse(data, "book_test").await, Klasse::Restricted);
+    assert!(d.verz_index.lock().await.is_none());
+    seite(&e, "page_test", "Beleg");
+    d.seite_zuordnen(&p, "page_test").await.unwrap();
+    let _schutz = super::versandschutz::bibliothek_schreiben().await;
+    std::fs::write(
+        &meta,
+        r#"{"id":"book_test","title":"B","created_ms":0,"page_ids":["page_test"],"characters":[]}"#,
+    )
+    .unwrap();
+    drop(_schutz);
+    assert_eq!(d.seitenklasse(data, "book_test").await, Klasse::Internal);
+    let leser = super::versandschutz::lesen().await;
+    assert_eq!(
+        d.seitenklasse_gesperrt(data, "book_test").await,
+        Klasse::Internal
+    );
+    let alt = d.verz_index.lock().await.clone().unwrap();
+    assert_eq!(
+        d.seitenklasse_gesperrt(data, "book_test").await,
+        Klasse::Internal
+    );
+    assert!(Arc::ptr_eq(
+        &alt,
+        d.verz_index.lock().await.as_ref().unwrap()
+    ));
+    drop(leser);
+    let _schutz = super::versandschutz::bibliothek_schreiben().await;
+    std::fs::write(&meta, "{").unwrap();
+    drop(_schutz);
+    assert_eq!(d.seitenklasse(data, "book_test").await, Klasse::Restricted);
+}
+
+#[tokio::test]
+async fn sql_buchscan_und_uebergabe_beide_reihenfolgen() {
+    use super::versandschutz::{Nachweis, TESTBESTAND, TESTPAUSE};
+    use tokio::sync::Barrier;
+    for punkt in [1, 2] {
+        let e = env().await;
+        let d = &e.projekte;
+        let p = d.anlegen("P", Klasse::Personal, false).await.unwrap().id;
+        let data = e._dir.path().to_owned();
+        seite(&e, "page_test", "Beleg");
+        let (seite, _) = super::zustand::Seitenbindung::test(Klasse::Internal);
+        let nachweis = Nachweis::seite(&seite);
+        let buch = data.join("books").join("book_test");
+        std::fs::create_dir_all(&buch).unwrap();
+        std::fs::write(
+            buch.join("buch.json"),
+            r#"{"id":"book_test","title":"B","created_ms":0,"page_ids":["page_test"],"characters":[]}"#,
+        ).unwrap();
+        let (buch, _) = super::zustand::Seitenbindung::test_mit_id("book_test", Klasse::Internal);
+        let nachweis = if punkt == 1 {
+            Nachweis::seite(&buch)
+        } else {
+            nachweis
+        };
+        let erreicht = Arc::new(Barrier::new(2));
+        let weiter = Arc::new(Barrier::new(2));
+        let versand = TESTPAUSE.scope(
+            (punkt, erreicht.clone(), weiter.clone()),
+            TESTBESTAND.scope((d.clone(), data.clone()), async {
+                let _schutz = nachweis.clone().pruefen().await.unwrap();
+                // Übergabe an die Attrappe, erst danach darf der Schreiber zum Zug kommen.
+                1
+            }),
+        );
+        let zuordnung = async {
+            erreicht.wait().await;
+            let mut schreiben = Box::pin(d.seite_zuordnen(&p, "page_test"));
+            assert!(futures_util::poll!(&mut schreiben).is_pending());
+            weiter.wait().await;
+            schreiben.await.unwrap();
+        };
+        let (anfragen, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(versand, zuordnung)
+        })
+        .await
+        .unwrap();
+        assert_eq!(anfragen, 1);
+        assert!(TESTBESTAND
+            .scope((d.clone(), data.clone()), nachweis.clone().pruefen())
+            .await
+            .is_err());
+
+        // Umgekehrte Reihenfolge: die Zuordnung ist abgeschlossen, bevor
+        // der Leser die Prüfung beginnen darf.
+        d.seite_entfernen(&p, "page_test").await.unwrap();
+        let start = Barrier::new(2);
+        let schreiben = async {
+            d.seite_zuordnen(&p, "page_test").await.unwrap();
+            start.wait().await;
+        };
+        let senden = async {
+            start.wait().await;
+            let mut anfragen = 0;
+            if let Ok(_schutz) = TESTBESTAND
+                .scope((d.clone(), data), nachweis.pruefen())
+                .await
+            {
+                anfragen += 1;
+            }
+            anfragen
+        };
+        let (_, anfragen) = tokio::join!(schreiben, senden);
+        assert_eq!(anfragen, 0);
     }
 }

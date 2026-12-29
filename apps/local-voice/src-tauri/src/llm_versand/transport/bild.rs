@@ -28,9 +28,6 @@ pub(in crate::llm_versand) async fn senden(
     prompt: &str,
     max_tokens: u32,
 ) -> Result<ImageReply, String> {
-    freigabe
-        .einloesen(ziel, quellen)
-        .map_err(|fehler| fehler.to_string())?;
     let basis = ziel
         .basis_url()
         .ok_or_else(|| "request_failed: kein HTTP-Ziel".to_string())?;
@@ -48,12 +45,17 @@ pub(in crate::llm_versand) async fn senden(
     let client = client(ziel, None, Some(IMAGE_TIMEOUT))
         .await
         .map_err(|_| "request_failed: Client nicht aufbaubar".to_string())?;
+    let schutz = freigabe
+        .uebergabe(ziel, quellen)
+        .await
+        .map_err(|fehler| fehler.to_string())?;
     let response = client
         .post(format!("{}/chat/completions", basis.trim_end_matches('/')))
         .json(&body)
         .send()
         .await
         .map_err(|e| format!("request_failed: {}", netzmeldung(e)))?;
+    drop(schutz);
     let status = response.status();
     if !status.is_success() {
         // Der Antworttext des Servers wird nicht gelesen und nicht weitergegeben.

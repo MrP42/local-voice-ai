@@ -111,24 +111,29 @@ pub(in crate::llm_versand) fn regelwerk(
 
 /// Für den CLI-Versuch: ohne Haken kommt die Freigabe unverbraucht zurück (dann läuft der echte
 /// Transport). Mit Haken wird sie eingelöst und der Skriptwert geliefert.
-pub(in crate::llm_versand) fn cli_versuch(
+pub(in crate::llm_versand) async fn cli_versuch(
     freigabe: Versandfreigabe,
     ziel: &Ziel,
     quellen: &Quellen,
     senke: Option<DenkSenke>,
 ) -> Result<Versuch<ChatReply>, Versandfreigabe> {
-    let Some(haken) = HAKEN.with(|h| h.borrow().cli.clone()) else {
+    if HAKEN.with(|h| h.borrow().cli.is_none()) {
         return Err(freigabe);
-    };
-    if let Err(fehler) = freigabe.einloesen(ziel, quellen) {
-        return Ok(Err(Fehlschlag::Fehler(fehler)));
     }
+    let schutz = match freigabe.uebergabe(ziel, quellen).await {
+        Ok(schutz) => schutz,
+        Err(fehler) => return Ok(Err(Fehlschlag::Fehler(fehler))),
+    };
+    let Some(haken) = HAKEN.with(|h| h.borrow().cli.clone()) else {
+        return Ok(Err(Fehlschlag::Fehler(VersandFehler::Abgebrochen)));
+    };
     let nr = HAKEN.with(|h| {
         let mut h = h.borrow_mut();
         let nr = h.cli_versuche;
         h.cli_versuche += 1;
         nr
     });
+    drop(schutz);
     Ok(haken(nr, senke))
 }
 

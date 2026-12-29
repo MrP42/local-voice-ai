@@ -601,6 +601,11 @@ pub async fn voice_call_chat(
     let sprache = assistent::sprache_der_app(&app);
     // Notizbuchdaten (Codex lva#414): auch der alte Weg ersetzt entzogene Inhalte und schickt
     // geschützte nur an einen lokalen Empfänger.
+    let nachweis = crate::projekte::versandschutz::Nachweis::gespraech(
+        &app,
+        conversation_id.as_deref(),
+        &messages,
+    );
     let pruefung =
         crate::commands::voice_tools::schutz_pruefen(&app, messages, conversation_id.as_deref());
     if pruefung.gesperrt {
@@ -778,7 +783,7 @@ pub async fn voice_call_chat(
     // dem Abbruch (dann ist nur der Verbrauch bis dahin gebucht, falls überhaupt).
     let (result, captured) = usage::with_capture(async {
         diagnose::versand(&provider);
-        let call = llm_client::mit_denksenke(
+        let call = nachweis.mit(llm_client::mit_denksenke(
             denksenke(&app, &request_id, pruefung.geschuetzt),
             crate::llm_versand::uebergang::send_chat_completion_stream_routed(
                 Purpose::Chat,
@@ -789,7 +794,7 @@ pub async fn voice_call_chat(
                 &on_delta,
                 pinned_local.as_deref(),
             ),
-        );
+        ));
         // Abbruch zuerst prüfen: ein schon vorliegender Abbruch verhindert
         // den Versand, statt mit ihm zu wetteifern.
         let result = tokio::select! {

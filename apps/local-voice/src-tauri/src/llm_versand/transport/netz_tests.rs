@@ -1034,3 +1034,65 @@ async fn die_modellliste_kennt_beide_formate_und_meldet_fehler_ohne_text() {
     assert!(!fehlertext.contains(GEHEIM), "{fehlertext}");
     assert!(server.anfragen()[0].zeile.starts_with("GET /v1/models"));
 }
+
+#[tokio::test]
+async fn geschuetzt_kein_netz_an_jedem_ausgang_lokal_bleibt_erlaubt() {
+    use crate::llm_versand::testhaken;
+    use crate::projekte::versandschutz::Nachweis;
+    let _wache = testhaken::wache();
+    let proxy = mock(|_| RohAntwort::json("ok", "stop", 1, 1)).await;
+    testhaken::setze_cloud_proxy(&proxy.adresse());
+    let ziel = Ziel::http("custom", "http://cloud.example/v1", "m");
+    let provider = anbieter("custom", "http://cloud.example/v1");
+    let gesperrt = VersandFehler::gesperrt(grund::NUR_LOKAL);
+    let (_ordner, datei) = bild_datei("a.jpg", b"x");
+    Nachweis::geschuetzt()
+        .mit(async {
+            assert_eq!(fehler(chat(&ziel, &provider).await), gesperrt);
+            assert_eq!(
+                fehler(strom(&ziel, &provider, &StreamLimits::default()).await.0),
+                gesperrt
+            );
+            let auftrag = || freigabe_uebergang(&ziel).freigabe;
+            let quellen = quellen_uebergang();
+            let ausgabe = Ausgabe {
+                on_delta: &|_| {},
+                senke: None,
+            };
+            let ergebnis = http::ohne_strom(
+                auftrag(),
+                &ziel,
+                &quellen,
+                &kontext(&provider),
+                &nachrichten(),
+                &StreamLimits::default(),
+                &ausgabe,
+            )
+            .await;
+            assert_eq!(fehler(ergebnis), gesperrt);
+            assert_eq!(
+                fehler(ollama::nativ(auftrag(), &ziel, &quellen, "x".into(), false).await),
+                gesperrt
+            );
+            ollama::entladen(auftrag(), &ziel, &quellen).await;
+            let ergebnis = json::post(
+                auftrag(),
+                &ziel,
+                &quellen,
+                "/embeddings",
+                &serde_json::json!({"input":["x"]}),
+                Duration::from_secs(2),
+            )
+            .await;
+            assert_eq!(ergebnis.unwrap_err(), gesperrt);
+            let bild = bild::senden(auftrag(), &ziel, &quellen, &datei, "p", 10).await;
+            assert_eq!(bild.unwrap_err(), gesperrt.alte_textform());
+            let liste = modelle::liste(auftrag(), &ziel, &quellen, &provider, "").await;
+            assert_eq!(liste.unwrap_err(), gesperrt.alte_textform());
+            assert_eq!(proxy.treffer(), 0);
+            let (lokales_ziel, lokal_provider) = lokal(&proxy.basis());
+            assert!(chat(&lokales_ziel, &lokal_provider).await.is_ok());
+            assert_eq!(proxy.treffer(), 1);
+        })
+        .await;
+}

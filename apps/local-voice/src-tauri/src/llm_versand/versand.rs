@@ -66,7 +66,7 @@ use std::time::Instant;
 use super::anfrage::{Anfrage, Antwort, ChatInhalt, Inhalt};
 use super::fehler::{grund, VersandFehler};
 use super::pruefer::{
-    abschliessen, besprechung_zu_pruefen, freigabe_ausstellen, freigabe_uebergang, FreigabeQuelle,
+    abschliessen, auftrag_uebergang, besprechung_zu_pruefen, freigabe_ausstellen, FreigabeQuelle,
     Geprueft, Versandfreigabe,
 };
 use super::quellen::Quellen;
@@ -155,7 +155,7 @@ impl<'a> Lauf<'a> {
     {
         let geprueft = match self.pruefung {
             Pruefung::Voll(quelle) => freigabe_ausstellen(quelle, self.ziel, self.quellen)?,
-            Pruefung::Uebergang => freigabe_uebergang(self.ziel),
+            Pruefung::Uebergang => auftrag_uebergang(self.ziel),
         };
         self.regelwerk_und_budget()?;
 
@@ -518,7 +518,7 @@ async fn cli_versuch(
     senke: Option<DenkSenke>,
 ) -> Versuch<ChatReply> {
     #[cfg(test)]
-    let freigabe = match testhaken::cli_versuch(freigabe, ziel, quellen, senke.clone()) {
+    let freigabe = match testhaken::cli_versuch(freigabe, ziel, quellen, senke.clone()).await {
         Ok(ergebnis) => return ergebnis,
         Err(freigabe) => freigabe,
     };

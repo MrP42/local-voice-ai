@@ -4055,7 +4055,11 @@ export const TtsSettings = () => {
     streamRef.current = emptyStream();
     resyncJob.current = false;
     // Die Seitenmarken bleiben im Text; das Backend maskiert sie selbst.
-    const result = await commands.ttsTranslate(forText, forLang);
+    const result = await commands.ttsTranslate(
+      forText,
+      forLang,
+      textSeite.current ?? null,
+    );
     setTranslating(false);
     translatingRef.current = false;
     resyncJob.current = false;

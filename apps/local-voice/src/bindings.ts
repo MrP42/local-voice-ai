@@ -7245,9 +7245,9 @@ async ttsServerKill() : Promise<Result<string, string>> {
  * Text uebersetzen, ohne ihn abzuspielen. Zwischengespeichert je Text und
  * Sprache; laeuft der Fish-Server, rechnet die Uebersetzung auf der CPU.
  */
-async ttsTranslate(text: string, targetLang: string) : Promise<Result<string, string>> {
+async ttsTranslate(text: string, targetLang: string, pageId: string | null) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_translate", { text, targetLang }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_translate", { text, targetLang, pageId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };

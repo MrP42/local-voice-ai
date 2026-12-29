@@ -180,6 +180,7 @@ impl RechercheStore {
     }
 
     pub async fn speichern(&self, p: &Principal, d: &Recherchedokument) -> Res<()> {
+        let _schutz = super::versandschutz::schreiben().await;
         let doc = serde_json::to_string(d).map_err(db)?;
         sqlx::query(
             "INSERT INTO recherchen (id, tenant, suite_projekt, klasse, created_ms, doc)
@@ -322,6 +323,24 @@ impl RechercheStore {
             .await
             .map_err(db)?;
         Ok(())
+    }
+
+    pub(super) async fn projektklassen(&self, p: &Principal) -> Res<Vec<(String, Klasse)>> {
+        let rows = sqlx::query(
+            "SELECT suite_projekt, klasse FROM recherchen WHERE tenant = ? AND suite_projekt IS NOT NULL",
+        )
+        .bind(&p.tenant().0)
+        .fetch_all(self.pool())
+        .await
+        .map_err(db)?;
+        rows.into_iter()
+            .map(|r| {
+                Ok((
+                    r.try_get("suite_projekt").map_err(db)?,
+                    Klasse::aus_zahl(r.try_get("klasse").map_err(db)?),
+                ))
+            })
+            .collect()
     }
 
     /// Momentaufnahme fuer `wai-projekte`: alle Dokumente des Mandanten, lesbar fuer den Nutzer.
@@ -1879,17 +1898,21 @@ fn antwort_text(d: &Recherchedokument) -> String {
 /// Das Ziel kommt als [`FreigegebenesZiel`]: Es entsteht nur aus einer Freigabe oder Fortsetzung des Tors,
 /// ein Versand ohne Tor ist also eine Typfrage und kein Reihenfolge-Test.
 fn weg_modell(weg: Arc<dyn Modellweg>, ziel: FreigegebenesZiel) -> RueckrufModell {
+    let nachweis = ziel.nachweis();
     let ziel = ziel.ziel().clone();
     let (name, lokal) = (ziel.modell.clone(), ziel.anbieter.lokal);
     let ziel = Arc::new(ziel);
     RueckrufModell::neu(&name, lokal, move |anweisung, eingabe| {
+        let nachweis = nachweis.clone();
         let (weg, ziel) = (weg.clone(), ziel.clone());
         Box::pin(async move {
             let nachrichten = vec![
                 StreamMessage::new("system", anweisung),
                 StreamMessage::new("user", eingabe),
             ];
-            weg.senden(&ziel, nachrichten, &|_: &str| {}).await
+            nachweis
+                .mit(weg.senden(&ziel, nachrichten, &|_: &str| {}))
+                .await
         })
     })
 }

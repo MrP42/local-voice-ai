@@ -413,9 +413,24 @@ pub async fn tts_translate(
     app: AppHandle,
     text: String,
     target_lang: String,
+    page_id: Option<String>,
 ) -> Result<String, String> {
+    use crate::projekte::versandschutz::Nachweis;
+    let nachweis = if let Some(id) = page_id {
+        let seite = crate::projekte::zustand::Seitenbindung::neu(&app, &id).await;
+        let dir = crate::commands::pages::page_path(&app, &id)?;
+        if crate::book_ai::page_text(&dir).is_ok_and(|original| original == text) {
+            seite.nachweis()
+        } else if seite.anfang_frei() {
+            Nachweis::ohne()
+        } else {
+            Nachweis::geschuetzt()
+        }
+    } else {
+        Nachweis::ohne()
+    };
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
-    tts.translate_text(&text, &target_lang).await
+    nachweis.mit(tts.translate_text(&text, &target_lang)).await
 }
 
 /// Stand des Uebersetzungsauftrags im Hintergrund (laufend oder zuletzt

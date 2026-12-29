@@ -692,7 +692,9 @@ async fn seitenklasse_buch_fassungen_teile_und_lesefehler() {
         e.dienst.seitenklasse(&e.ordner, "page_frei").await,
         Klasse::Public
     );
+    let schutz = super::versandschutz::bibliothek_schreiben().await;
     std::fs::write(&pfad, b"{").unwrap();
+    drop(schutz);
     assert_eq!(
         e.dienst.seitenklasse(&e.ordner, "page_lesen").await,
         Klasse::Restricted

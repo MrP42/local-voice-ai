@@ -727,6 +727,7 @@ impl TalkModel for ProviderModel {
                 on_delta,
                 &limits,
             );
+            let call = self.seite.nachweis().mit(call);
             // Der CLI-Pfad gibt den Text erst nach der Prüfung an `on_delta`.
             if !self.switch_on() {
                 return Err(TalkError::new(CODE_CANCELLED));
@@ -1094,6 +1095,7 @@ pub async fn book_talk_ask(
     if cancel.is_cancelled() {
         return Err(fail(CODE_CANCELLED));
     }
+    let seite = Seitenbindung::neu(&app, &req.book_id).await;
     let dir = page_path(&app, &req.book_id).map_err(|_| fail(ERR_BOOK_NOT_FOUND))?;
     let text = crate::book_ai::page_text(&dir).map_err(|_| fail(ERR_BOOK_NOT_FOUND))?;
     let index = cached_index(&req.book_id, &book_title(&app, &req.book_id), &text);
@@ -1103,7 +1105,6 @@ pub async fn book_talk_ask(
     let entities = entities(&dir);
 
     // Modell, Freigaben und Pforten: jede Lücke ist eine Antwort `found_only`.
-    let seite = Seitenbindung::neu(&app, &req.book_id).await;
     let resolved = resolve_provider_coded(&settings)
         .ok()
         .filter(|(provider, _, _)| {

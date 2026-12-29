@@ -50,10 +50,11 @@ pub(crate) async fn seitenklasse(app: &AppHandle, id: &str) -> wai_projekte::Kla
     let Ok(data) = pages::data_root(app) else {
         return Klasse::Restricted;
     };
+    let _g = super::versandschutz::lesen().await;
     if crate::library_layout::gueltige_seite(id) && pages::page_path(app, id).is_err() {
         return Klasse::Restricted;
     }
-    dienste.projekte.seitenklasse(&data, id).await
+    dienste.projekte.seitenklasse_gesperrt(&data, id).await
 }
 
 /// Ein einmal geschützter Lauf bleibt geschützt. Ein zunächst freier Lauf
@@ -85,6 +86,29 @@ impl Seitenbindung {
         &self.id
     }
 
+    pub(super) fn vorhanden(&self, _dienst: &ProjektDienst) -> bool {
+        match &self.quelle {
+            Seitenquelle::App(app) => crate::commands::pages::page_path(app, &self.id).is_ok(),
+            #[cfg(test)]
+            Seitenquelle::Test(_) => {
+                _dienst
+                    .quellen
+                    .seiten()
+                    .ok()
+                    .flatten()
+                    .is_some_and(|seiten| {
+                        seiten
+                            .iter()
+                            .any(|seite| seite.id == self.id && seite.lesbar)
+                    })
+            }
+        }
+    }
+
+    pub(crate) fn nachweis(&self) -> super::versandschutz::Nachweis {
+        super::versandschutz::Nachweis::seite(self)
+    }
+
     pub(crate) fn anfang_frei(&self) -> bool {
         self.anfang <= wai_projekte::Klasse::Internal
     }
@@ -105,9 +129,17 @@ impl Seitenbindung {
 
     #[cfg(test)]
     pub(crate) fn test(klasse: wai_projekte::Klasse) -> (Self, Arc<std::sync::atomic::AtomicI64>) {
+        Self::test_mit_id("page_test", klasse)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_mit_id(
+        id: &str,
+        klasse: wai_projekte::Klasse,
+    ) -> (Self, Arc<std::sync::atomic::AtomicI64>) {
         let aktuell = Arc::new(std::sync::atomic::AtomicI64::new(klasse.zahl()));
         let seite = Self {
-            id: "page_test".into(),
+            id: id.into(),
             quelle: Seitenquelle::Test(aktuell.clone()),
             anfang: klasse,
         };
@@ -204,6 +236,11 @@ impl ProjekteZustand {
                 }
             })
         });
+        let mut projekte = projekte;
+        projekte.gespraeche = self
+            .app
+            .try_state::<Arc<crate::conversations::store::ConversationStore>>()
+            .map(|s| s.inner().clone());
         let projekte = Arc::new(projekte);
         let tor = Arc::new(ProjektTor::neu(
             projekte.clone(),

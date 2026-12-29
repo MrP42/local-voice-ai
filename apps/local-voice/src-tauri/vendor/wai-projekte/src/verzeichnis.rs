@@ -601,13 +601,13 @@ impl Projektverzeichnis {
     pub async fn zuordnungsklassen(
         &self,
         principal: &Principal,
-    ) -> Ergebnis<Vec<(String, Klasse, Klasse, bool)>> {
+    ) -> Ergebnis<Vec<(String, String, Klasse, Klasse, bool)>> {
         self.schreibbar()?;
         let rows = sqlx::query(
-            "SELECT e.ref, e.data_class AS eintrag, p.data_class AS projekt, p.special_category
+            "SELECT e.projekt_id, e.ref, e.data_class AS eintrag, p.data_class AS projekt, p.special_category
              FROM eintraege e LEFT JOIN projekte p
              ON p.id = e.projekt_id AND p.mandant = e.mandant
-             WHERE e.mandant = ? AND (e.ref LIKE 'wai://lva/seite/%' OR e.ref LIKE 'wai://lva/buch/%')",
+             WHERE e.mandant = ?",
         )
         .bind(mandant(principal))
         .fetch_all(&self.pool)
@@ -620,6 +620,7 @@ impl Projektverzeichnis {
                 return Err(ProjektFehler::NichtGefunden);
             };
             zuordnungen.push((
+                row.try_get("projekt_id")?,
                 row.try_get("ref")?,
                 Klasse::aus_zahl(row.try_get("eintrag")?),
                 Klasse::aus_zahl(projekt),

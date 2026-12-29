@@ -1005,6 +1005,18 @@ impl ConversationStore {
     /// Projektbindung eines Gesprächs, aus dem Speicher gelesen (nie aus der Oberfläche). Ein Fehler
     /// beim Lesen ist ein `Err`: Wer die Bindung braucht, behandelt ihn als „nicht sicher“ und
     /// sendet nichts.
+    pub(crate) fn versandbereiche(&self) -> Result<Vec<(String, ConversationScope)>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare("SELECT id, scope FROM conversations")?;
+        let mut rows = stmt.query([])?;
+        let mut bereiche = Vec::new();
+        while let Some(row) = rows.next()? {
+            let scope: String = row.get(1)?;
+            bereiche.push((row.get(0)?, from_json(&scope)?));
+        }
+        Ok(bereiche)
+    }
+
     pub fn project_binding(&self, id: &str) -> Result<ProjectBinding> {
         // Eine Kennung, die keine Gesprächskennung ist, steht nie im Speicher und gehört damit zu keinem
         // Projektgespräch (deren Kennungen erzeugt der Speicher selbst). Das ist kein Lesefehler.

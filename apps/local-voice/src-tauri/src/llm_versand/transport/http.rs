@@ -182,7 +182,6 @@ pub(in crate::llm_versand) async fn chat_mit_limit(
     chat: &ChatInhalt,
     max_bytes: Option<usize>,
 ) -> Versuch<ChatReply> {
-    freigabe.einloesen(ziel, quellen)?;
     let base_url = basis(ziel)?.trim_end_matches('/');
     let url = format!("{base_url}/chat/completions");
     // „Lokal“ für die Anfragegestalt (Sampling, Denkschalter) ist wie bisher der lokale Anbieter;
@@ -225,12 +224,14 @@ pub(in crate::llm_versand) async fn chat_mit_limit(
         seed: sampling.1,
     };
 
+    let schutz = freigabe.uebergabe(ziel, quellen).await?;
     let response = client
         .post(&url)
         .json(&request_body)
         .send()
         .await
         .map_err(|e| Fehlschlag::Fehler(sendefehler(&e)))?;
+    drop(schutz);
     if !response.status().is_success() {
         return Err(Fehlschlag::Fehler(statusfehler(response).await));
     }
@@ -292,7 +293,6 @@ pub(in crate::llm_versand) async fn strom(
     grenzen: &StreamLimits,
     ausgabe: &Ausgabe<'_>,
 ) -> Versuch<String> {
-    freigabe.einloesen(ziel, quellen)?;
     let url = format!("{}/chat/completions", basis(ziel)?.trim_end_matches('/'));
     debug!(
         "Sending streaming chat completion request to: {}",
@@ -303,12 +303,14 @@ pub(in crate::llm_versand) async fn strom(
     let mut body = stream_request_body(ziel.modell(), nachrichten, true, local);
     apply_limits(&mut body, is_ollama(ctx.anbieter), grenzen);
 
+    let schutz = freigabe.uebergabe(ziel, quellen).await?;
     let response = client
         .post(&url)
         .json(&body)
         .send()
         .await
         .map_err(|e| Fehlschlag::Fehler(sendefehler(&e)))?;
+    drop(schutz);
     let status = response.status();
     if !status.is_success() {
         log::info!(
@@ -417,18 +419,19 @@ pub(in crate::llm_versand) async fn ohne_strom(
     grenzen: &StreamLimits,
     ausgabe: &Ausgabe<'_>,
 ) -> Versuch<String> {
-    freigabe.einloesen(ziel, quellen)?;
     let url = format!("{}/chat/completions", basis(ziel)?.trim_end_matches('/'));
     let client = anbieter_client(ziel, ctx).await?;
     let local = crate::managers::llm::is_local(ctx.anbieter);
     let mut body = stream_request_body(ziel.modell(), nachrichten, false, local);
     apply_limits(&mut body, is_ollama(ctx.anbieter), grenzen);
+    let schutz = freigabe.uebergabe(ziel, quellen).await?;
     let response = client
         .post(&url)
         .json(&body)
         .send()
         .await
         .map_err(|e| Fehlschlag::Fehler(sendefehler(&e)))?;
+    drop(schutz);
     if !response.status().is_success() {
         return Err(Fehlschlag::Fehler(statusfehler(response).await));
     }

@@ -1733,3 +1733,82 @@ fn das_future_von_versenden_ist_klein_weil_die_arbeit_auf_dem_haufen_liegt() {
     assert!(strom <= 8192, "Strom: {strom} Byte");
     assert!(chat <= 8192, "Chat: {chat} Byte");
 }
+
+#[tokio::test]
+async fn geschuetzt_kein_cli_start_auch_ueber_die_fassade() {
+    use crate::projekte::versandschutz::Nachweis;
+    let _wache = testhaken::wache();
+    let _pruefungen = regelwerk(None);
+    let (ziel, anbieter) = cli();
+    let updates = cli_veraltet_dann_antwort(true);
+    let ergebnis = Nachweis::geschuetzt()
+        .mit(super::ausfuehren(
+            super::Pruefung::Uebergang,
+            &ziel,
+            &Quellen::unbestimmt(),
+            chat_anfrage(&anbieter),
+        ))
+        .await;
+    assert_eq!(ergebnis, Err(gesperrt(grund::NUR_LOKAL)));
+    assert_eq!(testhaken::cli_versuche(), 0);
+    assert_eq!(updates.get(), 0);
+}
+
+#[tokio::test]
+async fn bestandssperre_und_neuversuch_nach_zuordnung_am_transport() {
+    use crate::projekte::versandschutz::TESTBESTAND;
+    let _wache = testhaken::wache();
+    let _pruefungen = regelwerk(None);
+    let (dir, _meetings, dienst, projekt) = crate::projekte::tests_p4::versandumgebung().await;
+    let server = cloud_server(|_| RohAntwort::json("ok", "stop", 1, 1)).await;
+    let (ziel, anbieter) = cloud();
+    let (seite, _) = crate::projekte::zustand::Seitenbindung::test(wai_projekte::Klasse::Public);
+    let nachweis = seite.nachweis();
+    let quellen = Quellen::unbestimmt();
+    let anfrage = || {
+        super::ausfuehren(
+            super::Pruefung::Uebergang,
+            &ziel,
+            &quellen,
+            chat_anfrage(&anbieter),
+        )
+    };
+    TESTBESTAND
+        .scope((dienst.clone(), dir.path().to_owned()), async {
+            assert!(anfrage().await.is_ok());
+            assert_eq!(server.treffer(), 1);
+            assert!(nachweis.clone().mit(anfrage()).await.is_ok());
+            assert_eq!(server.treffer(), 2);
+            let versuch = mit_wiederholung(2, |nr| {
+                let dienst = &dienst;
+                let projekt = &projekt;
+                let nachweis = &nachweis;
+                let anfrage = &anfrage;
+                async move {
+                    if nr == 1 {
+                        dienst.seite_zuordnen(projekt, "page_test").await.unwrap();
+                    }
+                    let antwort = nachweis.clone().mit(anfrage()).await?;
+                    if nr == 0 {
+                        return Err(VersandFehler::Zeitueberschreitung);
+                    }
+                    Ok(antwort)
+                }
+            })
+            .await;
+            assert_eq!(versuch, Err(gesperrt(grund::NUR_LOKAL)));
+            assert_eq!(anfrage().await, Err(gesperrt(grund::NUR_LOKAL)));
+            assert_eq!(
+                nachweis.mit(anfrage()).await,
+                Err(gesperrt(grund::NUR_LOKAL))
+            );
+            assert_eq!(server.treffer(), 3);
+            let (seite, _) = crate::projekte::zustand::Seitenbindung::test_mit_id(
+                "page_frei",
+                wai_projekte::Klasse::Internal,
+            );
+            assert!(seite.nachweis().mit(anfrage()).await.is_ok());
+            assert_eq!(server.treffer(), 4);
+        })
+        .await;
+}

@@ -280,7 +280,7 @@ pub struct Freigabe {
 impl Freigabe {
     /// Das Ziel als Beleg des Tors, siehe [`FreigegebenesZiel`].
     pub fn freigegebenes_ziel(&self) -> FreigegebenesZiel {
-        FreigegebenesZiel(self.ziel.clone())
+        FreigegebenesZiel(self.ziel.clone(), self.schein.nachweis())
     }
 
     /// Wurde der Lauf inzwischen widerrufen? (Zusätzlich zum `abbruch`, für synchrone Prüfungen.)
@@ -334,7 +334,44 @@ pub(crate) struct Stimmbeleg {
     merkmal: String,
 }
 
+/// Nur ein laufender Versandschein kann diese Herkunft erzeugen.
+#[derive(Clone)]
+pub(super) struct Projektbindung {
+    pub(super) projekt: String,
+    pub(super) stand: String,
+    laeufe: Arc<Laeufe>,
+    anfrage: String,
+    nr: u64,
+}
+
+impl Projektbindung {
+    pub(super) fn gueltig(&self) -> bool {
+        self.laeufe
+            .sperren()
+            .get(&self.anfrage)
+            .is_some_and(|l| l.nr == self.nr && !l.veraltet)
+    }
+}
+
 impl Versandschein {
+    pub(crate) fn nachweis(&self) -> super::versandschutz::Nachweis {
+        use super::versandschutz::Nachweis;
+        if self.klasse_projekt > Klasse::Internal
+            || self.klasse_ablage > Some(AblageKlasse::Internal)
+            || self.projekt_art9
+            || self.wache.veraltet()
+        {
+            return Nachweis::geschuetzt();
+        }
+        Nachweis::projekt(Projektbindung {
+            projekt: self.projekt.clone(),
+            stand: self.stand.clone(),
+            laeufe: self.wache.laeufe.clone(),
+            anfrage: self.wache.request_id.clone(),
+            nr: self.wache.nr,
+        })
+    }
+
     pub(crate) fn stimmbeleg(&self) -> Stimmbeleg {
         Stimmbeleg {
             projekt: self.projekt.clone(),
@@ -1670,6 +1707,7 @@ pub fn budget_mit_reserve(
 
 /// Ergebnis von [`ProjektTor::fortsetzen`]: das frisch bestimmte Ziel und der Abbruch des Laufs.
 pub struct Fortsetzung {
+    nachweis: super::versandschutz::Nachweis,
     pub ziel: Ziel,
     /// Wird ausgelöst, sobald der Lauf widerrufen wird (wie `Freigabe::abbruch`).
     pub abbruch: Arc<Notify>,
@@ -1681,7 +1719,7 @@ pub struct Fortsetzung {
 impl Fortsetzung {
     /// Das Ziel als Beleg des Tors, siehe [`FreigegebenesZiel`].
     pub fn freigegebenes_ziel(&self) -> FreigegebenesZiel {
-        FreigegebenesZiel(self.ziel.clone())
+        FreigegebenesZiel(self.ziel.clone(), self.nachweis.clone())
     }
 }
 
@@ -1691,9 +1729,13 @@ impl Fortsetzung {
 /// statt eines freien [`Ziel`]; der Compiler hält so einen Versand ohne Tor fern, ohne dass ein Test auf
 /// Dateipositionen achten müsste.
 #[derive(Clone)]
-pub struct FreigegebenesZiel(Ziel);
+pub struct FreigegebenesZiel(Ziel, super::versandschutz::Nachweis);
 
 impl FreigegebenesZiel {
+    pub(super) fn nachweis(&self) -> super::versandschutz::Nachweis {
+        self.1.clone()
+    }
+
     pub fn ziel(&self) -> &Ziel {
         &self.0
     }
@@ -1811,6 +1853,7 @@ impl ProjektTor {
             .map(|l| l.notify.clone())
             .ok_or(Abbruch::Widerrufen)?;
         Ok(Fortsetzung {
+            nachweis: s.nachweis(),
             ziel,
             abbruch,
             siegel: (),
@@ -1839,7 +1882,7 @@ impl ProjektTor {
             ..
         } = self.vor_versand(a).await?;
         let roh = {
-            let call = versand.senden(&ziel, &nachrichten);
+            let call = schein.nachweis().mit(versand.senden(&ziel, &nachrichten));
             // Abbruch zuerst: Ein schon vorliegender Widerruf verhindert den Versand, statt mit ihm zu
             // wetteifern.
             tokio::select! {

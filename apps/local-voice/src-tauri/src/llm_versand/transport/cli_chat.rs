@@ -92,6 +92,7 @@ fn call_cli(
     user: &str,
     limit: Option<std::time::Duration>,
     opts: &CallOptions,
+    schutz: Option<tokio::sync::RwLockReadGuard<'static, ()>>,
 ) -> Result<CliReply, String> {
     let standard = CallOptions::default();
     let (timeout, opts) = match limit {
@@ -101,7 +102,7 @@ fn call_cli(
         }
         None => (cli::CALL_TIMEOUT, &standard),
     };
-    prozess::call_with_options(which, binary, model, system, user, timeout, opts)
+    prozess::call_mit_schutz(which, binary, model, system, user, timeout, opts, schutz)
 }
 
 /// Ein CLI-Chatversuch. Ein Schema wandert in den Systemtext (die CLIs kennen keine
@@ -120,6 +121,7 @@ pub(in crate::llm_versand) async fn einmal(
     json_schema: Option<&Value>,
     senke: Option<DenkSenke>,
 ) -> Versuch<ChatReply> {
+    let schutz = freigabe.uebergabe(ziel, quellen).await?;
     let binary = cli::locate(which).ok_or_else(|| {
         // Die nächste Modellauflösung sucht neu und weicht auf den Ersatz aus.
         cli::forget_installed();
@@ -156,8 +158,6 @@ pub(in crate::llm_versand) async fn einmal(
         }),
     };
     let preview_on = opts.preview.is_some();
-    // Die Freigabe wird hier besitzend verbraucht: ein Versuch, ein Prozess.
-    freigabe.einloesen(ziel, quellen)?;
     let model = ziel.modell().to_string();
     let aufruf = {
         let (binary, system, user, opts) = (
@@ -175,6 +175,7 @@ pub(in crate::llm_versand) async fn einmal(
                 &user,
                 limit,
                 &opts,
+                schutz,
             )
         })
         .await

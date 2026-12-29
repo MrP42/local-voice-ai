@@ -55,8 +55,7 @@ pub(super) mod cli_roh {
     use std::time::Duration;
 
     use super::cli_chat::klassifiziere;
-    use crate::llm_versand::fehler::cli_code;
-    use crate::llm_versand::fehler::VersandFehler;
+    use crate::llm_versand::fehler::{cli_code, VersandFehler};
     use crate::llm_versand::pruefer::Versandfreigabe;
     use crate::llm_versand::quellen::Quellen;
     use crate::llm_versand::ziel::Ziel;
@@ -74,9 +73,17 @@ pub(super) mod cli_roh {
         user: &str,
         timeout: Duration,
     ) -> Result<CliReply, String> {
-        einloesen(freigabe, ziel, quellen)?;
-        super::cli::call_with_timeout(cli, binary, ziel.modell(), system, user, timeout)
-            .map_err(|fehler| ausgang(cli, &fehler))
+        mit_optionen(
+            freigabe,
+            ziel,
+            quellen,
+            cli,
+            binary,
+            system,
+            user,
+            timeout,
+            &CallOptions::default(),
+        )
     }
 
     /// Wie `cli::call_with_options`, gegen das gebundene Ziel. Blockiert.
@@ -92,9 +99,19 @@ pub(super) mod cli_roh {
         timeout: Duration,
         opts: &CallOptions,
     ) -> Result<CliReply, String> {
-        einloesen(freigabe, ziel, quellen)?;
-        super::cli::call_with_options(cli, binary, ziel.modell(), system, user, timeout, opts)
-            .map_err(|fehler| ausgang(cli, &fehler))
+        let schutz = tauri::async_runtime::block_on(freigabe.uebergabe(ziel, quellen))
+            .map_err(|fehler| fehler.alte_textform())?;
+        super::cli::call_mit_schutz(
+            cli,
+            binary,
+            ziel.modell(),
+            system,
+            user,
+            timeout,
+            opts,
+            schutz,
+        )
+        .map_err(|fehler| ausgang(cli, &fehler))
     }
 
     /// Die feste Textform eines CLI-Fehlers, ohne dessen Text. Ein `cli_failed`, dessen Text das
@@ -114,12 +131,6 @@ pub(super) mod cli_roh {
             sonst => sonst,
         };
         klassifiziert.alte_textform()
-    }
-
-    fn einloesen(freigabe: Versandfreigabe, ziel: &Ziel, quellen: &Quellen) -> Result<(), String> {
-        freigabe
-            .einloesen(ziel, quellen)
-            .map_err(|fehler: VersandFehler| fehler.to_string())
     }
 }
 

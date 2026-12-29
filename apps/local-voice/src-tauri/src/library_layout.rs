@@ -287,7 +287,7 @@ pub fn buecher(data: &Path) -> Vec<String> {
 
 /// Für den Versand darf ein Lesefehler keine leere Zuordnung vortäuschen.
 /// Auch ältere, noch nicht umgezogene Seiten und geteilte Fassungen erfassen.
-pub(crate) fn versand_buecher(data: &Path, id: &str) -> Option<BTreeMap<String, BTreeSet<String>>> {
+pub(crate) fn versand_buecher(data: &Path) -> Option<BTreeMap<String, BTreeSet<String>>> {
     let mut buecher = BTreeMap::<String, BTreeSet<String>>::new();
     if let Some(index) = index_laden(data).ok()? {
         let index: crate::commands::pages::PagesIndex = serde_json::from_value(index).ok()?;
@@ -332,8 +332,11 @@ pub(crate) fn versand_buecher(data: &Path, id: &str) -> Option<BTreeMap<String, 
             }
             let wert = serde_json::from_slice(&roh).ok()?;
             seiten.extend(seiten_aus_buch(&wert));
+            if seiten.iter().any(|id| !gueltige_seite(id)) {
+                return None;
+            }
             let fassungen = pfad.join(FASSUNGEN);
-            if gueltiges_buch(id) && name == id && fassungen.try_exists().ok()? {
+            if fassungen.try_exists().ok()? {
                 for fassung in fs::read_dir(fassungen).ok()? {
                     let fassung = fassung.ok()?;
                     let seite = fassung.file_name().into_string().ok()?;
@@ -341,8 +344,6 @@ pub(crate) fn versand_buecher(data: &Path, id: &str) -> Option<BTreeMap<String, 
                         seiten.insert(seite);
                     }
                 }
-            } else if gueltige_seite(id) && fassungen.join(id).try_exists().ok()? {
-                seiten.insert(id.to_owned());
             }
         }
     }

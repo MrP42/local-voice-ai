@@ -1057,7 +1057,9 @@ async fn durchlauf_kern(
     };
 
     let (ausgang, erfasst) = usage::with_capture(async {
-        let call = weg.senden(&ziel, strom_nachrichten, &on_delta);
+        let call = schein
+            .nachweis()
+            .mit(weg.senden(&ziel, strom_nachrichten, &on_delta));
         tokio::pin!(call);
         // Abbruch zuerst: Ein schon vorliegender Widerruf verhindert den Versand, statt mit ihm zu
         // wetteifern.

@@ -4262,7 +4262,10 @@ impl TtsManager {
                         tracker: tracker.clone(),
                         done: rx.clone(),
                     });
-                    let job = tauri::async_runtime::spawn(run_translate_job(
+                    let nachweis = crate::projekte::versandschutz::Nachweis::aktuell(
+                        &crate::llm_versand::Quellen::unbestimmt(),
+                    );
+                    let job = tauri::async_runtime::spawn(nachweis.mit(run_translate_job(
                         self.app.clone(),
                         settings,
                         trimmed.to_string(),
@@ -4271,7 +4274,7 @@ impl TtsManager {
                         key,
                         tracker.clone(),
                         tx,
-                    ));
+                    )));
                     // Stirbt der Auftrag durch eine Panik, bliebe er sonst für
                     // immer „laufend“ und blockierte jede weitere Übersetzung.
                     tauri::async_runtime::spawn(async move {

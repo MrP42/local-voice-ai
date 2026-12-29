@@ -32,15 +32,27 @@ pub(in crate::llm_versand) async fn post(
     body: &serde_json::Value,
     timeout: Duration,
 ) -> Result<JsonAntwort, VersandFehler> {
-    freigabe.einloesen(ziel, quellen)?;
+    post_mit_schluessel(freigabe, ziel, quellen, pfad, body, timeout, None).await
+}
+
+pub(in crate::llm_versand) async fn post_mit_schluessel(
+    freigabe: Versandfreigabe,
+    ziel: &Ziel,
+    quellen: &Quellen,
+    pfad: &str,
+    body: &serde_json::Value,
+    timeout: Duration,
+    schluessel: Option<&str>,
+) -> Result<JsonAntwort, VersandFehler> {
     let url = format!("{}{pfad}", basis(ziel)?.trim_end_matches('/'));
     let client = client(ziel, None, Some(timeout)).await?;
-    let antwort = client
-        .post(&url)
-        .json(body)
-        .send()
-        .await
-        .map_err(|e| sendefehler(&e))?;
+    let mut anfrage = client.post(&url).json(body);
+    if let Some(key) = schluessel {
+        anfrage = anfrage.bearer_auth(key);
+    }
+    let schutz = freigabe.uebergabe(ziel, quellen).await?;
+    let antwort = anfrage.send().await.map_err(|e| sendefehler(&e))?;
+    drop(schutz);
     let status = antwort.status();
     if !status.is_success() {
         let koerper = koerper_anfang(antwort).await;
