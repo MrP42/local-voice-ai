@@ -282,6 +282,12 @@ test.beforeEach(async ({ page }) => {
                 return { revision: 1, updated_at: 1 };
               case "meetings_list":
                 return w.__meetings;
+              case "meetings_get":
+                // __getHold: Antwort wartet auf __releaseGet().
+                if (w.__getHold) await new Promise((r) => (w.__releaseGet = r));
+                return (
+                  w.__meetings.find((m: any) => m.id === args.meetingId) ?? null
+                );
               case "meetings_search": {
                 const f = args.filter;
                 const list = w.__meetings.filter(
@@ -328,9 +334,26 @@ test.beforeEach(async ({ page }) => {
                   await new Promise((r) => (w.__releaseUpdate = r));
                 if (w.__updateMode === "stale") throw "stale_document";
                 if (w.__failUpdate) throw "io_error";
+                // __crashOnce: der Aufruf selbst wirft (kein Fehlerergebnis).
+                if (w.__crashOnce) {
+                  w.__crashOnce = false;
+                  throw new Error("IPC abgerissen");
+                }
                 const doc = w.__documents.find(
                   (d: any) => d.id === args.documentId,
                 );
+                // __foreignBody: ein zweites Fenster hat zuerst gespeichert.
+                if (w.__foreignBody) {
+                  doc.body = w.__foreignBody;
+                  doc.updated_at += 5;
+                  w.__foreignBody = null;
+                }
+                if (args.expectedUpdatedAt !== doc.updated_at)
+                  throw "stale_document";
+                // Wie der Kern: neue Einträge bekommen ihre endgültige ID.
+                for (const s of args.notes.sections)
+                  for (const e of s.entries)
+                    if (e.id.startsWith("new-")) e.id = `E${++w.__lastEntry}`;
                 doc.body = JSON.stringify(args.notes);
                 doc.updated_at += 1;
                 return doc.updated_at;
@@ -562,6 +585,7 @@ const kiNotiz = () => {
     },
   };
   const w = window as any;
+  w.__lastEntry = 1;
   w.__documents = [
     {
       id: "d1",
@@ -944,6 +968,181 @@ test.describe("Personen", () => {
     ).toBeVisible({ timeout: 12_000 });
     await expect(page.getByTestId("person-filter-chip")).toHaveCount(0);
     await expect(entry).toContainText("Preis zu hoch (geprüft)");
+  });
+
+  const gespeichert = (page: Page): Promise<string[]> =>
+    page.evaluate(() =>
+      JSON.parse((window as any).__documents[0].body).sections[0].entries.map(
+        (e: any) => `${e.id}: ${e.text}`,
+      ),
+    );
+
+  test("KI-Notizen: Tippen während des Nachladens nach einem neuen Eintrag geht nicht verloren", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    await openDetail(page);
+    await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
+    await page.getByRole("tab", { name: "KI-Notizen", exact: true }).click();
+    await expect(page.getByTestId("enhanced-entry")).toHaveCount(1);
+    await page.evaluate(() => ((window as any).__docsHold = true));
+    await page
+      .getByRole("button", { name: "Eintrag hinzufügen", exact: true })
+      .click();
+    await page.keyboard.type("Neuer Punkt");
+    await page.keyboard.press("Enter");
+    // Gespeichert; das Nachladen (endgültige IDs) hängt noch.
+    await expect
+      .poll(() => page.evaluate(() => typeof (window as any).__releaseDocs))
+      .toBe("function");
+    const neu = page.getByTestId("enhanced-entry").nth(1);
+    await neu.getByTestId("entry-text").click();
+    await page.keyboard.type(" mit Zusatz");
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__docsHold = false;
+      w.__releaseDocs();
+    });
+    // Der Eintrag trägt jetzt die ID des Kerns, das Feld bleibt offen.
+    await expect(neu).toHaveAttribute("data-entry-id", "E2");
+    await expect(neu.getByTestId("entry-editor")).toBeFocused();
+    await expect(neu.getByTestId("entry-editor")).toHaveValue(
+      "Neuer Punkt mit Zusatz",
+    );
+    await page.keyboard.type(" und Ende");
+    await filtereBernd(page);
+    await expect(
+      page.getByTestId("meeting-overview").getByTestId("person-filter-chip"),
+    ).toBeVisible();
+    expect(await gespeichert(page)).toEqual([
+      "E1: Preis zu hoch",
+      "E2: Neuer Punkt mit Zusatz und Ende",
+    ]);
+  });
+
+  test("KI-Notizen: im Konfliktfall bleibt der eigene Text, auch beim zweiten Klick auf den Filter", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    await page.addInitScript(() => {
+      const w = window as any;
+      const fremd = JSON.parse(w.__documents[0].body);
+      fremd.sections[0].entries[0].text = "Fremde Fassung";
+      w.__foreignBody = JSON.stringify(fremd);
+    });
+    await tippeInE1(page);
+    await filtereBernd(page);
+    await expect(
+      page.getByText("zwischenzeitlich geändert", { exact: false }),
+    ).toBeVisible();
+    await expect(page.getByTestId("person-filter-chip")).toHaveCount(0);
+    const eintraege = page.getByTestId("enhanced-entry");
+    await expect(eintraege).toHaveCount(2);
+    await expect(eintraege.nth(0)).toContainText("Fremde Fassung");
+    await expect(eintraege.nth(1)).toContainText("Preis zu hoch (geprüft)");
+    // Zweiter Klick: jetzt darf er wechseln, und beide Fassungen sind gesichert.
+    await page.keyboard.press("Escape");
+    await filtereBernd(page);
+    await expect(
+      page.getByTestId("meeting-overview").getByTestId("person-filter-chip"),
+    ).toBeVisible();
+    expect(await gespeichert(page)).toEqual([
+      "E1: Fremde Fassung",
+      "E2: Preis zu hoch (geprüft)",
+    ]);
+  });
+
+  test("KI-Notizen: nach einer geworfenen Ausnahme lässt sich wieder speichern", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    await page.addInitScript(() => ((window as any).__crashOnce = true));
+    const entry = await tippeInE1(page);
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("enhanced-status")).toHaveAttribute(
+      "data-status",
+      "error",
+    );
+    await entry.getByTestId("entry-text").click();
+    await page.keyboard.type(" zweiter Versuch");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("enhanced-status")).toHaveAttribute(
+      "data-status",
+      "saved",
+    );
+    expect(await gespeichert(page)).toEqual([
+      "E1: Preis zu hoch (geprüft) zweiter Versuch",
+    ]);
+  });
+
+  test("Verspätete Abfrage nach A → B öffnet A nicht wieder und lässt den Entwurf in B stehen", async ({
+    page,
+  }) => {
+    await openDetail(page);
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__getHold = true;
+      // Auch der frühere Weg über die Liste soll verspätet antworten.
+      const invoke = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
+        if (cmd === "meetings_list" && w.__getHold)
+          await new Promise((r) => (w.__releaseGet = r));
+        return invoke(cmd, args);
+      };
+      w.__emit("meeting-event", {
+        kind: "state",
+        meeting_id: "m1",
+        status: "ready",
+      });
+    });
+    await expect
+      .poll(() => page.evaluate(() => typeof (window as any).__releaseGet))
+      .toBe("function");
+    await meetingRow(page, "Teamrunde").click();
+    await expect(page.getByTestId("participants-chip")).toHaveText(
+      "Teilnehmende hinzufügen",
+    );
+    await page.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
+    await page.getByTestId("note-starter").click();
+    await page.keyboard.type("Entwurf in B");
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__getHold = false;
+      w.__releaseGet();
+    });
+    await page.waitForTimeout(500);
+    await expect(page.getByTestId("participants-chip")).toHaveText(
+      "Teilnehmende hinzufügen",
+    );
+    await expect(page.getByText("Entwurf in B")).toBeVisible();
+  });
+
+  test("Statuswechsel: auch eine Besprechung außerhalb der ersten 200 wird frisch geladen", async ({
+    page,
+  }) => {
+    await openDetail(page);
+    await page.evaluate(() => {
+      const w = window as any;
+      const invoke = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
+        const result = await invoke(cmd, args);
+        return cmd === "meetings_list"
+          ? result.filter((m: any) => m.id !== "m1")
+          : result;
+      };
+      w.__meetings = w.__meetings.map((m: any) =>
+        m.id === "m1" ? { ...m, status: "cancelled" } : m,
+      );
+      w.__emit("meeting-event", {
+        kind: "state",
+        meeting_id: "m1",
+        status: "cancelled",
+      });
+    });
+    await expect(page.getByTestId("status-chip")).toHaveAttribute(
+      "data-state",
+      "cancelled",
+    );
   });
 
   test("„Besprechungen mit …“ lässt eine laufende Aufnahme weiterlaufen", async ({

@@ -6166,7 +6166,7 @@
       "stopped": "AI notes stopped. Nothing was saved.",
       "providerHint": "Please set one up under Settings → Language models.",
       "loadError": "The AI notes could not be loaded: {{error}}",
-      "reloaded": "The AI notes were changed in the meantime (another window or a new run) and have been reloaded.",
+      "reloaded": "The AI notes were changed in the meantime (another window or a new run) and have been reloaded. Your input is kept; if the same entry was changed there too, your version is listed below it as a separate entry.",
       "staleSources": "Sources outdated – regenerate. The transcript was rebuilt after these notes were created; the source references no longer match.",
       "audioGone": "The audio is no longer available. Clicking a source only jumps to the transcript.",
       "oldVersion": "Older version, view only. Pick the latest version to make changes.",

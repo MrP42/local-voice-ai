@@ -6166,7 +6166,7 @@
       "stopped": "KI-Notizen gestoppt. Es wurde nichts gespeichert.",
       "providerHint": "Bitte unter Einstellungen → Sprachmodelle einrichten.",
       "loadError": "Die KI-Notizen konnten nicht geladen werden: {{error}}",
-      "reloaded": "Die KI-Notizen wurden zwischenzeitlich geändert (anderes Fenster oder neuer Lauf) und neu geladen.",
+      "reloaded": "Die KI-Notizen wurden zwischenzeitlich geändert (anderes Fenster oder neuer Lauf) und neu geladen. Deine Eingaben bleiben erhalten; wurde derselbe Eintrag auch dort geändert, steht deine Fassung als eigener Eintrag darunter.",
       "staleSources": "Quellen veraltet – neu erzeugen. Das Transkript wurde seit dem Erzeugen neu erstellt; die Quellverweise passen nicht mehr.",
       "audioGone": "Das Audio ist nicht mehr vorhanden. Ein Klick auf eine Quelle springt nur ins Transkript.",
       "oldVersion": "Ältere Version, nur zum Ansehen. Für Änderungen die neueste Version wählen.",

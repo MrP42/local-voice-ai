@@ -247,6 +247,10 @@ test.beforeEach(async ({ page }) => {
               return w.__position;
             case "meetings_list":
               return w.__meetings;
+            case "meetings_get":
+              return (
+                w.__meetings.find((m: any) => m.id === args.meetingId) ?? null
+              );
             case "meetings_get_segments":
               return w.__segments;
             case "meetings_get_documents":
@@ -1787,7 +1791,7 @@ test.describe("KI-Notizen", () => {
     );
   });
 
-  test("KI-Notizen: stale_document laedt den Serverstand neu und meldet es", async ({
+  test("KI-Notizen: stale_document laedt den Serverstand neu, behaelt die eigene Eingabe und meldet es", async ({
     page,
   }) => {
     await setup(page);
@@ -1805,7 +1809,20 @@ test.describe("KI-Notizen", () => {
     await expect(ai.getByTestId("entry-text")).toHaveText(
       "Fremde Änderung aus dem zweiten Fenster",
     );
-    expect(await calls(page, "meeting_notes_update_enhanced")).toHaveLength(1);
+    // Die eigene Fassung steht als eigener Eintrag darunter und wird gespeichert.
+    await expect(
+      page.getByTestId("enhanced-entry").filter({ hasText: " lokal" }),
+    ).toHaveCount(1);
+    await expect
+      .poll(
+        async () => (await calls(page, "meeting_notes_update_enhanced")).length,
+      )
+      .toBe(2);
+    const gesichert = (await calls(page, "meeting_notes_update_enhanced"))[1]
+      .args as any;
+    const texte = gesichert.notes.sections[0].entries.map((e: any) => e.text);
+    expect(texte).toContain("Fremde Änderung aus dem zweiten Fenster");
+    expect(texte.filter((t: string) => t.endsWith(" lokal"))).toHaveLength(1);
     // Neu geladen: Dokumentliste zweimal gelesen (Start + nach dem Konflikt).
     expect(
       (await calls(page, "meetings_get_documents")).length,
