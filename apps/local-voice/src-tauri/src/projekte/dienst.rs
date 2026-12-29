@@ -29,12 +29,15 @@ use super::herkunft::{
     LINK_APP,
 };
 use super::kontext::{self, Form, Kontext, KontextForm, Mitglied, Schalter, Sorte};
-use super::quellen::LvaQuellen;
+use super::quellen::{LvaQuellen, OrdnerKurz};
 use super::recherche::RechercheStore;
 use super::{anweisungen, Fehler, Res};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use specta::Type;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use wai_projekte::{
@@ -226,10 +229,112 @@ pub struct LoeschErgebnis {
     pub externe_kopien: u32,
 }
 
+/// Fehlende Werte kennzeichnen ein beschädigtes Journal oder eine gelöschte Seite.
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UmbenennungsKonflikt {
+    pub projekt_id: String,
+    pub projekt_name: Option<String>,
+    pub ordner_name: Option<String>,
+    pub alt: Option<String>,
+    pub neu: Option<String>,
+    pub beschaedigt: bool,
+}
+
+/// Eine ausdrückliche Wahl darf auch einen dritten Namen ersetzen. Für einen
+/// erneuten Absturz zählen dann genau die beiden bei der Wahl gesehenen Namen.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Wahl {
+    projekt: String,
+    ordner: String,
+    ziel: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Umbenennung {
+    projekt_id: String,
+    ordner_id: String,
+    alt: String,
+    neu: String,
+    konflikt: bool,
+    wahl: Option<Wahl>,
+}
+
+fn umbenennungskonflikt() -> Fehler {
+    Fehler::neu("projekte.conflict", "Umbenennung offen. Bitte den Namenskonflikt klären.")
+}
+
+fn name_pruefen(name: &str) -> Res<()> {
+    if name.trim() != name
+        || name.is_empty()
+        || name.chars().count() > 60
+        || name.chars().any(char::is_control)
+    {
+        return Err(Fehler::neu("folder_name_invalid", "Der Name ist ungültig."));
+    }
+    Ok(())
+}
+
+impl Umbenennung {
+    fn lesen(pfad: &Path, id: &str) -> Res<Self> {
+        if !fs::symlink_metadata(pfad).map_err(Fehler::speicher)?.is_file() {
+            return Err(umbenennungskonflikt());
+        }
+        let roh = fs::read_to_string(pfad).map_err(Fehler::speicher)?;
+        let (summe, json) = roh.split_once('\n').ok_or_else(umbenennungskonflikt)?;
+        if summe != format!("{:x}", Sha256::digest(json.as_bytes())) {
+            return Err(umbenennungskonflikt());
+        }
+        let v: Self = serde_json::from_str(json).map_err(|_| umbenennungskonflikt())?;
+        if v.projekt_id != id
+            || !suite_id_gueltig(id)
+            || !id_gueltig(&v.ordner_id)
+            || v.alt.is_empty()
+            || name_pruefen(&v.neu).is_err()
+            || v.wahl.as_ref().is_some_and(|w| w.ziel != v.alt && w.ziel != v.neu)
+        {
+            return Err(umbenennungskonflikt());
+        }
+        Ok(v)
+    }
+
+    fn schreiben(&self, pfad: &Path) -> Res<()> {
+        let ordner = pfad.parent().ok_or_else(umbenennungskonflikt)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(ordner).map_err(Fehler::speicher)?;
+        let json = serde_json::to_string(self).map_err(Fehler::speicher)?;
+        writeln!(tmp, "{:x}", Sha256::digest(json.as_bytes())).map_err(Fehler::speicher)?;
+        tmp.write_all(json.as_bytes()).map_err(Fehler::speicher)?;
+        tmp.as_file().sync_all().map_err(Fehler::speicher)?;
+        tmp.persist(pfad).map_err(Fehler::speicher)?;
+        #[cfg(unix)]
+        fs::File::open(ordner)
+            .and_then(|f| f.sync_all())
+            .map_err(Fehler::speicher)?;
+        Ok(())
+    }
+
+    fn ziel(&self) -> &str {
+        self.wahl.as_ref().map_or(self.neu.as_str(), |w| w.ziel.as_str())
+    }
+
+    fn passt(&self, projekt: &str, ordner: &str) -> bool {
+        let (p, o) = self.wahl.as_ref().map_or(
+            (self.alt.as_str(), self.alt.as_str()),
+            |w| (w.projekt.as_str(), w.ordner.as_str()),
+        );
+        (projekt == p || projekt == self.ziel()) && (ordner == o || ordner == self.ziel())
+    }
+}
+
 // ---------------------------------------------------------------- Dienst
 
 pub struct ProjektDienst {
     verz: Projektverzeichnis,
+    journal_ordner: PathBuf,
+    #[cfg(test)]
+    pub(super) umbenennungsschritt: Option<Box<dyn Fn(&str) -> Res<()> + Send + Sync>>,
     quellen: Arc<dyn LvaQuellen>,
     recherchen: RechercheStore,
     principal: Principal,
@@ -283,8 +388,16 @@ impl ProjektDienst {
         recherchen: RechercheStore,
         principal: Principal,
     ) -> Res<Self> {
-        Ok(Self {
+        let pfad = pfad.as_ref();
+        let dienst = Self {
             verz: Projektverzeichnis::oeffnen(pfad).await?,
+            #[cfg(test)]
+            umbenennungsschritt: None,
+            journal_ordner: pfad
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf(),
             quellen,
             recherchen,
             principal,
@@ -294,7 +407,9 @@ impl ProjektDienst {
             widerruf: None,
             widerrufe: tokio::sync::broadcast::channel(16).0,
             sperre: tokio::sync::Mutex::new(()),
-        })
+        };
+        dienst.umbenennungen_fortsetzen().await;
+        Ok(dienst)
     }
 
     /// Projektordner für Kontextauswahl und Projektdateien (lva#365 P4).
@@ -570,68 +685,252 @@ impl ProjektDienst {
     /// Bestätigung gilt weiter; der Titel geht nicht in einen Lauf ein, also wird nichts widerrufen.
     pub async fn umbenennen(&self, id: &str, titel: &str) -> Res<SuiteProjekt> {
         let name = titel.trim();
-        if name.is_empty() || name.chars().count() > 60 || name.chars().any(char::is_control) {
-            return Err(Fehler::neu("folder_name_invalid", "Der Name ist ungültig."));
-        }
-        let vergeben = || Fehler::neu("folder_name_taken", "Den Namen gibt es schon.");
+        name_pruefen(name)?;
         let reihe = RAUM_AENDERUNG.lock().await;
         let sperre = self.sperre.lock().await;
-        let alt = self.verz.projekt_lesen(&self.principal, id).await?;
-        let neu = gemeinsam::name_schluessel(name);
+        let alt = self.projekt(id).await?;
+        if alt.archived {
+            return Err(ProjektFehler::Archiviert.into());
+        }
+        if !suite_id_gueltig(id) || self.journal_pfad(id).try_exists().map_err(Fehler::speicher)? {
+            return Err(umbenennungskonflikt());
+        }
         let ordner = self.quellen.ordner().map_err(quelle)?;
         // Bei mehreren Verweisen: der Ordner mit dem bisherigen Namen, sonst der erste.
-        let verwiesen = || {
-            ordner
-                .iter()
-                .filter(|o| o.projekt_id.as_deref() == Some(id))
-        };
+        let verwiesen = || ordner.iter().filter(|o| o.projekt_id.as_deref() == Some(id));
         let eigener = verwiesen()
             .find(|o| gemeinsam::name_schluessel(&o.name) == gemeinsam::name_schluessel(&alt.title))
             .or_else(|| verwiesen().next());
-        let projekte = self.verz.projekte_auflisten(&self.principal, false).await?;
-        if ordner.iter().any(|o| {
-            eigener.is_none_or(|e| e.id != o.id) && gemeinsam::name_schluessel(&o.name) == neu
-        }) || projekte
-            .iter()
-            .any(|p| p.id != id && gemeinsam::name_schluessel(&p.title) == neu)
-        {
-            return Err(vergeben());
-        }
-        // Erst der Ordner (er prüft den Namen), dann das Projekt; scheitert es, kommt der alte Name zurück.
-        if let Some(o) = eigener {
-            self.quellen
-                .ordner_umbenennen(&o.id, name)
-                .map_err(quelle)?;
-        }
-        let geaendert = self
-            .verz
-            .projekt_aendern(
-                &self.principal,
-                id,
-                alt.revision,
-                Aenderung {
-                    title: Some(name.to_string()),
-                    ..Default::default()
-                },
-            )
-            .await;
-        let p = match geaendert {
-            Ok(p) => p,
-            Err(e) => {
-                if let Some(o) = eigener {
-                    if self.quellen.ordner_umbenennen(&o.id, &o.name).is_err() {
-                        self.protokoll("umbenennen", id, "fehler", "ordner_nicht_zurueckgesetzt");
-                    }
-                }
-                return Err(e.into());
-            }
+        let p = if let Some(o) = eigener {
+            let v = Umbenennung {
+                projekt_id: id.to_owned(),
+                ordner_id: o.id.clone(),
+                alt: alt.title.clone(),
+                neu: name.to_owned(),
+                konflikt: false,
+                wahl: None,
+            };
+            self.umbenennung_ausfuehren(v, alt, o, true).await?
+        } else {
+            self.name_frei(id, None, name).await?;
+            self.titel_setzen(&alt, name).await?
         };
-        self.bestaetigungen_aendern(id, |b| b.mitnehmen(id, alt.revision, p.revision));
         drop(sperre);
         drop(reihe);
         self.protokoll("umbenennen", id, "ok", "konfiguration_geaendert");
         let h = self.herkunft().await?;
         Ok(self.mit_bestaetigung(proj_aus(&p, self.anzahl(id, &h).await)))
+    }
+
+    fn journal_pfad(&self, id: &str) -> PathBuf {
+        self.journal_ordner.join(format!("umbenennung-{id}.json"))
+    }
+
+    fn journal_ids(&self) -> Res<Vec<String>> {
+        let mut ids = Vec::new();
+        for eintrag in fs::read_dir(&self.journal_ordner).map_err(Fehler::speicher)? {
+            let name = eintrag.map_err(Fehler::speicher)?.file_name();
+            if let Some(id) = name
+                .to_str()
+                .and_then(|n| n.strip_prefix("umbenennung-"))
+                .and_then(|n| n.strip_suffix(".json"))
+                .filter(|id| suite_id_gueltig(id))
+            {
+                ids.push(id.to_owned());
+            }
+        }
+        Ok(ids)
+    }
+
+    async fn name_frei(&self, id: &str, ordner_id: Option<&str>, name: &str) -> Res<()> {
+        name_pruefen(name)?;
+        let neu = gemeinsam::name_schluessel(name);
+        let ordner = self.quellen.ordner().map_err(quelle)?;
+        let projekte = self.verz.projekte_auflisten(&self.principal, false).await?;
+        if ordner.iter().any(|o| {
+            Some(o.id.as_str()) != ordner_id && gemeinsam::name_schluessel(&o.name) == neu
+        }) || projekte.iter().any(|p| p.id != id && gemeinsam::name_schluessel(&p.title) == neu)
+        {
+            return Err(Fehler::neu("folder_name_taken", "Den Namen gibt es schon."));
+        }
+        Ok(())
+    }
+
+    async fn titel_setzen(&self, alt: &Projekt, name: &str) -> Res<Projekt> {
+        let p = self
+            .verz
+            .projekt_titel_setzen(&self.principal, &alt.id, alt.revision, &alt.title, name)
+            .await?;
+        self.bestaetigungen_aendern(&alt.id, |b| b.mitnehmen(&alt.id, alt.revision, p.revision));
+        Ok(p)
+    }
+
+    fn verknuepfter_ordner(&self, v: &Umbenennung) -> Res<OrdnerKurz> {
+        self.quellen
+            .ordner()
+            .map_err(quelle)?
+            .into_iter()
+            .find(|o| o.id == v.ordner_id && o.projekt_id.as_deref() == Some(v.projekt_id.as_str()))
+            .ok_or_else(umbenennungskonflikt)
+    }
+
+    async fn umbenennung_ausfuehren(
+        &self,
+        mut v: Umbenennung,
+        alt: Projekt,
+        ordner: &OrdnerKurz,
+        erstversuch: bool,
+    ) -> Res<Projekt> {
+        let pfad = self.journal_pfad(&v.projekt_id);
+        let ziel = v.ziel().to_owned();
+        if alt.archived {
+            return Err(ProjektFehler::Archiviert.into());
+        }
+        if !v.passt(&alt.title, &ordner.name) {
+            v.konflikt = true;
+            v.schreiben(&pfad)?;
+            return Err(umbenennungskonflikt());
+        }
+        if alt.title == ziel && ordner.name == ziel && !erstversuch {
+            fs::remove_file(pfad).map_err(Fehler::speicher)?;
+            return Ok(alt);
+        }
+        self.name_frei(&alt.id, Some(&ordner.id), &ziel).await?;
+        v.schreiben(&pfad)?;
+        #[cfg(test)]
+        if let Some(schritt) = &self.umbenennungsschritt {
+            schritt("journal")?;
+        }
+        let ordner_geaendert = ordner.name != ziel;
+        if ordner_geaendert {
+            if let Err(e) = self
+                .quellen
+                .ordner_umbenennen(&ordner.id, &alt.id, &ordner.name, &ziel)
+            {
+                if erstversuch && self.verknuepfter_ordner(&v).is_ok_and(|o| o.name == ordner.name) {
+                    fs::remove_file(&pfad).map_err(Fehler::speicher)?;
+                    return Err(quelle(e));
+                }
+                v.konflikt = true;
+                v.schreiben(&pfad)?;
+                return Err(umbenennungskonflikt());
+            }
+        }
+        #[cfg(test)]
+        if let Some(schritt) = &self.umbenennungsschritt {
+            schritt("ordner")?;
+        }
+        let p = if alt.title == ziel && !erstversuch {
+            alt
+        } else {
+            match self.titel_setzen(&alt, &ziel).await {
+                Ok(p) => p,
+                Err(e) => {
+                    // Ein Commitfehler kann einen bereits gespeicherten Titel hinterlassen.
+                    // Nur bei nachweislich altem Projektstand darf der Ordner zurück.
+                    let unveraendert = self.projekt(&alt.id).await.is_ok_and(|p| {
+                        p.title == alt.title && p.revision == alt.revision && !p.archived
+                    });
+                    if erstversuch && unveraendert
+                        && (!ordner_geaendert
+                            || self.quellen
+                                .ordner_umbenennen(&ordner.id, &alt.id, &ziel, &ordner.name)
+                                .is_ok())
+                    {
+                        fs::remove_file(&pfad).map_err(Fehler::speicher)?;
+                        return Err(e);
+                    }
+                    v.konflikt = true;
+                    v.schreiben(&pfad)?;
+                    return Err(umbenennungskonflikt());
+                }
+            }
+        };
+        #[cfg(test)]
+        if let Some(schritt) = &self.umbenennungsschritt {
+            schritt("projekt")?;
+        }
+        if !self.verknuepfter_ordner(&v).is_ok_and(|o| o.name == ziel) {
+            v.konflikt = true;
+            v.schreiben(&pfad)?;
+            return Err(umbenennungskonflikt());
+        }
+        fs::remove_file(pfad).map_err(Fehler::speicher)?;
+        Ok(p)
+    }
+
+    async fn umbenennungen_fortsetzen(&self) {
+        let _reihe = RAUM_AENDERUNG.lock().await;
+        let _sperre = self.sperre.lock().await;
+        let Ok(ids) = self.journal_ids() else { return };
+        for id in ids {
+            let Ok(v) = Umbenennung::lesen(&self.journal_pfad(&id), &id) else {
+                continue;
+            };
+            if v.konflikt {
+                continue;
+            }
+            let Ok(p) = self.projekt(&id).await else { continue };
+            let Ok(o) = self.verknuepfter_ordner(&v) else { continue };
+            if let Err(e) = self.umbenennung_ausfuehren(v, p, &o, false).await {
+                self.protokoll("umbenennen", &id, "fehler", e.code);
+            }
+        }
+    }
+
+    /// Offene Vorgänge mit dem aktuellen Stand beider Speicher.
+    pub async fn umbenennungskonflikte(&self) -> Res<Vec<UmbenennungsKonflikt>> {
+        let _sperre = self.sperre.lock().await;
+        let ids = self.journal_ids()?;
+        let mut konflikte = Vec::new();
+        if ids.is_empty() {
+            return Ok(konflikte);
+        }
+        let ordner = self.quellen.ordner().ok();
+        for id in ids {
+            let v = Umbenennung::lesen(&self.journal_pfad(&id), &id).ok();
+            let ordner_name = v.as_ref().and_then(|v| {
+                ordner.as_ref()?.iter().find(|o| o.id == v.ordner_id).map(|o| o.name.clone())
+            });
+            konflikte.push(UmbenennungsKonflikt {
+                projekt_name: self.projekt(&id).await.ok().map(|p| p.title),
+                projekt_id: id,
+                ordner_name,
+                beschaedigt: v.is_none(),
+                alt: v.as_ref().map(|v| v.alt.clone()),
+                neu: v.map(|v| v.neu),
+            });
+        }
+        Ok(konflikte)
+    }
+
+    /// Die Wahl gilt nur für den angezeigten Stand und einen der beiden vermerkten Namen.
+    pub async fn umbenennung_klaeren(
+        &self,
+        id: &str,
+        projekt_name: &str,
+        ordner_name: &str,
+        name: &str,
+    ) -> Res<()> {
+        let _reihe = RAUM_AENDERUNG.lock().await;
+        let _sperre = self.sperre.lock().await;
+        if !suite_id_gueltig(id) {
+            return Err(umbenennungskonflikt());
+        }
+        let mut v = Umbenennung::lesen(&self.journal_pfad(id), id)?;
+        let p = self.projekt(id).await?;
+        let o = self.verknuepfter_ordner(&v)?;
+        if p.title != projekt_name || o.name != ordner_name || (name != v.alt && name != v.neu) {
+            return Err(umbenennungskonflikt());
+        }
+        v.konflikt = false;
+        v.wahl = Some(Wahl {
+            projekt: p.title.clone(),
+            ordner: o.name.clone(),
+            ziel: name.to_owned(),
+        });
+        self.umbenennung_ausfuehren(v, p, &o, false).await?;
+        Ok(())
     }
 
     // ---- Eine Projektliste für Gespräche, Vorlesen und Start (lva#1211)
@@ -657,6 +956,14 @@ impl ProjektDienst {
         let _g = self.sperre.lock().await;
         let mut zettel = gemeinsam::Merkzettel::lesen(&pfad).map_err(quelle)?;
         let mut b = gemeinsam::Angleich::default();
+        // Offene Vorgänge dürfen beim Angleich weder neue Verweise noch Doppel erzeugen.
+        let mut offen = HashSet::new();
+        let mut offene_ordner = HashSet::new();
+        for id in self.journal_ids()? {
+            let v = Umbenennung::lesen(&self.journal_pfad(&id), &id)?;
+            offen.insert(id);
+            offene_ordner.insert(v.ordner_id);
+        }
 
         // Alle Projekte des Mandanten, auch archivierte (für die Zählung freier Namen).
         let alle: Vec<Projekt> = self.verz.projekte_auflisten(&self.principal, true).await?;
@@ -680,6 +987,12 @@ impl ProjektDienst {
         // 1. Ordner: vorhandenen Verweis behalten; nur ohne Verweis eindeutiges freies Projekt
         // verknüpfen oder anlegen. Unterordner nie über den Namen.
         for o in &mut ordner {
+            if offene_ordner.contains(&o.id)
+                || o.projekt_id.as_ref().is_some_and(|id| offen.contains(id))
+            {
+                b.offen += 1;
+                continue;
+            }
             if zettel.ordner.contains(&o.id) {
                 continue;
             }
@@ -769,6 +1082,9 @@ impl ProjektDienst {
                 .or_default() += 1;
         }
         for p in &lebend {
+            if offen.contains(&p.id) {
+                continue;
+            }
             if zettel.projekte.contains(&p.id) {
                 continue;
             }
