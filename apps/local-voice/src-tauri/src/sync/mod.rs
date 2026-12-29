@@ -151,6 +151,50 @@ pub fn sync_status(engine: State<'_, SyncEngine>) -> SyncStatus {
     engine.status()
 }
 
+async fn grab_entscheiden(
+    app: &AppHandle,
+    engine: &SyncEngine,
+    schluessel: &str,
+    senden: bool,
+) -> Result<(), String> {
+    let _guard = engine.account_guard().await;
+    if uebernahme::uebergang_offen(app) {
+        return Err("Ein Kontowechsel ist noch offen.".into());
+    }
+    let cfg = account::load(app).ok_or("Kein Sync-Konto")?;
+    let mut led = ledger::load_streng(app)?;
+    if led.konto.as_ref() != Some(&uebernahme_kern::konto_kennung(cfg.user_id, &cfg.url)) {
+        return Err("Das Sync-Konto hat sich geändert.".into());
+    }
+    led.entscheiden(schluessel, senden)?;
+    ledger::save(app, &led)?;
+    engine.refresh_from_config(app);
+    engine.touch();
+    Ok(())
+}
+
+/// Die vorgemerkte Löschung mit ihrer bisherigen Revision senden.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_loeschen_senden(
+    app: AppHandle,
+    engine: State<'_, SyncEngine>,
+    schluessel: String,
+) -> Result<(), String> {
+    grab_entscheiden(&app, &engine, &schluessel, true).await
+}
+
+/// Die Kontofassung dieses Eintrags erneut abrufen.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_behalten(
+    app: AppHandle,
+    engine: State<'_, SyncEngine>,
+    schluessel: String,
+) -> Result<(), String> {
+    grab_entscheiden(&app, &engine, &schluessel, false).await
+}
+
 /// Sofort abgleichen (Knopf „Jetzt abgleichen").
 #[tauri::command]
 #[specta::specta]

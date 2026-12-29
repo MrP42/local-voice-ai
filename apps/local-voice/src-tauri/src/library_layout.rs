@@ -306,7 +306,7 @@ fn seiten_laut_buch_json(pfad: &Path) -> Vec<String> {
 }
 
 /// Leseseiten und separat zugeordnete Transkripte aller Fassungen.
-fn seiten_aus_buch(wert: &serde_json::Value) -> Vec<String> {
+pub(crate) fn seiten_aus_buch(wert: &serde_json::Value) -> Vec<String> {
     let mut seiten = BTreeSet::new();
     let fassungen = wert.get("editions").and_then(|e| e.as_array());
     for fassung in std::iter::once(wert).chain(fassungen.into_iter().flatten()) {
@@ -3809,8 +3809,8 @@ pub fn loeschort(korb: &Path, buch: &str) -> PathBuf {
 
 #[cfg(test)]
 thread_local! {
-    /// Test: nach Schritt n (1 Absicht, 2 gesichert, 3 beiseitegelegt, 4 Ordner
-    /// gelöscht, 5 Seiten ausgetragen) abbrechen, als stürzte die App ab.
+    /// Test: nach Schritt n (1 Absicht, 2 gesichert, 3 beiseitegelegt,
+    /// 6 Abmeldung gesichert, 4 Ordner gelöscht, 5 Seiten ausgetragen) abbrechen.
     pub(crate) static ABBRUCH_NACH: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
@@ -4149,6 +4149,165 @@ pub fn ruhende_loeschungen_streng(korb: &Path) -> Result<Vec<(String, Vec<String
     Ok(aus)
 }
 
+const ABMELDUNG: &str = ".abmeldung-";
+
+/// Vor dem Entfernen des Ordners gesicherte Zuordnung für den Abgleich.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Abmeldung {
+    pub buch: String,
+    ordner: String,
+    pub seiten: Vec<String>,
+    pub dateien: BTreeSet<String>,
+    pub schluessel: BTreeSet<String>,
+}
+
+impl Abmeldung {
+    fn pfad(korb: &Path, buch: &str) -> PathBuf {
+        korb.join(format!("{ABMELDUNG}{buch}.json"))
+    }
+
+    fn laden(korb: &Path, buch: &str) -> Result<Option<Self>, String> {
+        let pfad = Self::pfad(korb, buch);
+        ohne_umweg(korb, &relativ(korb, &pfad))?;
+        let bytes = match fs::read(&pfad) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("{}: {e}", pfad.display())),
+        };
+        let a: Self =
+            serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", pfad.display()))?;
+        if a.buch != buch
+            || a.ordner.is_empty()
+            || !a.seiten.iter().all(|s| gueltige_seite(s))
+            || !a
+                .dateien
+                .iter()
+                .all(|id| crate::buch_dateien::gueltige_id(id))
+            || !a.schluessel.contains(&format!("audio:{buch}"))
+            || !a
+                .seiten
+                .iter()
+                .all(|s| a.schluessel.contains(&format!("text:{s}")))
+            || !a.schluessel.iter().all(|k| a.gehoert(k))
+        {
+            return Err(format!("Abmeldung für {buch} beschädigt"));
+        }
+        Ok(Some(a))
+    }
+
+    fn gehoert(&self, key: &str) -> bool {
+        let einheit = |id: &str| id == self.buch || self.seiten.iter().any(|s| s == id);
+        if let Some(id) = key.strip_prefix("audio:") {
+            return id == self.buch;
+        }
+        for prefix in ["text:", "tts.resume.", "tts.bookmarks."] {
+            if let Some(rest) = key.strip_prefix(prefix) {
+                return rest.split(':').next().is_some_and(einheit);
+            }
+        }
+        key.strip_prefix("tts.voice.book.")
+            .and_then(|rest| rest.rsplit_once('.'))
+            .is_some_and(|(id, _)| id == self.buch)
+    }
+
+    fn sichern(
+        data: &Path,
+        korb: &Path,
+        dir: &Path,
+        absicht: &Loeschabsicht,
+    ) -> Result<(), String> {
+        let buch = &absicht.buch;
+        let pfad = Self::pfad(korb, buch);
+        let ordner = absicht.ordner.as_ref().ok_or("Ordnerkennung fehlt")?;
+        if let Some(alt) = Self::laden(korb, buch)? {
+            if alt.ordner == *ordner {
+                if alt.seiten != absicht.seiten {
+                    return Err(format!("Abmeldung passt nicht zur Löschabsicht für {buch}"));
+                }
+                return kette_sichern(data, &pfad);
+            }
+        }
+        ohne_umweg(data, &relativ(data, &dir.join(crate::buch_dateien::STAND)))?;
+        let mut a = Self {
+            buch: buch.clone(),
+            ordner: ordner.clone(),
+            seiten: absicht.seiten.clone(),
+            dateien: crate::buch_dateien::bekannte_kennungen(dir, buch)?,
+            schluessel: BTreeSet::from([format!("audio:{buch}")]),
+        };
+        for s in &a.seiten {
+            a.schluessel.insert(format!("text:{s}"));
+            for prefix in ["tts.resume.", "tts.bookmarks."] {
+                a.schluessel.insert(format!("{prefix}{s}"));
+            }
+        }
+        for prefix in ["tts.resume.", "tts.bookmarks."] {
+            a.schluessel.insert(format!("{prefix}{buch}"));
+        }
+        let fortschritt = data.join(BIBLIOTHEK).join("fortschritt.json");
+        ohne_umweg(data, &relativ(data, &fortschritt))?;
+        match fs::read(&fortschritt) {
+            Ok(bytes) => {
+                let map: BTreeMap<String, String> =
+                    serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                for k in map.keys() {
+                    let key = k.strip_prefix("progress.").unwrap_or(k);
+                    if a.gehoert(key) {
+                        a.schluessel.insert(key.to_owned());
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        schreibe_atomar(&pfad, &serde_json::to_vec(&a).map_err(|e| e.to_string())?)?;
+        kette_sichern(data, &pfad)
+    }
+
+    /// Nur die tatsächlich abgeglichene Abmeldung entfernen, keine jüngere Löschung.
+    pub(crate) fn entfernen(&self, korb: &Path) -> Result<(), String> {
+        if Self::laden(korb, &self.buch)?.as_ref() == Some(self)
+            && !loeschung_offen(&korb.join(&self.buch))?
+        {
+            fs::remove_file(Self::pfad(korb, &self.buch)).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+}
+
+/// Eine beschädigte Abmeldung hält den Abgleich an, auch ohne offene Löschabsicht.
+pub(crate) fn abmeldungen_streng(korb: &Path) -> Result<BTreeMap<String, Abmeldung>, String> {
+    let mut aus = BTreeMap::new();
+    let eintraege = match fs::read_dir(korb) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(aus),
+        Err(e) => return Err(e.to_string()),
+    };
+    for e in eintraege {
+        let name = e.map_err(|e| e.to_string())?.file_name();
+        let name = name.to_string_lossy();
+        let Some(rest) = name.strip_prefix(ABMELDUNG) else {
+            continue;
+        };
+        // Abbruch vor dem atomaren Umbenennen: die Absicht sperrt das Buch
+        // weiterhin. Nur die veröffentlichte JSON-Datei ist eine Abmeldung.
+        if rest
+            .split_once(".tmp-")
+            .is_some_and(|(b, pid)| gueltiges_buch(b) && pid.parse::<u32>().is_ok())
+        {
+            continue;
+        }
+        let buch = rest
+            .strip_suffix(".json")
+            .filter(|b| gueltiges_buch(b))
+            .ok_or_else(|| format!("Ungültige Abmeldung: {name}"))?;
+        let a = Abmeldung::laden(korb, buch)?.ok_or("Abmeldung verschwunden")?;
+        aus.insert(buch.to_string(), a);
+    }
+    Ok(aus)
+}
+
 /// Ein Buch endgültig löschen (aus dem Papierkorb), samt seinen Fassungen
 /// (lva#1312, gebunden an den bestätigten Ordner):
 /// 1. Der Ordner am Buchnamen muss die Kennung `bestaetigt` tragen (und die einer
@@ -4281,12 +4440,29 @@ pub fn buch_endgueltig_loeschen_mit(
             ));
         }
     }
+    let Some(absicht) = absicht else {
+        return Err(format!(
+            "Die Löschung von „{buch}“ ist nicht belegt; nichts ausgetragen."
+        ));
+    };
     // Nur ein beiseitegelegter Ordner mit der Kennung der Absicht wird gelöscht.
-    if let Some(jetzt) = kennung(&beiseite)? {
-        let erwartet = absicht.as_ref().and_then(|a| a.ordner.as_deref());
-        if erwartet != Some(jetzt.as_str()) {
+    let jetzt = kennung(&beiseite)?;
+    if let Some(jetzt) = &jetzt {
+        if absicht.ordner.as_deref() != Some(jetzt.as_str()) {
             return Err(format!(
                 "{} ist nicht der Ordner, dessen Löschen bestätigt wurde; nichts gelöscht.",
+                beiseite.display()
+            ));
+        }
+    }
+    // Vor dem ersten Entfernen sichern. Nach Schritt 4 stehen die Kennungen
+    // nur noch hier. Auch ältere Absichten ohne Ordner erhalten eine Abmeldung.
+    Abmeldung::sichern(data, &korb, &beiseite, &absicht)?;
+    abbruch(6)?;
+    if jetzt.is_some() {
+        if kennung(&beiseite)? != jetzt {
+            return Err(format!(
+                "{} hat sich geändert; nichts gelöscht.",
                 beiseite.display()
             ));
         }
@@ -4294,11 +4470,6 @@ pub fn buch_endgueltig_loeschen_mit(
             .map_err(|e| format!("Buch nicht vollständig gelöscht: {e}"))?;
         abbruch(4)?;
     }
-    let Some(absicht) = absicht else {
-        return Err(format!(
-            "Die Löschung von „{buch}“ ist nicht belegt; nichts ausgetragen."
-        ));
-    };
     let ausgetragen = seiten_austragen(data, &korb, &buch, &absicht.seiten)?;
     abbruch(5)?;
     match fs::remove_file(&absicht_datei) {
@@ -7000,7 +7171,7 @@ mod tests {
     /// Ordner, Seiten und Absicht sind weg, andere Seiten bleiben.
     #[test]
     fn endgueltig_loeschen_nach_abbruch_in_jedem_schritt() {
-        for schritt in 1..=5u8 {
+        for schritt in 1..=6u8 {
             let data = standardlage(&format!("kaskade-abbruch-{schritt}"));
             migrieren(&data, &optionen()).unwrap();
             let korb = data.join(BIBLIOTHEK).join(BIBLIOTHEK_PAPIERKORB);
@@ -7009,6 +7180,13 @@ mod tests {
             let dir = korb.join("book_1");
             let token = crate::library::folder_token(&dir).unwrap().unwrap();
             let kennung = &crate::library::folder_token;
+            fs::create_dir_all(dir.join("notizen")).unwrap();
+            fs::write(dir.join("notizen/a.md"), "Text").unwrap();
+            fs::write(
+                data.join("library/fortschritt.json"),
+                r#"{"tts.voice.book.book_1.de":"{}","tts.bookmarks.page_1:tab":"[]"}"#,
+            )
+            .unwrap();
             ABBRUCH_NACH.with(|a| a.set(schritt));
             let fehler = buch_endgueltig_loeschen_mit(&data, &dir, Some(&token), kennung);
             ABBRUCH_NACH.with(|a| a.set(0));
@@ -7019,10 +7197,14 @@ mod tests {
                 "Schritt {schritt}: {fehler:?}"
             );
             assert!(absicht_pfad(&dir, "book_1").exists(), "Schritt {schritt}");
-            if schritt <= 3 {
+            assert_eq!(
+                abmeldungen_streng(&korb).unwrap().contains_key("book_1"),
+                schritt >= 4
+            );
+            if schritt <= 3 || schritt == 6 {
                 // Der Ordner (am Platz oder beiseite) ist noch da: eine fremde
                 // Kennung löscht nichts.
-                let ort = if schritt == 3 {
+                let ort = if schritt == 3 || schritt == 6 {
                     loeschort(&korb, "book_1")
                 } else {
                     dir.clone()
@@ -7046,7 +7228,7 @@ mod tests {
                     "Schritt {schritt}"
                 );
             }
-            if schritt >= 4 {
+            if (4..=5).contains(&schritt) {
                 // Kein Ordner mehr: nur die Kennung der Absicht schließt ab.
                 for falsch in [Some("0-0"), None] {
                     let e = buch_endgueltig_loeschen_mit(&data, &dir, falsch, kennung).unwrap_err();
@@ -7070,6 +7252,20 @@ mod tests {
             assert!(!dir.exists(), "Schritt {schritt}");
             assert!(!loeschort(&korb, "book_1").exists(), "Schritt {schritt}");
             assert!(!absicht_pfad(&dir, "book_1").exists(), "Schritt {schritt}");
+            let ab = &abmeldungen_streng(&korb).unwrap()["book_1"];
+            assert!(ab.dateien.contains(&crate::buch_dateien::datei_id(
+                "book_1",
+                crate::buch_dateien::Rolle::Notiz,
+                "notizen/a.md"
+            )));
+            for k in [
+                "audio:book_1",
+                "text:page_1",
+                "tts.bookmarks.page_1:tab",
+                "tts.voice.book.book_1.de",
+            ] {
+                assert!(ab.schluessel.contains(k), "{k}");
+            }
             assert_eq!(
                 index_buch(&data, "page_1").unwrap(),
                 None,
@@ -7166,6 +7362,17 @@ mod tests {
 
     /// Für den Abgleich ist die Liste streng: fehlt der Papierkorb, ruht nichts; eine
     /// unlesbare Absicht hält an, statt das Buch für frei zu halten (lva#1312).
+    #[test]
+    fn abmeldung_streng_haelt_bei_unlesbarer_datei() {
+        let data = datenordner("abmeldung-defekt");
+        let korb = data.join("library/.papierkorb");
+        fs::create_dir_all(&korb).unwrap();
+        fs::write(korb.join(".abmeldung-book_1.tmp-123"), b"{").unwrap();
+        assert!(abmeldungen_streng(&korb).unwrap().is_empty());
+        fs::write(Abmeldung::pfad(&korb, "book_1"), b"{").unwrap();
+        assert!(abmeldungen_streng(&korb).is_err());
+    }
+
     #[test]
     fn ruhende_loeschungen_streng_haelt_bei_unlesbarer_absicht() {
         let data = standardlage("ruhend-streng");

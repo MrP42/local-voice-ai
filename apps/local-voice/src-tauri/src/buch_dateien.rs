@@ -208,6 +208,33 @@ fn stand_laden(buch_dir: &Path) -> Result<Stand, String> {
     }
 }
 
+/// Bekannte Kennungen vor dem endgültigen Löschen lesen, ohne den Stand zu ändern.
+pub(crate) fn bekannte_kennungen(dir: &Path, buch: &str) -> Result<BTreeSet<String>, String> {
+    ohne_verknuepfung(dir, STAND)?;
+    let stand: Stand = match fs::read(dir.join(STAND)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string())?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Stand::default(),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut ids: BTreeSet<String> = stand
+        .fremd
+        .into_keys()
+        .filter(|id| gueltige_id(id))
+        .collect();
+    let fund = dateien_finden(dir, &mut Vec::new());
+    for rel in stand
+        .dateien
+        .keys()
+        .chain(fund.dateien.keys())
+        .chain(fund.gehalten.keys())
+    {
+        if let Ok(rolle) = sicherer_pfad(rel) {
+            ids.insert(datei_id(buch, rolle, rel));
+        }
+    }
+    Ok(ids)
+}
+
 fn stand_sichern(buch_dir: &Path, stand: &mut Stand) -> Result<(), String> {
     stand.v = STAND_VERSION;
     let bytes = serde_json::to_vec_pretty(stand).map_err(|e| e.to_string())?;

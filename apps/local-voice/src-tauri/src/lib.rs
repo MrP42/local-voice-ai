@@ -2110,6 +2110,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             sync::uebernahme::sync_sicherung_loeschen,
             sync::uebernahme::sync_nur_lokal_uebernehmen,
             sync::sync_status,
+            sync::sync_loeschen_senden,
+            sync::sync_behalten,
             sync::sync_now,
             sync::sync_touch,
             sync::sync_default_device_name,

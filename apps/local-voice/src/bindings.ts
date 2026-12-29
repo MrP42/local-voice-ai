@@ -1083,6 +1083,28 @@ async syncStatus() : Promise<SyncStatus> {
     return await TAURI_INVOKE("sync_status");
 },
 /**
+ * Die vorgemerkte Löschung mit ihrer bisherigen Revision senden.
+ */
+async syncLoeschenSenden(schluessel: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_loeschen_senden", { schluessel }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Die Kontofassung dieses Eintrags erneut abrufen.
+ */
+async syncBehalten(schluessel: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_behalten", { schluessel }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Sofort abgleichen (Knopf „Jetzt abgleichen").
  */
 async syncNow() : Promise<Result<SyncStatus, string>> {
@@ -16745,7 +16767,11 @@ widerruf_offen?: boolean;
 /**
  * Ein Übergang ist angehalten (z. B. Sicherung nicht lesbar, lva#400 U11).
  */
-uebergang_fehler?: string | null }
+uebergang_fehler?: string | null;
+/**
+ * Unklare Löschungen als Schlüssel Sammlung/Kennung.
+ */
+zur_entscheidung?: string[] }
 export type SystemMemory = { ram_total_mb: number; ram_used_mb: number; 
 /**
  * Leer, wenn kein Adapter messbar ist. Software-Adapter (Microsoft
