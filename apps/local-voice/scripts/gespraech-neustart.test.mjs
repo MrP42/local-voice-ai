@@ -111,3 +111,56 @@ test("nach dem Neustart fehlt auch einem langen Beitrag der Anfang nicht", async
   assert.deepEqual([...new Set(g.samples)], [64000]);
   await store.getState().stopCall();
 });
+
+test("sofort nach dem Neustart gesprochen: der Beitrag kommt vollständig an", async () => {
+  const g = await gespraech();
+  await store.getState().startCall();
+  g.ton(5000, 0, 0.01);
+  await store.getState().stopCall();
+  await store.getState().startCall();
+  await g.sprich("Hallo");
+  assert.deepEqual(g.nutzer(), ["Hallo"]);
+  assert.deepEqual([...new Set(g.samples)], [8000]);
+  await store.getState().stopCall();
+});
+
+test("Mikrofon öffnet erst nach dem Auflegen: sein Ton gelangt nicht in den neuen Anruf", async () => {
+  const g = await gespraech();
+  const mikrofone = [];
+  globalThis.__aufnahme = (onFrame) =>
+    new Promise((offen) => {
+      const m = { onFrame, gestoppt: false };
+      m.oeffne = () => offen({ stop: () => (m.gestoppt = true) });
+      mikrofone.push(m);
+    });
+  try {
+    const ersterStart = store.getState().startCall();
+    await settle();
+    await store.getState().stopCall();
+    const zweiterStart = store.getState().startCall();
+    await settle();
+    assert.equal(mikrofone.length, 2);
+    const vorher = g.engine.frameIndex;
+    const ton = new Float32Array(FRAME_SAMPLES).fill(0.1);
+    // Das alte Mikrofon liefert, vor und nach dem Öffnen des neuen.
+    mikrofone[0].onFrame(ton);
+    mikrofone[1].oeffne();
+    await zweiterStart;
+    mikrofone[0].onFrame(ton);
+    assert.equal(g.engine.frameIndex, vorher);
+    mikrofone[1].onFrame(ton);
+    assert.equal(g.engine.frameIndex, vorher + 1);
+    // Öffnet es doch noch, wird es sofort geschlossen und stört den neuen Anruf nicht.
+    mikrofone[0].oeffne();
+    await ersterStart;
+    assert.equal(mikrofone[0].gestoppt, true);
+    assert.equal(mikrofone[1].gestoppt, false);
+    assert.equal(store.getState().state, "listening");
+    // Nach dem Auflegen nimmt auch das neue nichts mehr an.
+    await store.getState().stopCall();
+    mikrofone[1].onFrame(ton);
+    assert.equal(g.engine.frameIndex, vorher + 1);
+  } finally {
+    delete globalThis.__aufnahme;
+  }
+});

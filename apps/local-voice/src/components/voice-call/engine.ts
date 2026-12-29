@@ -1228,7 +1228,10 @@ export class VoiceCallEngine {
       this.player.onIdle = () => this.playerLeer();
       await this.ensureListener();
       const capture = await startCapture(ctx, {
-        onFrame: (f) => this.onFrame(f),
+        // Öffnet das Mikrofon erst nach dem Auflegen, gehört sein Ton nicht in den nächsten Anruf.
+        onFrame: (f) => {
+          if (!aborted()) this.onFrame(f);
+        },
       });
       if (aborted()) {
         capture.stop();
