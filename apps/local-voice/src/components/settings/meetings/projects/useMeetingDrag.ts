@@ -35,7 +35,9 @@ const targetAt = (x: number, y: number): string | null =>
  *
  * `start` gehoert an `onPointerDown` einer Zeile. Nach dem Loslassen
  * unterdrueckt `consumeClick()` den Klick, der sonst die Zeile oeffnen wuerde.
- * Escape bricht ab.
+ * Escape bricht ab. Der Zeiger wird beim Ziehbeginn eingefangen, damit das Loslassen
+ * auch ausserhalb des Fensters ankommt; geht der Fang ohne Loslassen verloren
+ * (Fenster verliert den Fokus), bricht das Ziehen ab (Codex 1338, gleiche Regel).
  */
 export function usePointerDrag<T>(
   onDrop: (item: T, target: string, additive: boolean) => void,
@@ -51,6 +53,8 @@ export function usePointerDrag<T>(
 
   const start = useCallback((event: React.PointerEvent, item: T) => {
     if (event.button !== 0 || event.pointerType === "touch") return;
+    const { pointerId } = event;
+    const grip = event.currentTarget as HTMLElement;
     const x0 = event.clientX;
     const y0 = event.clientY;
     let active = false;
@@ -63,6 +67,12 @@ export function usePointerDrag<T>(
       if (!active) {
         if (Math.hypot(e.clientX - x0, e.clientY - y0) < DRAG_THRESHOLD) return;
         active = true;
+        try {
+          grip.setPointerCapture(pointerId);
+        } catch {
+          // Zeiger schon weg: pointercancel/blur beendet.
+        }
+        grip.addEventListener("lostpointercapture", onLost);
         document.body.style.userSelect = "none";
       }
       additive = e.ctrlKey || e.metaKey;
@@ -85,6 +95,15 @@ export function usePointerDrag<T>(
       window.removeEventListener("pointercancel", onCancel);
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("keyup", onKey);
+      window.removeEventListener("blur", onCancel);
+      grip.removeEventListener("lostpointercapture", onLost);
+      if (grip.hasPointerCapture?.(pointerId)) {
+        try {
+          grip.releasePointerCapture(pointerId);
+        } catch {
+          // schon freigegeben
+        }
+      }
       document.body.style.userSelect = "";
       cleanup.current = null;
       setDrag(null);
@@ -105,6 +124,10 @@ export function usePointerDrag<T>(
       active = false;
       finish();
     };
+    // Nach einem echten Loslassen ist dieser Hoerer schon entfernt.
+    const onLost = (e: PointerEvent) => {
+      if (e.pointerId === pointerId) onCancel();
+    };
 
     cleanup.current?.();
     cleanup.current = finish;
@@ -113,6 +136,7 @@ export function usePointerDrag<T>(
     window.addEventListener("pointercancel", onCancel);
     window.addEventListener("keydown", onKey);
     window.addEventListener("keyup", onKey);
+    window.addEventListener("blur", onCancel);
   }, []);
 
   const consumeClick = useCallback(() => {

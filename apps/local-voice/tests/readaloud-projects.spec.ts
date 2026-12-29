@@ -533,6 +533,29 @@ test("Seite per Ziehen auf ein Projekt legen, Esc bricht ab (lva#1242)", async (
   );
 });
 
+test("Seite ziehen: Zeiger eingefangen, Fangverlust bricht ab (lva#1242)", async ({
+  page,
+}) => {
+  await open(page);
+  await row(page, "all").click();
+  const seite = page.locator('[data-page-row="s1"]');
+  const a = (await seite.boundingBox())!;
+  const b = (await row(page, "projekt:p-b").boundingBox())!;
+  await page.mouse.move(a.x + 20, a.y + a.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(a.x + 40, a.y + a.height / 2 + 14, { steps: 3 });
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 6 });
+  await expect(page.getByTestId("drag-ghost")).toBeVisible();
+  expect(await seite.evaluate((el) => el.hasPointerCapture(1))).toBe(true);
+  await seite.evaluate((el) =>
+    el.dispatchEvent(new PointerEvent("lostpointercapture", { pointerId: 1 })),
+  );
+  await expect(page.getByTestId("drag-ghost")).toHaveCount(0);
+  await page.mouse.up();
+  await page.waitForTimeout(200);
+  expect(await callsOf(page, "projekt_seite_zuordnen")).toHaveLength(0);
+});
+
 test("Seitenzeilen: per Tab erreichbar, sichtbarer Fokus, Enter, F2, Menü", async ({
   page,
 }) => {
