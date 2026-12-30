@@ -48,7 +48,7 @@ export async function downloadUpdate(
 /** So lange wartet ein Freigabeversuch höchstens auf den Kern. */
 const FREIGABE_FRIST_MS = 5_000;
 /** Nach dem Laden: So lange darf eine fremde Reservierung bestehen, ohne dass sie auffällt. */
-const FREMDE_FRIST_MS = 3_000;
+const FREMDE_FRIST_MS = 10_000;
 
 const warte = (ms: number) =>
   new Promise<null>((resolve) => {
