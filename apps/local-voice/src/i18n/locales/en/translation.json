@@ -9477,9 +9477,11 @@
       "tokens": "Tokens in / out",
       "tokensHint": "Input {{input}} · output {{output}}",
       "cost": "Cost",
-      "latency": "Time to first sound, last answer",
+      "latency": "Breakdown, last answer",
       "recognitionVoice": "Speech recognition · voice",
-      "model": "Answer model"
+      "model": "Answer model",
+      "firstSound": "Time to first sound",
+      "firstSoundValue": "{{last}} · median {{median}}"
     },
     "empty": {
       "title": "What would you like to talk about?",

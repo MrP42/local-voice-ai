@@ -55,6 +55,8 @@ export const PermissionChip: React.FC = () => {
     count === 0
       ? t("voiceCall.permission.chipNone", { level })
       : t("voiceCall.permission.chipCount", { level, count });
+  // Das Muster beginnt in jeder Sprache mit der Stufe („{{level}} · …“).
+  const zusatz = label.slice(level.length);
 
   return (
     <Menu
@@ -87,12 +89,20 @@ export const PermissionChip: React.FC = () => {
               : t("voiceCall.permission.aria", { label })
           }
           title={hinweis ?? t("voiceCall.permission.title")}
-          className="inline-flex items-center gap-1.5 h-8 min-w-8 max-sm:h-[44px] max-sm:min-w-[44px] max-w-full rounded-full px-2 text-xs cursor-pointer text-text/80 hover:bg-mid-gray/15 border border-transparent focus-visible:border-logo-primary"
+          className="inline-flex items-center gap-1.5 h-8 min-w-8 max-sm:h-[44px] max-sm:min-w-[44px] shrink-0 rounded-full px-2 text-xs cursor-pointer text-text/80 hover:bg-mid-gray/15 border border-transparent focus-visible:border-logo-primary"
         >
           <Shield className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span className="truncate">{label}</span>
+          {/* Schmale Kopfzeile: Stufe ausgeschrieben, dahinter nur die Zahl der Bereiche; ohne Zahl kein
+              Wissen. Vorgelesen wird immer der volle Text (aria-label). */}
+          <span
+            data-kurz={count > 0 ? ` · ${count}` : ""}
+            className="@max-[34.667rem]/kopf:after:content-[attr(data-kurz)]"
+          >
+            {level}
+            <span className="@max-[34.667rem]/kopf:hidden">{zusatz}</span>
+          </span>
           <ChevronDown
-            className="w-3 h-3 shrink-0 text-text-muted"
+            className="w-3 h-3 shrink-0 text-text-muted @max-[29.333rem]/kopf:hidden"
             aria-hidden="true"
           />
         </button>

@@ -170,7 +170,7 @@ export const ModelPicker: React.FC = () => {
             effort: activeEffort ? effortText(activeEffort) : "",
           })}
           title={t("voiceCall.model.title")}
-          className="inline-flex items-center gap-1 h-8 min-w-8 max-sm:h-[44px] max-sm:min-w-[44px] max-w-full rounded-full px-2 text-xs cursor-pointer hover:bg-mid-gray/15 border border-transparent focus-visible:border-logo-primary"
+          className="inline-flex items-center gap-1 h-8 min-w-8 max-sm:h-[44px] max-sm:min-w-[44px] w-14 grow-[999] max-w-max rounded-full px-2 text-xs cursor-pointer hover:bg-mid-gray/15 border border-transparent focus-visible:border-logo-primary"
         >
           <span className="truncate font-semibold text-text/90">{name}</span>
           {schnell.an && (

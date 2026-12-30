@@ -7046,3 +7046,269 @@ test.describe("Sichern vor dem Ende der App (lva#1367)", () => {
     expect(await page.evaluate(() => (window as any).__klicks)).toBe(1);
   });
 });
+
+// Frage von Patrick (30.12.2026): „warum ist die Leiste oben zweizeilig?“
+test.describe("Kopfzeile: eine Zeile in jeder Breite", () => {
+  const NUR_LOKAL = {
+    settings: LOCAL_SPEAKER,
+    config: { orchestration: { souveraenitaet: "nur_lokal" } },
+  };
+  const verlaufZu = (page: Page) =>
+    page.addInitScript(() => localStorage.setItem("voice-call.history-open", "0"));
+  const lage = (page: Page) =>
+    page.evaluate(() => {
+      const box = (el: Element | null) => {
+        const r = el!.getBoundingClientRect();
+        return {
+          l: r.left,
+          r: r.right,
+          mitte: (r.top + r.bottom) / 2,
+          w: r.width,
+          h: r.height,
+        };
+      };
+      const kopf = document.querySelector('[data-testid="chat-kopfzeile"]')!;
+      return {
+        kopf: box(kopf),
+        chip: box(kopf.querySelector('[data-testid="permission-chip"]')),
+        modell: box(kopf.querySelector('[data-testid="model-picker"]')),
+        mehr: box(kopf.querySelector('[aria-label="Gesprächsoptionen"]')),
+      };
+    });
+
+  for (const verlauf of ["zu", "offen"] as const) {
+    test(`Datenschutzstufe steht lesbar neben „Mehr“, Verlauf ${verlauf}`, async ({
+      page,
+    }) => {
+      await install(page, "light", NUR_LOKAL);
+      if (verlauf === "zu") await verlaufZu(page);
+      await openPage(page);
+      const chip = permissionChip(page);
+      const breiten =
+        verlauf === "zu" ? [390, 480, 640, 819, 900, 1440] : [820, 1024, 1440];
+      for (const width of breiten) {
+        await page.setViewportSize({ width, height: 760 });
+        await expect(chip).toHaveCount(1);
+        await expect(chip.getByText("Nur lokal")).toBeVisible();
+        await expect(chip).toHaveAttribute(
+          "aria-label",
+          /Nur lokal · kein Wissen/,
+        );
+        const { kopf, chip: c, modell, mehr } = await lage(page);
+        // Gegen die Modellwahl links gemessen: Schild und „Mehr“ brechen nur gemeinsam um.
+        expect(
+          Math.abs(c.mitte - modell.mitte),
+          `${width}: Zeile`,
+        ).toBeLessThan(2);
+        expect(kopf.h, `${width}: Höhe`).toBeLessThanOrEqual(45);
+        expect(c.r, `${width}: vor „Mehr“`).toBeLessThanOrEqual(mehr.l);
+        expect(mehr.r, `${width}: nicht abgeschnitten`).toBeLessThanOrEqual(
+          kopf.r,
+        );
+        expect(modell.w, `${width}: Modellwahl`).toBeGreaterThanOrEqual(56);
+        expect(modell.r, `${width}: keine Überlappung`).toBeLessThanOrEqual(
+          c.l,
+        );
+      }
+    });
+  }
+
+  test("Schmal: per Tastatur bedienbar, Zahl der Bereiche bleibt sichtbar", async ({
+    page,
+  }) => {
+    await install(page, "light", NUR_LOKAL);
+    await page.setViewportSize({ width: 480, height: 760 });
+    await openPage(page);
+    const chip = permissionChip(page);
+    await chip.focus();
+    await page.keyboard.press("Enter");
+    await expect(
+      page.getByRole("menuitemradio", { name: "Nur lokal" }),
+    ).toBeVisible();
+    await page.getByRole("menuitemcheckbox", { name: "Diktate" }).click();
+    await page.keyboard.press("Escape");
+    await expect(chip).toBeFocused();
+    await expect(chip.locator("[data-kurz]")).toHaveAttribute(
+      "data-kurz",
+      " · 1",
+    );
+    await expect(chip).toHaveAttribute("aria-label", /Nur lokal · 1 Bereich/);
+    // Nicht nur das Attribut: Die Zahl wird wirklich gemalt.
+    expect(
+      await chip
+        .locator("[data-kurz]")
+        .evaluate((el) => getComputedStyle(el, "::after").content),
+    ).toBe('" · 1"');
+  });
+
+  /** Ist das Wort der Stufe von Anfang bis Ende zu sehen (nicht nur im Baum, sondern getroffen)? */
+  const wortSichtbar = (page: Page, wort: string) =>
+    page.evaluate((wort) => {
+      const chip = document.querySelector('[data-testid="permission-chip"]')!;
+      const lauf = document.createTreeWalker(chip, NodeFilter.SHOW_TEXT);
+      let knoten = lauf.nextNode();
+      while (knoten && !knoten.textContent!.includes(wort))
+        knoten = lauf.nextNode();
+      if (!knoten) return "Wort fehlt";
+      const range = document.createRange();
+      const ab = knoten.textContent!.indexOf(wort);
+      range.setStart(knoten, ab);
+      range.setEnd(knoten, ab + wort.length);
+      const r = range.getBoundingClientRect();
+      const y = (r.top + r.bottom) / 2;
+      for (const x of [r.left + 1, (r.left + r.right) / 2, r.right - 1]) {
+        const el = document.elementFromPoint(x, y);
+        if (!el || !chip.contains(el))
+          return `verdeckt bei ${Math.round(x)} von ${Math.round(r.left)}–${Math.round(r.right)}`;
+      }
+      return "sichtbar";
+    }, wort);
+
+  for (const [stufe, wort] of [
+    ["nur_lokal", "Nur lokal"],
+    ["eu", "EU"],
+    ["frei", "Frei"],
+  ] as const)
+    test(`Große Schrift: „${wort}“ bleibt sichtbar, notfalls mit Umbruch`, async ({
+      page,
+    }) => {
+      await install(page, stufe === "eu" ? "dark" : "light", {
+        settings: LOCAL_SPEAKER,
+        config: { orchestration: { souveraenitaet: stufe } },
+      });
+      await verlaufZu(page);
+      await openPage(page);
+      for (const width of [390, 480, 640, 820])
+        for (const schrift of [15, 20, 24, 32, 40]) {
+          await page.setViewportSize({ width, height: 760 });
+          await page.evaluate((px) => {
+            document.documentElement.style.fontSize = `${px}px`;
+          }, schrift);
+          await expect
+            .poll(() => wortSichtbar(page, wort), {
+              message: `${width} px, Schrift ${schrift}`,
+              timeout: 3000,
+            })
+            .toBe("sichtbar");
+          const { kopf, chip: c, modell, mehr } = await lage(page);
+          // 15 px ist die Grundschrift der App (App.css).
+          if (schrift === 15)
+            expect(
+              Math.abs(c.mitte - modell.mitte),
+              `${width}: normale Schrift einzeilig`,
+            ).toBeLessThan(2);
+          expect(c.r, `${width}/${schrift}: Schild`).toBeLessThanOrEqual(mehr.l);
+          expect(mehr.r, `${width}/${schrift}: „Mehr“`).toBeLessThanOrEqual(
+            kopf.r,
+          );
+        }
+    });
+
+  const setze = (page: Page, stand: Record<string, unknown>) =>
+    page.evaluate(async (stand) => {
+      const pfad = "/src/stores/voiceCallStore.ts";
+      const { useVoiceCallStore } = await import(/* @vite-ignore */ pfad);
+      useVoiceCallStore.setState(stand);
+    }, stand);
+
+  test("Schmal: „Hört zu“ und „Hört Sie“ sehen verschieden aus", async ({
+    page,
+  }) => {
+    await install(page, "light", NUR_LOKAL);
+    await verlaufZu(page);
+    await page.setViewportSize({ width: 480, height: 760 });
+    await openPage(page);
+    const punkt = page.getByTestId("status-punkt");
+    const form = () =>
+      punkt.evaluate((el) => getComputedStyle(el).boxShadow.includes("4px"));
+    await setze(page, { state: "listening" });
+    await expect.poll(form).toBe(false);
+    await setze(page, { state: "hearing" });
+    await expect.poll(form).toBe(true);
+  });
+
+  test("Info-Menü nennt die Zeit bis zum ersten Ton, aber kein Antwortmodell vom Gesprächsbeginn", async ({
+    page,
+  }) => {
+    await install(page, "light", NUR_LOKAL);
+    await verlaufZu(page);
+    await page.setViewportSize({ width: 480, height: 760 });
+    await openPage(page);
+    const lang = "anbieter/ein-sehr-langer-modellname-mit-vielen-teilen-27b-it";
+    await setze(page, {
+      ready: { llm: lang, llm_local: false, warnings: [], warmup_ms: 0 },
+      metrics: [900, 1500, 1200].map((firstSoundMs, turnId) => ({
+        turnId,
+        firstSoundMs,
+        sttMs: 100,
+        llmFirstMs: 200,
+        ttsFirstMs: 300,
+      })),
+    });
+    expect(await wortSichtbar(page, "Nur lokal")).toBe("sichtbar");
+    await page
+      .getByRole("button", { name: "Informationen zum Chat" })
+      .click();
+    const tabelle = page.getByRole("table", {
+      name: "Verbrauch dieses Gesprächs",
+    });
+    // `ready` ist der Stand vom Gesprächsbeginn, nicht das Modell der letzten Antwort.
+    await expect(tabelle).not.toContainText(lang);
+    await expect(
+      tabelle.getByRole("row", { name: /Zeit bis zum ersten Ton/ }),
+    ).toContainText("1,2 s · Median 1,2 s");
+    expect(
+      await tabelle.evaluate(
+        (el) =>
+          el.scrollWidth <= el.parentElement!.clientWidth &&
+          el.getBoundingClientRect().right <= innerWidth,
+      ),
+    ).toBe(true);
+  });
+
+  test.describe("Touch", () => {
+    test.use({ hasTouch: true });
+    test("Breites Fenster: Trefferflächen sind 44 px hoch und nicht abgeschnitten", async ({
+      page,
+    }) => {
+      await install(page, "light", NUR_LOKAL);
+      await page.setViewportSize({ width: 1280, height: 760 });
+      await openPage(page);
+      const treffer = await page
+        .getByTestId("chat-kopfzeile")
+        .evaluate((kopf) =>
+          [...kopf.querySelectorAll("button")].map((b) => {
+            const r = b.getBoundingClientRect();
+            const x = (r.left + r.right) / 2;
+            const trifft = (y: number) =>
+              b.contains(document.elementFromPoint(x, y));
+            return {
+              name: b.getAttribute("aria-label"),
+              hoch: r.height >= 43.5,
+              oben: trifft(r.top + 1),
+              unten: trifft(r.bottom - 1),
+            };
+          }),
+        );
+      expect(treffer.length).toBeGreaterThanOrEqual(4);
+      for (const t of treffer)
+        expect(t).toEqual({ ...t, hoch: true, oben: true, unten: true });
+    });
+  });
+
+  // Bilder für die Sichtprüfung (nur mit LV_KOPF_SHOTS=<Ordner>).
+  for (const theme of ["light", "dark"] as const)
+    for (const width of [390, 480, 810, 1280]) {
+      test(`Bild ${width} ${theme}`, async ({ page }) => {
+        const dir = process.env.LV_KOPF_SHOTS ?? "";
+        test.skip(!dir, "Nur mit LV_KOPF_SHOTS");
+        await install(page, theme, NUR_LOKAL);
+        await verlaufZu(page);
+        await page.setViewportSize({ width, height: 760 });
+        await openPage(page);
+        await page.screenshot({
+          path: join(dir, `kopfzeile-${width}-${theme}.png`),
+        });
+      });
+    }
+});
