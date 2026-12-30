@@ -1026,14 +1026,22 @@ async fn netzstimme_bestand_und_zuordnung_zwischen_zwei_anfragen() {
     use super::versandschutz::{Nachweis, TESTBESTAND};
     use crate::managers::tts::providers::{
         openai_speech::TESTSERVER_IM_NETZ,
-        test_http::{speech_reply, FakeServer},
+        test_http::{speech_reply, FakeServer, Reply},
         CancelToken, OpenAiSpeechConfig, OpenAiSpeechProvider, SynthesisOptions, TtsProvider,
     };
     let e = env().await;
     let d = &e.projekte;
     let privat = d.anlegen("P", Klasse::Personal, false).await.unwrap().id;
     seite(&e, "page_test", "Beleg");
-    let server = FakeServer::start(|req| speech_reply(req, std::time::Duration::ZERO)).await;
+    // Wie ein echter Sprachserver: andere Pfade gibt es nicht.
+    let server = FakeServer::start(|req| {
+        if req.path == "/v1/audio/speech" {
+            speech_reply(req, std::time::Duration::ZERO)
+        } else {
+            Reply::text(404, "")
+        }
+    })
+    .await;
     let provider = OpenAiSpeechProvider::new(OpenAiSpeechConfig {
         base_url: format!("{}/v1", server.root),
         model: "test-modell".into(),
