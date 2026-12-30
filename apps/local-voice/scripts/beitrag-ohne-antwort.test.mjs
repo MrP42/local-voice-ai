@@ -995,7 +995,7 @@ test("App-Ende, die Datenbank antwortet nie: nach der Frist gilt es als nicht ge
   }
 });
 
-// Beide Teilnehmer am gemeinsamen Weg. Für die KI-Notizen steht hier eine nachlaufende Sicherung.
+// Beide Teilnehmer am gemeinsamen Weg. Für die KI-Notizen steht hier ein vorgemerkter Entwurf.
 const N = "meetings.enhanced.quitBlocked";
 const G = "voiceCall.fehler.beenden_offen";
 for (const [notizen, gespraechStand, hinweis] of [
@@ -1022,7 +1022,8 @@ for (const [notizen, gespraechStand, hinweis] of [
         new Promise((r) => (gLoesen = () => r(anhaengen(args))));
     let nLoesen;
     const notiz = new Promise((r) => (nLoesen = r));
-    nachlaufend(notiz);
+    let sichern = () => notiz;
+    nachlaufend({}, () => sichern());
     const uhr = beendenFristen();
     try {
       const ende = beenden(sichernVorEnde);
@@ -1040,6 +1041,7 @@ for (const [notizen, gespraechStand, hinweis] of [
     } finally {
       uhr.zurueck();
       nLoesen(true);
+      sichern = async () => true;
       gLoesen?.();
       tauri.handlers.conversation_append_entry = anhaengen;
       await settle();
@@ -1060,7 +1062,8 @@ test("Der Kern fragt: genau eine Antwort, mit der Nummer der Frage und erst nach
       .filter((c) => c.cmd === "emit:app-quit-ready")
       .map((c) => c.args);
   let nLoesen;
-  nachlaufend(new Promise((r) => (nLoesen = r)));
+  const notiz = new Promise((r) => (nLoesen = r));
+  nachlaufend({}, () => notiz);
   void fragen({ payload: 4 });
   await settle();
   assert.deepEqual(antworten(), []);
