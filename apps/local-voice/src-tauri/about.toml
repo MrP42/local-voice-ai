@@ -42,7 +42,8 @@ ignore-transitive-dependencies = false
 
 # Die vendorten WAI-Crates (vendor/wai-*) sind eigener, nicht veroeffentlichter Code
 # (`publish = false`, `LicenseRef-WAI-Proprietary`) und gehoeren nicht ins
-# Drittanbieter-Verzeichnis. Externe Vendor-Kopien (rusqlite_migration, sqlx-sqlite)
+# Drittanbieter-Verzeichnis. Externe Vendor-Kopien (rusqlite_migration, sqlx-sqlite,
+# tauri-plugin-updater)
 # bleiben drin, weil sie publizierte Crates mit eigener Lizenz sind.
 private = { ignore = true }
 

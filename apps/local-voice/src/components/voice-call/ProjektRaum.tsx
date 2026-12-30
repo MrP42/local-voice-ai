@@ -55,6 +55,17 @@ export const ProjektRaum: React.FC<{ projektId: string }> = ({ projektId }) => {
       useVoiceCallStore.getState().conversationId === gespraech;
     setBusy(true);
     setFehler(null);
+    // Ab hier ist die Frage abgeschickt: das Ende der App wartet, bis sie gespeichert ist (lva#1367).
+    const angenommen = useVoiceCallStore.getState().annehmen();
+    let gesendet = false;
+    /** Es wird gesichert, und das Gespräch kommt nicht mehr zustande: die Frage ablegen statt verlieren. */
+    const abgelegt = () => {
+      if (gesendet || !nochHier()) return false;
+      if (!useVoiceCallStore.getState().frageAblegen(projektId, frage))
+        return false;
+      setText("");
+      return true;
+    };
     try {
       const u = auspacken(await commands.projektKontextUebersicht(projektId));
       if (!nochHier()) return;
@@ -63,6 +74,7 @@ export const ProjektRaum: React.FC<{ projektId: string }> = ({ projektId }) => {
         .newProjectConversation(projektId, u.stand, nochHier);
       const jetzt = useVoiceCallStore.getState();
       if (!neu) {
+        if (abgelegt()) return;
         // Überholt (anderes Gespräch geöffnet) ist kein Fehler; sonst bleibt der Raum mit Meldung stehen.
         if (useProjektRaum.getState().gen === gen)
           setFehler(jetzt.error ?? t("projektRaum.fehlerStart"));
@@ -78,10 +90,15 @@ export const ProjektRaum: React.FC<{ projektId: string }> = ({ projektId }) => {
       )
         return;
       setText("");
-      await jetzt.sendText(frage, frage, []);
+      gesendet = true;
+      const antwort = jetzt.sendText(frage, frage, []);
+      angenommen();
+      await antwort;
     } catch (x) {
-      if (useProjektRaum.getState().gen === gen) setFehler(fehlerText(x, t));
+      if (!abgelegt() && useProjektRaum.getState().gen === gen)
+        setFehler(fehlerText(x, t));
     } finally {
+      angenommen();
       setBusy(false);
     }
   };
