@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { Globe } from "lucide-react";
 import { netzprofilJetzt, useNetzprofil } from "@/hooks/useNetzprofil";
+import { commands } from "@/bindings";
 import {
   istVorschau,
-  libraryCoverPreview,
   sperreAus,
   type Sperre,
 } from "@/lib/library/coverPreview";
@@ -43,7 +43,8 @@ export const CoverVorschau: React.FC<{
     let gilt = true;
     const vorher = netzprofilJetzt();
     if (vorher === undefined || vorher === "local_only") return;
-    void libraryCoverPreview(coverId, bookId)
+    void commands
+      .libraryCoverPreview(coverId, bookId)
       .then((r) => {
         // Abgebaut, oder das Regelwerk hat sich seit dem Abruf geändert
         // (auch vor dem nächsten Zeichnen): verwerfen.
