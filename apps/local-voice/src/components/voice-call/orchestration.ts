@@ -130,7 +130,8 @@ export interface OrchestrationDeps {
     requestId: string,
     handler: (e: TurnEvent) => void,
   ): Promise<() => void>;
-  onUsage(usage: TurnUsage): void;
+  onVersand?(requestId: string, local: boolean): void;
+  onUsage(usage: TurnUsage, requestId: string): void;
   onStatus(status: CallStatus | null): void;
   /** Das laufende Gespräch (es bleibt den Gesprächswerkzeugen verborgen); `null` bis zum ersten Beitrag; wartet auf ein laufendes Speichern. */
   conversationId?(): string | null | Promise<string | null>;
@@ -453,7 +454,7 @@ function makeModel(
         if (e.kind === "reasoning" && e.text && !ohneGespraech)
           deps.onDenktext?.(req.requestId, e.text);
         if ((e.kind === "usage" || e.kind === "done") && e.usage)
-          deps.onUsage(e.usage);
+          deps.onUsage(e.usage, turnId);
         if (e.kind === "usage" || e.kind === "done" || e.kind === "failed")
           usageSeen();
       });
@@ -473,6 +474,9 @@ function makeModel(
       if (req.signal.aborted) cancel();
       req.signal.addEventListener("abort", cancel, { once: true });
       try {
+        const conversationId =
+          (await (deps.ausgabeKey ?? deps.conversationId)?.()) ?? null;
+        deps.onVersand?.(turnId, info.local);
         const text = await invoke<string>("voice_call_turn", {
           requestId: turnId,
           messages: wireMessages(req.messages),
@@ -481,8 +485,7 @@ function makeModel(
           forFunction,
           // Auch der Sofort-Sprecher nennt das Gespräch: Rust lehnt ihn in Projekt- und
           // Notizbuchgesprächen ab und merkt seine Ausgabe nicht (`nurSprecher`).
-          conversationId:
-            (await (deps.ausgabeKey ?? deps.conversationId)?.()) ?? null,
+          conversationId,
           nurSprecher: ohneGespraech,
         });
         clearTimeout(timer);

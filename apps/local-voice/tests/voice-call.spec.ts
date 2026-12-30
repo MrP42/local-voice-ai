@@ -1601,6 +1601,117 @@ const send = async (page: Page, text: string) => {
   await message(page).press("Enter");
 };
 
+test.describe("Gesprächskosten", () => {
+  const modell = (page: Page) => page.getByTitle("Antwortmodell");
+  const lokal = (page: Page) => page.getByText("lokal · kostenlos");
+  const unbekannt = (page: Page) => page.getByText("Kosten nicht erfasst");
+
+  test.beforeEach(async ({ page }) => {
+    await install(page, "light", { settings: LOCAL_SPEAKER });
+    await openPage(page);
+    await page.evaluate(async () => {
+      const pfad = "/src/stores/voiceCallStore.ts";
+      const { useVoiceCallStore } = await import(/* @vite-ignore */ pfad);
+      useVoiceCallStore.setState({
+        ready: { llm: "Gemma", llm_local: true, warnings: [], warmup_ms: 0 },
+      });
+    });
+    await exchange(page, "Erste Frage", "Lokale Antwort.", {
+      prompt_tokens: 120,
+      completion_tokens: 30,
+      usage_event_ids: [],
+      usage_event_id: null,
+      provider_id: "local",
+      local: true,
+    });
+    await expect(lokal(page)).toBeVisible();
+    await expect(modell(page)).toHaveText("Gemma · lokal");
+  });
+
+  async function cloud(page: Page) {
+    await page.getByTestId("model-picker").click();
+    await page.getByRole("menuitemradio", { name: /Sonnet/ }).click();
+    await expect(page.getByTestId("model-picker")).toContainText("Sonnet");
+    await page.evaluate(() => ((window as any).__chat = null));
+    await send(page, "Zweite Frage");
+    await expect.poll(() => page.evaluate(() => !!(window as any).__chat)).toBe(true);
+    await expect(unbekannt(page)).toBeVisible();
+    await expect(modell(page)).toHaveText("Gemma");
+  }
+
+  test("Lokal, dann Cloud mit Abbruch nach dem ersten Textstück", async ({ page }) => {
+    await cloud(page);
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__emit("voice-call", {
+        kind: "sentence",
+        request_id: w.__chat.args.requestId,
+        index: 0,
+        text: "Teilantwort.",
+      });
+    });
+    await expect(page.getByRole("log").getByText("Teilantwort.")).toBeVisible();
+    await page.getByRole("button", { name: "Antwort stoppen" }).click();
+    await expect(page.getByRole("log").getByText("Teilantwort.")).toBeVisible();
+    await expect(lokal(page)).toHaveCount(0);
+    await expect(modell(page)).toHaveText("Gemma");
+    await page.getByRole("button", { name: "Informationen zum Chat" }).click();
+    await expect(page.getByRole("row", { name: /Kosten/ })).toContainText("nicht erfasst");
+  });
+
+  test("Cloud mit Fehler ohne Verbrauch", async ({ page }) => {
+    await cloud(page);
+    await page.evaluate(() => (window as any).__chat.reject("voiceCall.fehler.netz"));
+    await expect(page.getByTestId("projekt-hinweis")).toBeVisible();
+    await expect(unbekannt(page)).toBeVisible();
+    await expect(modell(page)).toHaveText("Gemma");
+  });
+
+  test("Nur lokal bleibt kostenlos", async ({ page }) => {
+    await expect(unbekannt(page)).toHaveCount(0);
+    await expect(page.getByText("150 Token")).toBeVisible();
+  });
+
+  test("Neues Gespräch beginnt ohne Cloud-Verbrauch", async ({ page }) => {
+    await cloud(page);
+    await newChat(page).click();
+    await expect(emptyTitle(page)).toBeVisible();
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__emit("voice-call", {
+        kind: "done",
+        request_id: w.__chat.args.requestId,
+        usage: { prompt_tokens: 50, completion_tokens: 5, local: false },
+      });
+    });
+    await expect(unbekannt(page)).toHaveCount(0);
+    await expect(page.getByText(/\d+ Token/)).toHaveCount(0);
+    await expect(page.getByText("Abo · keine API-Kosten")).toBeVisible();
+  });
+
+  test("Später Verbrauch nach Abbruch zählt einmal", async ({ page }) => {
+    await cloud(page);
+    await page.getByRole("button", { name: "Antwort stoppen" }).click();
+    await page.evaluate(() => {
+      const w = window as any;
+      const event = {
+        kind: "done",
+        request_id: w.__chat.args.requestId,
+        usage: {
+          prompt_tokens: 50,
+          completion_tokens: 5,
+          provider_id: "claude_cli",
+          local: false,
+        },
+      };
+      w.__emit("voice-call", event);
+      w.__emit("voice-call", event);
+    });
+    await expect(page.getByText("205 Token")).toBeVisible();
+    await expect(unbekannt(page)).toHaveCount(0);
+  });
+});
+
 test.describe("Sprachgespraech Orchestrator", () => {
   test("Orchestrator-Ablehnung bleibt als Ursache sichtbar", async ({ page }) => {
     await install(page, "light", {
@@ -6623,6 +6734,7 @@ test.describe("Modellmenü, Schnellmodus und Abo-Nutzung (lva#1345)", () => {
     await install(page, "light", { settings: VIELE_MODELLE });
     await page.addInitScript((n) => ((window as any).__nutzung = n), NUTZUNG(100));
     await openPage(page);
+    await page.evaluate(() => ((window as any).__zielStumm = true));
     await message(page).fill("Synthetische Frage");
     await message(page).press("Enter");
     await expect.poll(() => page.evaluate(() => !!(window as any).__chat)).toBe(true);
@@ -6631,7 +6743,6 @@ test.describe("Modellmenü, Schnellmodus und Abo-Nutzung (lva#1345)", () => {
     await expect(page.getByTestId("model-picker")).toContainText("GPT-6.3-Astra");
     // Der Fehler kommt vor der Antwort des Kerns, wohin die Anfrage ging: bis dahin keine Nutzung.
     await page.evaluate(() => {
-      (window as any).__zielStumm = true;
       (window as any).__chat.reject("voiceCall.fehler.cli_limit");
     });
     const leiste = page.getByTestId("projekt-hinweis");

@@ -77,6 +77,8 @@ export function useCallCost(usage: CallUsage, llm: ActiveLlm): CallCost {
     };
   }, [key, api]);
 
+  if (usage.offeneCloudAnfragen > 0 || (usage.anyCloud && api + subscription === 0))
+    return { kind: "unknown" };
   if (subscription + local + api === 0) {
     // Noch keine Antwort: das aktive Modell sagt, was zu erwarten ist.
     if (llm.kind !== null && SUBSCRIPTION_PROVIDERS.has(llm.kind))
