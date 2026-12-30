@@ -2435,16 +2435,34 @@ async updateInstallBegin(version: string) : Promise<Result<null, UpdateGateFehle
 }
 },
 /**
- * Unmittelbar vor plugin-updater.install: ab hier keine automatische Freigabe.
+ * Laedt das ueber `check` gefundene Update `rid`; Ergebnis ist die Kennung des
+ * Pakets. Der Fortschritt kommt als `lv-update-progress`.
  */
-async updateInstallCommit(version: string) : Promise<Result<null, UpdateGateFehler>> {
+async updateDownload(rid: number) : Promise<Result<number, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("update_install_commit", { version }) };
+    return { status: "ok", data: await TAURI_INVOKE("update_download", { rid }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Installiert das Paket der bestaetigten `version`. Unter Windows beendet der
+ * Installer die App. Das Ende der Installation loest die Sperre selbst; scheitert
+ * der Aufruf vorher, gibt die Oberflaeche ihre Reservierung auf.
+ */
+async updateInstallRun(rid: number, paket: number, version: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_install_run", { rid, paket, version }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Gibt eine Reservierung auf, die nicht zur Installation fuehrte. Eine laufende
+ * Installation gibt nur ihr eigenes Ende frei.
+ */
 async updateInstallAbort() : Promise<Result<null, UpdateGateFehler>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("update_install_abort") };
