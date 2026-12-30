@@ -60,6 +60,7 @@ mod sqlite_upgrade; // RUSTSEC-2026-0459: Altbestaende aus rusqlite 0.37 unter 0
 pub mod stats;
 pub mod store;
 pub mod subtitle;
+pub mod text_import; // lva#1344 K3: fertiger Text als Transkript
 pub mod translate; // G5: Uebersetzung als neue Fassung
 pub mod trim; // lva#522: Bereich einer Aufnahme (transkribieren, zuschneiden)
 pub mod variants; // A3: Transkript-Fassungen

@@ -70,6 +70,9 @@ tauri-plugin-opener = "2.5.2"
 tauri-plugin-store = "2.4.1"
 tauri-plugin-os = "2.3.2"
 tauri-plugin-clipboard-manager = "2.3.2"
+# Dateiliste der Zwischenablage (lva#1344); dieselbe Fassung bringt das Plugin schon mit.
+# Lizenz: MIT OR Apache-2.0.
+arboard = { version = "3.6.1", default-features = false }
 tauri-plugin-macos-permissions = "2.3.0"
 tauri-plugin-process = "2.3.1"
 # RUSTSEC-2026-0459: 2.3.0 mit rusqlite 0.41, siehe vendor/rusqlite_migration/WAI-VENDOR.md.
