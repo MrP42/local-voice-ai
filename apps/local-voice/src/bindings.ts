@@ -2438,12 +2438,25 @@ async updateInstallBegin(version: string) : Promise<Result<number, UpdateGateFeh
 }
 },
 /**
- * Laedt das ueber `check` gefundene Update `rid`; Ergebnis ist die Kennung des
- * Pakets. Der Fortschritt kommt als `lv-update-progress`.
+ * Signatur des ueber `check` gefundenen Pakets. Sie steht fuer genau dessen Bytes:
+ * Die Oberflaeche merkt sie sich zum angezeigten Angebot (lva#1382).
  */
-async updateDownload(rid: number) : Promise<Result<number, string>> {
+async updateAngebot(rid: number) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("update_download", { rid }) };
+    return { status: "ok", data: await TAURI_INVOKE("update_angebot", { rid }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Laedt das ueber `check` gefundene Update `rid`, wenn es noch das bestaetigte
+ * `angebot` (Signatur) ist. Ergebnis ist die Kennung des Pakets, der Fortschritt
+ * kommt als `lv-update-progress`.
+ */
+async updateDownload(rid: number, angebot: string) : Promise<Result<number, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_download", { rid, angebot }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };

@@ -41,21 +41,41 @@ fn fehler(code: &'static str) -> impl FnOnce(tauri_plugin_updater::Error) -> Feh
     }
 }
 
-fn update(fenster: &WebviewWindow, rid: u32) -> Result<std::sync::Arc<Update>, String> {
-    erlauben(Vorgang::Selbstupdate)?;
-    erlauben(Vorgang::ProgrammDownload)?;
+fn gefunden(fenster: &WebviewWindow, rid: u32) -> Result<std::sync::Arc<Update>, String> {
     fenster
         .resources_table()
         .get::<Update>(rid)
         .map_err(|_| "update_unbekannt".into())
 }
 
-/// Laedt das ueber `check` gefundene Update `rid`; Ergebnis ist die Kennung des
-/// Pakets. Der Fortschritt kommt als `lv-update-progress`.
+fn update(fenster: &WebviewWindow, rid: u32) -> Result<std::sync::Arc<Update>, String> {
+    erlauben(Vorgang::Selbstupdate)?;
+    erlauben(Vorgang::ProgrammDownload)?;
+    gefunden(fenster, rid)
+}
+
+/// Signatur des ueber `check` gefundenen Pakets. Sie steht fuer genau dessen Bytes:
+/// Die Oberflaeche merkt sie sich zum angezeigten Angebot (lva#1382).
 #[tauri::command]
 #[specta::specta]
-pub async fn update_download(fenster: WebviewWindow, rid: u32) -> Result<u32, String> {
+pub fn update_angebot(fenster: WebviewWindow, rid: u32) -> Result<String, String> {
+    Ok(gefunden(&fenster, rid)?.signature.clone())
+}
+
+/// Laedt das ueber `check` gefundene Update `rid`, wenn es noch das bestaetigte
+/// `angebot` (Signatur) ist. Ergebnis ist die Kennung des Pakets, der Fortschritt
+/// kommt als `lv-update-progress`.
+#[tauri::command]
+#[specta::specta]
+pub async fn update_download(
+    fenster: WebviewWindow,
+    rid: u32,
+    angebot: String,
+) -> Result<u32, String> {
     let update = update(&fenster, rid)?;
+    if update.signature != angebot {
+        return Err("update_angebot".into());
+    }
     let mut geladen = 0u64;
     let mut gemeldet = None;
     let bytes = update
@@ -111,4 +131,23 @@ pub async fn update_install_run(
         "update_install".to_string()
     })?
     .map_err(|e| e.0.to_string())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    /// Unverändert hätte das Plugin die App hier ohne Meldung beendet (lva#1383).
+    #[test]
+    fn gescheiterter_start_des_installers_ist_ein_fehler() {
+        let ordner = tempfile::tempdir().unwrap();
+        let utf16 = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let fehlt = ordner.path().join("fehlt-setup.exe");
+        let mut aufgeraeumt = false;
+        let start = tauri_plugin_updater::starte_installer(
+            &utf16(fehlt.to_str().unwrap()),
+            &utf16("/UPDATE"),
+            || aufgeraeumt = true,
+        );
+        assert!(start.is_err());
+        assert!(!aufgeraeumt, "Fenster und Infobereich müssen bleiben");
+    }
 }
