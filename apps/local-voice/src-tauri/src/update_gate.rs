@@ -85,6 +85,14 @@ impl Gate {
         }
         false
     }
+    /// `Err`, solange der Installer laeuft.
+    fn aufgeben(&mut self) -> Result<(), UpdateGateFehler> {
+        if matches!(self.installation, Some((_, _, true))) {
+            return Err(UpdateGateFehler::UpdateLaeuft);
+        }
+        self.abort();
+        Ok(())
+    }
     pub(crate) fn abort(&mut self) {
         self.installation = None;
     }
@@ -132,6 +140,13 @@ static GATE: Mutex<Gate> = Mutex::new(Gate {
     gemeldet: None,
     beenden: false,
 });
+
+/// Nach einem Absturz unter der Sperre wieder benutzbar: sonst scheitert jede
+/// Freigabe bis zum Neustart (lva#1377).
+fn gesundet(gate: &Mutex<Gate>) -> std::sync::MutexGuard<'_, Gate> {
+    gate.clear_poison();
+    gate.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn erster_grund(zustaende: [Result<bool, ()>; 4]) -> Option<Grund> {
     GRUENDE.into_iter().zip(zustaende).find_map(|(grund, wert)| {
@@ -235,41 +250,78 @@ pub fn update_install_begin(app: AppHandle, version: String) -> Result<(), Updat
 
 /// Das Beenden beansprucht das Tor (lva#1375). `false`: eine Installation hat Vorrang.
 pub fn beenden_beginnen(app: &AppHandle) -> bool {
-    let frei = GATE.lock().unwrap_or_else(|e| e.into_inner()).beenden_beginnen(Instant::now());
+    let frei = gesundet(&GATE).beenden_beginnen(Instant::now());
     geaendert(app);
     frei
 }
 
 /// Die App bleibt offen. Die Meldung geht immer hinaus: ein Update kann darauf warten.
 pub fn beenden_abbrechen(app: &AppHandle) {
-    let mut gate = GATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut gate = gesundet(&GATE);
     gate.aendern(Gate::beenden_abbrechen, |gate| melde(app, gate));
 }
 
-/// Unmittelbar vor plugin-updater.install: ab hier keine automatische Freigabe.
-#[tauri::command]
-#[specta::specta]
-pub fn update_install_commit(app: AppHandle, version: String) -> Result<(), UpdateGateFehler> {
+/// Bestaetigt die Reservierung, fuehrt `installieren` aus und gibt das Tor danach
+/// in jedem Fall frei, auch bei Fehler oder Absturz (lva#1375, lva#1377). Nur hier
+/// entsteht eine bestaetigte Installation: ihr Ende haengt nie an der Oberflaeche.
+pub(crate) fn installation<E: From<UpdateGateFehler>>(
+    app: &AppHandle,
+    version: &str,
+    installieren: impl FnOnce() -> Result<(), E>,
+) -> Result<(), E> {
+    bestaetigen(app, version)?;
+    mit_freigabe(installieren, |gelungen| {
+        gesundet(&GATE).aendern(Gate::abort, |gate| melde(app, gate));
+        if !gelungen {
+            vermerk_loeschen(app);
+        }
+    })
+}
+
+/// `freigeben(false)` auch, wenn `arbeit` abstuerzt.
+fn mit_freigabe<E>(
+    arbeit: impl FnOnce() -> Result<(), E>,
+    freigeben: impl FnOnce(bool),
+) -> Result<(), E> {
+    struct Freigabe<F: FnOnce(bool)>(Option<F>, bool);
+    impl<F: FnOnce(bool)> Drop for Freigabe<F> {
+        fn drop(&mut self) {
+            if let Some(freigeben) = self.0.take() {
+                freigeben(self.1);
+            }
+        }
+    }
+    let mut freigabe = Freigabe(Some(freigeben), false);
+    let ergebnis = arbeit();
+    freigabe.1 = ergebnis.is_ok();
+    ergebnis
+}
+
+/// Ab hier keine automatische Freigabe durch die Frist.
+fn bestaetigen(app: &AppHandle, version: &str) -> Result<(), UpdateGateFehler> {
     GATE.lock().map_err(|_| UpdateGateFehler::NichtVerfuegbar)?
-        .aendern(|gate| gate.install(&version, Instant::now()), |gate| melde(&app, gate))?;
+        .aendern(|gate| gate.install(version, Instant::now()), |gate| melde(app, gate))?;
     // Nur der Weg ueber die Oberflaeche kommt hier vorbei: nach dem Neustart sichtbar starten.
     // Der Vermerk ist Komfort: scheitert das Speichern, laeuft die Installation trotzdem,
     // der Fehler steht aber im Log.
-    if let Err(e) = vermerk_setzen(&app, Some(&version)) {
+    if let Err(e) = vermerk_setzen(app, Some(version)) {
         log::error!("update_nach_start_zeigen: speichern fehlgeschlagen: {e}");
     }
     Ok(())
 }
 
+/// Gibt eine Reservierung auf, die nicht zur Installation fuehrte. Eine laufende
+/// Installation gibt nur ihr eigenes Ende frei.
 #[tauri::command]
 #[specta::specta]
 pub fn update_install_abort(app: AppHandle) -> Result<(), UpdateGateFehler> {
-    GATE.lock().map_err(|_| UpdateGateFehler::NichtVerfuegbar)?
-        .aendern(Gate::abort, |gate| melde(&app, gate));
-    if let Err(e) = vermerk_setzen(&app, None) {
+    gesundet(&GATE).aendern(Gate::aufgeben, |gate| melde(&app, gate))
+}
+
+fn vermerk_loeschen(app: &AppHandle) {
+    if let Err(e) = vermerk_setzen(app, None) {
         log::error!("update_nach_start_zeigen: loeschen fehlgeschlagen: {e}");
     }
-    Ok(())
 }
 
 static NACH_UPDATE: OnceLock<bool> = OnceLock::new();
@@ -307,7 +359,7 @@ fn vermerk_setzen(app: &AppHandle, version: Option<&str>) -> Result<(), String> 
     mit_speicher(app, |s| update_vermerk::vermerk_setzen(s, version))?
 }
 
-/// Einmal je Prozess: liest und loescht den Vermerk aus `update_install_commit`.
+/// Einmal je Prozess: liest und loescht den Vermerk aus `bestaetigen`.
 /// Autostart ohne vorheriges Update bleibt bei `start_hidden`.
 pub fn nach_update_zeigen(app: &AppHandle) -> bool {
     *NACH_UPDATE.get_or_init(|| {

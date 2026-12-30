@@ -95,23 +95,21 @@ async function setup(page: Page, theme: "light" | "dark") {
             if (updateState.__LV_REC) throw { code: "belegt", grund: "Diktat" };
             return null;
           }
-          if (cmd === "update_install_abort" || cmd === "update_install_commit" || cmd === "plugin:process|restart") { calls.push([cmd, args]); return null; }
+          if (cmd === "update_install_abort" || cmd === "plugin:process|restart") { calls.push([cmd, args]); return null; }
           if (cmd === "plugin:updater|check") {
             calls.push([cmd, args]);
             return updateState.__LV_ONLINE_VERSION ? { rid: 1, currentVersion: "0.21.30", version: updateState.__LV_ONLINE_VERSION, body: "- Synthetische Aenderung", rawJson: {} } : null;
           }
-          if (cmd === "plugin:updater|download") {
-            calls.push([cmd, { rid: args?.rid }]);
-            if (updateState.__LV_DOWNLOAD_FAIL) throw new Error("update_test_download_failed");
-            const channel = args?.onEvent as { onmessage: (value: unknown) => void };
-            channel.onmessage({ event: "Started", data: { contentLength: 10 } });
-            channel.onmessage({ event: "Progress", data: { chunkLength: 10 } });
-            channel.onmessage({ event: "Finished" });
+          if (cmd === "update_download") {
+            calls.push([cmd, args]);
+            if (updateState.__LV_DOWNLOAD_FAIL) throw "update_download";
+            (window as unknown as { __lvEmit: (event: string, payload: unknown) => void }).__lvEmit("lv-update-progress", { geladen: 10, gesamt: 10 });
             return 2;
           }
-          if (cmd === "plugin:updater|install") {
+          // Wie im Kern: bestätigen, installieren und danach in jedem Fall die Sperre lösen.
+          if (cmd === "update_install_run") {
             calls.push([cmd, args]);
-            if (updateState.__LV_INSTALL_FAIL) throw new Error("update_test_failed");
+            if (updateState.__LV_INSTALL_FAIL) throw "update_install";
             return null;
           }
           if (cmd === "get_selected_model") return "";
@@ -651,7 +649,7 @@ for (const fail of [false, true]) {
     await page.getByTestId("footer-version").click();
     await page.getByTestId("update-install").click();
     await expect.poll(async () => (await callsOf(page)).some(([c]) => c === "update_install_begin")).toBe(true);
-    expect((await callsOf(page)).some(([c]) => c === "plugin:updater|install")).toBe(false);
+    expect((await callsOf(page)).some(([c]) => c === "update_install_run")).toBe(false);
     await page.evaluate(() => {
       const state = window as unknown as { __LV_REC: boolean; __lvEmit: (event: string, payload: unknown) => void };
       state.__LV_REC = false;
@@ -659,9 +657,13 @@ for (const fail of [false, true]) {
     });
     await expect.poll(async () => (await callsOf(page)).some(([c]) => c === (fail ? "update_install_abort" : "plugin:process|restart"))).toBe(true);
     const calls = (await callsOf(page)).map(([c]) => c);
-    expect(calls.indexOf("plugin:updater|download")).toBeLessThan(calls.indexOf("update_install_begin"));
-    expect(calls.lastIndexOf("update_install_begin")).toBeLessThan(calls.indexOf("update_install_commit"));
-    expect(calls.indexOf("update_install_commit")).toBeLessThan(calls.indexOf("plugin:updater|install"));
+    expect(calls.indexOf("update_download")).toBeLessThan(calls.indexOf("update_install_begin"));
+    expect(calls.lastIndexOf("update_install_begin")).toBeLessThan(calls.indexOf("update_install_run"));
+    // Bestätigen, Installieren und Lösen der Sperre ist ein einziger Kernaufruf (lva#1375).
+    expect((await callsOf(page)).filter(([c]) => c === "update_install_run")).toEqual([
+      ["update_install_run", { rid: 1, paket: 2, version: "0.31.0" }],
+    ]);
+    expect(calls.filter((c) => c.startsWith("plugin:updater|") && c !== "plugin:updater|check")).toEqual([]);
     expect(calls.includes("plugin:process|restart")).toBe(!fail);
   });
 }
@@ -690,8 +692,8 @@ test("Update: Jetzt installieren schließt das Fenster beim ersten Klick, Doppel
   await page.waitForTimeout(500);
   await expect(page.getByTestId("update-install")).toHaveCount(0);
   const calls = (await callsOf(page)).map(([c]) => c);
-  expect(calls.filter((c) => c === "plugin:updater|download")).toHaveLength(1);
-  expect(calls.filter((c) => c === "plugin:updater|install")).toHaveLength(1);
+  expect(calls.filter((c) => c === "update_download")).toHaveLength(1);
+  expect(calls.filter((c) => c === "update_install_run")).toHaveLength(1);
 });
 
 // #1063: Ein fehlgeschlagener Download war nur in der Konsole sichtbar. Jetzt meldet ein Toast den
@@ -705,16 +707,15 @@ test("Update: Downloadfehler zeigt Toast, Erneut versuchen startet genau eine In
   const toast = page.locator("[data-sonner-toast]");
   await expect(toast).toContainText("Update fehlgeschlagen");
   const calls1 = (await callsOf(page)).map(([c]) => c);
-  expect(calls1.filter((c) => c === "plugin:updater|download")).toHaveLength(1);
-  expect(calls1.filter((c) => c === "plugin:updater|install")).toHaveLength(0);
+  expect(calls1.filter((c) => c === "update_download")).toHaveLength(1);
+  expect(calls1.filter((c) => c === "update_install_run")).toHaveLength(0);
   await page.evaluate(() => { (window as unknown as { __LV_DOWNLOAD_FAIL: boolean }).__LV_DOWNLOAD_FAIL = false; });
   await toast.getByRole("button", { name: "Erneut versuchen" }).click();
   await expect.poll(async () => (await callsOf(page)).some(([c]) => c === "plugin:process|restart")).toBe(true);
   await page.waitForTimeout(300);
   const calls2 = (await callsOf(page)).map(([c]) => c);
-  expect(calls2.filter((c) => c === "plugin:updater|download")).toHaveLength(2);
-  expect(calls2.filter((c) => c === "update_install_commit")).toHaveLength(1);
-  expect(calls2.filter((c) => c === "plugin:updater|install")).toHaveLength(1);
+  expect(calls2.filter((c) => c === "update_download")).toHaveLength(2);
+  expect(calls2.filter((c) => c === "update_install_run")).toHaveLength(1);
 });
 
 // lva#1367: Das Installieren beendet die App. Vorher sichert derselbe Weg wie beim Beenden.
@@ -735,8 +736,7 @@ test("Update: ist das Gespräch nicht gesichert, wird nicht installiert, der Gru
   await expect(toast).toContainText("Das Gespräch ließ sich nicht vollständig speichern");
   await expect.poll(async () => (await callsOf(page)).some(([c]) => c === "update_install_abort")).toBe(true);
   const calls1 = (await callsOf(page)).map(([c]) => c);
-  expect(calls1).not.toContain("update_install_commit");
-  expect(calls1).not.toContain("plugin:updater|install");
+  expect(calls1).not.toContain("update_install_run");
   await gesichert(true);
   await toast.getByRole("button", { name: "Erneut versuchen" }).click();
   await expect.poll(async () => (await callsOf(page)).some(([c]) => c === "plugin:process|restart")).toBe(true);
@@ -750,7 +750,7 @@ test("Update H3: geaenderte Version verlangt neue Bestaetigung", async ({ page }
   await page.evaluate(() => { (window as unknown as { __LV_ONLINE_VERSION: string }).__LV_ONLINE_VERSION = "0.32.0"; });
   await page.getByTestId("update-install").click();
   await expect(page.getByRole("dialog")).toContainText("0.32.0");
-  expect((await callsOf(page)).some(([c]) => c === "plugin:updater|download" || c === "update_install_begin")).toBe(false);
+  expect((await callsOf(page)).some(([c]) => c === "update_download" || c === "update_install_begin")).toBe(false);
 });
 
 test("Update H3: aktualisierte Version steht fuer die Anzeige bereit", async ({ page }) => {

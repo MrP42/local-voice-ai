@@ -141,3 +141,58 @@ fn beenden_und_installation_schliessen_sich_aus() {
     gate.abort();
     assert!(gate.beenden_beginnen(jetzt));
 }
+
+#[test]
+fn freigabe_loest_auch_eine_vergiftete_sperre() {
+    let jetzt = Instant::now();
+    let gate = Mutex::new(Gate::default());
+    let _ = std::panic::catch_unwind(|| {
+        let mut gate = gate.lock().unwrap();
+        gate.begin("1.2.3".into(), None, jetzt).unwrap();
+        panic!("synthetisch");
+    });
+    assert!(gate.lock().is_err());
+    gesundet(&gate).aufgeben().unwrap();
+    assert!(gate.lock().unwrap().start(Grund::Diktat, jetzt).is_ok());
+}
+
+#[test]
+fn die_oberflaeche_gibt_nur_reservierungen_auf() {
+    let jetzt = Instant::now();
+    let mut gate = Gate::default();
+    gate.begin("1.2.3".into(), None, jetzt).unwrap();
+    gate.aufgeben().unwrap();
+    gate.begin("1.2.3".into(), None, jetzt).unwrap();
+    gate.install("1.2.3", jetzt).unwrap();
+    assert_eq!(gate.aufgeben(), Err(UpdateGateFehler::UpdateLaeuft));
+    assert!(!gate.beenden_beginnen(jetzt), "der Installer laeuft weiter");
+}
+
+#[test]
+fn das_ende_der_installation_gibt_in_jedem_fall_frei() {
+    let jetzt = Instant::now();
+    for (ausgang, erwartet) in [("gelungen", true), ("fehler", false), ("absturz", false)] {
+        let gate = Mutex::new(Gate::default());
+        gate.lock().unwrap().begin("1.2.3".into(), None, jetzt).unwrap();
+        gate.lock().unwrap().install("1.2.3", jetzt).unwrap();
+        let mut freigaben = Vec::new();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            mit_freigabe(
+                || {
+                    assert!(!gate.lock().unwrap().beenden_beginnen(jetzt + 100 * FRIST));
+                    match ausgang {
+                        "gelungen" => Ok(()),
+                        "fehler" => Err("synthetisch"),
+                        _ => panic!("synthetisch"),
+                    }
+                },
+                |gelungen| {
+                    gate.lock().unwrap().abort();
+                    freigaben.push(gelungen);
+                },
+            )
+        }));
+        assert_eq!(freigaben, [erwartet], "{ausgang}");
+        assert!(gate.lock().unwrap().beenden_beginnen(jetzt), "{ausgang}");
+    }
+}

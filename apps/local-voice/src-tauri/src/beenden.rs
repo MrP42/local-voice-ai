@@ -84,15 +84,15 @@ impl Stand {
 trait Umgebung: Send + Sync + 'static {
     /// `false`: die Frage hat die Oberfläche nicht erreicht.
     fn fragen(&self, nummer: u32) -> bool;
-    /// Nach `FRIST` `Ablauf::frist` aufrufen. `false`: das geht nicht.
-    fn frist_starten(&self, nummer: u32) -> bool;
+    /// Zum Zeitpunkt `bis` `Ablauf::frist` aufrufen. `false`: das geht nicht.
+    fn frist_starten(&self, nummer: u32, bis: Instant) -> bool;
     /// Dialog öffnen, ohne zu warten; danach in jedem Fall `Ablauf::entschieden`
     /// aufrufen. `false`: das geht nicht.
     fn dialog_oeffnen(&self, nummer: u32) -> bool;
     fn haelt(&self, nummer: u32);
     fn ruecknahme(&self, nummer: u32);
-    /// Nach `VERZICHTSFRIST` `Ablauf::verfallen` aufrufen.
-    fn verfall_starten(&self, nummer: u32);
+    /// Zum Zeitpunkt `bis` `Ablauf::verfallen` aufrufen.
+    fn verfall_starten(&self, nummer: u32, bis: Instant);
     fn jetzt(&self) -> Instant;
     fn zeigen(&self);
     fn beenden(&self);
@@ -143,25 +143,26 @@ impl<U: Umgebung> Ablauf<U> {
 
     /// Klick auf „Beenden“.
     fn anfordern(&self) {
-        let nummer = {
+        let versuch = {
             let mut stand = self.stand();
             if !matches!(stand.0, Stand::Ruhe | Stand::Haelt(..)) {
                 return;
             }
             if self.umgebung.tor_nehmen() {
                 stand.1 += 1;
-                stand.0 = Stand::Fragt(stand.1, self.umgebung.jetzt() + FRIST);
-                Some(stand.1)
+                let bis = self.umgebung.jetzt() + FRIST;
+                stand.0 = Stand::Fragt(stand.1, bis);
+                Some((stand.1, bis))
             } else {
                 None
             }
         };
-        let Some(nummer) = nummer else {
+        let Some((nummer, bis)) = versuch else {
             log::info!("Quit ignored: an update is being installed.");
             self.umgebung.zeigen();
             return;
         };
-        if !self.umgebung.fragen(nummer) || !self.umgebung.frist_starten(nummer) {
+        if !self.umgebung.fragen(nummer) || !self.umgebung.frist_starten(nummer, bis) {
             self.frist(nummer);
         }
     }
@@ -169,23 +170,37 @@ impl<U: Umgebung> Ablauf<U> {
     /// Antwort der Oberfläche. Nach der Frist zählt sie nicht mehr, auch wenn sich
     /// die Uhr noch nicht gemeldet hat.
     fn antwort(&self, nummer: u32, gesichert: bool) {
-        let jetzt = self.umgebung.jetzt();
-        let nach = if gesichert {
-            Stand::Ende(nummer)
-        } else {
-            Stand::Haelt(nummer, jetzt + VERZICHTSFRIST)
+        // Die Zeit unter der Sperre lesen: vorher gelesen könnte sie beim Wechsel
+        // schon überholt sein.
+        let bis = {
+            let mut stand = self.stand();
+            let jetzt = self.umgebung.jetzt();
+            let bis = jetzt + VERZICHTSFRIST;
+            match stand.0 {
+                Stand::Fragt(n, frist) if n == nummer && jetzt < frist => {
+                    if gesichert {
+                        stand.0 = Stand::Ende(nummer);
+                    } else {
+                        stand.0 = Stand::Haelt(nummer, bis);
+                        self.umgebung.tor_freigeben();
+                    }
+                    Some(bis)
+                }
+                _ => None,
+            }
         };
-        let rechtzeitig = |s| matches!(s, Stand::Fragt(n, bis) if n == nummer && jetzt < bis);
-        if !self.wechseln(rechtzeitig, nach) {
+        let Some(bis) = bis else {
             self.frist(nummer);
-        } else if gesichert {
+            return;
+        };
+        if gesichert {
             self.umgebung.beenden();
-        } else {
-            log::info!("Quit held back: a draft could not be saved.");
-            self.umgebung.zeigen();
-            self.umgebung.haelt(nummer);
-            self.umgebung.verfall_starten(nummer);
+            return;
         }
+        log::info!("Quit held back: a draft could not be saved.");
+        self.umgebung.zeigen();
+        self.umgebung.haelt(nummer);
+        self.umgebung.verfall_starten(nummer, bis);
     }
 
     /// Keine Antwort: weiter entscheidet der Nutzer, eine späte zählt nicht mehr.
@@ -296,9 +311,9 @@ impl Umgebung for App {
             .is_ok()
     }
 
-    fn frist_starten(&self, nummer: u32) -> bool {
+    fn frist_starten(&self, nummer: u32, bis: Instant) -> bool {
         im_thread(move || {
-            std::thread::sleep(FRIST);
+            std::thread::sleep(bis.saturating_duration_since(Instant::now()));
             mit_ablauf(|a| a.frist(nummer));
         })
     }
@@ -329,10 +344,10 @@ impl Umgebung for App {
         }
     }
 
-    fn verfall_starten(&self, nummer: u32) {
+    fn verfall_starten(&self, nummer: u32, bis: Instant) {
         // Ohne Thread verfällt der Verzicht trotzdem: `verzicht` prüft die Zeit.
         im_thread(move || {
-            std::thread::sleep(VERZICHTSFRIST);
+            std::thread::sleep(bis.saturating_duration_since(Instant::now()));
             mit_ablauf(|a| a.verfallen(nummer));
         });
     }
@@ -471,6 +486,8 @@ mod tests {
     /// `verfallen` selbst und stellt `jetzt`. Das Tor ist das echte `Gate`.
     struct Probe {
         jetzt: Mutex<Instant>,
+        sendedauer: Mutex<Duration>,
+        uhr: Mutex<Option<Instant>>,
         tor: Mutex<Gate>,
         aufrufe: Mutex<Vec<String>>,
         unerreichbar: AtomicBool,
@@ -498,10 +515,12 @@ mod tests {
 
     impl Umgebung for Probe {
         fn fragen(&self, nummer: u32) -> bool {
+            self.vergeht(*self.sendedauer.lock().unwrap());
             self.notiere(format!("frage {nummer}"));
             !self.unerreichbar.load(SeqCst)
         }
-        fn frist_starten(&self, nummer: u32) -> bool {
+        fn frist_starten(&self, nummer: u32, bis: Instant) -> bool {
+            *self.uhr.lock().unwrap() = Some(bis);
             self.notiere(format!("uhr {nummer}"));
             !self.ohne_thread.load(SeqCst)
         }
@@ -515,7 +534,8 @@ mod tests {
         fn ruecknahme(&self, nummer: u32) {
             self.notiere(format!("zurueck {nummer}"));
         }
-        fn verfall_starten(&self, nummer: u32) {
+        fn verfall_starten(&self, nummer: u32, bis: Instant) {
+            assert_eq!(bis, self.jetzt() + VERZICHTSFRIST);
             self.notiere(format!("verfall {nummer}"));
         }
         fn jetzt(&self) -> Instant {
@@ -542,6 +562,8 @@ mod tests {
     fn ablauf() -> Ablauf<Probe> {
         Ablauf::neu(Probe {
             jetzt: Mutex::new(Instant::now()),
+            sendedauer: Mutex::default(),
+            uhr: Mutex::default(),
             tor: Mutex::default(),
             aufrufe: Mutex::default(),
             unerreichbar: AtomicBool::default(),
@@ -685,6 +707,18 @@ mod tests {
             a.antwort(2, true);
             assert_eq!(seither(&a), ["ende"]);
         }
+    }
+
+    #[test]
+    fn die_frist_zaehlt_ab_dem_klick_nicht_ab_dem_senden() {
+        let a = ablauf();
+        let klick = a.umgebung.jetzt();
+        *a.umgebung.sendedauer.lock().unwrap() = Duration::from_secs(3);
+        a.anfordern();
+        assert_eq!(*a.umgebung.uhr.lock().unwrap(), Some(klick + FRIST));
+        a.umgebung.vergeht(FRIST - Duration::from_secs(3));
+        a.antwort(1, true);
+        assert_eq!(seither(&a), ["frage 1", "uhr 1", "dialog 1"]);
     }
 
     #[test]

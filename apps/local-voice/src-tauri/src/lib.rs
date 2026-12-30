@@ -46,6 +46,7 @@ mod llm_keys;
 mod llm_versand; // lva#604: Versandvertrag für Modellaufrufe (Infrastruktur, TP1)
 mod local_update;
 mod update_gate;
+mod update_install;
 mod update_vermerk; // lva#941: SemVer-Vergleich und Vermerk-Zugriffe ohne Tauri
 mod managers;
 pub mod mcp; // M6-P6e
@@ -2254,7 +2255,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             local_update::local_update_install,
             update_gate::update_gate_status,
             update_gate::update_install_begin,
-            update_gate::update_install_commit,
+            update_install::update_download,
+            update_install::update_install_run,
             update_gate::update_install_abort,
             update_gate::update_call_begin,
             update_gate::update_call_end,
