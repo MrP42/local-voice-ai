@@ -1,7 +1,7 @@
 use super::{scan, Quelle, Result};
 use crate::ablage::eintrag::{self, OeffnenArt};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::sync::Mutex;
@@ -9,6 +9,7 @@ use ulid::Ulid;
 
 const QUELLEN: &str = "meeting-sources.json";
 const HASHES: &str = "meeting-source-hashes.json";
+const STAND: &str = "meeting-source-auto.json";
 static DATEIEN: Mutex<()> = Mutex::new(());
 
 #[derive(Default, Serialize, Deserialize)]
@@ -31,6 +32,15 @@ pub(super) struct Hash {
     pub groesse: u64,
     pub zeit: i64,
     pub dauer_ms: Option<u64>,
+}
+
+/// Stand der Automatik (K2): je Quelle Name und Marke der bekannten Dateien, dazu die Inhalte,
+/// die nie wieder von selbst geladen werden.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Stand {
+    pub quellen: BTreeMap<String, BTreeMap<String, String>>,
+    pub erledigt: BTreeSet<String>,
 }
 
 fn lesen<T: Default + for<'a> Deserialize<'a>>(datei: &Path) -> Result<T> {
@@ -109,6 +119,15 @@ pub fn speichern(dir: &Path, mut quelle: Quelle) -> Result<Quelle> {
     scan::verzeichnis(Path::new(&quelle.pfad))?;
     let _sperre = DATEIEN.lock().map_err(|_| "intern")?;
     let mut e = einstellungen(dir)?;
+    // Die Automatik schaltet nur `automatik_setzen`; hier gilt der gespeicherte Stand, und in
+    // einem anderen Ordner beginnt sie ausgeschaltet.
+    let vorher = e
+        .quellen
+        .iter()
+        .find(|q| q.id == quelle.id && q.pfad == quelle.pfad);
+    quelle.automatisch = vorher.is_some_and(|q| q.automatisch);
+    quelle.ab_ms = vorher.and_then(|q| q.ab_ms);
+    quelle.dauerbestaetigt_ms = vorher.and_then(|q| q.dauerbestaetigt_ms);
     if quelle.id.is_empty() {
         quelle.id = Ulid::new().to_string();
         e.quellen.push(quelle.clone());
@@ -122,6 +141,33 @@ pub fn speichern(dir: &Path, mut quelle: Quelle) -> Result<Quelle> {
     }
     schreiben(dir, QUELLEN, &e)?;
     Ok(quelle)
+}
+
+/// Schreibt eine gespeicherte Quelle samt Automatik-Feldern.
+pub(super) fn ersetzen(dir: &Path, quelle: Quelle) -> Result<Quelle> {
+    let _sperre = DATEIEN.lock().map_err(|_| "intern")?;
+    let mut e = einstellungen(dir)?;
+    *e.quellen
+        .iter_mut()
+        .find(|q| q.id == quelle.id && q.pfad == quelle.pfad)
+        .ok_or("quelle_fehlt")? = quelle.clone();
+    schreiben(dir, QUELLEN, &e)?;
+    Ok(quelle)
+}
+
+pub(super) fn stand(dir: &Path) -> Result<Stand> {
+    lesen(&dir.join(STAND))
+}
+
+pub(super) fn stand_aendern(dir: &Path, f: impl FnOnce(&mut Stand)) -> Result<()> {
+    let _sperre = DATEIEN.lock().map_err(|_| "intern")?;
+    let mut s = stand(dir)?;
+    f(&mut s);
+    // Entfernte Quellen brauchen keinen Stand mehr; `erledigt` gilt fuer alle.
+    let da = einstellungen(dir)?;
+    s.quellen
+        .retain(|id, _| da.quellen.iter().any(|q| q.id == *id));
+    schreiben(dir, STAND, &s)
 }
 
 pub fn entfernen(dir: &Path, id: &str) -> Result<()> {

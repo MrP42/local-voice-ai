@@ -559,6 +559,8 @@ fn initialize_core_logic(app_handle: &AppHandle) {
         // Erinnerung (`CalendarService::remind_tick`); beendet wird sie bei `RunEvent::Exit`.
         let workflows = managers::workflows::hub::WorkflowHub::start(app_handle, &workflow_store);
         app_handle.manage(workflows);
+        // lva#1344 K2: Aufnahmeordner, deren neue Dateien von selbst geladen werden.
+        commands::meeting_sources::automatik_starten(app_handle.clone());
         // Etappe 4b: Anfragen des WAI Presenters (Austauschordner der Presenter-Integrationen).
         commands::presenter::start_watcher(app_handle.clone());
         // A5: Microsoft-365-Konto (Zugriffstoken im Arbeitsspeicher, eine Anmeldung zur Zeit).
@@ -2375,9 +2377,13 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::meetings::meetings_delete_audio,
             commands::meetings::meetings_delete,
             commands::meetings::meetings_import_file,
+            commands::meetings::meetings_clipboard_read,
+            commands::meetings::meetings_import_text,
             commands::meeting_sources::meeting_sources_list,
             commands::meeting_sources::meeting_sources_save,
             commands::meeting_sources::meeting_sources_remove,
+            commands::meeting_sources::meeting_sources_auto_set,
+            commands::meeting_sources::meeting_sources_auto_status,
             commands::meeting_sources::meeting_sources_scan,
             commands::meeting_sources::meeting_sources_check,
             commands::meeting_sources::meeting_sources_cancel,
@@ -3955,6 +3961,7 @@ pub fn run(cli_args: CliArgs) {
             // Teardown transcribe.cpp before exit
             tauri::RunEvent::Exit => {
                 model_lifecycle::begin_exit();
+                commands::meeting_sources::automatik_beenden();
                 // B2: die Workflow-Arbeiter zuerst (hoechstens 3 s); ein laufender Lauf wird
                 // beim naechsten Start fortgesetzt.
                 if let Some(hub) = app.try_state::<Arc<managers::workflows::hub::WorkflowHub>>() {

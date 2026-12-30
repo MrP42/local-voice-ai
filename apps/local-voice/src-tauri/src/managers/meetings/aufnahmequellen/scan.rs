@@ -100,6 +100,52 @@ pub(super) fn ordner(quellen: &[Quelle], job: &Auftrag) -> Result<Vec<Kandidat>>
     Ok(liste)
 }
 
+/// Eine Aufnahme im Ordner, nur aus dem Verzeichniseintrag (kein Lesezugriff, kein Abruf).
+pub(super) struct Eintrag {
+    pub name: String,
+    pub pfad: String,
+    pub groesse: u64,
+    pub zeit: i64,
+    pub nur_online: bool,
+}
+
+pub(super) fn eintraege(q: &Quelle) -> Result<Vec<Eintrag>> {
+    let dir = verzeichnis(Path::new(&q.pfad))?;
+    let mut liste = Vec::new();
+    let mut anzahl = 0;
+    let fertig = dir
+        .auflisten(|e| {
+            anzahl += 1;
+            if anzahl > folder::MAX_VERZEICHNIS {
+                return ControlFlow::Break(());
+            }
+            let Some(name) = e.name.to_str() else {
+                return ControlFlow::Continue(());
+            };
+            if folder::is_ignored_name(name) || !format(Path::new(name)) {
+                return ControlFlow::Continue(());
+            }
+            let pfad = dir.pfad().join(name);
+            if let Some(r) = e.roh.or_else(|| eintrag::roh(&pfad).ok()) {
+                if r.ist_datei() {
+                    liste.push(Eintrag {
+                        name: name.to_string(),
+                        pfad: pfad.to_string_lossy().into_owned(),
+                        groesse: r.groesse,
+                        zeit: r.zeit,
+                        nur_online: folder::entry_state(&r) == EntryState::CloudOnly,
+                    });
+                }
+            }
+            ControlFlow::Continue(())
+        })
+        .map_err(fehler)?;
+    if !fertig {
+        return Err("ordner_zu_gross".into());
+    }
+    Ok(liste)
+}
+
 fn eltern(p: &Path) -> Result<Arc<Ordner>> {
     if !format(p) || p.file_name().is_none() || !absolut(p) {
         return Err("nicht_lesbar".into());
@@ -198,7 +244,9 @@ fn alt(store: &MeetingStore) -> Result<Vec<Alt>> {
                 id: row.get(0)?,
                 titel: row.get(1)?,
                 pfad: row.get(2)?,
-                dauer: row.get(3)?,
+                dauer: row
+                    .get::<_, Option<i64>>(3)?
+                    .and_then(|d| u64::try_from(d).ok()),
                 zustand: if row.get::<_, bool>(4)? {
                     Zustand::Papierkorb
                 } else if row.get::<_, bool>(5)? {

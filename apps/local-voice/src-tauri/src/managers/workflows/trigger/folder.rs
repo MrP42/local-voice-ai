@@ -76,7 +76,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -782,6 +782,33 @@ pub fn on_tick(
         );
     }
     report
+}
+
+/// Ordner, aus denen ein eingeschalteter Ablauf Dateien als Besprechung importiert. Die
+/// Aufnahmeordner der Gespraeche lassen sie aus, sonst entstuende alles doppelt (lva#1344).
+pub fn import_folders(sink: &dyn RunSink, db_path: &Path) -> Result<Vec<PathBuf>, String> {
+    let armed = enabled_with(sink, &[KIND]).map_err(|e| e.to_string())?;
+    let armed: Vec<_> = armed
+        .iter()
+        .filter(|a| a.def.steps.iter().any(|s| s.action == "meeting.import"))
+        .filter_map(|a| Spec::from_def(&a.def.trigger))
+        .collect();
+    if armed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let conn = open_connection(db_path).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for spec in armed {
+        let Some(integration) =
+            register::get(&conn, &spec.integration).map_err(|e| e.to_string())?
+        else {
+            continue;
+        };
+        if let Ok(config) = FolderConfig::from_config_json(&integration.config_json) {
+            out.push(PathBuf::from(config.path).join(&spec.subfolder));
+        }
+    }
+    Ok(out)
 }
 
 /// Meldung, wenn der ueberwachte Ordner selbst nur in der Cloud liegt (nicht aufgelistet). Kein Name, kein Pfad.

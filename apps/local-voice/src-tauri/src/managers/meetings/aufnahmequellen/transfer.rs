@@ -35,7 +35,7 @@ pub fn alle(
             neu.push((a, projekt));
         }
     }
-    laden(dir, store, job, neu, false)
+    laden(dir, store, job, neu, false, chrono::Utc::now().timestamp())
 }
 
 pub fn auswahl(
@@ -76,6 +76,7 @@ pub fn auswahl(
         job,
         liste.into_iter().map(|a| (a, projekt_id.clone())).collect(),
         zusammen,
+        chrono::Utc::now().timestamp(),
     )
 }
 
@@ -154,12 +155,13 @@ fn kopie(
     Ok(datei)
 }
 
-fn laden(
+pub(super) fn laden(
     dir: &Path,
     store: &MeetingStore,
     job: &Auftrag,
     mut neu: Vec<(Aufnahme, Option<String>)>,
     zusammen: bool,
+    consent_at: i64,
 ) -> Result<Vec<String>> {
     if neu.is_empty() {
         return Ok(Vec::new());
@@ -226,7 +228,7 @@ fn laden(
     job.pruefen()?;
     // Ab dem ersten Einreihen die Gruppe zu Ende vormerken. Ein Abbruch
     // waehrend der Hash- und Kopierphase erzeugt keine Besprechungen.
-    let consent_at = Some(chrono::Utc::now().timestamp());
+    let consent_at = Some(consent_at);
     let einreihen = |v: Vorlage| {
         let m = store
             .queue_enqueue(&v.titel, &v.pfad, consent_at)

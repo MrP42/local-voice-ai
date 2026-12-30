@@ -2,6 +2,7 @@
 //! Der Bestand wird bei jedem Import neu ermittelt. Auftragskennungen gelten
 //! nur fuer die Laufzeit eines Befehls, auch bei Abbruch des wartenden Clients.
 
+mod automatik;
 mod media;
 mod scan;
 mod storage;
@@ -12,7 +13,8 @@ mod transfer;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, TryLockError};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -25,6 +27,7 @@ pub type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
+#[specta(rename = "Aufnahmequelle")] // sonst Namenskollision in bindings.ts
 pub struct Quelle {
     pub id: String,
     pub pfad: String,
@@ -108,6 +111,11 @@ pub fn abbrechen(id: &str) -> bool {
     true
 }
 
+/// Bricht den laufenden Automatik-Takt ab (Ende der App).
+pub fn automatik_abbrechen() {
+    abbrechen(automatik::AUFTRAG);
+}
+
 pub struct Auftrag {
     id: String,
     flag: Arc<AtomicBool>,
@@ -169,12 +177,29 @@ impl Auftrag {
     }
 
     pub fn ausfuehren<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
-        let _sperre = SCAN.try_lock().map_err(|_| "beschaeftigt")?;
+        // Wer selbst klickt, geht vor: der Automatik-Takt bricht ab und holt es spaeter nach.
+        let frist = Instant::now() + Duration::from_secs(10);
+        let _sperre = loop {
+            match SCAN.try_lock() {
+                Ok(sperre) => break sperre,
+                Err(TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(TryLockError::WouldBlock) => {}
+            }
+            if self.id == automatik::AUFTRAG
+                || !abbrechen(automatik::AUFTRAG)
+                || Instant::now() >= frist
+            {
+                return Err("beschaeftigt".into());
+            }
+            self.pruefen()?;
+            std::thread::sleep(Duration::from_millis(20));
+        };
         self.pruefen()?;
         f()
     }
 }
 
+pub use automatik::{auto_stand, automatik_setzen, AutoStand, Automatik};
 pub use storage::{entfernen, liste, speichern};
 pub use transfer::{alle, auswahl};
 

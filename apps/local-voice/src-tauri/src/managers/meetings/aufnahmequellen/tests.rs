@@ -107,8 +107,9 @@ fn umbenannt_zweite_quelle_und_alle_neuen_zweimal() {
     a.dauerbestaetigt_ms = Some(124);
     speichern(t.dir.path(), a.clone()).unwrap();
     let gespeichert = liste(t.dir.path()).unwrap();
-    assert_eq!(gespeichert[0].ab_ms, Some(123));
-    assert_eq!(gespeichert[0].dauerbestaetigt_ms, Some(124));
+    // Speichern allein darf die Automatik nie einrichten (nur `automatik_setzen`).
+    assert_eq!(gespeichert[0].ab_ms, None);
+    assert_eq!(gespeichert[0].dauerbestaetigt_ms, None);
     let b = t.quelle("b");
     let original = Path::new(&a.pfad).join("a.wav");
     let kopie = Path::new(&b.pfad).join("b.wav");
@@ -443,4 +444,169 @@ fn keine_unbelegten_formate_oder_verknuepfungen() {
     naht::leeren();
     assert_eq!(b.aufnahmen.len(), 1);
     assert_eq!(b.aufnahmen[0].zustand, Zustand::NichtLesbar);
+}
+
+// ---- K2: Automatik ----------------------------------------------------------
+
+impl Test {
+    /// Zwei Takte: im ersten wird die neue Datei gesehen, im zweiten geladen.
+    fn takte(&self, automatik: &mut Automatik) -> Vec<String> {
+        let mut neu = Vec::new();
+        for _ in 0..2 {
+            neu.extend(
+                automatik
+                    .takt(self.dir.path(), &self.store, None, &|_| false)
+                    .unwrap(),
+            );
+        }
+        neu
+    }
+
+    fn auto(&self, id: &str) -> AutoStand {
+        auto_stand()
+            .into_iter()
+            .find(|s| s.quelle_id == id)
+            .unwrap_or_default()
+    }
+}
+
+/// Der Takt teilt sich Auftrag und Anzeige mit allen Quellen: ein Test zur Zeit.
+static EINZELN: Mutex<()> = Mutex::new(());
+
+#[test]
+fn automatik_laedt_nur_neues_und_jeden_inhalt_genau_einmal() {
+    let _einzeln = EINZELN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = Test::neu();
+    let q = t.quelle("aufnahmen");
+    let ordner = t.pfad("aufnahmen");
+    wav(&ordner.join("alt.wav"), 1);
+    assert_eq!(
+        automatik_setzen(t.dir.path(), &q.id, true, false, false)
+            .err()
+            .as_deref(),
+        Some("einwilligung_fehlt")
+    );
+    let q = automatik_setzen(t.dir.path(), &q.id, true, false, true).unwrap();
+    assert!(q.automatisch && q.ab_ms.is_some());
+
+    let mut a = Automatik::default();
+    assert!(t.takte(&mut a).is_empty(), "der Bestand gilt als bekannt");
+    fs::rename(ordner.join("alt.wav"), ordner.join("umbenannt.wav")).unwrap();
+    assert!(t.takte(&mut a).is_empty(), "umbenannt ist nicht neu");
+
+    wav(&ordner.join("neu.wav"), 2);
+    let ids = t.takte(&mut a);
+    assert_eq!(ids.len(), 1);
+    let m = t.store.get_meeting(&ids[0]).unwrap().unwrap();
+    assert_eq!(
+        m.consent_confirmed_at,
+        q.dauerbestaetigt_ms.map(|ms| ms / 1000)
+    );
+    assert_eq!(t.auto(&q.id).geladen, 1);
+
+    // Neustart der App, dann eine Kopie desselben Inhalts unter anderem Namen.
+    let mut a = Automatik::default();
+    assert!(t.takte(&mut a).is_empty());
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    wav(&ordner.join("kopie.wav"), 2);
+    assert!(t.takte(&mut a).is_empty());
+
+    // Endgueltig geloescht: derselbe Inhalt kommt auch als neue Datei nicht wieder.
+    let conn = t.store.get_connection().unwrap();
+    conn.execute("DELETE FROM import_queue", []).unwrap();
+    conn.execute("DELETE FROM meetings WHERE id = ?1", [&ids[0]])
+        .unwrap();
+    wav(&ordner.join("noch-einmal.wav"), 2);
+    assert!(t.takte(&mut a).is_empty());
+
+    automatik_setzen(t.dir.path(), &q.id, false, false, false).unwrap();
+    wav(&ordner.join("spaeter.wav"), 3);
+    assert!(t.takte(&mut a).is_empty(), "ausgeschaltet");
+}
+
+#[test]
+fn automatik_holt_nach_absturz_nur_den_vermerk_nach() {
+    let _einzeln = EINZELN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = Test::neu();
+    let q = t.quelle("aufnahmen");
+    automatik_setzen(t.dir.path(), &q.id, true, false, true).unwrap();
+    wav(&t.pfad("aufnahmen").join("neu.wav"), 4);
+    let ids = t.takte(&mut Automatik::default());
+    assert_eq!(ids.len(), 1);
+    // Abgestuerzt zwischen Einreihen und Vermerk.
+    storage::stand_aendern(t.dir.path(), |s| {
+        s.erledigt.clear();
+        s.quellen.values_mut().for_each(|m| m.clear());
+    })
+    .unwrap();
+    assert!(t.takte(&mut Automatik::default()).is_empty());
+    let stand = storage::stand(t.dir.path()).unwrap();
+    assert_eq!((stand.erledigt.len(), stand.quellen[&q.id].len()), (1, 1));
+}
+
+#[test]
+fn automatik_mit_bestand_und_belegtem_ordner() {
+    let _einzeln = EINZELN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = Test::neu();
+    let q = t.quelle("aufnahmen");
+    wav(&t.pfad("aufnahmen").join("eins.wav"), 5);
+    wav(&t.pfad("aufnahmen").join("zwei.wav"), 6);
+    automatik_setzen(t.dir.path(), &q.id, true, true, true).unwrap();
+    let mut a = Automatik::default();
+    for _ in 0..2 {
+        assert!(a
+            .takt(t.dir.path(), &t.store, None, &|_| true)
+            .unwrap()
+            .is_empty());
+    }
+    assert_eq!(t.auto(&q.id).fehler.as_deref(), Some("ordner_im_ablauf"));
+    assert_eq!(t.takte(&mut a).len(), 2);
+    assert_eq!(t.auto(&q.id).fehler, None);
+}
+
+#[test]
+fn speichern_schaltet_die_automatik_nicht() {
+    let _einzeln = EINZELN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = Test::neu();
+    let mut q = t.quelle("aufnahmen");
+    q.automatisch = true;
+    q.dauerbestaetigt_ms = Some(1);
+    let q = speichern(t.dir.path(), q).unwrap();
+    assert!(!q.automatisch && q.dauerbestaetigt_ms.is_none());
+    let mut q = automatik_setzen(t.dir.path(), &q.id, true, false, true).unwrap();
+    q.name = "Neuer Name".into();
+    q.automatisch = false;
+    let mut q = speichern(t.dir.path(), q).unwrap();
+    assert!(q.automatisch, "Umbenennen laesst sie an");
+    fs::create_dir(t.pfad("anderer")).unwrap();
+    q.pfad = t.pfad("anderer").to_str().unwrap().into();
+    assert!(!speichern(t.dir.path(), q).unwrap().automatisch);
+}
+
+#[test]
+fn befehle_des_nutzers_gehen_der_automatik_vor() {
+    let _einzeln = EINZELN.lock().unwrap_or_else(|e| e.into_inner());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let takt = std::thread::spawn(move || {
+        let job = Auftrag::neu(automatik::AUFTRAG.into(), None).unwrap();
+        // Andere Tests halten die Sperre kurz selbst.
+        loop {
+            let r = job.ausfuehren(|| {
+                tx.send(()).unwrap();
+                loop {
+                    job.pruefen()?;
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                #[allow(unreachable_code)]
+                Ok(())
+            });
+            if r.as_ref().err().map(String::as_str) != Some("beschaeftigt") {
+                return r;
+            }
+        }
+    });
+    rx.recv().unwrap();
+    let nutzer = Auftrag::neu(Ulid::new().to_string(), None).unwrap();
+    assert_eq!(nutzer.ausfuehren(|| Ok(7)), Ok(7));
+    assert_eq!(takt.join().unwrap(), Err("abgebrochen".into()));
 }

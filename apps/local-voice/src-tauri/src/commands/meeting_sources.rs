@@ -1,11 +1,14 @@
 use crate::managers::meetings::{
-    aufnahmequellen::{self as quellen, Auftrag, Auswahl, Bestand, Quelle},
+    aufnahmequellen::{self as quellen, Auftrag, Auswahl, AutoStand, Automatik, Bestand, Quelle},
     queue::ImportQueue,
+    recorder::MeetingRecorderManager,
     store::MeetingStore,
 };
-use std::path::Path;
-use std::sync::Arc;
-use tauri::{AppHandle, Manager};
+use crate::managers::workflows::{hub::WorkflowHub, trigger::folder};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager};
 
 async fn dateien<T: Send + 'static>(
     app: AppHandle,
@@ -48,6 +51,111 @@ pub async fn meeting_sources_save(app: AppHandle, quelle: Quelle) -> Result<Quel
 #[specta::specta]
 pub async fn meeting_sources_remove(app: AppHandle, id: String) -> Result<(), String> {
     dateien(app, move |dir| quellen::entfernen(dir, &id)).await
+}
+
+/// K2: schaltet „Neue automatisch laden“ eines Ordners. `bestaetigt` ist die einmalige
+/// Bestaetigung der Einwilligung fuer alle kuenftigen Aufnahmen aus diesem Ordner.
+#[tauri::command]
+#[specta::specta]
+pub async fn meeting_sources_auto_set(
+    app: AppHandle,
+    id: String,
+    an: bool,
+    bestand_laden: bool,
+    bestaetigt: bool,
+) -> Result<Quelle, String> {
+    let quelle = dateien(app, move |dir| {
+        quellen::automatik_setzen(dir, &id, an, bestand_laden, bestaetigt)
+    })
+    .await?;
+    wecken();
+    Ok(quelle)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn meeting_sources_auto_status() -> Vec<AutoStand> {
+    quellen::auto_stand()
+}
+
+/// Takt der Automatik. Eine Datei laedt nach zwei gleichen Takten, also binnen 30 Sekunden.
+const TAKT: Duration = Duration::from_secs(15);
+static WECKER: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+fn wecken() {
+    if let Ok(mut w) = WECKER.0.lock() {
+        *w = true;
+        WECKER.1.notify_all();
+    }
+}
+
+/// Ende der App: keinen neuen Import mehr beginnen, einen laufenden Abgleich abbrechen.
+pub fn automatik_beenden() {
+    quellen::automatik_abbrechen();
+    wecken();
+}
+
+/// Startet den Automatik-Takt der Gespraeche. Waehrend einer Aufnahme ruht er: sie hat Vorrang,
+/// und die Import-Warteschlange stuende ohnehin.
+pub fn automatik_starten(app: AppHandle) {
+    let start = std::thread::Builder::new().name("meeting-sources".into());
+    let lauf = start.spawn(move || {
+        let mut automatik = Automatik::default();
+        let mut letzter = None;
+        loop {
+            if let Ok(w) = WECKER.0.lock() {
+                if let Ok((mut w, _)) = WECKER.1.wait_timeout_while(w, TAKT, |w| !*w) {
+                    *w = false;
+                }
+            }
+            if crate::model_lifecycle::is_exiting() {
+                return;
+            }
+            if app
+                .try_state::<Arc<MeetingRecorderManager>>()
+                .is_some_and(|r| r.is_recording())
+            {
+                continue;
+            }
+            let fehler = takt(&app, &mut automatik).err();
+            if fehler != letzter {
+                if let Some(code) = &fehler {
+                    log::warn!("meetings: Automatik der Aufnahmeordner steht: {code}");
+                }
+                letzter = fehler;
+            }
+        }
+    });
+    if let Err(e) = lauf {
+        log::error!("meetings: Automatik der Aufnahmeordner nicht gestartet: {e}");
+    }
+}
+
+fn takt(app: &AppHandle, automatik: &mut Automatik) -> Result<(), String> {
+    let dir = crate::portable::app_data_dir(app).map_err(|_| "app_daten")?;
+    if !quellen::liste(&dir)?.iter().any(|q| q.automatisch) {
+        return Ok(());
+    }
+    let store = app
+        .try_state::<Arc<MeetingStore>>()
+        .map(|s| Arc::clone(&s))
+        .ok_or("meetings_unavailable")?;
+    let queue = warteschlange(app)?;
+    let hub = app
+        .try_state::<Arc<WorkflowHub>>()
+        .ok_or("meetings_unavailable")?;
+    let belegt: Vec<PathBuf> = folder::import_folders(hub.engine(), store.db_path())?
+        .iter()
+        .filter_map(|p| std::fs::canonicalize(p).ok())
+        .collect();
+    let neu = automatik.takt(&dir, &store, Some(app), &|pfad| {
+        !belegt.is_empty() && std::fs::canonicalize(pfad).is_ok_and(|p| belegt.contains(&p))
+    })?;
+    if !neu.is_empty() {
+        queue.notify();
+        let _ = app.emit("meeting-sources-auto", neu);
+    }
+    Ok(())
 }
 
 #[tauri::command]
