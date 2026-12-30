@@ -1336,33 +1336,99 @@ for (const [notizen, gespraechStand, hinweis] of [
     assert.deepEqual(g.gespeichert(), ["Eins"]);
   });
 
-test("Der Kern fragt: genau eine Antwort, mit der Nummer der Frage und erst nach beiden Teilnehmern", async () => {
-  await gespraech();
+// Die Meldungen (sonner) schließen mit dem nächsten Bild.
+globalThis.requestAnimationFrame ??= (fn) => setTimeout(fn);
+/** Die Oberfläche hört auf den Kern: `fragen`, `haelt` und `frei` sind seine Ereignisse. */
+function kern(t) {
   const vorher = [...tauri.listeners];
-  installQuitGuard();
-  const fragen = tauri.listeners.at(-1);
+  const abbauen = installQuitGuard();
+  const [fragen, haelt, frei] = tauri.listeners
+    .slice(-3)
+    .map((fn) => (nummer) => void fn({ payload: nummer }));
   tauri.listeners = vorher;
-  const antworten = () =>
-    tauri.calls
-      .filter((c) => c.cmd === "emit:app-quit-ready")
-      .map((c) => c.args);
+  t.after(abbauen);
+  const gesendet = (name) => () =>
+    tauri.calls.filter((c) => c.cmd === `emit:${name}`).map((c) => c.args);
+  return {
+    fragen,
+    haelt,
+    frei,
+    antworten: gesendet("app-quit-ready"),
+    entwertet: gesendet("app-quit-invalidated"),
+  };
+}
+
+test("Der Kern fragt: genau eine Antwort, mit der Nummer der Frage und erst nach beiden Teilnehmern", async (t) => {
+  await gespraech();
+  const { fragen, frei, antworten } = kern(t);
   let nLoesen;
   const notiz = new Promise((r) => (nLoesen = r));
   nachlaufend({}, () => notiz);
-  void fragen({ payload: 4 });
+  fragen(4);
   await settle();
   assert.deepEqual(antworten(), []);
   nLoesen(true);
   await settle();
   assert.deepEqual(antworten(), [{ nummer: 4, gesichert: true }]);
-  sicherungZuruecknehmen();
+  // Bis der Kern den Versuch beendet, bleibt alles gesperrt; eine fremde Nummer ändert nichts.
+  frei(3);
+  assert.equal(S().sichert, true);
+  frei(4);
+  assert.equal(S().sichert, false);
   tauri.handlers.conversation_append_entry = ablehnen("db");
   await S().sendText("Eins");
   await settle();
-  void fragen({ payload: 5 });
+  fragen(5);
   await settle();
   assert.deepEqual(antworten().at(-1), { nummer: 5, gesichert: false });
   assert.equal(antworten().length, 2);
+});
+
+test("Der Kern nimmt den Versuch zurück, während gesichert wird: keine Antwort mehr, der Anruf läuft weiter", async (t) => {
+  await imAnruf();
+  const { fragen, frei, antworten } = kern(t);
+  let nLoesen;
+  const notiz = new Promise((r) => (nLoesen = r));
+  nachlaufend({}, () => notiz);
+  fragen(1);
+  await settle();
+  frei(1);
+  nLoesen(true);
+  await settle();
+  assert.deepEqual(antworten(), []);
+  assert.equal(S().sichert, false);
+  assert.equal(S().state, "listening");
+});
+
+test("Der Kern hält: die Sperre ist weg, ein neuer Beitrag entwertet „Ohne Sichern beenden“", async (t) => {
+  await gespraech();
+  const { fragen, haelt, entwertet } = kern(t);
+  tauri.handlers.conversation_append_entry = ablehnen("db");
+  await S().sendText("Eins");
+  await settle();
+  fragen(1);
+  await settle();
+  assert.equal(S().sichert, true);
+  haelt(1);
+  assert.equal(S().sichert, false);
+  await settle();
+  assert.deepEqual(entwertet(), []);
+  await S().sendText("Zwei");
+  await settle();
+  assert.deepEqual(entwertet(), [{ nummer: 1 }]);
+});
+
+test("Die Freigabe des Kerns geht verloren: die Nachfrage hebt die Sperre auf, vorher nicht", async (t) => {
+  await gespraech();
+  const { fragen } = kern(t);
+  let laufend = 1;
+  tauri.handlers.quit_attempt = () => laufend;
+  fragen(1);
+  await settle(2300);
+  assert.equal(S().sichert, true);
+  laufend = null;
+  await settle(2100);
+  assert.equal(S().sichert, false);
 });
 
 test("Speichern scheitert: der Beitrag bleibt offen und wird beim nächsten nachgeholt", async () => {

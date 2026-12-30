@@ -18,6 +18,8 @@ pub enum Grund {
     Besprechung,
     Vorlesen,
     Anruf,
+    /// Die App wird gerade beendet, kein Manager-Zustand (nicht in `GRUENDE`).
+    Beenden,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -37,16 +39,31 @@ pub struct UpdateGateStatus {
 }
 
 #[derive(Default)]
-struct Gate {
+pub(crate) struct Gate {
     installation: Option<(String, Instant, bool)>,
     starts: BTreeMap<u64, Grund>,
     next: u64,
     gemeldet: Option<UpdateGateStatus>,
+    /// Das Beenden besitzt das Tor.
+    beenden: bool,
 }
 
 impl Gate {
+    fn belegt_durch(&self, zustand: Option<Grund>) -> Option<Grund> {
+        self.starts.values().next().copied().or(zustand).or(self.beenden.then_some(Grund::Beenden))
+    }
+    /// `true`: das Tor gehoert dem Beenden. Eine Installation hat Vorrang; nur eine
+    /// unbestaetigte verfaellt nach `FRIST`.
+    pub(crate) fn beenden_beginnen(&mut self, jetzt: Instant) -> bool {
+        self.expire(jetzt);
+        self.beenden = self.beenden || self.installation.is_none();
+        self.beenden
+    }
+    pub(crate) fn beenden_abbrechen(&mut self) {
+        self.beenden = false;
+    }
     fn status(&self, grund: Option<Grund>) -> UpdateGateStatus {
-        let grund = self.starts.values().next().copied().or(grund);
+        let grund = self.belegt_durch(grund);
         UpdateGateStatus {
             belegt: self.installation.is_some() || grund.is_some(),
             installation: self.installation.is_some(),
@@ -68,7 +85,7 @@ impl Gate {
         }
         false
     }
-    fn abort(&mut self) {
+    pub(crate) fn abort(&mut self) {
         self.installation = None;
     }
     fn start(&mut self, grund: Grund, jetzt: Instant) -> Result<u64, &'static str> {
@@ -80,7 +97,7 @@ impl Gate {
         self.starts.insert(self.next, grund);
         Ok(self.next)
     }
-    fn begin(
+    pub(crate) fn begin(
         &mut self,
         version: String,
         grund: Option<Grund>,
@@ -90,7 +107,7 @@ impl Gate {
         if self.installation.is_some() {
             return Err(UpdateGateFehler::UpdateLaeuft);
         }
-        if let Some(grund) = self.starts.values().next().copied().or(grund) {
+        if let Some(grund) = self.belegt_durch(grund) {
             return Err(UpdateGateFehler::Belegt(grund));
         }
         self.installation = Some((version, jetzt, false));
@@ -113,6 +130,7 @@ static GATE: Mutex<Gate> = Mutex::new(Gate {
     starts: BTreeMap::new(),
     next: 0,
     gemeldet: None,
+    beenden: false,
 });
 
 fn erster_grund(zustaende: [Result<bool, ()>; 4]) -> Option<Grund> {
@@ -213,6 +231,19 @@ pub fn update_install_begin(app: AppHandle, version: String) -> Result<(), Updat
         }
     });
     Ok(())
+}
+
+/// Das Beenden beansprucht das Tor (lva#1375). `false`: eine Installation hat Vorrang.
+pub fn beenden_beginnen(app: &AppHandle) -> bool {
+    let frei = GATE.lock().unwrap_or_else(|e| e.into_inner()).beenden_beginnen(Instant::now());
+    geaendert(app);
+    frei
+}
+
+/// Die App bleibt offen. Die Meldung geht immer hinaus: ein Update kann darauf warten.
+pub fn beenden_abbrechen(app: &AppHandle) {
+    let mut gate = GATE.lock().unwrap_or_else(|e| e.into_inner());
+    gate.aendern(Gate::beenden_abbrechen, |gate| melde(app, gate));
 }
 
 /// Unmittelbar vor plugin-updater.install: ab hier keine automatische Freigabe.

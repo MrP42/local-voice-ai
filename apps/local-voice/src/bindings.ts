@@ -2488,6 +2488,13 @@ async updateSpaeter(version: string, bis: number) : Promise<Result<null, string>
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Nummer des Versuchs, der noch läuft, sonst `null`: Dann bleibt die App offen und
+ * die Oberfläche löst ihre Sperren, auch wenn `app-quit-released` verloren ging.
+ */
+async quitAttempt() : Promise<number | null> {
+    return await TAURI_INVOKE("quit_attempt");
+},
 async changeAppendTrailingSpaceSetting(enabled: boolean) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("change_append_trailing_space_setting", { enabled }) };
@@ -13373,7 +13380,11 @@ shared: boolean }
  * „das Strengste gewinnt“ zu `min`.
  */
 export type GrantMode = "off" | "ask" | "allow"
-export type Grund = "Diktat" | "Besprechung" | "Vorlesen" | "Anruf"
+export type Grund = "Diktat" | "Besprechung" | "Vorlesen" | "Anruf" | 
+/**
+ * Die App wird gerade beendet, kein Manager-Zustand (nicht in `GRUENDE`).
+ */
+"Beenden"
 /**
  * Ein Kanalzustand fuer die Oberflaeche (`MeetingEvent::Health`).
  * `Recovered` nimmt die Bedingung des Kanals zurueck; `VadUnavailable` und

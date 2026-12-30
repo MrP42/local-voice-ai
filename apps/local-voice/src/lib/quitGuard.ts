@@ -1,77 +1,180 @@
 import { emit, listen } from "@tauri-apps/api/event";
-import { exit } from "@tauri-apps/plugin-process";
 import { toast } from "sonner";
+import { commands } from "@/bindings";
 import i18n from "@/i18n";
-import { saveBeforeLeave } from "@/components/settings/meetings/notes/leaveGuard";
+import {
+  hatOffeneEntwuerfe,
+  saveBeforeLeave,
+} from "@/components/settings/meetings/notes/leaveGuard";
 import {
   oberflaecheFreigeben,
   oberflaecheSperren,
 } from "@/lib/sicherungssperre";
 import { useVoiceCallStore } from "@/stores/voiceCallStore";
 
-/** Zählt Versuche: nur der jüngste darf die Sperre aufheben oder auflegen. */
-let versuch = 0;
+/** Kennung der Meldung nach gescheitertem Sichern. */
+const MELDUNG = "beenden-ungesichert";
+
+/** So oft fragt eine gesperrte Oberfläche den Kern, ob der Versuch noch läuft. */
+const NACHFRAGE_MS = 2000;
+
+/** Der letzte Versuch, der nicht sichern konnte. */
+let ungesichert: { nummer: number; grund: string; gezeigt: boolean } | null =
+  null;
+
+/** Zählt Sicherungen: eine überholte oder zurückgenommene ändert nichts mehr. */
+let lauf = 0;
 
 /**
- * Der eine Weg, vor dem Ende der App alles zu sichern (Beenden und Installieren eines Updates): KI-Notizen und
- * Sprachgespräch zugleich, jedes mit eigener Frist unter der des Kerns. Was hängt oder scheitert, hält das andere
- * nicht auf. Währenddessen ist die Oberfläche gesperrt.
- *
- * `null` heißt gesichert: der Anruf ist beendet, die Sperre bleibt, bis die App endet oder `sicherungZuruecknehmen`
- * kommt. Sonst der Hinweis, was offen blieb: Sperre aufgehoben, der Anruf läuft weiter (lva#1367).
+ * Sperrt die Oberfläche und sichert KI-Notizen und Sprachgespräch zugleich,
+ * jedes mit eigener Frist unter der des Kerns: was hängt oder scheitert, hält
+ * das andere nicht auf (lva#1367). `null` heißt gesichert und aufgelegt, sonst
+ * steht hier, was offen blieb, und der Anruf läuft weiter. Die Sperre bleibt in
+ * jedem Fall bis `sicherungZuruecknehmen`.
  */
-export async function sichernVorEnde(): Promise<string | null> {
-  const nr = ++versuch;
+async function sichern(): Promise<{ offen: string | null; gilt: boolean }> {
+  const nr = ++lauf;
   oberflaecheSperren();
-  const { sichern } = useVoiceCallStore.getState();
   const [notizen, gespraech] = await Promise.all([
-    saveBeforeLeave().catch(() => false),
-    sichern().catch(() => false),
+    // Eingaben während des Sicherns zählen als ungesichert.
+    saveBeforeLeave().then(
+      (gut) => gut && !hatOffeneEntwuerfe(),
+      () => false,
+    ),
+    useVoiceCallStore
+      .getState()
+      .sichern()
+      .catch(() => false),
   ]);
-  // Überholt: ein neuer Versuch läuft oder dieser ist zurückgenommen, seine Antwort zählt nicht mehr.
-  if (nr !== versuch) return i18n.t("voiceCall.fehler.beenden_offen");
+  const offen = i18n.t("voiceCall.fehler.beenden_offen");
+  if (nr !== lauf) return { offen, gilt: false };
+  if (!notizen) {
+    const grund = i18n.t("meetings.enhanced.quitBlocked");
+    return { offen: gespraech ? grund : `${grund} ${offen}`, gilt: true };
+  }
   // Erst jetzt auflegen: scheitern die KI-Notizen, läuft der Anruf weiter.
-  if (notizen && gespraech && useVoiceCallStore.getState().gesichertAuflegen())
-    return null;
-  sicherungZuruecknehmen();
-  const offen = notizen ? [] : [i18n.t("meetings.enhanced.quitBlocked")];
-  // Ohne Auflegen trotz guter Notizen ist im Gespräch wieder etwas offen.
-  if (notizen || !gespraech)
-    offen.push(i18n.t("voiceCall.fehler.beenden_offen"));
-  return offen.join(" ");
+  const aufgelegt =
+    gespraech && useVoiceCallStore.getState().gesichertAuflegen();
+  return { offen: aufgelegt ? null : offen, gilt: true };
 }
 
-/** Die App bleibt offen: Sperre aufheben. */
+/** Die App bleibt offen: Sperre aufheben, der Anruf geht weiter. */
 export function sicherungZuruecknehmen(): void {
-  versuch++;
+  lauf++;
   oberflaecheFreigeben();
   useVoiceCallStore.getState().entsperren();
 }
 
 /**
- * Beenden über das Symbol im Infobereich: Der Kern fragt (`beenden.rs`), hier
- * werden offene Entwürfe gesichert. Scheitert das, bleibt die App offen
- * (lva#1360). Die Antwort trägt die Nummer der Frage, damit eine verspätete
- * keine spätere Frage beantwortet.
+ * Vor der Installation eines Updates, sie beendet die App. `null` heißt
+ * gesichert; endet die App dann doch nicht, `sicherungZuruecknehmen` aufrufen.
+ * Sonst der Hinweis, was offen blieb, und die Sperre ist schon aufgehoben.
+ */
+export async function sichernVorEnde(): Promise<string | null> {
+  const { offen, gilt } = await sichern();
+  if (offen !== null && gilt) sicherungZuruecknehmen();
+  return offen;
+}
+
+function meldungSchliessen(): void {
+  if (ungesichert?.gezeigt) toast.dismiss(MELDUNG);
+  ungesichert = null;
+}
+
+/**
+ * Nach jeder neuen Eingabe aufrufen, die verloren gehen kann: „Ohne Sichern
+ * beenden“ galt nur dem Stand, zu dem die Meldung erschien (lva#1375).
+ */
+export function verzichtEntwerten(): void {
+  if (!ungesichert) return;
+  const { nummer } = ungesichert;
+  meldungSchliessen();
+  void emit("app-quit-invalidated", { nummer });
+}
+
+type Gespraech = ReturnType<typeof useVoiceCallStore.getState>;
+const beitraege = (s: Gespraech): string =>
+  JSON.stringify(
+    s.lines.filter((l) => l.role === "user").map((l) => [l.id, l.text]),
+  );
+
+/** Im Gespräch wird gesprochen oder es kommt ein Beitrag dazu: eine neue Eingabe. */
+function neueEingabe(jetzt: Gespraech, vorher: Gespraech): boolean {
+  return (
+    (jetzt.state === "hearing" && vorher.state !== "hearing") ||
+    (jetzt.lines !== vorher.lines && beitraege(jetzt) !== beitraege(vorher))
+  );
+}
+
+/**
+ * Beenden über das Symbol im Infobereich (`beenden.rs`). Hier wird nur
+ * gesichert, gemeldet und um den Verzicht gebeten; ob die App endet, entscheidet
+ * allein der Kern. Alles trägt die Nummer des Versuchs.
+ *
+ * - `app-quit-requested` n: sichern, dann genau eine `app-quit-ready`
+ * - `app-quit-held` n: Antwort „nicht gesichert“ angenommen, Meldung zeigen
+ * - `app-quit-released` n: Versuch vorbei, die App bleibt offen
+ *
+ * Gesperrt ist die Oberfläche vom Fragen bis zu einem der beiden letzten. Gehen
+ * sie verloren, sagt `commands.quitAttempt()`, dass der Versuch vorbei ist.
  */
 export function installQuitGuard(): () => void {
-  const unlisten = listen<number>("app-quit-requested", async (event) => {
-    // Genau eine Antwort je Frage: der Kern nimmt die erste.
-    const offen = await sichernVorEnde();
-    const gesichert = offen === null;
-    if (!gesichert) {
-      toast.error(offen, {
-        id: "beenden-ungesichert",
+  let versuch: number | null = null;
+  let nachfrage: ReturnType<typeof setInterval> | undefined;
+  const freigeben = (nummer: number) => {
+    if (versuch !== nummer) return;
+    versuch = null;
+    clearInterval(nachfrage);
+    sicherungZuruecknehmen();
+  };
+  const sperren = (nummer: number) => {
+    versuch = nummer;
+    clearInterval(nachfrage);
+    nachfrage = setInterval(() => {
+      void commands.quitAttempt().then(
+        (laufend) => laufend !== nummer && freigeben(nummer),
+        () => undefined,
+      );
+    }, NACHFRAGE_MS);
+  };
+  const hoerer = [
+    listen<number>("app-quit-requested", async ({ payload: nummer }) => {
+      meldungSchliessen();
+      sperren(nummer);
+      const { offen, gilt } = await sichern();
+      // Inzwischen zurückgenommen oder überholt: das Ergebnis gilt niemandem mehr.
+      if (!gilt) return;
+      if (offen !== null)
+        ungesichert = { nummer, grund: offen, gezeigt: false };
+      await emit("app-quit-ready", { nummer, gesichert: offen === null });
+    }),
+    listen<number>("app-quit-held", ({ payload: nummer }) => {
+      freigeben(nummer);
+      if (ungesichert?.nummer !== nummer) return;
+      ungesichert.gezeigt = true;
+      toast.error(ungesichert.grund, {
+        id: MELDUNG,
         duration: 30_000,
         action: {
           label: i18n.t("meetings.enhanced.quitAnyway"),
-          onClick: () => void exit(0),
+          onClick: () => {
+            if (ungesichert?.nummer !== nummer) return;
+            void emit("app-quit-discard", { nummer });
+          },
         },
       });
-    }
-    await emit("app-quit-ready", { nummer: event.payload, gesichert });
+    }),
+    listen<number>("app-quit-released", ({ payload: nummer }) => {
+      freigeben(nummer);
+      if (ungesichert?.nummer === nummer) meldungSchliessen();
+    }),
+  ];
+  const abbestellen = useVoiceCallStore.subscribe((jetzt, vorher) => {
+    if (ungesichert && neueEingabe(jetzt, vorher)) verzichtEntwerten();
   });
   return () => {
-    void unlisten.then((fn) => fn());
+    abbestellen();
+    clearInterval(nachfrage);
+    hoerer.forEach((h) => void h.then((fn) => fn()));
   };
 }
