@@ -1442,6 +1442,38 @@ async fn localhost_ipv4_gebunden_auch_nach_listener_ende() {
 }
 
 #[tokio::test]
+async fn localhost_behaelt_den_geprueften_hostnamen() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+
+    // Ein Server mit mehreren Namen: nur `localhost` ist das lokale Modell.
+    let server = FakeServer::start(|req| {
+        if req
+            .headers
+            .get("host")
+            .is_some_and(|h| h.starts_with("localhost:"))
+        {
+            lokale_auskunft(req)
+        } else {
+            Reply::json(200, serde_json::json!({"remote_host":"https://ollama.com"}))
+        }
+    })
+    .await;
+    let (antwort, _) = localhost_chat(server.port).await;
+    assert!(antwort.is_ok());
+    assert_eq!(server.count("/v1/chat/completions"), 1);
+    for req in server.requests() {
+        assert_eq!(req.headers["host"], format!("localhost:{}", server.port));
+    }
+}
+
+#[tokio::test]
+async fn localhost_mit_tls_gilt_nicht_als_geprueft() {
+    let auskunft = crate::llm_client::ollama_lokal("https://localhost:9/v1", "m", true).await;
+    assert!(!auskunft.lokal);
+    assert_eq!(auskunft.ip, None);
+}
+
+#[tokio::test]
 async fn localhost_ipv4_schweigt_kein_ausweichen() {
     use crate::managers::tts::providers::test_http::{FakeServer, Reply};
     use std::net::{IpAddr, Ipv4Addr};

@@ -278,6 +278,12 @@ pub(crate) async fn ollama_lokal(
         };
     }
 
+    // Mit TLS gehört der Name zur Prüfung des Zertifikats, der Versand ließe sich
+    // nicht an die geprüfte Adresse binden. Ohne Bindung keine lokale Freigabe.
+    if url.scheme() != "http" {
+        return Modellauskunft::default();
+    }
+
     let mut adressen = [
         IpAddr::V4(Ipv4Addr::LOCALHOST),
         IpAddr::V6(Ipv6Addr::LOCALHOST),
@@ -300,6 +306,14 @@ pub(crate) async fn ollama_lokal(
         }
     }
     Modellauskunft::default()
+}
+
+fn ollama_kopf(kopf: &reqwest::header::HeaderMap) -> bool {
+    kopf.contains_key("x-ollama-version")
+        || kopf.get("server").is_some_and(|v| {
+            v.to_str()
+                .is_ok_and(|s| s.to_ascii_lowercase().contains("ollama"))
+        })
 }
 
 /// Nur ein abgelehnter oder abgelaufener Verbindungsaufbau erlaubt den
@@ -371,11 +385,7 @@ async fn pruefe_modell(
             }
         }
         let status = resp.status();
-        ollama |= resp.headers().contains_key("x-ollama-version")
-            || resp.headers().get("server").is_some_and(|v| {
-                v.to_str()
-                    .is_ok_and(|s| s.to_ascii_lowercase().contains("ollama"))
-            });
+        ollama |= ollama_kopf(resp.headers());
         if let Ok(bytes) = resp.bytes().await {
             route_fehlt = matches!(status.as_u16(), 404 | 405);
             if let Ok(info) = serde_json::from_slice::<Value>(&bytes) {
@@ -384,7 +394,7 @@ async fn pruefe_modell(
                 } else if info["details"].is_object() || info["model_info"].is_object() {
                     ollama = true;
                     lokal = status.is_success() && info.get("error").is_none();
-                } else if status.is_success() && !info["error"].is_null() {
+                } else if status.is_success() && info["error"].is_string() {
                     // LM Studio beantwortet unbekannte Pfade mit 200 und einer Fehlermeldung.
                     route_fehlt = true;
                 }
@@ -395,18 +405,19 @@ async fn pruefe_modell(
     if !bekannt && !ollama {
         let abruf = |url: String| async {
             let resp = client.get(url).send().await.ok()?;
-            Some((resp.status().is_success(), resp.bytes().await.ok()?))
+            let kopf = ollama_kopf(resp.headers());
+            Some((resp.status().is_success(), kopf, resp.bytes().await.ok()?))
         };
         let (version, startseite) = tokio::join!(
             abruf(format!("{ursprung}/api/version")),
             abruf(ursprung.to_owned()),
         );
         route_fehlt &= version.is_some() && startseite.is_some();
-        ollama = version.is_some_and(|(erfolg, bytes)| {
-            erfolg
+        ollama = version.is_some_and(|(erfolg, kopf, bytes)| {
+            kopf || erfolg
                 && serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| v["version"].is_string())
-        }) || startseite.is_some_and(|(erfolg, bytes)| {
-            erfolg && String::from_utf8_lossy(&bytes).trim() == "Ollama is running"
+        }) || startseite.is_some_and(|(erfolg, kopf, bytes)| {
+            kopf || erfolg && String::from_utf8_lossy(&bytes).trim() == "Ollama is running"
         });
     }
     let Ok(mut cache) = AUSKUNFT.lock() else {

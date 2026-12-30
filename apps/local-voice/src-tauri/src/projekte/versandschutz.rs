@@ -3,6 +3,7 @@ use super::dienst::{klasse_aus_text, ProjektDienst};
 use super::herkunft::{besprechung_link, buch_id, buch_link, recherche_link, seite_link};
 use super::tor::klasse_wirksam;
 use super::zustand::{ProjekteZustand, Seitenbindung};
+use crate::library_layout::Fingerabdruck;
 use crate::llm_versand::{fehler::grund, VersandFehler};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -178,67 +179,40 @@ pub(super) struct Bestand {
     zuordnungen: Vec<(String, String)>,
 }
 
-type Fingerabdruck = BTreeMap<PathBuf, Option<[u8; 32]>>;
-
 pub(super) struct Buchindex {
     data: PathBuf,
     fassung: u64,
     stand: Fingerabdruck,
-    buecher: BTreeMap<String, BTreeSet<String>>,
+    pub(super) buecher: BTreeMap<String, BTreeSet<String>>,
 }
 
-// Nur der Seitenindex und die Buchdateien tragen Zuordnungen im Inhalt.
-// Bei Fassungen zählen allein die Namen der Seitenverzeichnisse.
 fn buchstand(data: &Path) -> Option<Fingerabdruck> {
-    use crate::library_layout::{gueltige_seite, gueltiges_buch, BIBLIOTHEK, BUCH_JSON, FASSUNGEN};
-    let mut stand = Fingerabdruck::new();
-    let mut erfassen = |pfad: &Path, datei: bool| {
-        let meta = match std::fs::symlink_metadata(pfad) {
-            Ok(meta) => meta,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(false),
-            Err(_) => return None,
-        };
-        if datei {
-            if !meta.is_file() {
-                return None;
-            }
-            let bytes = std::fs::read(pfad).ok()?;
-            stand.insert(pfad.to_owned(), Some(Sha256::digest(bytes).into()));
-        } else {
-            if !meta.is_dir() {
-                return None;
-            }
-            stand.insert(pfad.to_owned(), None);
-        }
-        Some(true)
-    };
-    erfassen(&crate::library_layout::index_pfad(data), true)?;
-    for ordner in [BIBLIOTHEK, "books"] {
-        let wurzel = data.join(ordner);
-        if !erfassen(&wurzel, false)? {
-            continue;
-        }
-        for eintrag in std::fs::read_dir(wurzel).ok()? {
-            let pfad = eintrag.ok()?.path();
-            if !gueltiges_buch(pfad.file_name()?.to_str()?) {
-                continue;
-            }
-            erfassen(&pfad, false)?;
-            erfassen(&pfad.join(BUCH_JSON), true)?;
-            let fassungen = pfad.join(FASSUNGEN);
-            if ordner == BIBLIOTHEK && erfassen(&fassungen, false)? {
-                for fassung in std::fs::read_dir(fassungen).ok()? {
-                    let fassung = fassung.ok()?;
-                    if gueltige_seite(fassung.file_name().to_str()?)
-                        && fassung.file_type().ok()?.is_dir()
-                    {
-                        erfassen(&fassung.path(), false)?;
-                    }
-                }
-            }
+    crate::library_layout::versand_stand(data, None)
+}
+
+/// Prüfsumme und Zuordnung stammen aus denselben gelesenen Bytes. Der zweite
+/// Durchgang erkennt eine Änderung während des ersten.
+pub(super) fn buchindex_lesen(
+    data: PathBuf,
+    fassung: u64,
+    alt: Option<Arc<Buchindex>>,
+) -> Option<Arc<Buchindex>> {
+    if let Some(index) = alt {
+        if index.stand == buchstand(&data)? {
+            return Some(index);
         }
     }
-    Some(stand)
+    let mut buecher = BTreeMap::new();
+    let stand = crate::library_layout::versand_stand(&data, Some(&mut buecher))?;
+    if stand != buchstand(&data)? {
+        return None;
+    }
+    Some(Arc::new(Buchindex {
+        data,
+        fassung,
+        stand,
+        buecher,
+    }))
 }
 
 #[derive(Clone)]
@@ -381,26 +355,9 @@ impl ProjektDienst {
             .take()
             .filter(|index| index.data == data && index.fassung == fassung);
         let data = data.to_owned();
-        let index = tokio::task::spawn_blocking(move || {
-            let stand = buchstand(&data)?;
-            if let Some(index) = alt {
-                if index.stand == stand {
-                    return Some(index);
-                }
-            }
-            let buecher = crate::library_layout::versand_buecher(&data)?;
-            if stand != buchstand(&data)? {
-                return None;
-            }
-            Some(Arc::new(Buchindex {
-                data,
-                fassung,
-                stand,
-                buecher,
-            }))
-        })
-        .await
-        .ok()??;
+        let index = tokio::task::spawn_blocking(move || buchindex_lesen(data, fassung, alt))
+            .await
+            .ok()??;
         *slot = Some(index.clone());
         Some(index)
     }
@@ -652,10 +609,23 @@ pub(crate) async fn senden<E>(
         Err(e) => return Err(fehler(e)),
     };
     if let Some(ip) = ip {
+        // Der Host-Kopf bleibt wie bei der Prüfung, sonst könnte ein Server
+        // mit mehreren Namen an derselben Adresse einen anderen Dienst wählen.
         let url = anfrage.url_mut();
-        if url.host_str() != Some("localhost") || url.set_ip_host(ip).is_err() {
+        let host = match url.port() {
+            Some(port) => format!("localhost:{port}"),
+            None => "localhost".to_owned(),
+        };
+        let Ok(host) = reqwest::header::HeaderValue::from_str(&host) else {
+            return Err(sperrfehler);
+        };
+        if url.scheme() != "http"
+            || url.host_str() != Some("localhost")
+            || url.set_ip_host(ip).is_err()
+        {
             return Err(sperrfehler);
         }
+        anfrage.headers_mut().insert(reqwest::header::HOST, host);
     }
     let Some(Versandschutz { guard, stand }) = netzschutz else {
         return client.execute(anfrage).await.map_err(fehler);
@@ -897,6 +867,12 @@ impl Nachweis {
             self
         };
         HERKUNFT.scope(nachweis, lauf).await
+    }
+
+    /// Für Einstiege, die selbst auf die Laufzeit warten.
+    #[cfg(test)]
+    pub(crate) fn mit_synchron<T>(self, lauf: impl FnOnce() -> T) -> T {
+        HERKUNFT.sync_scope(self, lauf)
     }
 
     /// Die Modellauskunft läuft ohne Leseschutz. Nur für eine Netzroute
