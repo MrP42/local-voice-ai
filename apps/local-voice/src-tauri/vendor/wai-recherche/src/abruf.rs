@@ -183,8 +183,8 @@ impl SichererAbruf {
             Some(Host::Ipv4(a)) => (None, vec![IpAddr::V4(a)]),
             Some(Host::Ipv6(a)) => (None, vec![IpAddr::V6(a)]),
             Some(Host::Domain(d)) => {
-                let adressen = tokio::net::lookup_host((d, port))
-                    .await
+                let adressen = crate::uebergabe(tokio::net::lookup_host((d, port)))
+                    .await?
                     .map_err(|_| RechercheFehler::DnsFehler)?;
                 (Some(d.to_string()), adressen.map(|s| s.ip()).collect())
             }
@@ -218,21 +218,17 @@ impl SichererAbruf {
             b = b.resolve_to_addrs(d, &adressen);
         }
         let client = b.build().map_err(|_| RechercheFehler::Netzwerk)?;
-        let mut antwort = client
-            .get(url.clone())
-            .header(
-                "Accept",
-                "text/html, application/xhtml+xml, text/plain;q=0.8",
-            )
-            .send()
-            .await
-            .map_err(|e| {
-                if e.is_timeout() {
-                    RechercheFehler::Zeitueberschreitung
-                } else {
-                    RechercheFehler::Netzwerk
-                }
-            })?;
+        let anfrage = client.get(url.clone()).header(
+            "Accept",
+            "text/html, application/xhtml+xml, text/plain;q=0.8",
+        );
+        let mut antwort = crate::uebergabe(anfrage.send()).await?.map_err(|e| {
+            if e.is_timeout() {
+                RechercheFehler::Zeitueberschreitung
+            } else {
+                RechercheFehler::Netzwerk
+            }
+        })?;
         let status = antwort.status();
         if status.is_redirection() {
             let ort = antwort

@@ -106,6 +106,15 @@ where
     }
 }
 
+/// Auch direkte Registry-Aufrufe müssen die Herkunft mitführen. Die
+/// konkreten Adapter halten den Leser erst am Transport, nie beim Abspielen.
+async fn vor_versuch(provider: &dyn TtsProvider) -> Result<(), TtsError> {
+    if let Some(url) = provider.use_subject().base_url {
+        super::openai_speech::netzschutz(&url).await?;
+    }
+    Ok(())
+}
+
 /// Stream mit Wiederholung: leitet die Chunks des Anbieters an `sink` weiter
 /// und merkt sich, ob schon einer beim Hörer angekommen ist. Je Versuch ein
 /// eigener, begrenzter Zwischenkanal; ein Fehler vor dem ersten weitergeleiteten
@@ -125,6 +134,7 @@ pub async fn stream_with_retry(
         let (tx, mut rx) = mpsc::channel::<AudioChunk>(FORWARD_CAPACITY);
         let (sink, tracker, what) = (sink.clone(), tracker.clone(), what.clone());
         async move {
+            vor_versuch(provider).await?;
             let produce = provider.stream_synthesize(text, opts, cancel, tx);
             let forward = async {
                 while let Some(chunk) = rx.recv().await {
@@ -373,13 +383,15 @@ impl ProviderRegistry {
         let cancel = guard.token().clone();
         let tracker = DeliveryTracker::default();
         let safety_net = opts.timeout.saturating_add(SAFETY_GRACE);
-        with_retry(&self.retry, &cancel, &tracker, |_attempt| {
+        with_retry(&self.retry, &cancel, &tracker, |_attempt| async {
+            vor_versuch(&*provider).await?;
             guarded(
                 &cancel,
                 safety_net,
                 provider_id,
                 provider.synthesize(text, opts, &cancel),
             )
+            .await
         })
         .await
     }

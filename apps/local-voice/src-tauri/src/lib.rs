@@ -441,6 +441,7 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     konto::init(app_handle);
     // ADR-0026 PR-7: Suite-Projekte und Recherche (Dateien oeffnen beim ersten Gebrauch).
     app_handle.manage(projekte::zustand::ProjekteZustand::neu(app_handle.clone()));
+    projekte::versandschutz::installieren(app_handle);
     projekte::zustand::pflege_starten(app_handle);
     app_handle.manage(tray::CurrentTrayIconState::new());
 
@@ -2255,6 +2256,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             local_update::local_update_install,
             update_gate::update_gate_status,
             update_gate::update_install_begin,
+            update_install::update_angebot,
             update_install::update_download,
             update_install::update_install_run,
             update_gate::update_install_abort,
@@ -2519,6 +2521,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             voice_call::schnittstellen::ipc::voice_call_interface_end,
             voice_call::schnittstellen::ipc::voice_call_interface_utterance,
             voice_call::voice_call_synthesize,
+            voice_call::voice_call_hoerprobe,
             // lva#556 (G2): Speicher der eigenen Assistenten-Profile (Dateien, nicht Inhalt)
             voice_call::assistenten::voice_assistants_list,
             voice_call::assistenten::voice_assistant_read,
@@ -2908,6 +2911,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             library::library_cover_clear,
             library::library_cover_candidates,
             library::library_cover_from_audio,
+            library::library_cover_preview,
             library::library_cover_preview_clear,
             library::library_audio_import,
             library::library_audio_import_tracks,
@@ -3313,7 +3317,9 @@ pub fn run(cli_args: CliArgs) {
             // thread and exit. Deliberately skips the window, tray, overlay, audio
             // recorder (so it never opens the mic, even with always_on_microphone),
             // signal handlers, and autostart that initialize_core_logic sets up.
+            projekte::versandschutz::profil_installieren(app.handle());
             if headless_mode {
+                projekte::versandschutz::headless();
                 // TTS-Selbsttest: braucht weder Modelle noch Mikrofon — nur den
                 // TtsManager. Misst Serverstart und Synthese, validiert das WAV
                 // und beendet den Prozess mit einem CI-tauglichen Exit-Code.

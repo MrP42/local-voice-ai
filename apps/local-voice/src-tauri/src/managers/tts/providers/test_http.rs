@@ -129,9 +129,10 @@ impl Reply {
 type Handler = Arc<dyn Fn(&Req) -> Reply + Send + Sync>;
 
 pub(crate) struct FakeServer {
-    /// `http://127.0.0.1:<port>`
+    /// HTTP-Ursprung des Listeners.
     pub root: String,
     pub port: u16,
+    pub connections: Arc<AtomicUsize>,
     requests: Arc<Mutex<Vec<Req>>>,
     /// Gestückelte Antworten, bei denen das Schreiben scheiterte.
     pub client_gone: Arc<AtomicUsize>,
@@ -149,12 +150,21 @@ impl Drop for FakeServer {
 impl FakeServer {
     pub async fn start(handler: impl Fn(&Req) -> Reply + Send + Sync + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
+        Self::start_auf(listener, handler)
+    }
+
+    pub fn start_auf(
+        listener: TcpListener,
+        handler: impl Fn(&Req) -> Reply + Send + Sync + 'static,
+    ) -> Self {
+        let adresse = listener.local_addr().unwrap();
+        let connections = Arc::new(AtomicUsize::new(0));
         let handler: Handler = Arc::new(handler);
         let requests = Arc::new(Mutex::new(Vec::new()));
         let client_gone = Arc::new(AtomicUsize::new(0));
         let finished = Arc::new(AtomicUsize::new(0));
         let task = {
+            let connections = connections.clone();
             let (requests, client_gone, finished) =
                 (requests.clone(), client_gone.clone(), finished.clone());
             tokio::spawn(async move {
@@ -162,6 +172,7 @@ impl FakeServer {
                     let Ok((sock, _)) = listener.accept().await else {
                         break;
                     };
+                    connections.fetch_add(1, Ordering::SeqCst);
                     tokio::spawn(handle(
                         sock,
                         handler.clone(),
@@ -173,13 +184,19 @@ impl FakeServer {
             })
         };
         Self {
-            root: format!("http://127.0.0.1:{port}"),
-            port,
+            root: format!("http://{adresse}"),
+            port: adresse.port(),
+            connections,
             requests,
             client_gone,
             finished,
             task,
         }
+    }
+
+    pub async fn stop(mut self) {
+        self.task.abort();
+        let _ = (&mut self.task).await;
     }
 
     pub fn requests(&self) -> Vec<Req> {

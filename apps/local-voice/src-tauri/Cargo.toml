@@ -1,6 +1,6 @@
 [package]
 name = "local-voice-ai"
-version = "0.31.30"
+version = "0.31.32"
 description = "Local Voice AI - lokale Sprach-KI (Diktat, Vorlesen, Stimmen, Übersetzung)"
 authors = ["Patrick Wolff"]
 edition = "2021"
@@ -404,6 +404,8 @@ tao = { git = "https://github.com/cjpais/tao", rev = "c3bee28c1d446d95f08c95c3b6
 tao-macros = { git = "https://github.com/cjpais/tao", rev = "c3bee28c1d446d95f08c95c3b6f8d4bde052b876" }
 # RUSTSEC-2026-0459: sqlx-sqlite 0.9.0 mit libsqlite3-sys 0.39 (SQLite 3.54), siehe vendor/sqlx-sqlite/WAI-VENDOR.md.
 sqlx-sqlite = { path = "vendor/sqlx-sqlite" }
+# Gescheiterten Start des Installers melden (lva#1383), siehe vendor/tauri-plugin-updater/WAI-VENDOR.md.
+tauri-plugin-updater = { path = "vendor/tauri-plugin-updater" }
 
 [dev-dependencies]
 tempfile = "3"

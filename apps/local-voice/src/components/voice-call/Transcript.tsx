@@ -5,6 +5,8 @@ import { commands } from "@/bindings";
 import { splitStory, type StorySegment } from "./guide/steps";
 import { listen } from "@tauri-apps/api/event";
 import { useSpeakers } from "./guide/useSpeakers";
+import { useVoiceCallStore } from "@/stores/voiceCallStore";
+import { hinweisAusFehler } from "./projekt";
 import type {
   Denkprozess,
   VoiceLine,
@@ -172,7 +174,7 @@ export const Transcript: React.FC<{
     };
   }, []);
   // lva#394 C3: Geschichte mit Markern über die Vorlese-Pipeline (schaltet die Stimmen selbst).
-  const toggleRead = async (id: number, text: string) => {
+  const toggleRead = async ({ id, text, stimme }: VoiceLine) => {
     if (reading === id) {
       setReading(null);
       await commands.ttsCancel().catch(() => undefined);
@@ -180,7 +182,20 @@ export const Transcript: React.FC<{
     }
     heardSpeaking.current = false;
     setReading(id);
-    const r = await commands.ttsSpeakText(text).catch(() => null);
+    const r = await commands.ttsSpeakText(text, {
+      gespraech: {
+        conversation_id: stimme?.conversationId ?? "",
+        request_id: stimme?.requestId ?? "",
+      },
+    }).catch((error: unknown) => ({ status: "error" as const, error }));
+    if (r.status === "error") {
+      const hinweis = hinweisAusFehler(r.error);
+      if (hinweis?.code === "projekt.klasse_ziel") {
+        useVoiceCallStore.setState((s) => s.lines.some((l) => l.id === id)
+          ? { projektHinweis: { ...hinweis, conversationId: stimme?.conversationId } }
+          : {});
+      }
+    }
     if (!r || r.status === "error")
       setReading((cur) => (cur === id ? null : cur));
   };
@@ -412,7 +427,7 @@ export const Transcript: React.FC<{
                       type="button"
                       data-testid="story-read"
                       aria-pressed={reading === line.id}
-                      onClick={() => void toggleRead(line.id, line.text)}
+                      onClick={() => void toggleRead(line)}
                       className="inline-flex items-center gap-1 -my-1 px-1.5 h-7 rounded cursor-pointer text-text/80 hover:bg-mid-gray/15 hover:text-logo-primary"
                     >
                       {reading === line.id ? (

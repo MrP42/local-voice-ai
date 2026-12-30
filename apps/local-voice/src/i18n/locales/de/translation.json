@@ -3152,6 +3152,7 @@
         },
         "noticeRequired": "Hinweis an Teilnehmende ist Pflicht vor der Aufnahme",
         "noticeRequiredDescription": "Die Aufnahme startet erst, wenn der Hinweis kopiert oder eingefügt wurde oder Sie „mündlich informiert“ bestätigt haben.",
+        "profileFailed": "Das Regelwerk „{{profile}}“ wurde nicht übernommen. Es gilt weiter die angezeigte Auswahl. Bitte versuch es noch einmal.",
         "noticeRequiredNeedsFeature": "Schalten Sie zuerst „Hinweis an Teilnehmende“ unter Eingabe › Besprechungen ein.",
         "disclaimer": "Die Einstufung beruht auf den dokumentierten Angaben der Anbieter (Stand 06.10.2026) und ist keine Rechtsberatung."
     },
@@ -4473,6 +4474,12 @@
       "title": "Update fehlgeschlagen",
       "description": "Die neue Version konnte nicht heruntergeladen oder installiert werden. Die laufende Version bleibt unverändert.",
       "retry": "Erneut versuchen"
+    },
+    "updateGeaendert": "Das Update hat sich inzwischen geändert. Bitte bestätige es noch einmal.",
+    "releaseFailed": {
+      "title": "Sperre für das Update besteht noch",
+      "description": "Aufnahme, Vorlesen und Sprachgespräche starten erst wieder, wenn sie gelöst ist, spätestens nach zehn Minuten.",
+      "retry": "Sperre lösen"
     },
     "preparing": "Wird vorbereitet...",
     "checkForUpdates": "Nach Updates suchen",
@@ -5895,7 +5902,8 @@
         "youtube_no_subtitles": "Dieses Video hat keine Untertitel.",
         "youtube_cancelled": "Abgebrochen.",
         "target_not_empty": "Dieser Eintrag ist nicht mehr leer. Der Link wurde nicht übernommen.",
-        "meeting_not_found": "Der Eintrag, in den der Link soll, existiert nicht mehr."
+        "meeting_not_found": "Der Eintrag, in den der Link soll, existiert nicht mehr.",
+        "youtube_blocked_local_only": "YouTube ist gesperrt, weil das Regelwerk auf „Nur lokal“ steht: Es geht keine Anfrage an YouTube. Ändern lässt sich das in den Einstellungen unter „KI-Modelle & Anbieter“."
       },
       "player": {
         "region": "YouTube-Video",
@@ -5905,6 +5913,9 @@
         "openExternal": "Auf YouTube öffnen",
         "play": "Video abspielen",
         "privacy": "Beim Abspielen verbindet sich die App mit YouTube. Wiedergabe und Werbung bleiben unverändert.",
+        "localOnly": "Das Video ist gesperrt, weil das Regelwerk auf „Nur lokal“ steht. Ändern lässt sich das in den Einstellungen unter „KI-Modelle & Anbieter“.",
+        "rulesUnknown": "Das Video ist gesperrt, bis feststeht, welches Regelwerk gilt.",
+        "openRules": "Einstellungen öffnen",
         "loading": "Player wird geladen …",
         "retry": "Erneut versuchen",
         "resize": "Höhe des Videos ändern",
@@ -10333,7 +10344,20 @@
       "apply": "Übernehmen",
       "fromFile": "Eigenes Bild …",
       "searchAgain": "Erneut suchen",
-      "privacy": "Gesucht wird im Hörbuch selbst und bei Open Library. Hinaus gehen nur ISBN bzw. Titel und Autor.",
+      "online": {
+        "search": "Bei Open Library suchen",
+        "again": "Erneut bei Open Library suchen",
+        "hint": "Bisher wurde nur im Hörbuch selbst gesucht. Auf Klick fragt die App Open Library an (openlibrary.org, Internet Archive, USA) und sendet dabei {{what}}. Für die Vorschaubilder sendet die App die Cover-IDs an covers.openlibrary.org und folgt möglichen Weiterleitungen zu archive.org und Servern unter *.us.archive.org. Ohne Klick verlässt nichts dieses Gerät.",
+        "done": "Bei Open Library gesucht (openlibrary.org, Internet Archive, USA); gesendet wurden {{what}}. Für die Vorschaubilder sendet die App die Cover-IDs an covers.openlibrary.org und folgt möglichen Weiterleitungen zu archive.org und Servern unter *.us.archive.org.",
+        "sendTitle": "der Titel „{{title}}“",
+        "sendTitleAuthors": "der Titel „{{title}}“ und die Autoren „{{authors}}“",
+        "sendIsbnThen": "die ISBN {{isbn}} und in einer zweiten Anfrage {{rest}}",
+        "blocked": {
+          "unknown": "Noch steht nicht fest, welches Datenschutzprofil gilt (es wird geladen oder gerade gewechselt). Bis dahin ist die Suche bei Open Library gesperrt.",
+          "localOnly": "Die Suche bei Open Library ist gesperrt, weil das Profil „Nur lokal“ eingestellt ist. Titel und Autoren bleiben auf diesem Gerät. Ein eigenes Bild oder das Bild aus der Hördatei geht weiterhin.",
+          "project": "Die Suche bei Open Library ist für diesen Eintrag gesperrt, weil er zu einem geschützten Projekt gehört. Titel und Autoren bleiben auf diesem Gerät. Ein eigenes Bild oder das Bild aus der Hördatei geht weiterhin."
+        }
+      },
       "choices": "Cover zur Auswahl",
       "current": "Aktuell",
       "fromAudio": "Aus dem Hörbuch",
@@ -10366,7 +10390,7 @@
     "deleteBody": "Eintrag, Cover und importiertes Hörbuch werden gelöscht. Die Seite im Vorlesen bleibt erhalten.",
     "cancel": "Abbrechen",
     "refetch": "Metadaten neu abrufen",
-    "privacyHint": "Open Library: gesendet werden nur Titel, Autor oder ISBN, nie Buchtext",
+    "privacyHint": "Open Library: gesendet werden nur Titel, Autor oder ISBN, nie Buchtext. Für die Vorschaubilder sendet die App die Cover-IDs an covers.openlibrary.org und folgt möglichen Weiterleitungen zu archive.org und Servern unter *.us.archive.org.",
     "metadataApplied": "Metadaten übernommen.",
     "searchOpenLibrary": "Bei Open Library suchen",
     "searching": "Suche …",
@@ -11055,7 +11079,8 @@
       "abgerufen": "abgerufen {{zeit}}"
     },
     "vorlesen": {
-      "nurLokal": "Bei personenbezogenen Inhalten nur mit lokaler Sprachausgabe."
+      "nurLokal": "Bei personenbezogenen Inhalten nur mit lokaler Sprachausgabe.",
+      "lokalWeiter": "Dieser Inhalt ist geschützt. Eine lokale Stimme liest weiter, es wird nichts ins Netz gesendet."
     }
   },
   "ablage": {

@@ -2595,3 +2595,47 @@ test("Speichern scheitert: der Beitrag bleibt offen und wird beim nächsten nach
   await settle();
   assert.deepEqual(g.gespeichert(), ["Eins", "Zwei"]);
 });
+
+// Zusammenspiel mit lva#1324: die Netz-Stimme ist im Projekt gesperrt, die Antwort steht nur als Text da.
+test("Netz-Stimme gesperrt: Frage und Antwort stehen je einmal im Gespräch, das App-Ende geht", async () => {
+  const g = await imAnruf();
+  g.antwort = ({ requestId }) => {
+    ereignis({ request_id: requestId, kind: "sentence", text: "Ganz." });
+    ereignis({ request_id: requestId, kind: "done" });
+    return "Ganz.";
+  };
+  tauri.handlers.voice_call_synthesize = ablehnen(
+    "projekt.klasse_ziel: Stimme",
+  );
+  await g.sprich("Frage");
+  await settle(100);
+  const { entries } = tauri.handlers.conversation_get({ id: g.id });
+  assert.deepEqual(
+    entries.map((e) => e.role),
+    ["user", "assistant"],
+  );
+  assert.equal(await gespraechSichern(), true);
+});
+test("Netz-Stimme gesperrt erst während des App-Endes: keine Antwort mehr, die Frage bleibt einmal gespeichert", async () => {
+  const g = await imAnruf();
+  antwortet(g);
+  let sperren;
+  tauri.handlers.voice_call_synthesize = () =>
+    new Promise(
+      (_, nein) => (sperren = () => nein("projekt.klasse_ziel: Stimme")),
+    );
+  await g.sprich("Frage");
+  await settle(100);
+  assert.ok(sperren, "die Stimme rechnet");
+  const ende = S().sichern();
+  sperren();
+  assert.equal(await ende, true);
+  await settle(100);
+  const { entries } = tauri.handlers.conversation_get({ id: g.id });
+  assert.deepEqual(
+    entries.map((e) => [e.role, e.text]),
+    [["user", "Frage"]],
+  );
+  S().entsperren();
+  await S().stopCall();
+});

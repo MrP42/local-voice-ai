@@ -257,7 +257,8 @@ impl PreviewService {
             active: self.active.clone(),
             max_samples: self.max_samples,
         };
-        tauri::async_runtime::spawn(run.execute());
+        let nachweis = crate::projekte::versandschutz::Nachweis::auftrag();
+        tauri::async_runtime::spawn(nachweis.mit(run.execute()));
         Ok(request_id)
     }
 

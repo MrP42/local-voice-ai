@@ -134,6 +134,8 @@ export interface VoiceLine {
   mode?: "typed" | "spoken";
   /** Kennung der Äußerung in der Engine (für spätere Korrekturen im Verlauf der KI). */
   turnId?: string;
+  /** Ursprung der Antwort für das Vorlesen, bei Altzeilen die gespeicherte Eintragskennung. */
+  stimme?: { conversationId: string | null; requestId: string };
   /** Der Text, wie ihn die Spracherkennung geliefert hat; bleibt bei Korrekturen stehen. */
   recognized?: string;
   /** Schon im Verlauf gespeichert (oder zum Speichern eingereiht). */
@@ -273,6 +275,7 @@ function lineFromEntry(e: StoredEntry, id: number): VoiceLine {
     mode: e.mode === "spoken" ? "spoken" : "typed",
     persisted: true,
     turnId: `entry-${e.id}`,
+    stimme: { conversationId: e.conversation_id, requestId: `entry-${e.id}` },
     recognized: e.role === "user" ? e.text : undefined,
   };
 }
@@ -683,6 +686,21 @@ const zeilenZeit = (): number =>
 let engineAssistent = "";
 
 export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
+  const gespraechAnlegen = async (t: Target, title: string | null) => {
+    if (t.id) return;
+    const created = await invoke<ConversationRecord>("conversation_create", {
+      title,
+      ...(t.projectId ? { projectId: t.projectId } : {}),
+    });
+    t.id = created.id;
+    t.titled = title !== null;
+    if (t.main) {
+      saveMainConversationId(created.id);
+      set({ mainConversationId: created.id });
+    }
+    if (target === t) set({ conversationId: created.id });
+  };
+
   const getEngine = (): VoiceCallEngine => {
     if (engine) return engine;
     engine = new VoiceCallEngine(
@@ -750,7 +768,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
             return { lines: s.lines.filter((l) => l !== danach) };
           });
         },
-        onAssistant: (text, final, interrupted, auftragVon) => {
+        onAssistant: (text, final, interrupted, auftragVon, stimme) => {
           const last = get().lines[get().lines.length - 1];
           if (
             final &&
@@ -796,6 +814,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
                     text,
                     final,
                     interrupted,
+                    ...(stimme ? { stimme } : {}),
                     ...(auftragVon ? { auftragVon } : {}),
                     ...(denken ? { denken } : {}),
                   },
@@ -813,6 +832,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
                   interrupted,
                   at: zeilenZeit(),
                   mode: callRunning(s.state) ? "spoken" : "typed",
+                  ...(stimme ? { stimme } : {}),
                   ...(auftragVon ? { auftragVon } : {}),
                   ...(denken ? { denken } : {}),
                 },
@@ -865,10 +885,21 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
             return { lines: s.lines.slice(0, -1), denken: null };
           }),
         conversationId: async () => {
-          // Erst fertig speichern lassen: so kennt der Aufruf das laufende Gespräch,
-          // und das Backend kann es ausnehmen (ohne Kennung sperrt es Gesprächswerkzeuge).
+          // Auch vor dem ersten Modelllauf braucht die Stimme eine gespeicherte
+          // Bindung, selbst wenn das Speichern des Beitrags eben gescheitert ist.
+          const t = target;
+          if (!t.id && !get().projectId && get().lines.some((l) => l.role === "user")) {
+            persistChain = persistChain.then(async () => {
+              if (target !== t) return;
+              try {
+                await gespraechAnlegen(t, null);
+              } catch (e) {
+                set({ saveError: String(e) });
+              }
+            });
+          }
           await persistChain;
-          return get().conversationId;
+          return target === t ? t.id : null;
         },
         onStatus: (status, auftrag) => {
           // Werkzeug des Denkers im Hintergrund: nur ein Schritt seiner Anzeige, nie die Statuszeile des
@@ -1061,18 +1092,8 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
   ): Promise<void> => {
     if (!t.id) {
       const title = entry.role === "user" ? deriveTitle(entry.text) : null;
-      const created = await invoke<ConversationRecord>("conversation_create", {
-        title,
-        ...(t.projectId ? { projectId: t.projectId } : {}),
-      });
-      t.id = created.id;
-      t.titled = title !== null;
+      await gespraechAnlegen(t, title);
       if (t.titled) t.titelVon = lineKey;
-      if (t.main) {
-        saveMainConversationId(created.id);
-        set({ mainConversationId: created.id });
-      }
-      if (target === t) set({ conversationId: created.id });
     }
     const stored = await invoke<{ id?: string } | null>(
       "conversation_append_entry",
@@ -1081,7 +1102,22 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
     if (stored?.id) entryIds.set(lineKey, stored.id);
     set((s) => ({
       lines: s.lines.map((l) =>
-        l.id === lineKey ? { ...l, persisted: true } : l,
+        l.id === lineKey
+          ? {
+              ...l,
+              persisted: true,
+              ...(l.role === "assistant" &&
+              !l.stimme?.conversationId &&
+              stored?.id
+                ? {
+                    stimme: {
+                      conversationId: t.id,
+                      requestId: `entry-${stored.id}`,
+                    },
+                  }
+                : {}),
+            }
+          : l,
       ),
     }));
     const title =

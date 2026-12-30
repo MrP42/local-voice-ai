@@ -481,6 +481,7 @@ pub(crate) async fn ask_llm(settings: &AppSettings, prompt: String) -> Result<St
             }
         }
         Ok(None) => Err("Antwort ohne Inhalt".into()),
+        Err(e) if crate::llm_versand::ist_gesperrt_text(&e) => Err(e),
         Err(e) => Err(format!("Zusammenfassung fehlgeschlagen: {e}")),
     }
 }

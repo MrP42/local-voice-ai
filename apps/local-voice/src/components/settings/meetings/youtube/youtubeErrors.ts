@@ -30,6 +30,8 @@ const KNOWN = new Set([
   "youtube_tool_start",
   "youtube_no_subtitles",
   "youtube_cancelled",
+  // lva#1384: der Kern sperrt jeden YouTube-Weg bei „Nur lokal“.
+  "youtube_blocked_local_only",
   // G1 (#70): der Link sollte einen leeren Eintrag fuellen, der es nicht mehr ist.
   "target_not_empty",
   "meeting_not_found",

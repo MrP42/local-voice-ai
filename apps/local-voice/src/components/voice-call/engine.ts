@@ -277,6 +277,7 @@ export interface CallCallbacks {
     final: boolean,
     interrupted: boolean,
     auftragVon?: string,
+    stimme?: { conversationId: string | null; requestId: string },
   ): void;
   onMetrics(m: TurnMetrics): void;
   /** Der Schritt wurde durch eine Ergänzung ersetzt: seine Messung gilt nicht (lva#485). */
@@ -388,6 +389,8 @@ interface PieceRec {
 
 interface Turn {
   id: string;
+  conversationId?: string | null;
+  netzstimmeGesperrt?: boolean;
   cancelled: boolean;
   committed: boolean;
   commit: () => void;
@@ -716,6 +719,7 @@ export class VoiceCallEngine {
   /** Laufende Text-Anfrage (Textmodus ohne Anruf). */
   private textRun: {
     id: string;
+    conversationId?: string | null;
     finish: () => void;
     partial: string;
     side?: ChatSide;
@@ -735,7 +739,7 @@ export class VoiceCallEngine {
    * Eigene Denk-Seite statt Orchestrator (Buch-Gespräch, lva#309): Hören,
    * Sprechen, Turn-Taking, Barge-in und Verlauf bleiben die der Engine.
    */
-  private sideOverride: ChatSide | null = null;
+  private sideOverride: (ChatSide & { bookId?: string }) | null = null;
   /** Im Buch-Gespräch auf „allgemein“ gewechselt: die Buch-Seite ruht. */
   private generalMode = false;
   /**
@@ -843,7 +847,7 @@ export class VoiceCallEngine {
   }
 
   /** Denken aus einer eigenen Seite (z. B. „Buch“); `null` = wieder der Orchestrator. */
-  setSideOverride(side: ChatSide | null): void {
+  setSideOverride(side: (ChatSide & { bookId?: string }) | null): void {
     this.sideOverride = side;
     this.generalMode = false;
     // Seitenwechsel: vorbereiteter Kontext gilt nicht mehr (Plan M5).
@@ -1469,7 +1473,10 @@ export class VoiceCallEngine {
       this.player.onIdle = () => this.playerLeer();
       await this.ensureListener();
       const capture = await startCapture(ctx, {
-        onFrame: (f) => this.onFrame(f),
+        // Öffnet das Mikrofon erst nach dem Auflegen, gehört sein Ton nicht in den nächsten Anruf.
+        onFrame: (f) => {
+          if (!aborted()) this.onFrame(f);
+        },
         signal: abbruch.signal,
       });
       if (aborted()) {
@@ -1515,7 +1522,9 @@ export class VoiceCallEngine {
     this.player = null;
     await this.ctx?.close().catch(() => undefined);
     this.ctx = null;
+    // Puffer und Anfangsindex gehören zusammen (lva#1354): sonst schneidet nach einem Neustart jede Äußerung zu spät an.
     this.frames = [];
+    this.firstFrame = this.frameIndex;
     this.utt = null;
     this.held = null;
     this.holdRun++;
@@ -2092,7 +2101,10 @@ export class VoiceCallEngine {
     // `warZuHoeren` kann den Beginn melden, und der meldet die Antwort bereits.
     if (turn.finalSent) return;
     turn.finalSent = true;
-    this.cb.onAssistant(turn.finalText, true, false, turn.nachreichen?.turnId);
+    this.cb.onAssistant(turn.finalText, true, false, turn.nachreichen?.turnId, {
+      conversationId: turn.conversationId ?? null,
+      requestId: turn.id,
+    });
   }
 
   /**
@@ -2476,6 +2488,7 @@ export class VoiceCallEngine {
    * Antwort des Sprechers samt Gedächtnis des Tors löschen würde.
    */
   private schluesselDesLaufs(turn: Turn, key: { id: string | null }): void {
+    turn.conversationId = key.id;
     const a = turn.auftrag;
     if (a && !a.verworfen) a.ausgabe = key;
     else this.ausgabeKey = key;
@@ -2829,6 +2842,7 @@ export class VoiceCallEngine {
             if (stale()) return;
             this.ausgabeKey = { id };
           }
+          run.conversationId = this.ausgabeKey.id;
           const chat = side.chat(id, this.historyFor(text), onModel).then(
             (r) => (typeof r === "string" ? r : ""),
             (e) => {
@@ -2894,6 +2908,7 @@ export class VoiceCallEngine {
             !projekt && (!!context || messages.some((m) => m.derived));
           const conversationId = await this.konversation();
           if (stale()) return;
+          run.conversationId = conversationId;
           this.ausgabeKey = { id: conversationId };
           let abgelehnt = false;
           const chat = invoke<string>("voice_call_chat", {
@@ -2984,7 +2999,10 @@ export class VoiceCallEngine {
         ...tag,
         ...(run.withContext ? { ctx: true } : {}),
       });
-      this.cb.onAssistant(answer, true, false);
+      this.cb.onAssistant(answer, true, false, undefined, {
+        conversationId: run.conversationId ?? null,
+        requestId: id,
+      });
       void this.reportCitations(id, answer, gctx, false, run.ohneQuelle);
     } catch (e) {
       if (!stale()) {
@@ -3088,7 +3106,7 @@ export class VoiceCallEngine {
       });
     };
     // Nur Modellinhalt kommt in den Verlauf; Ansagen und lokale Meldungen bleiben draußen.
-    const onPiece = (piece: string, kind: PieceKind = "inhalt") => {
+    const onPiece = (piece: string, kind: PieceKind = "inhalt", sentenceIndex?: number) => {
       const ansage = kind === "ansage";
       if (!ansage && !firstSentenceAt) firstSentenceAt = performance.now();
       if (kind === "inhalt") modelText += (modelText ? " " : "") + piece;
@@ -3106,13 +3124,20 @@ export class VoiceCallEngine {
         try {
           const { text: spoken, teile } = this.sprechtextFuer(piece);
           if (!spoken.trim()) return;
+          if (turn.conversationId === undefined) {
+            turn.conversationId = await this.konversation();
+            if (dead()) return;
+          }
           wav = await invoke<string>("voice_call_synthesize", {
             text: spoken,
             requestId: turn.id,
+            conversationId: turn.conversationId ?? null,
+            sentenceIndex: sentenceIndex ?? null,
+            bookId: this.sideOverride?.bookId ?? null,
             ...(teile ? { teile } : {}),
           });
         } catch (err) {
-          if (!dead()) this.cb.onError(String(err));
+          if (!dead()) this.syntheseFehler(turn, err);
           return;
         }
         if (dead()) return;
@@ -3218,6 +3243,7 @@ export class VoiceCallEngine {
       turn.done = true;
       this.pruefeSatzende(turn);
       if (turn.heard === 0) {
+        if (turn.netzstimmeGesperrt) this.cb.onAssistant(assistantText, true, false);
         this.dropTurn(turn);
         return;
       }
@@ -3306,7 +3332,7 @@ export class VoiceCallEngine {
     let denkerGeliefert = false;
     // Das Tor im Projekt hat die Anfrage mit einem Code abgelehnt: Die Hinweisleiste sagt den Grund.
     let projektStopp = false;
-    const onModel = (s: string) => {
+    const onModel = (s: string, sentenceIndex?: number) => {
       if (denkerTot() || timedOut) return;
       if (this.modellFehlerId === turn.id) return;
       // Der Sofort-Sprecher hat vollständig geantwortet: späte Sätze des Denkers verwerfen.
@@ -3325,7 +3351,7 @@ export class VoiceCallEngine {
       if (turn.auftrag) this.puffere(turn.auftrag, s);
       else {
         (turn.denkerSaetze ??= []).push(s);
-        onPiece(s);
+        onPiece(s, "inhalt", sentenceIndex);
       }
     };
     // Auch bei einem Rücksprung (veraltet, abgebrochen) die Zeitgeber der Frist abräumen.
@@ -3342,6 +3368,7 @@ export class VoiceCallEngine {
           if (denkerTot()) return;
           this.schluesselDesLaufs(turn, { id });
         }
+        turn.conversationId = this.ausgabeKey?.id ?? turn.auftrag?.ausgabe?.id ?? null;
         const chat = side.chat(turn.id, this.historyFor(text), onModel).then(
           () => "",
           (e) => {
@@ -3419,7 +3446,7 @@ export class VoiceCallEngine {
           if (e.kind === "failed") turn.denkerFehler = true;
           if (e.kind === "done" || e.kind === "failed") finishStream();
           if (e.kind !== "sentence" || denkerTot()) return;
-          onModel(e.text ?? "");
+          onModel(e.text ?? "", e.index);
         });
         const conversationId = await this.konversation();
         if (denkerTot()) return;
@@ -3513,8 +3540,12 @@ export class VoiceCallEngine {
     turn.done = true;
     this.pruefeSatzende(turn);
     if (turn.heard === 0) {
-      this.dropTurn(turn);
-      return;
+      if (!turn.netzstimmeGesperrt) {
+        this.dropTurn(turn);
+        return;
+      }
+      await turn.committedP;
+      if (dead()) return;
     }
     if (turn.noHistory) {
       this.schliesseAntwort(turn, assistantText);
@@ -3544,6 +3575,14 @@ export class VoiceCallEngine {
       turn.historyPushed = true;
     }
     messenBeiEnde(stufe, true);
+    if (turn.heard === 0) {
+      this.cb.onAssistant(assistantText, true, false, undefined, {
+        conversationId: turn.conversationId ?? null,
+        requestId: turn.id,
+      });
+      this.dropTurn(turn);
+      return;
+    }
     this.schliesseAntwort(turn, assistantText);
     // Die Belege prüfen nur, was das Modell gesagt hat, nicht die Ansage. Kann der Schritt noch zum Auftrag
     // werden (nichts vom Denker zu hören), melden sie erst, wenn sein Inhalt beginnt: ein Auftrag meldet
@@ -3852,6 +3891,7 @@ export class VoiceCallEngine {
     const turn = this.newTurn(this.frameIndex, performance.now());
     // Die Kennung des Auftrags: Verlauf und Zeile der Frage bleiben so einander zugeordnet.
     turn.id = a.turnId;
+    turn.conversationId = a.turn.conversationId ?? a.ausgabe?.id ?? null;
     turn.committed = true;
     turn.commit();
     turn.noMerge = true;
@@ -3876,7 +3916,7 @@ export class VoiceCallEngine {
     let text = "";
     let kette: Promise<void> = Promise.resolve();
     turn.synthOffen = a.saetze.length;
-    for (const piece of a.saetze) {
+    for (const [sentenceIndex, piece] of a.saetze.entries()) {
       const schritt = async () => {
         if (dead()) return;
         let wav: string;
@@ -3886,10 +3926,13 @@ export class VoiceCallEngine {
           wav = await invoke<string>("voice_call_synthesize", {
             text: spoken,
             requestId: turn.id,
+            conversationId: turn.conversationId,
+            sentenceIndex,
+            bookId: this.sideOverride?.bookId ?? null,
             ...(teile ? { teile } : {}),
           });
         } catch (err) {
-          if (!dead()) this.cb.onError(String(err));
+          if (!dead()) this.syntheseFehler(turn, err);
           return;
         }
         const player = this.player;
@@ -3935,6 +3978,18 @@ export class VoiceCallEngine {
     if (dead()) return;
     turn.done = true;
     this.pruefeSatzende(turn);
+    if (turn.netzstimmeGesperrt) {
+      text = a.saetze.join(" ");
+      if (turn.heard === 0) {
+        this.cb.onAssistant(text, true, false, a.turnId, {
+          conversationId: turn.conversationId ?? null,
+          requestId: a.turnId,
+        });
+        this.auftragVerbraucht(a);
+        this.dropTurn(turn);
+        return;
+      }
+    }
     if (turn.heard === 0) {
       // Nichts war hörbar (etwa die Synthese schlug fehl): kein Dauerversuch, der Auftrag ist erledigt.
       this.auftragVerbraucht(a);
@@ -4003,6 +4058,16 @@ export class VoiceCallEngine {
     if (this.turn !== turn || this.held === turn || this.player?.active) return;
     if (behalten && turn.stueckTimer !== undefined) return;
     this.warteAufStueck(turn);
+  }
+
+  private syntheseFehler(turn: Turn, err: unknown): void {
+    const hinweis = hinweisAusFehler(err);
+    if (hinweis?.code === "projekt.klasse_ziel") {
+      turn.netzstimmeGesperrt = true;
+      this.cb.onProjekt?.(hinweis);
+    } else {
+      this.cb.onError(String(err));
+    }
   }
 
   /** Ein Stück ist erledigt (eingereiht, übersprungen, gescheitert oder verworfen): ohne offenes Stück keine Wartezeit. */
@@ -4206,7 +4271,10 @@ export class VoiceCallEngine {
       const angezeigt = this.gehoert(turn)
         .map((p) => p.text)
         .join(" ");
-      this.cb.onAssistant(angezeigt, true, true, turn.nachreichen?.turnId);
+      this.cb.onAssistant(angezeigt, true, true, turn.nachreichen?.turnId, {
+        conversationId: turn.conversationId ?? null,
+        requestId: turn.id,
+      });
     } else if (interrupted && !turn.nachreichen) {
       this.kuerzeAnzeige(turn);
     }
@@ -4229,7 +4297,10 @@ export class VoiceCallEngine {
     const gehoert = this.gehoert(turn)
       .map((p) => p.text)
       .join(" ");
-    if (gehoert) this.cb.onAssistant(gehoert, true, true);
+    if (gehoert) this.cb.onAssistant(gehoert, true, true, undefined, {
+      conversationId: turn.conversationId ?? null,
+      requestId: turn.id,
+    });
     else if (!turn.finalSent) this.cb.onVerwerfen?.();
   }
 }

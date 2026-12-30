@@ -293,6 +293,10 @@ pub struct SystemDns;
 
 impl Namensaufloesung for SystemDns {
     fn aufloesen(&mut self, host: &str, lauf: &Lauf) -> Result<Vec<String>, &'static str> {
+        lauf.pruefen()?;
+        if host.eq_ignore_ascii_case("localhost") {
+            return Ok(vec!["127.0.0.1".into(), "::1".into()]);
+        }
         let host = host.to_owned();
         im_hintergrund(lauf, move || {
             let adressen = (host.as_str(), 0u16)

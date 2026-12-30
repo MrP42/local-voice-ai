@@ -266,6 +266,19 @@ function App() {
     };
   }, []);
 
+  // Geschützter Inhalt: Der Kern liest mit einer lokalen Stimme weiter statt über das Netz.
+  // Der Grund für den Stimmwechsel gilt für jeden Vorleseweg, deshalb hier und nur einmal.
+  useEffect(() => {
+    const unlisten = listen("tts-netzstimme-gesperrt", () => {
+      toast.info(t("projekte.vorlesen.lokalWeiter"), {
+        id: "tts-netzstimme-gesperrt",
+      });
+    });
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, [t]);
+
   // Listen for recording errors from the backend and show a toast
   useEffect(() => {
     const unlisten = listen<RecordingErrorEvent>("recording-error", (event) => {

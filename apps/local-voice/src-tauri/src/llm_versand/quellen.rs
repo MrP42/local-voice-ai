@@ -103,6 +103,10 @@ impl Quellen {
         menge.into_iter().flatten().map(String::as_str)
     }
 
+    pub(super) fn nachweis(&self) -> crate::projekte::versandschutz::Nachweis {
+        crate::projekte::versandschutz::Nachweis::aktuell(self)
+    }
+
     /// SHA-256 über die Herkunft: stabil, unabhängig von Einfüge-Reihenfolge und Duplikaten.
     /// Dient der Bindung einer [`Versandfreigabe`](super::pruefer) an genau diese Quellen.
     ///

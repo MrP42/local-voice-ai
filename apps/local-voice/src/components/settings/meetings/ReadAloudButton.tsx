@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { save } from "@tauri-apps/plugin-dialog";
 import { FileAudio, Volume2, X } from "lucide-react";
 import { toast } from "sonner";
+import type { VorleseHerkunft } from "@/bindings";
 import { markdownToSpeech } from "@/lib/speechText";
 import { exportFileName } from "@/lib/utils/exportName";
 import { useSettings } from "../../../hooks/useSettings";
@@ -35,6 +36,11 @@ interface ReadAloudButtonProps {
   disabled?: boolean;
   /** Namensstamm der Audiodatei (z. B. Titel der Aufnahme); mit Zeitstempel. */
   fileStem?: string;
+  /**
+   * Kennung der Recherche, deren fertiger Vorlesetext gelesen wird. Der Kern vergleicht ihn
+   * Zeichen für Zeichen mit dem gespeicherten Dokument, deshalb bleibt er dann unverändert.
+   */
+  rechercheId?: string;
 }
 
 /**
@@ -47,7 +53,11 @@ export const useReadAloudActions = ({
   speakKey,
   getMarkdown,
   fileStem,
-}: Pick<ReadAloudButtonProps, "speakKey" | "getMarkdown" | "fileStem">) => {
+  rechercheId,
+}: Pick<
+  ReadAloudButtonProps,
+  "speakKey" | "getMarkdown" | "fileStem" | "rechercheId"
+>) => {
   const { t } = useTranslation();
   const { getSetting } = useSettings();
   const session = useSyncExternalStore(subscribeReadAloud, getReadAloudSession);
@@ -70,16 +80,24 @@ export const useReadAloudActions = ({
     return () => void un.then((off) => off());
   }, [speaking, t]);
 
+  const herkunft: VorleseHerkunft = rechercheId
+    ? { recherche: { recherche_id: rechercheId } }
+    : "frei";
+
   const spokenText = async () => {
     const markdown = await getMarkdown();
-    const text = markdown ? markdownToSpeech(markdown) : "";
+    const text = rechercheId
+      ? (markdown ?? "")
+      : markdown
+        ? markdownToSpeech(markdown)
+        : "";
     if (!text) toast.info(t("meetings.readAloud.empty"));
     return text;
   };
 
   const speak = async () => {
     const text = await spokenText();
-    if (text) startReading(speakKey, text);
+    if (text) startReading(speakKey, text, undefined, herkunft);
   };
 
   /** Audio speichern; läuft schon ein Export dieses Inhalts, bricht der Aufruf ihn ab. */
@@ -104,7 +122,7 @@ export const useReadAloudActions = ({
       ),
     });
     if (typeof target !== "string") return;
-    await startExport(speakKey, text, target);
+    await startExport(speakKey, text, target, herkunft);
   };
 
   return { speak, saveAudio, saving };
@@ -161,12 +179,14 @@ export const ReadAloudButton: React.FC<ReadAloudButtonProps> = ({
   testId,
   disabled,
   fileStem,
+  rechercheId,
 }) => {
   const { t } = useTranslation();
   const { speak, saveAudio, saving } = useReadAloudActions({
     speakKey,
     getMarkdown,
     fileStem,
+    rechercheId,
   });
   const view = useReadAloudView(speakKey);
 

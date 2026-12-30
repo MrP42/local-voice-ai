@@ -60,6 +60,24 @@ fn happy(found_after: usize, blob: Vec<u8>) -> impl Fn(&Req) -> Reply + Send + S
     }
 }
 
+#[tokio::test]
+async fn gradium_klonen_und_abruf_ohne_anfrage() {
+    use crate::projekte::versandschutz::Nachweis;
+    let fake = FakeServer::start(happy(0, wav())).await;
+    let c = client(Config::for_fake(&fake));
+    Nachweis::geschuetzt()
+        .mit(async {
+            let err = c.clone_voice(&job(), &flag(), &noop).await.unwrap_err();
+            assert!(err.message.starts_with(crate::projekte::tor::CODE_KLASSE));
+            assert!(c
+                .fetch_phonon_voice("vox_123", &flag(), &noop)
+                .await
+                .is_err());
+            assert!(fake.requests().is_empty());
+        })
+        .await;
+}
+
 // ---- Erfolg ------------------------------------------------------------------------------
 
 #[tokio::test]
