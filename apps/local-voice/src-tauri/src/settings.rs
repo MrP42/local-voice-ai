@@ -2391,25 +2391,43 @@ pub fn book_talk_preview_switch_on(app: &AppHandle) -> bool {
 
 /// Nur die Verbindung aus dem laufenden Store lesen, ohne Migration,
 /// Entschluesselung der API-Schluessel oder Aufloesung von Modellen.
+/// Beim Kundenprofil „nur lokal“ startet auch die Nutzungsabfrage keine CLI.
 pub(crate) fn aktive_cli_verbindung(
     app: &AppHandle,
     id: &str,
-) -> Option<crate::managers::llm::cli::Cli> {
-    let store = app
+) -> Result<crate::managers::llm::cli::Cli, &'static str> {
+    let wert = app
         .store(crate::portable::store_path(SETTINGS_STORE_PATH))
-        .ok()?;
-    let wert = store.get("settings")?;
+        .ok()
+        .and_then(|store| store.get("settings"));
+    cli_verbindung_aus(wert.as_ref(), id)
+}
+
+fn cli_verbindung_aus(
+    gespeichert: Option<&serde_json::Value>,
+    id: &str,
+) -> Result<crate::managers::llm::cli::Cli, &'static str> {
+    const FEHLT: &str = "keine_aktive_cli_verbindung";
+    let wert = gespeichert.ok_or(FEHLT)?;
+    if kundenprofil_streng(wert.get(KEY_COMPLIANCE_PROFILE))
+        == crate::managers::compliance::ComplianceProfile::LocalOnly
+    {
+        return Err("nur_lokal");
+    }
     let verbindung = wert["llm_connections"]
-        .as_array()?
-        .iter()
-        .find(|c| c["id"].as_str() == Some(id))?;
+        .as_array()
+        .and_then(|liste| liste.iter().find(|c| c["id"].as_str() == Some(id)))
+        .ok_or(FEHLT)?;
     if verbindung
         .get("enabled")
         .is_some_and(|v| v.as_bool() != Some(true))
     {
-        return None;
+        return Err(FEHLT);
     }
-    crate::managers::llm::cli::Cli::from_kind(verbindung["kind"].as_str()?)
+    verbindung["kind"]
+        .as_str()
+        .and_then(crate::managers::llm::cli::Cli::from_kind)
+        .ok_or(FEHLT)
 }
 
 pub fn get_settings(app: &AppHandle) -> AppSettings {
@@ -4593,6 +4611,29 @@ mod tests {
     /// G9a-2 (Codex #583 Fixrunde 3, M3): ein unbekanntes oder `null` gespeichertes Kundenprofil
     /// wird beim Laden zu „nur lokal“, nie zum gelockerten Standard `eu`; ein fehlender Schluessel
     /// (Altbestand) bleibt `eu`, ein gueltiges Profil bleibt, auch wenn ein anderes Feld kaputt ist.
+    #[test]
+    fn nutzungsabfrage_nur_fuer_aktive_cli_und_nie_bei_nur_lokal() {
+        let mit = |profil: serde_json::Value, an: bool| {
+            serde_json::json!({
+                "compliance_profile": profil,
+                "llm_connections": [
+                    {"id": "a", "kind": "claude_cli", "enabled": an},
+                    {"id": "b", "kind": "openai", "enabled": true},
+                ],
+            })
+        };
+        let eu = mit("eu".into(), true);
+        assert!(cli_verbindung_aus(Some(&eu), "a").is_ok());
+        assert_eq!(cli_verbindung_aus(Some(&eu), "b"), Err("keine_aktive_cli_verbindung"));
+        assert_eq!(cli_verbindung_aus(Some(&eu), "c"), Err("keine_aktive_cli_verbindung"));
+        assert_eq!(cli_verbindung_aus(None, "a"), Err("keine_aktive_cli_verbindung"));
+        let aus = mit("eu".into(), false);
+        assert_eq!(cli_verbindung_aus(Some(&aus), "a"), Err("keine_aktive_cli_verbindung"));
+        for profil in ["local_only".into(), "neu_und_unbekannt".into(), serde_json::Value::Null] {
+            assert_eq!(cli_verbindung_aus(Some(&mit(profil, true)), "a"), Err("nur_lokal"));
+        }
+    }
+
     #[test]
     fn an_unknown_stored_compliance_profile_loads_as_local_only() {
         use crate::managers::compliance::ComplianceProfile;

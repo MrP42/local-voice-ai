@@ -397,8 +397,7 @@ pub async fn llm_abo_nutzung(
     connection_id: String,
     frisch: bool,
 ) -> Result<AboNutzung, String> {
-    let cli = settings::aktive_cli_verbindung(&app, &connection_id)
-        .ok_or_else(|| "Keine aktive CLI-Verbindung".to_string())?;
+    let cli = settings::aktive_cli_verbindung(&app, &connection_id).map_err(str::to_string)?;
     Ok(abo::nutzung(connection_id, cli, frisch).await)
 }
 
