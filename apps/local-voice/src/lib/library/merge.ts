@@ -1,25 +1,31 @@
-import { commands, type LibraryBook } from "@/bindings";
-import { getPageStateStore } from "@/lib/reader/pageStore";
+import {
+  commands,
+  type LibraryBook,
+  type MergePreview,
+  type MergeRequest,
+} from "@/bindings";
 import type { SplitGroup } from "./audioGroups";
 import { assetUrl, pendingJobs, totalDuration, tracksOf } from "./books";
-import {
-  flushProgress,
-  loadProgress,
-  recordPosition,
-  removeProgress,
-  textProgressKey,
-} from "./progress";
+import { flushProgress, loadProgress, recordPosition } from "./progress";
 import { primaryAudioKey } from "./editions";
 import { mergedPosition, type MergeEntry } from "./position";
 import { probeDuration } from "./probe";
 import { findWork, ImportError } from "./importFile";
 import { analyzeName } from "./audioGroups";
 import { cleanTitle, guessFromFileName } from "./names.ts";
-import { joinTranscripts, type TranscriptPiece } from "./transcript";
 import i18n from "@/i18n";
 
 /** Fehlercode des Kerns, solange das Zusammenführen gesperrt ist (lva#1297). */
 export const MERGE_DISABLED = "library_merge_disabled";
+
+/** Feste Fehlercodes des Kopierwegs (lva#1297); die Oberfläche übersetzt sie. */
+const MERGE_CODES = [
+  "library_merge_disabled",
+  "library_merge_changed",
+  "library_merge_busy",
+  "library_merge_source",
+  "library_merge_write",
+] as const;
 /**
  * Übergangsweise gesperrt, bis das Zusammenführen keine Dateien mehr verlieren
  * kann (lva#1297). Nur der Dev-Server der Oberflächentests kann die Sperre für
@@ -39,8 +45,10 @@ export function assertMergeAllowed(): void {
 }
 
 /** Meldung eines Kernfehlers; der Sperrcode wird übersetzt. */
-const mergeErrorText = (error: string): string =>
-  error === MERGE_DISABLED ? i18n.t("library.merge.disabled") : error;
+export const mergeErrorText = (error: string): string =>
+  (MERGE_CODES as readonly string[]).includes(error)
+    ? i18n.t(`library.merge.code.${error.replace("library_merge_", "")}`)
+    : error;
 
 /**
  * Zusammenführen (lva#204): einzeln importierte Teile eines Hörbuchs werden
@@ -219,72 +227,41 @@ export function reorder(
   };
 }
 
-interface TextLoad {
-  state: Record<string, unknown>;
-  text: string;
-}
-
-async function loadText(pageId: string): Promise<TextLoad | null> {
-  try {
-    const r = await commands.pageStateLoad(pageId);
-    if (r.status !== "ok") return null;
-    const state: unknown = JSON.parse(r.data);
-    if (typeof state !== "object" || state === null || Array.isArray(state))
-      return null;
-    const fields = state as Record<string, unknown>;
-    return {
-      state: fields,
-      text: typeof fields.text === "string" ? fields.text : "",
-    };
-  } catch {
-    return null;
-  }
-}
+/** Teile (Dateien) eines Buchs. */
+export const partCount = (book: LibraryBook) => tracksOf(book.audio).length;
 
 /**
- * Gemeinsamer Text der Transkripte in Hörreihenfolge. Teile ohne Transkript
- * fehlen im Text, ihre Dauer zählt trotzdem mit. Lässt sich die Seite eines
- * Transkripts nicht lesen, wirft das {@link ImportError} (lva#568), solange
- * noch nichts geändert ist.
+ * Auftrag an den Kern (lva#1297): ein **neues** Buch aus Kopien der Teile in
+ * dieser Reihenfolge. Die Quellen bleiben unverändert. Hat das Ziel einen
+ * Buchtext, übernimmt das neue Buch eine Kopie davon; sonst verbindet der Kern
+ * die Transkripte der Teile.
  */
-async function joinedText(
-  plan: MergePlan,
-  durations: Map<string, (number | null)[]>,
-): Promise<{ text: string; sync: { chars: number; ms: number }[] } | null> {
-  if (plan.transcripts !== "join") return null;
-  const pieces: TranscriptPiece[] = [];
-  let offset = 0;
-  for (const [i, book] of audioMembers(plan).entries()) {
-    if (isTranscript(book)) {
-      const loaded = await loadText(book.text!.page_id);
-      // Ein Teil still auszulassen hieße, seine Seite danach zu löschen.
-      if (!loaded)
-        throw new ImportError(
-          i18n.t("library.merge.unreadable", { title: book.title }),
-        );
-      pieces.push({
-        heading: i18n.t("library.merge.partHeading", { n: i + 1 }),
-        text: loaded.text,
-        sync: book.audio?.sync ?? [],
-        offsetMs: offset,
-      });
-    }
-    const own = durations.get(book.id) ?? [];
-    const known = own.reduce<number>((a, d) => a + (d ?? 0), 0);
-    // Unbekannte Dauer: wenigstens bis zum letzten Stützpunkt des Teils.
-    const lastSync = Math.max(0, ...(book.audio?.sync ?? []).map((p) => p.ms));
-    offset += own.every((d) => d && d > 0) ? known : Math.max(known, lastSync);
-  }
-  if (!pieces.length) return null;
-  const author = plan.target.authors.length
-    ? `\n\nvon ${plan.target.authors.join(", ")}`
-    : "";
-  const joined = joinTranscripts(`# ${plan.title}${author}\n\n`, pieces);
-  return joined.sync.length ? joined : null;
+export function mergeRequest(group: SplitGroup, plan: MergePlan): MergeRequest {
+  const text = plan.existing && isDocument(plan.target) ? plan.target : null;
+  // Das Textbuch steht genau einmal vorn, auch ohne eigenes Hörbuch; danach
+  // die Hörbuchteile in Hörreihenfolge.
+  const sources = text
+    ? [text, ...group.books.filter((b) => b.id !== text.id)]
+    : plan.existing
+      ? group.books
+      : [plan.target, ...plan.sources];
+  return {
+    sources: sources.map((b) => ({ id: b.id, folder: null })),
+    text_from: text?.id ?? null,
+    title: plan.title,
+  };
 }
 
-/** Teile (Dateien) des Ziels, die ein Zusammenführen ersetzt oder behält. */
-export const partCount = (book: LibraryBook) => tracksOf(book.audio).length;
+/** Vorschau des Kerns: Reihenfolge, Textwahl und alles, was nicht übernommen wird. */
+export async function previewMerge(
+  group: SplitGroup,
+  plan: MergePlan,
+): Promise<MergePreview> {
+  assertMergeAllowed();
+  const r = await commands.libraryMergePreview(mergeRequest(group, plan));
+  if (r.status !== "ok") throw new ImportError(mergeErrorText(r.error));
+  return r.data;
+}
 
 /** Dauern je Teil: gespeichert, sonst aus der Datei ermittelt (`null` = unbekannt). */
 async function durationsOf(book: LibraryBook): Promise<(number | null)[]> {
@@ -303,133 +280,38 @@ async function durationsOf(book: LibraryBook): Promise<(number | null)[]> {
   return out;
 }
 
+/**
+ * Zusammenführen als Kopie (lva#1297): Der Kern legt mit dem Prüfwert der
+ * Vorschau ein neues Buch an und lehnt ab, wenn sich die Auswahl seither
+ * geändert hat. Hier wird nichts gelöscht, keine Seite, kein Auftrag und kein
+ * Fortschritt. Nur die gemeinsame Hörstelle bekommt das neue Buch.
+ */
 export async function mergeGroup(
   group: SplitGroup,
   plan: MergePlan,
+  preview: MergePreview,
 ): Promise<LibraryBook> {
   assertMergeAllowed();
-  const { target, sources } = plan;
-  // Alles, was nach einem Erfolg aufzuräumen ist, vorher festhalten.
-  const oldJobs = plan.replacesAudio ? pendingJobs(target) : [];
-  const oldText =
-    plan.replacesAudio && target.text?.origin === "transcript"
-      ? target.text
-      : null;
+  const req = mergeRequest(group, plan);
   const entries: MergeEntry[] = [];
-  const durations = new Map<string, (number | null)[]>();
-  for (const book of audioMembers(plan)) {
-    const own = await durationsOf(book);
-    durations.set(book.id, own);
+  for (const { id } of req.sources) {
+    const book = group.books.find((b) => b.id === id) ?? plan.target;
     entries.push({
-      durations: own,
+      durations: await durationsOf(book),
       progress: loadProgress(primaryAudioKey(book)),
     });
   }
   const position = mergedPosition(entries);
-  // Texte der Teile vorher lesen: danach sind die Quellbücher fort.
-  const joined = await joinedText(plan, durations);
-  const sourcePages = sources
-    .filter(isTranscript)
-    .map((b) => b.text!.page_id);
-
-  if (!plan.existing) {
-    // Das erste Buch bekommt den Stamm-Titel (ohne Disc-/Track-Angaben).
-    const retitled = await commands.librarySave({
-      ...target,
-      title: plan.title,
-      authors: target.authors.length ? target.authors : group.authors,
-    });
-    if (retitled.status !== "ok") throw new ImportError(retitled.error);
-  }
-  // Ersetzen entscheidet der Kern atomar: Dateien und buch.json zuerst,
-  // Aufräumen hier erst nach Erfolg.
-  const merged = await commands.libraryMergeAudio(
-    target.id,
-    sources.map((b) => b.id),
-    plan.replacesAudio,
-  );
-  if (merged.status !== "ok")
-    throw new ImportError(mergeErrorText(merged.error));
-  let result = merged.data;
-  if (joined) result = await storeJoined(result, joined, plan);
-  // Die Transkripte der Quellen stecken jetzt im gemeinsamen Text (oder
-  // fallen neben einem Buchtext weg).
-  for (const pageId of sourcePages) {
-    if (pageId === result.text?.page_id) continue;
-    removeProgress(textProgressKey(pageId));
-    await commands.pagesDelete(pageId);
-  }
-  for (const id of oldJobs) await commands.meetingsDelete(id);
-  if (oldText) {
-    removeProgress(textProgressKey(oldText.page_id));
-    await commands.pagesDelete(oldText.page_id);
-  }
-  if (plan.replacesAudio) removeProgress(primaryAudioKey(target));
-  for (const source of sources) removeProgress(primaryAudioKey(source));
+  const made = await commands.libraryMergeCopy(req, preview.token);
+  if (made.status !== "ok") throw new ImportError(mergeErrorText(made.error));
+  const result = made.data;
   if (position) {
-    const total = durationsSum(result);
-    recordPosition(primaryAudioKey(target), {
+    recordPosition(primaryAudioKey(result), {
       to: position.ms,
-      length: total ?? 0,
+      length: totalDuration(result.audio) ?? 0,
       unit: "ms",
     });
+    await flushProgress();
   }
-  await flushProgress();
   return result;
 }
-
-/**
- * Gemeinsamen Text ablegen: in die Seite des Ziels, wenn sie ein Transkript
- * ist (Lesezeichen und Stelle bleiben), sonst in eine neue Seite.
- */
-async function storeJoined(
-  book: LibraryBook,
-  joined: { text: string; sync: { chars: number; ms: number }[] },
-  plan: MergePlan,
-): Promise<LibraryBook> {
-  let pageId = book.text?.origin === "transcript" ? book.text.page_id : null;
-  if (pageId) {
-    // Bestehende Seite wie bisher in die Datei, nur über den einen
-    // Schreibpfad (Kette, frisch gelesen): Rohfassungen bleiben erhalten.
-    const base = () => ({ summary: "", sourceUrl: "", tab: "original" });
-    const written = await getPageStateStore().mutate(
-      pageId,
-      (state, raw) => {
-        if (raw.trim() === "") Object.assign(state, base());
-        state.text = joined.text;
-        return true;
-      },
-      { unreadable: base },
-    );
-    if (!written) throw new ImportError(i18n.t("library.job.pageNotWritten"));
-  } else {
-    // Neue Seite: die Kennung entsteht gerade erst, kein anderer Schreiber kennt sie.
-    const page = await commands.pagesCreate(plan.title);
-    if (page.status !== "ok") throw new ImportError(page.error);
-    pageId = page.data.id;
-    const stored = await commands.pageStateSave(
-      pageId,
-      JSON.stringify({
-        summary: "",
-        sourceUrl: "",
-        tab: "original",
-        text: joined.text,
-      }),
-    );
-    if (stored.status !== "ok") throw new ImportError(stored.error);
-  }
-  const saved = await commands.librarySave({
-    ...book,
-    text: {
-      page_id: pageId,
-      origin: "transcript",
-      source_name: book.text?.source_name ?? null,
-    },
-    audio: book.audio ? { ...book.audio, sync: joined.sync } : book.audio,
-  });
-  if (saved.status !== "ok") throw new ImportError(saved.error);
-  return saved.data;
-}
-
-const durationsSum = (book: LibraryBook): number | null =>
-  totalDuration(book.audio);

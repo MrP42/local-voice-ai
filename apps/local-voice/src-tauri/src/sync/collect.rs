@@ -108,7 +108,7 @@ pub fn collect(app: &AppHandle) -> Result<(Vec<LocalObject>, Vec<String>), Strin
     Ok((out, held))
 }
 
-fn collect_pages(
+pub(crate) fn collect_pages(
     index: &[pages::PageInfo],
     mut lookup: impl FnMut(&pages::PageInfo) -> Result<Option<std::path::PathBuf>, String>,
 ) -> (Vec<LocalObject>, Vec<String>) {

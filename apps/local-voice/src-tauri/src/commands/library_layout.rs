@@ -142,6 +142,7 @@ pub(crate) fn start_hook(app: &AppHandle) {
             Ok(_) => {}
             Err(e) => log::warn!("Buch-Ordner: Wiederanlauf nicht möglich: {e}"),
         }
+        crate::library::merge_copy::recover(&data);
         // Unterbrochenes endgültiges Löschen eines Buchs (Löschkaskade) abschließen.
         for r in library_layout::loeschabsichten_abschliessen(&data) {
             match r {

@@ -2079,6 +2079,9 @@ fn clear_pending(dir: &Path, what: &WantedKind) -> Result<(), String> {
 }
 
 #[cfg(test)]
+pub(crate) use tests::{test_tombstone, test_transfer};
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn neuestes_kurzbuch_je_sprache() {
@@ -2341,6 +2344,102 @@ mod tests {
     /// Seiten im Speicher; `.1` ist der Bibliotheksordner.
     #[derive(Default)]
     struct MemPages(BTreeMap<String, Value>, PathBuf);
+
+    // Abnahme 9: Die Geräte tauschen die tatsächlichen Sammlungswerte und
+    // Dateiverweise aus. Nur der Transport der Blobs läuft über Testordner.
+    pub(crate) fn test_transfer(from: &Path, to: &Path, book: &LibraryBook) {
+        let key = [7; KEY_LEN];
+        let dir = from.join(&book.id);
+        let mut sender = MemPages(BTreeMap::new(), from.to_path_buf());
+        if let Some(text) = &book.text {
+            let data = from.parent().unwrap();
+            let map = crate::library_layout::Fundortkarte::aufbauen(data);
+            let crate::library_layout::Aufloesung::Gefunden(page) =
+                crate::library_layout::aufloesen(data, &text.page_id, None, &map).unwrap()
+            else {
+                panic!("Quellseite fehlt");
+            };
+            let state: Value =
+                serde_json::from_slice(&std::fs::read(page.join("state.json")).unwrap()).unwrap();
+            sender
+                .0
+                .insert(text.page_id.clone(), json!({"state": state}));
+        }
+        let mut cache = BTreeMap::new();
+        let built = build_book(
+            &sender,
+            &key,
+            &dir,
+            book,
+            &Sidecar::default(),
+            &mut cache,
+            &mut u64::MAX,
+        )
+        .unwrap();
+        assert!(built.ready);
+        let value = with_updated(&built.core_files, now_ms());
+        let mut receiver = MemPages(BTreeMap::new(), to.to_path_buf());
+        let mut cache = BTreeMap::new();
+        apply_book_on(&receiver, &key, &book.id, Some(&value), None, &mut cache).unwrap();
+        for w in wanted_in(to)
+            .unwrap()
+            .into_iter()
+            .filter(|w| w.book_id == book.id)
+        {
+            let upload = built
+                .uploads
+                .iter()
+                .find(|u| u.blob.blob == w.blob.blob)
+                .unwrap();
+            let tmp = download_target(&w);
+            std::fs::create_dir_all(tmp.parent().unwrap()).unwrap();
+            match &upload.source {
+                Source::File(path) => {
+                    std::fs::copy(path, &tmp).unwrap();
+                }
+                Source::Bytes(bytes) => std::fs::write(&tmp, bytes).unwrap(),
+            }
+            finish_download_on(&mut receiver, &w).unwrap();
+        }
+        if let Some(text) = &book.text {
+            let data = to.parent().unwrap();
+            let map = crate::library_layout::Fundortkarte::aufbauen(data);
+            let found = crate::library_layout::aufloesen(data, &text.page_id, None, &map).unwrap();
+            if matches!(found, crate::library_layout::Aufloesung::Fehlt) {
+                let page = &receiver.0[&text.page_id];
+                assert_eq!(
+                    page["state"]["text"],
+                    sender.0[&text.page_id]["state"]["text"]
+                );
+                let path = to.join(&book.id).join("fassungen").join(&text.page_id);
+                std::fs::create_dir_all(&path).unwrap();
+                std::fs::write(path.join("state.json"), page["state"].to_string()).unwrap();
+                let path = data.join("projects/index.json");
+                let mut index: Value =
+                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                index["pages"].as_array_mut().unwrap().push(json!({
+                    "id": text.page_id, "title": book.title, "buch": book.id
+                }));
+                std::fs::write(path, index.to_string()).unwrap();
+            }
+        }
+    }
+
+    pub(crate) fn test_tombstone(root: &Path, id: &str) {
+        let host = MemPages(BTreeMap::new(), root.to_path_buf());
+        let key = [7; KEY_LEN];
+        let mut cache = BTreeMap::new();
+        let hash = {
+            let _guard = library::sync_lock();
+            book_hash_locked(&host, &key, &root.join(id), &mut cache).unwrap()
+        };
+        assert!(
+            apply_book_on(&host, &key, id, None, hash.as_deref(), &mut cache)
+                .unwrap()
+                .changed
+        );
+    }
+
     impl Host for MemPages {
         fn root(&self) -> Result<PathBuf, String> {
             Ok(self.1.clone())

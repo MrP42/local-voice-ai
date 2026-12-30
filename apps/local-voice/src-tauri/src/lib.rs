@@ -2916,6 +2916,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             library::library_audio_import,
             library::library_audio_import_tracks,
             library::library_merge_audio,
+            library::merge_copy::library_merge_preview,
+            library::merge_copy::library_merge_copy,
             library::library_progress_load,
             library::library_progress_put,
             commands::library_layout::library_layout_status,

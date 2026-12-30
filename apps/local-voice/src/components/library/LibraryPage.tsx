@@ -23,7 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
-import type { LibraryBook } from "@/bindings";
+import type { LibraryBook, MergePreview } from "@/bindings";
 import { PageShell } from "../ui/PageShell";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
@@ -96,6 +96,7 @@ import {
   mergeGroup,
   planManual,
   planMerge,
+  previewMerge,
   reorder,
   type MergePlan,
 } from "@/lib/library/merge";
@@ -345,7 +346,28 @@ export const LibraryPage: React.FC = () => {
     group: SplitGroup;
     plan: MergePlan | null;
     busy: boolean;
+    preview?: MergePreview | null;
+    previewError?: string | null;
   } | null>(null);
+  // Vorschau des Kerns zur aktuellen Auswahl und Reihenfolge (lva#1297).
+  const loadMergePreview = async (group: SplitGroup, plan: MergePlan) => {
+    const key = group.books.map((b) => b.id).join(",");
+    try {
+      const preview = await previewMerge(group, plan);
+      setMerging((m) =>
+        m?.plan && m.group.books.map((b) => b.id).join(",") === key
+          ? { ...m, preview, previewError: null }
+          : m,
+      );
+    } catch (e) {
+      const previewError = e instanceof Error ? e.message : String(e);
+      setMerging((m) =>
+        m?.plan && m.group.books.map((b) => b.id).join(",") === key
+          ? { ...m, preview: null, previewError }
+          : m,
+      );
+    }
+  };
   const [dismissed, setDismissed] = useState<string[]>(() => {
     try {
       const raw = window.localStorage.getItem("lva.ui.library.mergeDismissed");
@@ -502,6 +524,7 @@ export const LibraryPage: React.FC = () => {
     try {
       const plan = await planMerge(group);
       setMerging({ group, plan, busy: false });
+      void loadMergePreview(group, plan);
     } catch (e) {
       setMerging(null);
       toast.error(e instanceof Error ? e.message : String(e));
@@ -511,6 +534,7 @@ export const LibraryPage: React.FC = () => {
     try {
       const { group, plan } = planManual(list);
       setMerging({ group, plan, busy: false });
+      void loadMergePreview(group, plan);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     }
@@ -518,7 +542,8 @@ export const LibraryPage: React.FC = () => {
   const moveMergePart = (from: number, to: number) => {
     if (!merging?.plan || merging.busy) return;
     const next = reorder(merging.group, merging.plan, from, to);
-    setMerging({ ...merging, ...next });
+    setMerging({ ...merging, ...next, preview: null, previewError: null });
+    void loadMergePreview(next.group, next.plan);
   };
   /** Hörleiste schließen, wenn sie aus einem der Bücher spielt. */
   const releasePlayer = async (ids: Set<string>) => {
@@ -638,8 +663,8 @@ export const LibraryPage: React.FC = () => {
     }
   };
   const doMerge = async () => {
-    if (!merging?.plan) return;
-    const { group, plan } = merging;
+    if (!merging?.plan || !merging.preview) return;
+    const { group, plan, preview } = merging;
     setMerging({ ...merging, busy: true });
     // Die Hörleiste schließt vorher: sie sichert dabei ihre Stelle, und beim
     // Verschieben der Dateien spielt nichts mehr aus ihnen.
@@ -651,7 +676,7 @@ export const LibraryPage: React.FC = () => {
       await flushProgress();
     }
     try {
-      const book = await mergeGroup(group, plan);
+      const book = await mergeGroup(group, plan, preview);
       toast(
         t("library.merge.done", {
           title: book.title,
@@ -1573,6 +1598,8 @@ export const LibraryPage: React.FC = () => {
         <MergeDialog
           group={merging?.group ?? null}
           plan={merging?.plan ?? null}
+          preview={merging?.preview ?? null}
+          previewError={merging?.previewError ?? null}
           busy={!!merging?.busy}
           onConfirm={() => void doMerge()}
           onCancel={() => setMerging(null)}

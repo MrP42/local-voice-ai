@@ -26,6 +26,7 @@ use tauri::{AppHandle, Manager};
 use crate::commands::pages::write_atomic;
 
 pub mod editions;
+pub(crate) mod merge_copy;
 pub(crate) mod timeline;
 pub use editions::{
     Alignment, Edition, EditionTombstone, LanguagePair, ReadingPosition, ReadingState, Stamp,
@@ -2936,11 +2937,7 @@ async fn pause_sync<'a>(
         })
 }
 
-/// Bücher mit je einem Teil zu **einem** Hörbuch zusammenführen: die Teile der
-/// Quellen wandern in der gegebenen Reihenfolge hinter die des Ziels, samt
-/// Dauer und Transkriptions-Auftrag. Die Quellbücher verschwinden. Mit
-/// `replace` ersetzen sie das vorhandene Hörbuch des Ziels (dessen Dateien
-/// gehen erst nach erfolgreichem Schreiben weg, Fehler rollen alles zurück).
+/// Alte Oberflächen dürfen weder ersetzen noch anhängen (lva#1297).
 #[tauri::command]
 #[specta::specta]
 pub fn library_merge_audio(
@@ -2951,15 +2948,19 @@ pub fn library_merge_audio(
 ) -> Result<LibraryBook, String> {
     // Übergangsweise gesperrt (lva#1297): Vor jeder Änderung ablehnen, auch ohne
     // den Bibliotheksordner anzulegen. Die Oberfläche übersetzt den Code.
-    let _ = (app, target_id, source_ids, replace);
-    merge_disabled()
+    let _ = app;
+    merge_disabled(target_id, source_ids, replace)
 }
 
 /// Fehlercode, solange das Zusammenführen gesperrt ist (lva#1297).
 pub const MERGE_DISABLED: &str = "library_merge_disabled";
 
 /// Lehnt das Zusammenführen ab, ohne etwas zu lesen oder zu schreiben.
-fn merge_disabled() -> Result<LibraryBook, String> {
+fn merge_disabled(
+    _target_id: String,
+    _source_ids: Vec<String>,
+    _replace: bool,
+) -> Result<LibraryBook, String> {
     Err(MERGE_DISABLED.to_string())
 }
 
@@ -3943,7 +3944,11 @@ mod tests {
         audio_book(&root, "book_2", "Q1", legacy("hoerbuch.mp3", None, Some(5.0)));
         touch(&root.join("book_2/audio/hoerbuch.mp3"), "q1");
         let before = snapshot(&root);
-        assert_eq!(merge_disabled().unwrap_err(), MERGE_DISABLED);
+        // Abnahme 1: beide Varianten des alten Aufrufs.
+        for replace in [false, true] {
+            let result = merge_disabled("book_1".into(), vec!["book_2".into()], replace);
+            assert_eq!(result.unwrap_err(), MERGE_DISABLED);
+        }
         assert_eq!(snapshot(&root), before);
         let _ = std::fs::remove_dir_all(root.parent().unwrap());
     }
@@ -3954,7 +3959,10 @@ mod tests {
         let src = include_str!("library.rs").replace("\r\n", "\n");
         let start = src.find("pub fn library_merge_audio(").unwrap();
         let body = &src[start..start + src[start..].find("\n}\n").unwrap()];
-        assert!(body.contains("merge_disabled()"), "{body}");
+        assert!(
+            body.contains("merge_disabled(target_id, source_ids, replace)"),
+            "{body}"
+        );
         for forbidden in ["library_root", "merge_audio_in", "read_book", "std::fs"] {
             assert!(!body.contains(forbidden), "{forbidden} in {body}");
         }
