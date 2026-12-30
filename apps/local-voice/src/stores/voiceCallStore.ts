@@ -607,13 +607,33 @@ interface OffeneAufnahme extends Aufnahme {
   t: Target;
   at: number;
   /** Die Zeile, die das Erkannte ersetzt, mit ihrem Text von damals (danach geändert: nicht ersetzen). */
-  zeile?: { id: number; text: string };
+  zeile?: { id: number; text: string; geaendert?: boolean };
 }
 let aufnahmen: OffeneAufnahme[] = [];
+/** Sätze, deren Erkennung den Abschluss eines Gesprächs überdauert hat; `gilt`: sie nehmen noch den gewöhnlichen Weg. */
+interface OffenerSatz {
+  a: OffeneAufnahme;
+  gilt: () => boolean;
+  ende: (text: string | null) => void;
+}
+const saetze = new Set<OffenerSatz>();
 /** Zählt Sicherungen: eine zurückgenommene oder überholte darf nichts mehr melden. */
 let sicherung = 0;
 /** Angenommene Texte, die noch nicht im Gespräch stehen (Assistent lädt, Projektgespräch wird angelegt). */
 const annahmen = new Set<Promise<unknown>>();
+/** Ist es dasselbe Gespräch? */
+const gleich = (a: Target | null, b: Target): boolean =>
+  a === b || (!!a && a.id !== null && a.id === b.id);
+/** Merkt einen angenommenen Text vor; das Ergebnis meldet ihn ab. */
+const vormerken = (): (() => void) => {
+  let fertig!: () => void;
+  const annahme = new Promise<void>((r) => (fertig = r));
+  annahmen.add(annahme);
+  return () => {
+    annahmen.delete(annahme);
+    fertig();
+  };
+};
 /** Wer das Ende der Sperre abwartet (Verlassen der Seite). */
 let nachSperre: (() => void)[] = [];
 
@@ -946,15 +966,22 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
           set((s) => ({ usage: addUsage(s.usage, u) }));
         },
         onAssistentStand: (assistentStand) => set({ assistentStand }),
-        onAufnahmeOffen: (a) => {
-          const alt =
-            a.ersetzt && get().lines.find((l) => l.turnId === a.ersetzt);
-          aufnahmen.push({
-            ...a,
-            t: target,
-            at: zeilenZeit(),
-            zeile: alt ? { id: alt.id, text: alt.text } : undefined,
-          });
+        onAufnahmeOffen: (a) => void aufnahmen.push(offeneAufnahme(a)),
+        onSatzOffen: (aufnahme, gilt) => {
+          const a = offeneAufnahme(aufnahme);
+          const fertig = vormerken();
+          const satz: OffenerSatz = {
+            a,
+            gilt,
+            ende: (text) => {
+              if (!saetze.delete(satz)) return;
+              if (text === null) aufnahmen.push(a);
+              else if (text) aufnahmeUebernehmen(a, text);
+              fertig();
+            },
+          };
+          saetze.add(satz);
+          return satz.ende;
         },
       },
       get().config,
@@ -1091,12 +1118,13 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
     lineKey: number,
     text: string,
     status: "complete" | "interrupted",
+    t: Target = target,
   ): void => {
     if (!text.trim()) return;
     let a = ausstand.get(lineKey);
     if (!a) {
       if (!entryIds.has(lineKey)) return;
-      ausstand.set(lineKey, (a = { t: target, versuche: 0 }));
+      ausstand.set(lineKey, (a = { t, versuche: 0 }));
     }
     a.update = { text: text.slice(0, MAX_ENTRY_CHARS), status };
     speichern();
@@ -1130,7 +1158,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
     zeile: Pick<VoiceLine, "text" | "at" | "mode" | "attachments">,
   ): void => {
     const line: VoiceLine = { ...zeile, id: lineId++, role: "user" };
-    if (t === target || (t.id !== null && t.id === target.id)) {
+    if (gleich(t, target)) {
       line.turnId = `beitrag-${line.id}`;
       line.recognized = line.text;
       set((s) => {
@@ -1147,6 +1175,17 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
     speichern();
   };
 
+  /** Der Ton einer Äußerung mit dem Gespräch, in dem sie gerade gesagt wurde. */
+  const offeneAufnahme = (a: Aufnahme): OffeneAufnahme => {
+    const alt = a.ersetzt && get().lines.find((l) => l.turnId === a.ersetzt);
+    return {
+      ...a,
+      t: target,
+      at: zeilenZeit(),
+      zeile: alt ? { id: alt.id, text: alt.text } : undefined,
+    };
+  };
+
   /** Nachträglich Erkanntes übernehmen: es ersetzt die Zeile, die sein Ton mit abdeckt, sonst wird es ein Beitrag. */
   const aufnahmeUebernehmen = (a: OffeneAufnahme, text: string): void => {
     const alt = a.zeile;
@@ -1157,6 +1196,11 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
         (l) =>
           l.id === alt.id || (eintrag && entryIds.get(l.id) === eintrag),
       );
+    if (alt && !zeile && eintrag && !alt.geaendert && !gleich(a.t, target)) {
+      // Sein Gespräch ist gerade nicht offen: die Zeile steht nur noch im Speicher.
+      enqueueUpdate(alt.id, text, "complete", a.t);
+      return;
+    }
     if (!zeile || zeile.text !== alt.text) {
       beitragOhneAntwort(a.t, { text, at: a.at, mode: "spoken" });
       return;
@@ -1406,14 +1450,8 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
     },
 
     annehmen: () => {
-      let fertig!: () => void;
-      const annahme = new Promise<void>((r) => (fertig = r));
-      annahmen.add(annahme);
       set((s) => ({ angenommen: s.angenommen + 1 }));
-      return () => {
-        annahmen.delete(annahme);
-        fertig();
-      };
+      return vormerken();
     },
     frageAblegen: (projectId, frage) => {
       if (!get().sichert) return false;
@@ -1439,6 +1477,14 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       }));
       engine?.correctUserText(line.turnId, next);
       if (target.titelVon === lineKey) target.titelVon = undefined;
+      const eintrag = entryIds.get(lineKey);
+      for (const { zeile } of [...aufnahmen, ...[...saetze].map((s) => s.a)])
+        if (
+          zeile &&
+          (zeile.id === lineKey ||
+            (eintrag && entryIds.get(zeile.id) === eintrag))
+        )
+          zeile.geaendert = true;
       enqueueUpdate(lineKey, next, "complete");
       await persistChain;
       await sendFeedback(heard, next);
@@ -1640,6 +1686,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
         await invoke("conversation_delete", { id });
         // Nicht Gespeichertes eines gelöschten Gesprächs wird nicht mehr nachgeholt.
         for (const [k, a] of ausstand) if (a.t.id === id) ausstand.delete(k);
+        for (const s of [...saetze]) if (s.a.t.id === id) s.ende("");
         aufnahmen = aufnahmen.filter((a) => a.t.id !== id);
         if (ausstand.size === 0) set({ saveError: null });
       } catch (e) {
@@ -1718,12 +1765,16 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       };
       let frist: ReturnType<typeof setTimeout> | undefined;
       try {
-        return await Promise.race([
+        const gut = await Promise.race([
           alles(),
           new Promise<boolean>((r) => {
             frist = setTimeout(() => r(false), BEENDEN_FRIST_MS);
           }),
         ]);
+        // Ein überholter Satz, der auch jetzt nicht erkannt ist, darf das Ende nicht ewig aufhalten: die App fragt.
+        if (!gut && nr === sicherung)
+          for (const s of [...saetze]) if (!s.gilt()) s.ende(null);
+        return gut;
       } finally {
         clearTimeout(frist);
       }

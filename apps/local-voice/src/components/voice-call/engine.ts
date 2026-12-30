@@ -337,6 +337,15 @@ export interface CallCallbacks {
   onBeitragEnde?(turnId: string): void;
   /** Eine gültige Äußerung ließ sich nicht erkennen: der Ton ist noch da (`erkenneErneut`). */
   onAufnahmeOffen?(aufnahme: Aufnahme): void;
+  /**
+   * Eine Erkennung überdauert `abschliessen`: ihr Satz gehört ab jetzt fest zu dem Gespräch, das gerade offen ist.
+   * Die Rückgabe wird genau einmal gerufen: mit dem Text, wenn er ohne Antwort zu übernehmen ist, mit `""`, wenn er
+   * seinen gewöhnlichen Weg genommen hat oder nichts gesagt wurde, mit `null`, wenn die Erkennung scheiterte.
+   */
+  onSatzOffen?(
+    aufnahme: Aufnahme,
+    gilt: () => boolean,
+  ): (text: string | null) => void;
 }
 
 interface ChatMessage {
@@ -482,6 +491,8 @@ interface Turn {
    * die danach noch eintrifft, bleibt gültig (`aeusserungGilt`): sie ist dadurch nicht überholt.
    */
   abgelaufen?: boolean;
+  /** `abschliessen` hat ihn getroffen, während seine Äußerung noch erkannt wurde. */
+  abgeschlossen?: boolean;
   /**
    * Ein Widerruf der Freigabe hat den Schritt beendet, nicht der Nutzer: was er währenddessen gesagt hat, gilt als
    * neuer Beitrag (`aeusserungGilt`).
@@ -638,6 +649,21 @@ export interface Aufnahme {
   ersetzt?: string;
 }
 
+/** Eine laufende Spracherkennung. */
+interface Erkennung {
+  lauf: Promise<string>;
+  aufnahme: Aufnahme;
+  /** Noch nicht überholt? */
+  gilt: () => boolean;
+  /** Was der Text nach dem Abschluss bedeutet; Rückmeldelaut und Stoppwort sind kein Beitrag. */
+  deutung: () => (text: string) => Entscheidung;
+  /** Nach `abschliessen`: meldet dem Gespräch, was aus dem Satz wurde. */
+  satz?: {
+    deute: (text: string) => Entscheidung;
+    ende: (text: string | null) => void;
+  };
+}
+
 export class VoiceCallEngine {
   private modellFehlerId: string | null = null;
   private cb: CallCallbacks;
@@ -672,18 +698,14 @@ export class VoiceCallEngine {
   /** Nummer des jüngsten `start()`. */
   private startGen = 0;
   private updateCallId: string | null = null;
-  /** Laufende Spracherkennungen; `gilt`: noch nicht überholt, `von`: ab welchem Frame der Ton erkannt wird. */
-  private erkennungen = new Set<{
-    lauf: Promise<string>;
-    gilt: () => boolean;
-    von: number;
-  }>();
+  /** Laufende Spracherkennungen. */
+  private erkennungen = new Set<Erkennung>();
   /** Das Gespräch wird abgeschlossen (`abschliessen`): kein neuer Ton, keine neue Antwort. */
   private schliesst = false;
   /** Zählt Abschlüsse: ein zurückgenommener darf nichts mehr beenden. */
   private abschluss = 0;
-  /** Stand von `lage` beim letzten `abschliessen`. */
-  private abschlussLage = -1;
+  /** Bis zu diesem Frame gehört der Ton einer Äußerung, die `abschliessen` beendet hat. */
+  private abgeschlossenBis = 0;
   private sentenceHandlers = new Map<string, (e: VoiceCallEvent) => void>();
   private muted = false;
   /** Laufende Text-Anfrage (Textmodus ohne Anruf). */
@@ -1111,26 +1133,40 @@ export class VoiceCallEngine {
 
   /**
    * Erkennt eine Äußerung. `gilt` sagt, ob sie noch zählt: scheitert eine gültige Erkennung, geht ihr Ton an
-   * `onAufnahmeOffen`, eine überholte hinterlässt nichts.
+   * `onAufnahmeOffen`, eine überholte hinterlässt nichts. Hat sie `abschliessen` überdauert, geht ihr Satz nie
+   * verloren: ist sie danach überholt, wird er ein Beitrag ohne Antwort in seinem Gespräch (`onSatzOffen`).
    */
   private erkenne(
-    a: Aufnahme,
+    aufnahme: Aufnahme,
     gilt: () => boolean,
-    von: number,
+    deutung: Erkennung["deutung"] = () => (text) => entscheide(text, null),
   ): Promise<string> {
     const lauf = invoke<string>("voice_call_transcribe", {
-      pcm16B64: floatToPcm16Base64(a.samples),
+      pcm16B64: floatToPcm16Base64(aufnahme.samples),
     });
-    const eintrag = { lauf, gilt, von };
-    this.erkennungen.add(eintrag);
+    const e: Erkennung = { lauf, aufnahme, gilt, deutung };
+    this.erkennungen.add(e);
     lauf.then(
-      () => void this.erkennungen.delete(eintrag),
+      (text) => {
+        this.erkennungen.delete(e);
+        e.satz?.ende(gilt() ? "" : this.spaeterSatz(e, text.trim()));
+      },
       () => {
-        this.erkennungen.delete(eintrag);
-        if (gilt()) this.cb.onAufnahmeOffen?.(a);
+        this.erkennungen.delete(e);
+        if (e.satz) e.satz.ende(null);
+        else if (gilt()) this.cb.onAufnahmeOffen?.(aufnahme);
       },
     );
     return lauf;
+  }
+
+  /** Der Beitrag aus einer Erkennung, die nach `abschliessen` überholt wurde; leer: keiner. */
+  private spaeterSatz(e: Erkennung, text: string): string {
+    if (isPhantom(text, e.aufnahme.speechMs)) return "";
+    const art = e.satz?.deute(text).art;
+    if (art === "weiter" || art === "stopp") return "";
+    const { prefix } = e.aufnahme;
+    return prefix ? fuegeZusammen(prefix, text) : text;
   }
 
   /** Noch ein Versuch mit dem Ton einer gescheiterten Erkennung; leer heißt Rauschen. */
@@ -1148,18 +1184,6 @@ export class VoiceCallEngine {
     return [...this.erkennungen].filter((e) => e.gilt()).map((e) => e.lauf);
   }
 
-  /**
-   * Beginn des Tons, dessen Erkennung `abschliessen` überdauert hat: spricht der Nutzer danach weiter, deckt die neue
-   * Äußerung ihn mit ab. `Infinity`: nichts offen.
-   */
-  private offenVon(): number {
-    if (this.abschlussLage !== this.lage) return Infinity;
-    return Math.min(
-      Infinity,
-      ...[...this.erkennungen].filter((e) => e.gilt()).map((e) => e.von),
-    );
-  }
-
   /** Läuft noch eine Erkennung, deren Text fehlen würde? */
   get erkennungOffen(): boolean {
     return this.gueltigeErkennungen().length > 0;
@@ -1174,7 +1198,6 @@ export class VoiceCallEngine {
     const nr = ++this.abschluss;
     this.schliesst = true;
     this.aeusserungAbschliessen();
-    this.abschlussLage = this.lage;
     // Die laufende Antwort endet sofort, soweit gehört, auch wenn auf eine Erkennung noch gewartet wird. Der Schritt,
     // dessen eigene Äußerung noch erkannt wird, bleibt: er trägt den Beitrag.
     this.cancelText(true);
@@ -1187,6 +1210,12 @@ export class VoiceCallEngine {
     this.held = null;
     this.holdBusy = false;
     this.player?.stop();
+    for (const e of this.erkennungen) {
+      const ende =
+        !e.satz && e.gilt() && this.cb.onSatzOffen?.(e.aufnahme, e.gilt);
+      if (ende) e.satz = { deute: e.deutung(), ende };
+    }
+    if (this.turn) this.turn.abgeschlossen = true;
     while (this.erkennungOffen) {
       await Promise.allSettled(this.gueltigeErkennungen());
       // Zwischen Text und `onUser` liegen nur Microtasks.
@@ -1221,6 +1250,7 @@ export class VoiceCallEngine {
       if (!this.fortsetzung)
         this.onEarlyEnd(jetzt, Math.max(this.taker.sprachdauer, dauer));
       this.onEnd(jetzt);
+      this.abgeschlossenBis = this.frameIndex;
     }
     this.fortsetzung = null;
     this.fortsetzungsTurn = null;
@@ -1478,7 +1508,6 @@ export class VoiceCallEngine {
       this.fortsetzung && this.frameIndex * 20 <= this.fortsetzung.until
         ? this.fortsetzung.startFrame
         : Infinity,
-      Math.max(this.offenVon(), this.frameIndex - MAX_UTTERANCE_FRAMES),
     );
     while (
       this.firstFrame < keepFrom - PREROLL_FRAMES &&
@@ -1532,12 +1561,12 @@ export class VoiceCallEngine {
     this.fortsetzungsTurn = null;
     // Spricht der Nutzer weiter, bevor die KI zu hören ist: Vorarbeit verwerfen,
     // die Äußerung beginnt wieder am alten Anfang (nichts geht verloren).
-    const offenVon = this.offenVon();
     this.lage++;
     this.ausserungRun++;
     let startFrame = Math.max(
       this.firstFrame,
-      Math.min(Math.round(at / 20) - PREROLL_FRAMES, offenVon),
+      this.abgeschlossenBis,
+      Math.round(at / 20) - PREROLL_FRAMES,
     );
     if (this.held) {
       // Weitersprechen bei angehaltener Antwort: eine frühere Erkennung ist überholt, die
@@ -1548,6 +1577,9 @@ export class VoiceCallEngine {
     } else if (this.turn?.nachreichen && !this.warZuHoeren(this.turn)) {
       // Das Nachreichen war noch nicht zu hören (auch nicht eingeplant und synthetisiert, aber ohne Ton):
       // zurückstellen, erst die neue Äußerung beantworten.
+      this.cancelTurn(false);
+    } else if (this.turn?.abgeschlossen && !this.turn.userText) {
+      // Seine Äußerung wird seit `abschliessen` noch erkannt: sie bleibt ein eigener Beitrag.
       this.cancelTurn(false);
     } else if (
       this.turn &&
@@ -1816,7 +1848,7 @@ export class VoiceCallEngine {
     const ergebnis: Promise<Erg> = this.erkenne(
       { samples, speechMs },
       gilt,
-      startFrame,
+      () => this.deutung(turn, false, spaet),
     ).then(
       (r): Erg => ({ text: typeof r === "string" ? r.trim() : "" }),
       (fehler): Erg => ({ fehler }),
@@ -1854,12 +1886,7 @@ export class VoiceCallEngine {
     // zu Ende gelaufen), ist die Äußerung ein gewöhnlicher neuer Beitrag; sonst gilt sie nicht mehr.
     const laeuft = this.turn === turn && !turn.cancelled;
     if (!this.aeusserungGilt(turn, laeuft)) return;
-    const stand = this.entscheidungsStand(turn, laeuft, spaet);
-    const inhalt = (stand ? this.gehoert(turn) : []).filter(
-      (p) => p.kind === "inhalt",
-    );
-    const satz = inhalt.length > 0 ? inhalt[inhalt.length - 1].text : "";
-    const d = entscheide(text, stand, turn.userText, satz);
+    const d = this.deutung(turn, laeuft, spaet)(text);
     if (d.art === "weiter") {
       if (!spaet) this.releaseHold();
       return;
@@ -1919,6 +1946,20 @@ export class VoiceCallEngine {
       ...stand,
       ersterSatzFertig: stand.ersterSatzFertig || spaet || !laeuft,
     };
+  }
+
+  /** Was eine Äußerung bedeutet, die in die Antwort `turn` hinein gesprochen wurde. */
+  private deutung(
+    turn: Turn,
+    laeuft: boolean,
+    spaet: boolean,
+  ): (text: string) => Entscheidung {
+    const stand = this.entscheidungsStand(turn, laeuft, spaet);
+    const inhalt = (stand ? this.gehoert(turn) : []).filter(
+      (p) => p.kind === "inhalt",
+    );
+    const satz = inhalt.length > 0 ? inhalt[inhalt.length - 1].text : "";
+    return (text) => entscheide(text, stand, turn.userText, satz);
   }
 
   /**
@@ -2125,7 +2166,6 @@ export class VoiceCallEngine {
             ersetzt: alter?.nurVerlauf ? undefined : alter?.id,
           },
           () => !dead(),
-          startFrame,
         )
       ).trim();
       let text = prefix ? fuegeZusammen(prefix, erkannt) : erkannt;
@@ -2191,6 +2231,10 @@ export class VoiceCallEngine {
       start !== this.startGen ||
       lage !== this.lage ||
       !this.inCall;
+    const deute = (laeuft: boolean) => {
+      const stand = this.entscheidungsStand(kandidat, laeuft, false);
+      return (text: string) => entscheide(text, stand, kandidat.userText);
+    };
     const t0 = performance.now();
     let erkannt: string;
     try {
@@ -2198,7 +2242,7 @@ export class VoiceCallEngine {
         await this.erkenne(
           { samples, speechMs },
           () => !ueberholt(),
-          startFrame,
+          () => deute(false),
         )
       ).trim();
     } catch {
@@ -2218,11 +2262,7 @@ export class VoiceCallEngine {
     // der von selbst zu Ende lief (Fehler, ausgesprochen) oder dem Wartegrenze oder Widerruf ein Ende setzten, lässt sie
     // gelten (`aeusserungGilt`).
     if (!this.aeusserungGilt(kandidat, laeuft)) return;
-    const d = entscheide(
-      erkannt,
-      this.entscheidungsStand(kandidat, laeuft, false),
-      kandidat.userText,
-    );
+    const d = deute(laeuft)(erkannt);
     if (d.art === "weiter") {
       this.zurueckInsGespraech();
       return;

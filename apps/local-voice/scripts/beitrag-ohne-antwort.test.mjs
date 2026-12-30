@@ -1327,32 +1327,252 @@ test("App-Ende beim Unterbrechen, ein Rückmeldelaut: kein Beitrag, die Antwort 
   await S().stopCall();
 });
 
-test("App-Ende beim Unterbrechen, die Frist läuft ab, weitergesprochen: die neue Erkennung deckt den alten Ton mit ab", async () => {
+/** Was nach dem Entsperren geschehen kann, während der Satz noch erkannt wird. `danach`: die neuen Beiträge. */
+const NACH_DEM_ENTSPERREN = {
+  "Text gesendet": {
+    tun: () => void S().sendText("Getippt"),
+    danach: ["Getippt"],
+    laeuft: true,
+  },
+  weitergesprochen: {
+    tun: async (g, stt) => {
+      g.ton(700, 0.1, 0.9);
+      g.ton(2500, 0, 0.01);
+      await settle();
+      assert.equal(stt.length, 2);
+      await stt[1].liefern("Neuer Satz");
+    },
+    danach: ["Neuer Satz"],
+    laeuft: true,
+  },
+  "weitergesprochen, dann Text gesendet": {
+    tun: async (g) => {
+      g.ton(700, 0.1, 0.9);
+      void S().sendText("Getippt");
+      await settle();
+    },
+    danach: ["Getippt"],
+    laeuft: true,
+  },
+  Esc: { tun: (g) => g.engine.interrupt() },
+  aufgelegt: { tun: () => S().stopCall() },
+  "aufgelegt und neu angerufen": {
+    tun: async () => {
+      await S().stopCall();
+      await S().startCall();
+    },
+  },
+  "Gespräch gewechselt": {
+    tun: () => S().openConversation(`anderes${++lauf}`),
+    anderswo: true,
+  },
+  "neues Gespräch": { tun: () => S().newConversation(), anderswo: true },
+};
+/** Bis zum Entsperren nach sieben Sekunden; `stt[0]` ist noch offen. */
+async function entsperrtMitOffenemSatz(weg) {
   const uhr = beendenFristen();
   try {
-    const { g, stt } = await unterbrochen();
+    const g = await imAnruf();
+    antwortet(g);
+    await weg.vor(g);
+    const stt = erkennungen();
+    g.ton(700, 0.1, 0.9);
     const ergebnis = S().sichern();
+    assert.equal(stt.length, 1);
     await uhr.ablauf(7000);
     assert.equal(await ergebnis, false);
     S().entsperren();
-    const beginn = () => [...g.engine.erkennungen].at(-1).von;
-    const alt = beginn();
-    g.ton(700, 0.1, 0.9);
-    g.ton(2500, 0, 0.01);
-    await settle();
-    assert.equal(stt.length, 2);
-    assert.equal(beginn(), alt);
-    await stt[1].liefern("Erst das und dann das.");
-    await stt[0].liefern("Erst das");
-    assert.deepEqual(
-      g.gespeichert().filter((t) => t.includes("Erst")),
-      ["Erst das und dann das."],
-    );
+    antwortet(g);
+    return { g, stt };
   } finally {
     uhr.zurueck();
-    await S().stopCall();
   }
+}
+const nutzerZeilen = () =>
+  S()
+    .lines.filter((l) => l.role === "user")
+    .map((l) => l.text);
+/** Die gespeicherten Beiträge des Nutzers in `g`, in der Reihenfolge, in der sie wieder geladen werden. */
+const nutzerBeitraege = (g) =>
+  tauri.handlers
+    .conversation_get({ id: g.id })
+    .entries.filter((e) => e.role === "user")
+    .map((e) => e.text);
+for (const [name, weg] of Object.entries(ERKENNUNGSWEGE))
+  for (const [was, fall] of Object.entries(NACH_DEM_ENTSPERREN)) {
+    const vorher = weg.davor ?? [];
+    const { tun, danach = [], laeuft, anderswo } = fall;
+    test(`Offener Satz nach dem Entsperren (${name}), ${was}: er kommt genau einmal an und stört nichts`, async () => {
+      const { g, stt } = await entsperrtMitOffenemSatz(weg);
+      try {
+        const lief = g.engine.turn;
+        await tun(g, stt);
+        await settle();
+        const { turn } = g.engine;
+        assert.equal(!!turn, !!laeuft);
+        if (laeuft) assert.notEqual(turn, lief);
+        const [abbrueche, anfragen] = [
+          tauri.calls.filter((c) => c.cmd === "voice_call_cancel").length,
+          g.anfragen.length,
+        ];
+        await stt[0].liefern("Morgen regnet es.");
+        assert.equal(g.engine.turn, turn, "der neue Schritt läuft weiter");
+        assert.equal(turn?.cancelled ?? false, false);
+        assert.equal(
+          tauri.calls.filter((c) => c.cmd === "voice_call_cancel").length,
+          abbrueche,
+        );
+        assert.equal(g.anfragen.length, anfragen, "ohne Antwort");
+        const alle = [...vorher, "Morgen regnet es.", ...danach];
+        assert.deepEqual(nutzerBeitraege(g), alle);
+        assert.deepEqual(nutzerZeilen(), anderswo ? [] : alle);
+        assert.equal(await gespraechSichern(), true);
+      } finally {
+        S().entsperren();
+        await S().stopCall();
+      }
+    });
+    test(`Offener Satz nach dem Entsperren (${name}), ${was}: scheitert die Erkennung, bleibt sein Ton`, async () => {
+      const { g, stt } = await entsperrtMitOffenemSatz(weg);
+      try {
+        await tun(g, stt);
+        await stt[0].scheitern();
+        assert.equal(await gespraechSichern(), false);
+        assert.deepEqual(S().aufnahmenFrage, { anzahl: 1, laeuft: false });
+        tauri.handlers.voice_call_transcribe = () => "Doch erkannt";
+        await S().aufnahmenErkennen();
+        await settle();
+        assert.deepEqual(nutzerBeitraege(g), [
+          ...vorher,
+          "Doch erkannt",
+          ...danach,
+        ]);
+      } finally {
+        S().aufnahmenVerwerfen();
+        await S().stopCall();
+      }
+    });
+  }
+
+test("Offener Satz, gleich nach dem Entsperren weitergesprochen: kein Ton wird zweimal erkannt", async () => {
+  const g = await imAnruf();
+  const stt = erkennungen();
+  g.ton(700, 0.1, 0.9);
+  void S().sichern();
+  const ende = g.engine.frameIndex;
+  S().entsperren();
+  g.ton(300, 0.1, 0.9);
+  assert.equal(g.engine.utt.startFrame, ende);
+  await S().stopCall();
+  await stt[0].liefern("Erst");
+  assert.deepEqual(nutzerBeitraege(g), ["Erst"]);
 });
+
+test("Offener Satz, Text gesendet, dann das App-Ende: es wartet auf ihn", async () => {
+  const { g, stt } = await entsperrtMitOffenemSatz(
+    ERKENNUNGSWEGE["freies Gespräch"],
+  );
+  void S().sendText("Getippt");
+  await settle();
+  const ende = beenden();
+  await settle();
+  assert.equal(ende.ergebnis, undefined);
+  await stt[0].liefern("Gesprochen");
+  assert.equal(ende.ergebnis, true);
+  assert.deepEqual(nutzerBeitraege(g), ["Gesprochen", "Getippt"]);
+});
+
+test("Offener Satz, dessen Erkennung hängt: das App-Ende fragt nach ihm, statt nie zu gelingen", async () => {
+  const { g, stt } = await entsperrtMitOffenemSatz(
+    ERKENNUNGSWEGE["freies Gespräch"],
+  );
+  g.engine.interrupt();
+  const uhr = beendenFristen();
+  try {
+    const ergebnis = S().sichern();
+    await uhr.ablauf(7000);
+    assert.equal(await ergebnis, false);
+  } finally {
+    uhr.zurueck();
+  }
+  S().entsperren();
+  assert.deepEqual(S().aufnahmenFrage, { anzahl: 1, laeuft: false });
+  tauri.handlers.voice_call_transcribe = () => "Doch erkannt";
+  await S().aufnahmenErkennen();
+  await stt[0].liefern("Zu spät");
+  assert.deepEqual(nutzerBeitraege(g), ["Doch erkannt"]);
+  assert.equal(await gespraechSichern(), true);
+});
+
+test("Offener Satz, sein Gespräch wird gelöscht: er kommt nirgends mehr an und hält nichts auf", async () => {
+  const { g, stt } = await entsperrtMitOffenemSatz(
+    ERKENNUNGSWEGE["freies Gespräch"],
+  );
+  tauri.handlers.conversation_delete = () => {};
+  await S().openConversation(`anderes${++lauf}`);
+  await S().remove(g.id);
+  assert.equal(await gespraechSichern(), true);
+  await stt[0].liefern("Weg");
+  assert.deepEqual(nutzerBeitraege(g), []);
+  assert.deepEqual(nutzerZeilen(), []);
+});
+
+for (const [was, text] of [
+  ["Rauschen", ""],
+  ["ein Rückmeldelaut", "mhm"],
+  ["ein Stoppwort", "Stopp"],
+])
+  test(`Offener Satz nach dem Entsperren, Text gesendet: ${was} ist kein Beitrag und stört nichts`, async () => {
+    const { g, stt } = await entsperrtMitOffenemSatz(
+      ERKENNUNGSWEGE["Unterbrechen der Antwort"],
+    );
+    void S().sendText("Getippt");
+    await settle();
+    const { turn } = g.engine;
+    await stt[0].liefern(text);
+    assert.equal(g.engine.turn, turn);
+    assert.deepEqual(nutzerBeitraege(g), ["Frage", "Getippt"]);
+    assert.equal(await gespraechSichern(), true);
+  });
+
+for (const [was, tun, erwartet] of [
+  [
+    "Text gesendet",
+    () => void S().sendText("Getippt"),
+    ["Erst und dann", "Getippt"],
+  ],
+  [
+    "die Zeile geändert und gewechselt",
+    async () => {
+      globalThis.window.__voiceCallEngine.interrupt();
+      await S().editLine(S().lines[0].id, "Von Hand");
+      await S().openConversation(`anderes${++lauf}`);
+    },
+    ["Von Hand", "Erst und dann"],
+  ],
+  [
+    "Gespräch gewechselt",
+    () => S().openConversation(`anderes${++lauf}`),
+    ["Erst und dann"],
+  ],
+])
+  test(`Offene Ergänzung nach dem Entsperren, ${was}: sie ersetzt ihren Beitrag, statt ihn zu verdoppeln`, async () => {
+    const uhr = beendenFristen();
+    const g = await imAnruf();
+    await g.anfang("Erst");
+    const stt = erkennungen();
+    g.ton(700, 0.1, 0.9);
+    const ergebnis = S().sichern();
+    await uhr.ablauf(7000);
+    assert.equal(await ergebnis, false);
+    uhr.zurueck();
+    S().entsperren();
+    await tun();
+    await settle();
+    await stt.at(-1).liefern("Erst und dann");
+    assert.deepEqual(nutzerBeitraege(g), erwartet);
+    assert.equal(await gespraechSichern(), true);
+  });
 
 test("App-Ende während einer Textantwort: sie bricht sofort ab, auch wenn noch auf einen Text gewartet wird", async () => {
   const g = await gespraech();
