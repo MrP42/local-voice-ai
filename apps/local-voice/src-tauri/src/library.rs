@@ -5451,11 +5451,13 @@ mod online_tests {
                 TESTZIEL.scope(base, async {
                     let antwort = open_library_get(OPEN_LIBRARY_SEARCH, &[]).await.unwrap();
                     angekommen.await.unwrap();
-                    tokio::time::pause();
                     let text = antwort.text();
                     tokio::pin!(text);
                     assert!(futures_util::poll!(&mut text).is_pending());
+                    // Erst danach anhalten: Mit stehender Uhr läuft die Frist der Versandsperre
+                    // sofort ab, wenn ein anderer Test sie gerade hält.
                     wechsel(pfad).await;
+                    tokio::time::pause();
                     tokio::time::advance(Duration::from_millis(100)).await;
                     assert_eq!(
                         futures_util::poll!(&mut text),
