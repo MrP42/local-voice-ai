@@ -10,8 +10,8 @@ use tauri::AppHandle;
 
 use crate::managers::llm::abo::{self, AboNutzung};
 use crate::managers::llm::cli::{self, Cli};
-use crate::managers::llm::cli_install::{self, InstallFehler, InstallFortschritt};
 use crate::managers::llm::cli_netz;
+use crate::managers::llm::cli_install::{self, InstallFehler, InstallFortschritt};
 use crate::managers::llm::updates::{self, ModelUpdate};
 use crate::settings::{self, AppSettings, LlmConnection, LlmModelConfig, PostProcessProvider};
 

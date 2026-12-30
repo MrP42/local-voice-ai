@@ -350,6 +350,17 @@ async llmCliStatus(kind: string) : Promise<Result<CliStatus, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Liefert die gemeldeten Nutzungsfenster einer aktiven CLI-Verbindung.
+ */
+async llmAboNutzung(connectionId: string, frisch: boolean) : Promise<Result<AboNutzung, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("llm_abo_nutzung", { connectionId, frisch }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async llmAvailability() : Promise<LlmAvailability> {
     return await TAURI_INVOKE("llm_availability");
 },
@@ -10640,6 +10651,8 @@ abgetastet: number;
  * Unterordner (sortiert), auch leere; nur Pfade relativ zum verknüpften Ordner.
  */
 unterordner: AblageUnterordner[] }
+export type AboFenster = { art: string; fuer: string | null; prozent: number; zurueck_um: number | null; dauer_min: number | null }
+export type AboNutzung = { anbieter: string; status: string; fenster: AboFenster[]; stand: number }
 /**
  * Warum eine Datei nicht als Text geliefert wird. Die Namen entsprechen den Fehlercodes der Profilprüfung
  * (`json`, `laenge`, `zu_viele`, `wert`); der Pfad ist immer `""`.
