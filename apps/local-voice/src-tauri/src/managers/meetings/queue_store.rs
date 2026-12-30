@@ -484,9 +484,10 @@ impl MeetingStore {
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             rows
         };
+        // lva#1402 Altbestand: verworfene Teile mit Resten, auch ohne Zeile.
+        self.audiobook_discard_leftovers()?;
         for (id, has_audio) in running {
             if let Some(ctl) = self.audiobook_control(&id)? {
-                self.audiobook_discard_cancelled(&id)?;
                 if ctl.desired_state == "cancelled" {
                     self.queue_finish(&id)?;
                     self.set_status(&id, MeetingStatus::Cancelled)?;
@@ -499,6 +500,42 @@ impl MeetingStore {
                 report.handed_to_recovery.push(id);
             } else {
                 self.queue_mark_waiting(&id)?;
+                report.requeued.push(id);
+            }
+        }
+        // Hoerbuchteile `processing` ohne laufende Zeile (Zeile verloren): nie an die
+        // Recorder-Wiederherstellung. Abgebrochen bleibt abgebrochen, sonst wieder
+        // wartend; eine gespeicherte Pause haelt der Verteiler weiter an.
+        let orphans: Vec<(String, String)> = {
+            let conn = self.get_connection()?;
+            let mut stmt = conn.prepare(
+                "SELECT m.id, c.desired_state FROM meetings m
+                 JOIN audiobook_control c ON c.meeting_id = m.id
+                 WHERE m.status = 'processing' AND m.deleted_at IS NULL
+                 AND NOT EXISTS(SELECT 1 FROM import_queue q WHERE q.meeting_id = m.id)",
+            )?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            rows
+        };
+        for (id, desired) in orphans {
+            if desired == "cancelled" {
+                self.set_status(&id, MeetingStatus::Cancelled)?;
+            } else {
+                let mut conn = self.get_connection()?;
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                tx.execute(
+                    "INSERT INTO import_queue (meeting_id, seq, state, enqueued_at)
+                     VALUES (?1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM import_queue), 'waiting', 0)
+                     ON CONFLICT(meeting_id) DO UPDATE SET state = 'waiting'",
+                    params![id],
+                )?;
+                tx.execute(
+                    "UPDATE meetings SET status = 'queued' WHERE id = ?1 AND status = 'processing'",
+                    params![id],
+                )?;
+                tx.commit()?;
                 report.requeued.push(id);
             }
         }

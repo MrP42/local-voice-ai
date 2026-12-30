@@ -158,9 +158,23 @@ pub fn library_transcription_resume(
     app: AppHandle,
     queue: State<'_, Arc<ImportQueue>>,
     book_id: String,
+    generations: Option<Vec<(String, u64)>>,
 ) -> Result<(), String> {
     let _book = crate::library::lock();
-    queue.control_audiobooks(&job_ids(&app, &book_id)?, "running", true)
+    let ids = job_ids(&app, &book_id)?;
+    // lva#1406: mit dem vorher gelesenen Stand fortsetzen. Teile und Generationen
+    // muessen noch genau so sein, sonst scheitert das Fortsetzen vollstaendig.
+    match generations {
+        Some(generations) => {
+            let mut seen: Vec<_> = generations.iter().map(|(id, _)| id.clone()).collect();
+            seen.sort();
+            if seen != ids {
+                return Err(crate::managers::meetings::queue::CONTROL_CHANGED.into());
+            }
+            queue.control_audiobooks_expecting(&generations, "running", true)
+        }
+        None => queue.control_audiobooks(&ids, "running", true),
+    }
 }
 
 #[tauri::command]
@@ -170,9 +184,12 @@ pub fn library_transcription_cancel(
     queue: State<'_, Arc<ImportQueue>>,
     book_id: String,
     keep_partial: bool,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let _book = crate::library::lock();
-    queue.control_audiobooks(&job_ids(&app, &book_id)?, "cancelled", keep_partial)
+    // Die abgebrochenen Auftraege: nur diese Verweise darf die Oberflaeche loesen.
+    let ids = job_ids(&app, &book_id)?;
+    queue.control_audiobooks(&ids, "cancelled", keep_partial)?;
+    Ok(ids)
 }
 
 #[tauri::command]

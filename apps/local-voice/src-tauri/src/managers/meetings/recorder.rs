@@ -2668,6 +2668,11 @@ impl MeetingRecorderManager {
                 if !is_orphan_status(&meeting.status) {
                     continue;
                 }
+                // Hoerbuchteile steuert allein die Warteschlange (lva#1280): ein
+                // Hoerbuchfehler wechselt nie zur Recorder-Wiederherstellung.
+                if !matches!(self.store.audiobook_control(&meeting.id), Ok(None)) {
+                    continue;
+                }
                 // lva#523: WAV-Header, Dauer und `processing` erst unter dem Auftrag
                 // (`run_job`, `recover_from`): eine Ablehnung aendert nichts.
                 let plan = if runs_final_pass(&meeting) {

@@ -3426,15 +3426,15 @@ async libraryTranscriptionPause(bookId: string) : Promise<Result<null, string>> 
     else return { status: "error", error: e  as any };
 }
 },
-async libraryTranscriptionResume(bookId: string) : Promise<Result<null, string>> {
+async libraryTranscriptionResume(bookId: string, generations: ([string, number])[] | null) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("library_transcription_resume", { bookId }) };
+    return { status: "ok", data: await TAURI_INVOKE("library_transcription_resume", { bookId, generations }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async libraryTranscriptionCancel(bookId: string, keepPartial: boolean) : Promise<Result<null, string>> {
+async libraryTranscriptionCancel(bookId: string, keepPartial: boolean) : Promise<Result<string[], string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("library_transcription_cancel", { bookId, keepPartial }) };
 } catch (e) {

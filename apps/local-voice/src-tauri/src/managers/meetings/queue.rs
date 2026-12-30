@@ -647,6 +647,9 @@ pub enum RemoveOutcome {
     NotInQueue,
 }
 
+/// Fehlercode: eine andere Buchsteuerung kam dazwischen (veralteter Stand).
+pub const CONTROL_CHANGED: &str = "audiobook_control_changed";
+
 /// lva#1280: Versuche der Buchsteuerung bei belegter Datenbank (zusammen
 /// hoechstens rund 0,2 s Wartezeit, nie unter der State-Sperre).
 const CONTROL_BUSY_ATTEMPTS: u32 = 8;
@@ -714,27 +717,53 @@ impl ImportQueue {
         busy_retry(|| self.control_audiobooks_once(ids, state, keep, &mut seen))
     }
 
-    /// `seen` haelt den Steuerstand des ersten Versuchs. Jede Aenderung an
-    /// `desired_state` und `generation` laeuft hier unter der State-Sperre und
-    /// zaehlt `control_version` noch in derselben Sperre hoch. Hat in der
-    /// Wartezeit eine andere Steuerung gespeichert, war sie die spaetere
-    /// Entscheidung: die Wiederholung schreibt dann nichts.
+    /// Wie [`Self::control_audiobooks`], aber gegen einen Stand, den die
+    /// Oberflaeche vorher gelesen hat (lva#1406): Teile und Generationen muessen
+    /// noch genau so sein, sonst scheitert die Steuerung vollstaendig.
+    pub fn control_audiobooks_expecting(
+        &self,
+        expected: &[(String, u64)],
+        state: &str,
+        keep: bool,
+    ) -> Result<(), String> {
+        let ids: Vec<String> = expected.iter().map(|(id, _)| id.clone()).collect();
+        let mut seen = None;
+        busy_retry(|| {
+            if seen.is_none() {
+                seen = Some((self.inner.lock().control_version, expected.to_vec()));
+            }
+            self.control_audiobooks_once(&ids, state, keep, &mut seen)
+        })
+    }
+
+    /// `seen` haelt den Stand des ersten Versuchs: `control_version` und die
+    /// einmal erfassten Generationen der Teile. Jede Aenderung an `desired_state`
+    /// laeuft hier unter der State-Sperre, erhoeht die Generation jedes Teils in
+    /// derselben Transaktion und zaehlt `control_version` in derselben Sperre hoch.
+    /// Hat in der Wartezeit eine andere Steuerung gespeichert, war sie die
+    /// spaetere Entscheidung: die Wiederholung schreibt dann nichts.
     fn control_audiobooks_once(
         &self,
         ids: &[String],
         state: &str,
         keep: bool,
-        seen: &mut Option<u64>,
+        seen: &mut Option<(u64, Vec<(String, u64)>)>,
     ) -> Result<(), ControlFailure> {
         let mut st = self.inner.lock();
-        match *seen {
-            Some(version) if version != st.control_version => {
-                return Err(ControlFailure::Other("audiobook_control_changed".into()));
+        let store = self.inner.deps.store.nonblocking();
+        match seen {
+            Some((version, _)) if *version != st.control_version => {
+                return Err(ControlFailure::Other(CONTROL_CHANGED.into()));
             }
             Some(_) => {}
-            None => *seen = Some(st.control_version),
+            None => {
+                let generations = store
+                    .audiobook_generations(ids)
+                    .map_err(ControlFailure::from_store)?;
+                *seen = Some((st.control_version, generations));
+            }
         }
-        let store = self.inner.deps.store.nonblocking();
+        let expected = seen.as_ref().map(|(_, g)| g.clone()).unwrap_or_default();
         for id in ids {
             if super::rerun_state::read_checked(&store, id)
                 .map_err(ControlFailure::from_store)?
@@ -769,6 +798,7 @@ impl ImportQueue {
                 state,
                 keep,
                 &st.running.keys().cloned().collect::<Vec<_>>(),
+                Some(&expected),
             )
             .map_err(ControlFailure::from_store)?;
         st.control_version = st.control_version.wrapping_add(1);
@@ -781,7 +811,8 @@ impl ImportQueue {
                     let _ = self.inner.deps.jobs.resume(id);
                 }
                 "cancelled" => {
-                    // Nicht laufende Teile hat die Transaktion schon verworfen (lva#1402).
+                    // Die Transaktion hat alle Teile verworfen, auch laufende
+                    // (lva#1402); hier endet nur noch der Lauf.
                     if let Some(run) = st.running.get(id) {
                         run.stop_requested.store(true, Ordering::Release);
                         let _ = self.inner.deps.jobs.stop(id);
@@ -907,7 +938,8 @@ impl ImportQueue {
                 self.control_audiobooks(&[meeting_id.to_string()], "running", true)?;
                 return Ok(true);
             }
-            return Ok(false);
+            // Ein Hoerbuchteil geht nie an die Wiederherstellung des Recorders.
+            return Err("audiobook_not_resumable".into());
         }
         let queued = self
             .inner
@@ -930,6 +962,21 @@ impl ImportQueue {
     /// von [`Self::control_audiobooks`] reiht den Teil danach nicht wieder ein.
     pub fn remove(&self, meeting_id: &str) -> Result<RemoveOutcome, String> {
         let deps = &self.inner.deps;
+        // Hoerbuchteile: Entfernen speichert einen Abbruch mit Behalten, damit kein
+        // spaeter Abschluss und keine aeltere Steuerung den Teil wieder einreiht.
+        if deps
+            .store
+            .audiobook_control(meeting_id)
+            .map_err(|e| format!("queue_remove_failed: {e}"))?
+            .is_some()
+        {
+            self.control_audiobooks(&[meeting_id.to_string()], "cancelled", true)?;
+            if self.inner.lock().running.contains_key(meeting_id) {
+                return Ok(RemoveOutcome::Stopping);
+            }
+            (deps.state_event)(meeting_id, "cancelled");
+            return Ok(RemoveOutcome::Cancelled);
+        }
         let store = deps.store.nonblocking();
         let cancelled = busy_retry(|| {
             let mut st = self.inner.lock();
@@ -1181,6 +1228,11 @@ impl Inner {
         if let Err(e) = store.queue_prune() {
             warn!("meetings: queue prune failed: {e}");
         }
+        // lva#1402 Altbestand: verworfene Teile mit Resten, auch ohne Zeile. Ein
+        // Fehler wiederholt sich im naechsten Takt.
+        if let Err(e) = store.audiobook_discard_leftovers() {
+            warn!("meetings: audiobook leftovers not discarded: {e}");
+        }
         let recording = (self.deps.recording)();
         let limit = (self.deps.limit)().clamp(1, MAX_PARALLEL);
         let bulk = (self.deps.bulk_limit)().min(MAX_PARALLEL);
@@ -1193,9 +1245,7 @@ impl Inner {
                 .map(|(id, _)| id.clone())
                 .collect::<Vec<_>>()
             {
-                if store.audiobook_fail_yield(&id).is_ok()
-                    && store.audiobook_discard_cancelled(&id).is_ok()
-                {
+                if store.audiobook_fail_yield(&id).is_ok() {
                     st.failed_yields.remove(&id);
                     st.running.remove(&id);
                     st.loading.remove(&id);
@@ -1504,36 +1554,16 @@ struct RunGuard {
 
 impl Drop for RunGuard {
     fn drop(&mut self) {
-        loop {
-            let (audiobook, version) = {
-                let st = self.inner.lock();
-                (
-                    st.running
-                        .get(&self.meeting_id)
-                        .is_some_and(|r| r.audiobook),
-                    st.control_version,
-                )
-            };
-            // Der Platz bleibt belegt, SQLite wartet ausserhalb der Sperre.
-            if audiobook {
-                let _ = self
-                    .inner
-                    .deps
-                    .store
-                    .audiobook_discard_cancelled(&self.meeting_id);
-            }
+        // lva#1402: Verworfen hat schon die Abbruchtransaktion, fuer alle Teile.
+        // Hier wird nichts nachgeholt; Altreste raeumen Start und Verteiler.
+        {
             let mut st = self.inner.lock();
-            if audiobook && st.control_version != version {
-                // Abbruch kam nach der Transaktion: vor Freigabe neu bereinigen.
-                continue;
-            }
             if let Some(ended) = st.failed_yields.get_mut(&self.meeting_id) {
                 *ended = true;
-                break;
+            } else {
+                st.running.remove(&self.meeting_id);
+                st.loading.remove(&self.meeting_id);
             }
-            st.running.remove(&self.meeting_id);
-            st.loading.remove(&self.meeting_id);
-            break;
         }
         self.inner.notify();
     }
@@ -1614,7 +1644,6 @@ fn run_request(
             Ok(true) => {}
             Ok(false) => {
                 let _ = store.set_status(&meeting_id, super::store::MeetingStatus::Cancelled);
-                let _ = store.audiobook_discard_cancelled(&meeting_id);
                 return RunOutcome::Done;
             }
             Err(e) if e == super::audiobook::YIELDED => return RunOutcome::Yielded,
@@ -1641,9 +1670,6 @@ fn run_request(
             match store.audiobook_control(&meeting_id) {
                 Ok(Some(control)) if control.desired_state == "cancelled" => {
                     let _ = store.set_status(&meeting_id, super::store::MeetingStatus::Cancelled);
-                    if let Err(e) = store.audiobook_discard_cancelled(&meeting_id) {
-                        return RunOutcome::Failed(e.to_string());
-                    }
                     return RunOutcome::Done;
                 }
                 Err(_) => return RunOutcome::Failed("audiobook_control_unreadable".into()),
@@ -1683,11 +1709,6 @@ fn run_request(
     };
     let path = PathBuf::from(&source_path);
     let result = super::import::run_import(app, store, tm, &meeting_id, &path, range, job.handle());
-    if audiobook {
-        if let Err(e) = store.audiobook_discard_cancelled(&meeting_id) {
-            return RunOutcome::Failed(e.to_string());
-        }
-    }
     drop(job);
     match result {
         Err(e) if e == super::audiobook::YIELDED => RunOutcome::Yielded,

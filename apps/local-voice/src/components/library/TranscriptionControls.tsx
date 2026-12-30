@@ -83,7 +83,7 @@ export function TranscriptionControls({
         action === "pause"
           ? await commands.libraryTranscriptionPause(bookId)
           : action === "resume"
-            ? await commands.libraryTranscriptionResume(bookId)
+            ? await commands.libraryTranscriptionResume(bookId, null)
             : await commands.libraryTranscriptionCancel(
                 bookId,
                 action === "keep",

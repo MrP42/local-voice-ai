@@ -43,7 +43,20 @@ pub async fn meetings_job_resume(meeting_id: String) -> Result<(), String> {
 /// transkribierte Segmente bleiben; mehrfaches Stoppen ist harmlos.
 #[tauri::command]
 #[specta::specta]
-pub async fn meetings_job_stop(meeting_id: String) -> Result<(), String> {
+pub async fn meetings_job_stop(
+    store: State<'_, Arc<crate::managers::meetings::store::MeetingStore>>,
+    queue: State<'_, Arc<ImportQueue>>,
+    meeting_id: String,
+) -> Result<(), String> {
+    // Hoerbuchteile: der Stopp speichert einen Abbruch mit Behalten (lva#1280),
+    // damit kein spaeter Abschluss den Teil wieder einreiht.
+    if store
+        .audiobook_control(&meeting_id)
+        .map_err(|e| e.to_string())?
+        .is_some()
+    {
+        return queue.control_audiobooks(&[meeting_id], "cancelled", true);
+    }
     job::global().stop(&meeting_id).map_err(|e| e.to_string())
 }
 

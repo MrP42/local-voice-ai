@@ -1147,6 +1147,10 @@ fn transcribe_audiobook(
     samples: &[i16],
     job: &JobHandle,
 ) -> Result<TranscribeRun, String> {
+    // Jede Steuerung erhoeht die Generation (lva#1280). Ein Block, dessen
+    // Generation inzwischen veraltet ist, wird nicht gespeichert; der Lauf liest
+    // dann Generation, Cursor und Text neu und rechnet ab dort weiter.
+    'stand: loop {
     let (generation, mut cursor) = store.audiobook_cursor(id).map_err(|e| e.to_string())?;
     if cursor > samples.len() as u64 {
         return Err("audiobook_cursor_out_of_range".into());
@@ -1205,17 +1209,20 @@ fn transcribe_audiobook(
                 }
             }
             Err(e) => {
-                // Verwerfen waehrend der Inferenz: das spaete Ergebnis wird
-                // nicht publiziert, der Thread endet vor der Bereinigung.
-                if store
+                // Abbruch waehrend der Inferenz: das spaete Ergebnis wird nicht
+                // publiziert, der Thread endet.
+                let ctl = store
                     .audiobook_control(id)
-                    .map_err(|_| "audiobook_control_unreadable")?
-                    .is_some_and(|c| c.desired_state == "cancelled")
-                {
+                    .map_err(|_| "audiobook_control_unreadable")?;
+                if ctl.as_ref().is_some_and(|c| c.desired_state == "cancelled") {
                     return Ok(TranscribeRun {
                         next_index,
                         stopped: true,
                     });
+                }
+                // Andere Steuerung (Pause, Fortsetzen) dazwischen: neu lesen.
+                if ctl.is_some_and(|c| c.generation != generation) {
+                    continue 'stand;
                 }
                 return Err(e.to_string());
             }
@@ -1225,10 +1232,11 @@ fn transcribe_audiobook(
     }
     // Eine Pause/Abbruch am letzten Block darf nicht als fertiges Buch gelten.
     let stopped = !super::audiobook::checkpoint(app, store, id, job)?;
-    Ok(TranscribeRun {
+    return Ok(TranscribeRun {
         next_index,
         stopped,
-    })
+    });
+    }
 }
 
 /// Reads a WAV file as 16 kHz mono i16 PCM, downmixing/resampling as needed.

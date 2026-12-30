@@ -329,23 +329,50 @@ impl MeetingStore {
     }
 
     /// Alle Teile eines Buchs aendern sich gemeinsam. Laufende Bloecke enden am
-    /// Kontrollpunkt; beim Verwerfen sperrt die Generation auch spaete Ergebnisse.
+    /// Kontrollpunkt; die Generation sperrt spaete Ergebnisse.
     pub fn audiobook_set_state(&self, ids: &[String], state: &str, keep: bool) -> Result<()> {
-        self.audiobook_set_state_active(ids, state, keep, &[])
+        self.audiobook_set_state_active(ids, state, keep, &[], None)
     }
 
+    /// Generationen der Teile, so wie eine Steuerung sie einmal erfasst.
+    pub fn audiobook_generations(&self, ids: &[String]) -> Result<Vec<(String, u64)>> {
+        ids.iter()
+            .map(|id| {
+                let ctl = self
+                    .audiobook_control(id)?
+                    .ok_or_else(|| anyhow!("not_audiobook"))?;
+                Ok((id.clone(), ctl.generation))
+            })
+            .collect()
+    }
+
+    /// lva#1280/#1402/#1406: EIN Commit fuer alle Teile. Jede erfolgreiche
+    /// Steuerentscheidung erhoeht die Generation jedes Teils; `expected` (einmal
+    /// erfasst) laesst einen veralteten Stand vollstaendig scheitern. Abbruch mit
+    /// Verwerfen leert Segmente, Deltas, Bloecke und Cursor aller Teile, auch des
+    /// laufenden, in derselben Transaktion. Audio und Fassungen bleiben.
     pub fn audiobook_set_state_active(
         &self,
         ids: &[String],
         state: &str,
         keep: bool,
         active: &[String],
+        expected: Option<&[(String, u64)]>,
     ) -> Result<()> {
         if !matches!(state, "running" | "paused" | "cancelled") {
             return Err(anyhow!("invalid_audiobook_state"));
         }
         let mut conn = self.get_connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(expected) = expected {
+            let mut want: Vec<_> = expected.iter().map(|(id, _)| id.as_str()).collect();
+            let mut have: Vec<_> = ids.iter().map(String::as_str).collect();
+            want.sort();
+            have.sort();
+            if want != have {
+                return Err(anyhow!(super::queue::CONTROL_CHANGED));
+            }
+        }
         for id in ids {
             let adopting: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM audiobook_adoption WHERE meeting_id = ?1)",
@@ -364,8 +391,27 @@ impl MeetingStore {
             if !valid {
                 return Err(anyhow!("not_audiobook"));
             }
+            let (current, generation): (String, i64) = tx.query_row(
+                "SELECT desired_state, generation FROM audiobook_control WHERE meeting_id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if let Some(expected) = expected {
+                let seen = expected.iter().find(|(e, _)| e == id).map(|(_, g)| *g);
+                if seen != Some(generation as u64) {
+                    return Err(anyhow!(super::queue::CONTROL_CHANGED));
+                }
+            }
+            // Eine Pause ueberschreibt keinen Abbruch.
+            if state == "paused" && current == "cancelled" {
+                continue;
+            }
+            // Ein bewusster Neustart nach Verwerfen beginnt bei null: Altreste
+            // dieses Teils gehen in derselben Transaktion (lva#1402).
+            if state == "running" && current == "cancelled" {
+                Self::discard_cancelled_tx(&tx, id, false)?;
+            }
             // Auch fertige Teile sperren die Uebernahme bei Pause/Abbruch.
-            // Ihr Text bleibt bis DiscardPartial unveraendert.
             let ready: bool = tx.query_row(
                 "SELECT status = 'ready' FROM meetings WHERE id = ?1",
                 params![id],
@@ -373,20 +419,29 @@ impl MeetingStore {
             )?;
             tx.execute(
                 "UPDATE audiobook_control SET desired_state = ?2, keep_partial = ?3,
-                 generation = generation + CASE WHEN ?2 = 'cancelled' AND ?3 = 0 THEN 1 ELSE 0 END
-                 WHERE meeting_id = ?1",
+                 generation = generation + 1 WHERE meeting_id = ?1",
                 params![id, state, keep],
             )?;
-            if ready && state != "cancelled" {
-                continue;
-            }
             if state == "cancelled" {
+                // Daten aller Teile hier, auch des laufenden: nichts wird nachgeholt.
+                Self::discard_cancelled_tx(&tx, id, !active.contains(id))?;
+                if active.contains(id) {
+                    // Zurueckgestellt, der RunGuard haelt noch den Platz: nicht mehr wartend.
+                    tx.execute(
+                        "UPDATE meetings SET status = 'cancelled' WHERE id = ?1 AND status = 'queued'",
+                        params![id],
+                    )?;
+                }
                 tx.execute(
                     "DELETE FROM import_queue WHERE meeting_id = ?1 AND state = 'waiting'",
                     params![id],
                 )?;
-                tx.execute("UPDATE meetings SET status = 'cancelled' WHERE id = ?1 AND (status = 'queued' OR (status = 'ready' AND ?2 = 0))", params![id, keep])?;
-            } else if state == "running" {
+                continue;
+            }
+            if ready {
+                continue;
+            }
+            if state == "running" {
                 // Ein bereits laufender Auftrag bleibt beim selben Thread. Ansonsten
                 // denselben Import mit Text, Bereich und Cursor erneut einreihen.
                 if active.contains(id) {
@@ -399,14 +454,6 @@ impl MeetingStore {
                     params![id],
                 )?;
                 tx.execute("UPDATE meetings SET status = 'queued' WHERE id = ?1 AND status IN ('cancelled', 'failed', 'processing', 'queued')", params![id])?;
-            }
-        }
-        // lva#1402: Nicht laufende Teile werden in derselben Transaktion verworfen. Eine
-        // belegte Datenbank kann das Verwerfen nach dem Abbruch so nicht mehr abschneiden;
-        // laufende Teile verwirft ihr RunGuard nach dem Ende des Laufs.
-        if state == "cancelled" {
-            for id in ids.iter().filter(|id| !active.contains(id)) {
-                Self::discard_cancelled_tx(&tx, id)?;
             }
         }
         tx.commit()?;
@@ -475,16 +522,46 @@ impl MeetingStore {
     }
 
     /// Nur die Arbeitskopie dieses Hilfsimports, niemals Audio oder Fassungen.
-    /// Nach dem Ende des Job-Threads (oder beim Neustart) aufrufen.
     pub fn audiobook_discard_cancelled(&self, id: &str) -> Result<()> {
         let mut conn = self.get_connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        Self::discard_cancelled_tx(&tx, id)?;
+        Self::discard_cancelled_tx(&tx, id, true)?;
         tx.commit()?;
         Ok(())
     }
 
-    fn discard_cancelled_tx(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<()> {
+    /// lva#1402 Altbestand: Verworfene Teile (`cancelled`, `keep_partial = 0`) mit
+    /// Text, Bloecken oder Cursor, auch ohne Zeile in der Warteschlange. Start und
+    /// Verteiler rufen es; ein Fehler bleibt bis zur naechsten Wiederholung stehen,
+    /// und ein Fortsetzen verwirft dieselben Reste in seiner eigenen Transaktion.
+    pub fn audiobook_discard_leftovers(&self) -> Result<usize> {
+        let mut conn = self.get_connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let ids = {
+            let mut stmt = tx.prepare(
+                "SELECT c.meeting_id FROM audiobook_control c
+                 WHERE c.desired_state = 'cancelled' AND c.keep_partial = 0
+                 AND (COALESCE(c.next_sample, 0) > 0
+                   OR EXISTS(SELECT 1 FROM audiobook_chunk k WHERE k.meeting_id = c.meeting_id)
+                   OR EXISTS(SELECT 1 FROM transcripts t WHERE t.meeting_id = c.meeting_id
+                        AND (t.segments_json <> '[]' OR EXISTS(
+                            SELECT 1 FROM transcript_deltas d WHERE d.transcript_id = t.id))))",
+            )?;
+            let ids = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            ids
+        };
+        for id in &ids {
+            Self::discard_cancelled_tx(&tx, id, false)?;
+        }
+        tx.commit()?;
+        Ok(ids.len())
+    }
+
+    /// `status`: auch den Status nicht laufender Teile auf `cancelled` setzen. Ein
+    /// mit Behalten abgebrochener fertiger Teil bleibt fertig.
+    fn discard_cancelled_tx(tx: &rusqlite::Transaction<'_>, id: &str, status: bool) -> Result<()> {
         let discard: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM audiobook_control WHERE meeting_id = ?1 AND desired_state = 'cancelled' AND keep_partial = 0)",
             params![id], |r| r.get(0),
@@ -492,7 +569,7 @@ impl MeetingStore {
         if discard {
             tx.execute("DELETE FROM transcript_deltas WHERE transcript_id IN (SELECT id FROM transcripts WHERE meeting_id = ?1)", params![id])?;
             tx.execute("UPDATE transcripts SET segments_json = '[]', content_revision = content_revision + 1 WHERE meeting_id = ?1", params![id])?;
-            super::store::bump_ki_revision(&tx)?;
+            super::store::bump_ki_revision(tx)?;
             tx.execute(
                 "DELETE FROM audiobook_chunk WHERE meeting_id = ?1",
                 params![id],
@@ -502,11 +579,14 @@ impl MeetingStore {
                 params![id],
             )?;
         }
-        tx.execute(
-            "UPDATE meetings SET status = 'cancelled' WHERE id = ?1 AND deleted_at IS NULL
-             AND EXISTS(SELECT 1 FROM audiobook_control WHERE meeting_id = ?1 AND desired_state = 'cancelled')",
-            params![id],
-        )?;
+        if status {
+            tx.execute(
+                "UPDATE meetings SET status = 'cancelled' WHERE id = ?1 AND deleted_at IS NULL
+                 AND (status <> 'ready' OR ?2)
+                 AND EXISTS(SELECT 1 FROM audiobook_control WHERE meeting_id = ?1 AND desired_state = 'cancelled')",
+                params![id, discard],
+            )?;
+        }
         Ok(())
     }
 
