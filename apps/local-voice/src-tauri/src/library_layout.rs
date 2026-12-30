@@ -337,7 +337,8 @@ pub(crate) fn versand_stand(
         let index: crate::commands::pages::PagesIndex = serde_json::from_slice(&roh).ok()?;
         for seite in index.pages {
             if let Some(buch) = seite.buch {
-                if !gueltiges_buch(&buch) {
+                // Eine beschädigte Kennung träfe keine Seite, die Seite gälte als frei.
+                if !gueltiges_buch(&buch) || !gueltige_seite(&seite.id) {
                     return None;
                 }
                 buecher.entry(buch).or_default().insert(seite.id);
@@ -362,7 +363,7 @@ pub(crate) fn versand_stand(
             if ordner == "books" {
                 if buecher.is_some() {
                     let buch: crate::books::Book = serde_json::from_slice(&roh).ok()?;
-                    if buch.id != name {
+                    if buch.id != name || buch.page_ids.iter().any(|id| !gueltige_seite(id)) {
                         return None;
                     }
                     seiten.extend(buch.page_ids);
