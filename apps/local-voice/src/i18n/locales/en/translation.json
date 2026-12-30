@@ -11039,7 +11039,8 @@
       "abgerufen": "retrieved {{zeit}}"
     },
     "vorlesen": {
-      "nurLokal": "Personal content is read aloud with local speech output only."
+      "nurLokal": "Personal content is read aloud with local speech output only.",
+      "lokalWeiter": "This content is protected. A local voice continues reading, nothing is sent over the network."
     }
   },
   "ablage": {

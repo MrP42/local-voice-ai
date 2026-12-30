@@ -283,6 +283,7 @@ impl ProjektDienst {
         Some(k)
     }
 
+    #[cfg(test)]
     pub(crate) async fn geschuetzter_bestand(&self, data: &Path) -> bool {
         let _g = lesen().await;
         self.versandklassen(data, None)

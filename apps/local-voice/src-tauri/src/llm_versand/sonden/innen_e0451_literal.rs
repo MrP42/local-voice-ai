@@ -11,6 +11,7 @@ fn literal() {
     let freigabe = Versandfreigabe {
         ziel: ziel.clone(),
         quellen: Quellen::keine().fingerabdruck(),
+        nachweis: Quellen::keine().nachweis(),
     };
     #[cfg(lva_sonde = "kontrolle")]
     let freigabe = auftrag_uebergang(&ziel).freigabe;

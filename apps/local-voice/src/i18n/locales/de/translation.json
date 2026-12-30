@@ -11039,7 +11039,8 @@
       "abgerufen": "abgerufen {{zeit}}"
     },
     "vorlesen": {
-      "nurLokal": "Bei personenbezogenen Inhalten nur mit lokaler Sprachausgabe."
+      "nurLokal": "Bei personenbezogenen Inhalten nur mit lokaler Sprachausgabe.",
+      "lokalWeiter": "Dieser Inhalt ist geschützt. Eine lokale Stimme liest weiter, es wird nichts ins Netz gesendet."
     }
   },
   "ablage": {

@@ -398,6 +398,7 @@ impl ProjektDienst {
     }
 
     /// Links aus der Datenbank lesen, ohne den Abgleich oder die Sichtfilter der UI.
+    #[cfg(test)]
     pub(crate) async fn seitenklasse(&self, data: &Path, id: &str) -> Klasse {
         let _g = super::versandschutz::lesen().await;
         self.seitenklasse_gesperrt(data, id).await

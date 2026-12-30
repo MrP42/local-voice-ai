@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
 import i18n from "@/i18n";
-import { commands } from "@/bindings";
+import { commands, type VorleseHerkunft } from "@/bindings";
 import { sentenceAfterProgress } from "../tts/sentenceCounter";
 import { endReaderSession } from "../tts/readerSession";
 
@@ -22,6 +22,8 @@ export interface ReadAloudSession {
   token: number;
   /** Der vorgelesene Klartext (fuer "Audio speichern"). */
   text: string;
+  /** Woher der Text stammt; der Kern entscheidet damit, ob eine Netzstimme lesen darf. */
+  herkunft: VorleseHerkunft;
   /** Laufende Backend-Aufrufe (Start, Fortsetzen, Satzsprung): >0 = es wird gesprochen. */
   runs: number;
   /** Pause angefordert (sofort sichtbar, auch bevor der Aufruf zurueckkehrt). */
@@ -40,6 +42,7 @@ export interface ReadAloudSession {
 export interface SavedReading {
   key: string;
   text: string;
+  herkunft: VorleseHerkunft;
   /** Nullbasierter Satz, mit dem die Wiedergabe fortgesetzt wird (= schon gehoerte Saetze). */
   position: number;
   /** Anzahl der Saetze, 0 = unbekannt. */
@@ -85,7 +88,13 @@ const remember = (old: ReadAloudSession) => {
   const position = old.progress?.position ?? 0;
   // Zu Ende gelesen oder noch nichts gehoert: nichts fortzusetzen, ein Neustart genuegt.
   if (position <= 0 || (total > 0 && position >= total)) return;
-  saved.set(old.key, { key: old.key, text: old.text, position, total });
+  saved.set(old.key, {
+    key: old.key,
+    text: old.text,
+    herkunft: old.herkunft,
+    position,
+    total,
+  });
 };
 
 const setSession = (next: ReadAloudSession | null) => {
@@ -214,6 +223,7 @@ export const startReading = (
   key: string,
   text: string,
   from?: { position: number; total: number },
+  herkunft: VorleseHerkunft = "frei",
 ) => {
   ensureListeners();
   // Die Wiedergabe gehört jetzt den Aufnahmen, nicht mehr der Vorlesen-Seite.
@@ -226,6 +236,7 @@ export const startReading = (
     key,
     token,
     text,
+    herkunft,
     runs: 0,
     paused: false,
     progress: from ? { position, total: from.total } : null,
@@ -233,8 +244,8 @@ export const startReading = (
   });
   void run(token, () =>
     position > 0
-      ? commands.ttsSpeakTextAt(text, position, "frei")
-      : commands.ttsSpeakText(text, "frei"),
+      ? commands.ttsSpeakTextAt(text, position, herkunft)
+      : commands.ttsSpeakText(text, herkunft),
   );
 };
 
@@ -242,10 +253,12 @@ export const startReading = (
 export const resumeSavedReading = (key: string) => {
   const entry = saved.get(key);
   if (!entry) return;
-  startReading(key, entry.text, {
-    position: entry.position,
-    total: entry.total,
-  });
+  startReading(
+    key,
+    entry.text,
+    { position: entry.position, total: entry.total },
+    entry.herkunft,
+  );
 };
 
 /** Die gemerkte Stelle verwerfen (Stopp an einer Leiste ohne laufende Sitzung). */
@@ -296,11 +309,12 @@ export const startExport = async (
   key: string,
   text: string,
   target: string,
+  herkunft: VorleseHerkunft = "frei",
 ): Promise<boolean> => {
   ensureListeners();
   setExport({ key, position: 0, total: 0, path: target });
   try {
-    const result = await commands.ttsSpeakToFile(text, target, "frei");
+    const result = await commands.ttsSpeakToFile(text, target, herkunft);
     if (result.status === "error") {
       setExport(null);
       toast.error(
