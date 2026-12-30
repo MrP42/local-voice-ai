@@ -400,6 +400,9 @@ test.beforeEach(async ({ page }) => {
           if (cmd === "library_cover_candidates") {
             const sperre = (w as { __coverSperre?: string }).__coverSperre;
             if (args?.online && sperre) throw sperre;
+            // Netzantwort zurückhalten, bis der Test sie freigibt.
+            if (args?.online && (w as { __coverHalten?: boolean }).__coverHalten)
+              await new Promise((r) => ((w as { __coverLos?: unknown }).__coverLos = r));
             const all = ((w as { __coverCandidates?: Record<string, unknown>[] })
               .__coverCandidates ?? []);
             return args?.online ? all : all.filter((c) => c.source === "audio");
@@ -4148,6 +4151,66 @@ test("Cover ändern: der Hinweis nennt genau, was der Kern sendet (ISBN normalis
   await page.getByTestId("library-cover-book_x").click();
   await expect(hint).toContainText("sendet dabei der Titel „Ohne gültige ISBN“. Vorschaubilder");
   await expect(hint).not.toContainText("ISBN 978");
+});
+
+test("Cover ändern: Wechsel auf „Nur lokal“ während der Netzsuche verwirft die späte Antwort, Fokus auf dem Hinweis", async ({
+  page,
+}) => {
+  await addBooks(page, [richDad()]);
+  await withCandidates(page);
+  await serveCovers(page);
+  await page.goto("/");
+  await page.getByTestId("library-more-book_rd").click();
+  await page.getByTestId("library-cover-book_rd").click();
+  const dialog = page.getByTestId("library-cover-dialog");
+  const knopf = page.getByTestId("library-cover-online");
+  const hint = page.getByTestId("library-cover-online-hint");
+  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(2);
+  await page.evaluate(() => ((window as unknown as { __coverHalten: boolean }).__coverHalten = true));
+  // Tastatur: Knopf fokussieren und mit Enter auslösen.
+  await knopf.focus();
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(async () => (await calls(page, "library_cover_candidates")).map((a) => a.online))
+    .toEqual([false, true]);
+  // Profil wechselt, während die Antwort noch aussteht.
+  await page.evaluate(async () => {
+    const w = window as unknown as { __settings: Record<string, unknown> };
+    w.__settings.compliance_profile = "local_only";
+    const mod = await import("/src/stores/settingsStore.ts");
+    await mod.useSettingsStore.getState().refreshSettings();
+  });
+  await expect(knopf).toBeDisabled();
+  await expect(hint).toContainText("weil das Profil „Nur lokal“ eingestellt ist");
+  await expect(hint).toBeFocused();
+  // Die späte Antwort kommt an und wird verworfen.
+  await page.evaluate(() => (window as unknown as { __coverLos: () => void }).__coverLos());
+  await page.waitForTimeout(300);
+  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(2);
+  await expect(dialog.getByTestId("library-cover-placeholder")).toHaveCount(0);
+  await expect(hint).not.toContainText("Bei Open Library gesucht");
+  // Escape schließt den Dialog.
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+});
+
+test("Cover ändern: der Hinweis auf Englisch", async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as { __settings: Record<string, unknown> }).__settings.app_language = "en";
+  });
+  await addBooks(page, [richDad()]);
+  await withCandidates(page);
+  await serveCovers(page);
+  await page.goto("/");
+  await page.getByTestId("library-more-book_rd").click();
+  await page.getByTestId("library-cover-book_rd").click();
+  await expect(page.getByTestId("library-cover-online-hint")).toHaveText(
+    "So far only the audiobook itself was searched. On click the app queries Open Library " +
+      '(openlibrary.org, Internet Archive, USA) and sends the title "Rich Dad Poor Dad" and the authors ' +
+      '"Robert T. Kiyosaki". It does not load preview images; only when you apply a cover does it fetch ' +
+      "that image from covers.openlibrary.org. Without a click nothing leaves this device.",
+  );
+  await expect(page.getByTestId("library-cover-online")).toHaveText("Search Open Library");
 });
 
 test("Cover ändern: das Bild aus dem Hörbuch übernehmen, eigenes Bild von der Platte", async ({

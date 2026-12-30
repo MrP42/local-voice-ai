@@ -157,9 +157,16 @@ export const CoverDialog: React.FC<{
         ? "localOnly"
         : gesperrt;
 
-  // Wird der Knopf mit dem Fokus gesperrt, geht der Fokus auf den Hinweis.
+  // Wird der Knopf mit dem Fokus gesperrt, geht der Fokus auf den Hinweis
+  // (ein gesperrter Knopf gibt den Fokus an den Body ab).
+  const knopfFokus = useRef(false);
   useEffect(() => {
-    if (sperre && document.activeElement === onlineKnopf.current)
+    const aktiv = document.activeElement;
+    if (
+      sperre &&
+      knopfFokus.current &&
+      (aktiv === onlineKnopf.current || aktiv === document.body || !aktiv)
+    )
       hinweis.current?.focus();
   }, [sperre]);
 
@@ -293,8 +300,16 @@ export const CoverDialog: React.FC<{
             ref={onlineKnopf}
             variant="ghost"
             icon={<Globe size={16} aria-hidden="true" />}
-            onClick={() => void search(book.id, true)}
-            disabled={busy || state === "loading" || sperre != null}
+            onClick={() => state !== "loading" && void search(book.id, true)}
+            onFocus={() => (knopfFokus.current = true)}
+            onBlur={(e) => {
+              // Sperren löst kein Blur auf ein anderes Ziel aus.
+              if (e.relatedTarget) knopfFokus.current = false;
+            }}
+            // Während der Suche bleibt der Knopf fokussierbar (aria-disabled),
+            // damit der Fokus nicht verloren geht.
+            aria-disabled={state === "loading" || undefined}
+            disabled={busy || sperre != null}
             aria-describedby="library-cover-online-hint"
             data-testid="library-cover-online"
           >
