@@ -17490,7 +17490,7 @@ export type VorlageErgebnis = { template_id: string; meeting_id: string; abschni
  * Pflichtangabe für jeden Vorleseauftrag. Fehlende Gesprächskennungen
  * werden als leere Zeichenketten übergeben und lassen nur lokale Stimmen zu.
  */
-export type VorleseHerkunft = { seite: { page_id: string } } | { gespraech: { conversation_id: string; request_id: string } } | "frei"
+export type VorleseHerkunft = { seite: { page_id: string } } | { recherche: { recherche_id: string } } | { gespraech: { conversation_id: string; request_id: string } } | "frei"
 export type Vorschlag = { nr: number; start: number; ende: number; ortszeit?: Ortszeit | null }
 /**
  * Warum die wartenden Dateien nicht beginnen.
