@@ -1579,7 +1579,7 @@ pub(crate) fn run_mit_schutz(
     cancel: Option<&std::sync::atomic::AtomicBool>,
     group: bool,
     abgriff: Option<&Zeilenabgriff>,
-    schutz: Option<tokio::sync::RwLockReadGuard<'static, ()>>,
+    schutz: Option<crate::projekte::versandschutz::Versandschutz>,
 ) -> Result<std::process::Output, String> {
     #[cfg(not(unix))]
     let _ = group;
@@ -1621,20 +1621,52 @@ pub(crate) fn run_mit_schutz(
     // Pruefung nach dem Spawn eine Abweichung fand), bekommt das Programm nichts
     // auf stdin: Prozessbaum beenden, stdin schliessen, nichts schreiben.
     let stdin = child.stdin.take();
+    let timed_out = || -> Result<std::process::Output, String> {
+        Err("cli_timeout: Die CLI hat nicht rechtzeitig geantwortet".to_string())
+    };
+    let cancelled = || Err("cli_cancelled: Der Aufruf wurde abgebrochen".to_string());
     if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
         drop(stdin);
         kill_tree(&mut child, job);
-        return Err("cli_cancelled: Der Aufruf wurde abgebrochen".to_string());
+        return cancelled();
     }
     // Eigener Thread: liest die CLI stdin nicht, blockierte sonst das
     // Schreiben vor der Zeitueberwachung.
-    let writer = match (input, stdin) {
-        (Some(data), Some(mut stdin)) => Some(spawn_into(move || stdin.write_all(&data))),
+    let writer = match (input, stdin, schutz) {
+        (Some(data), Some(mut stdin), Some(schutz)) => {
+            // Der Schreibthread prüft erst nach dem Prozessstart. Der Leser
+            // bleibt bis zur Übergabe erhalten, auch bei verzögertem Threadstart.
+            let (bereit, empfang) = mpsc::channel();
+            let writer = spawn_into(move || {
+                let rest = deadline.saturating_duration_since(Instant::now());
+                let pruefung = schutz.vor_prozess(rest);
+                let frei = pruefung.is_ok();
+                if bereit.send(pruefung).is_err() || !frei {
+                    return Ok(());
+                }
+                drop(schutz);
+                stdin.write_all(&data)
+            });
+            match wait_rx(&empfang, deadline, cancel) {
+                Waited::Got(Ok(())) => {}
+                Waited::Got(Err(e)) => {
+                    kill_tree(&mut child, job);
+                    return Err(e);
+                }
+                Waited::Cancelled => {
+                    kill_tree(&mut child, job);
+                    return cancelled();
+                }
+                Waited::Timeout => {
+                    kill_tree(&mut child, job);
+                    return timed_out();
+                }
+            }
+            Some(writer)
+        }
+        (Some(data), Some(mut stdin), None) => Some(spawn_into(move || stdin.write_all(&data))),
         _ => None,
     };
-    // Der Schreibthread besitzt jetzt die Eingabe. Die Antwort darf beliebig
-    // lange laufen, ohne die Zuordnung eines Projekts aufzuhalten.
-    drop(schutz);
     fn drain_zeilen(
         pipe: Option<impl Read + Send + 'static>,
         abgriff: Zeilenabgriff,
@@ -1667,15 +1699,12 @@ pub(crate) fn run_mit_schutz(
     };
     let err_rx = drain(child.stderr.take());
 
-    let timed_out = || -> Result<std::process::Output, String> {
-        Err("cli_timeout: Die CLI hat nicht rechtzeitig geantwortet".to_string())
-    };
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) => {
                 kill_tree(&mut child, job);
-                return Err("cli_cancelled: Der Aufruf wurde abgebrochen".to_string());
+                return cancelled();
             }
             Ok(None) if Instant::now() >= deadline => {
                 kill_tree(&mut child, job);
@@ -1691,7 +1720,6 @@ pub(crate) fn run_mit_schutz(
     // Wartephasen in kurzen Intervallen MIT Abbruchpruefung: halten Kindprozesse die
     // Pipes offen, laufen sonst Prozessbaum und Schreibthread bis zum Timeout weiter.
     // Bei Abbruch wird der Prozessbaum bzw. die Gruppe beendet (die Pipes schliessen).
-    let cancelled = || Err("cli_cancelled: Der Aufruf wurde abgebrochen".to_string());
     let stdout = match wait_rx(&out_rx, deadline, cancel) {
         Waited::Got(v) => v,
         Waited::Cancelled => {

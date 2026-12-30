@@ -1179,6 +1179,9 @@ impl RechercheDienst {
                 let nachweis = nachweis.clone();
                 Box::pin(async move {
                     let guard = nachweis.web(&projekt).await.ok()?;
+                    if !guard.aktuell(std::time::Duration::from_secs(5)).await {
+                        return None;
+                    }
                     Some(Box::new(guard) as Box<dyn Send>)
                 })
             },

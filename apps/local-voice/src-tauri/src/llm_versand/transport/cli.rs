@@ -79,7 +79,7 @@ pub(super) fn call_mit_schutz(
     user: &str,
     timeout: Duration,
     opts: &CallOptions,
-    schutz: Option<tokio::sync::RwLockReadGuard<'static, ()>>,
+    schutz: Option<crate::projekte::versandschutz::Versandschutz>,
 ) -> Result<CliReply, String> {
     let result = call_inner(cli, binary, model, system, user, timeout, opts, schutz);
     if let (Some(check), Err(e)) = (&opts.preview, &result) {
@@ -239,7 +239,7 @@ fn call_inner(
     user: &str,
     timeout: Duration,
     opts: &CallOptions,
-    schutz: Option<tokio::sync::RwLockReadGuard<'static, ()>>,
+    schutz: Option<crate::projekte::versandschutz::Versandschutz>,
 ) -> Result<CliReply, String> {
     let requested = model.to_string();
     let input_bytes = system.map_or(0, str::len) + user.len();
@@ -343,6 +343,9 @@ fn call_inner(
             crate::llm_versand::fehler::grund::NUR_LOKAL,
         )
         .alte_textform());
+    }
+    if let Some(schutz) = &schutz {
+        schutz.vor_prozess(timeout)?;
     }
     let child = cmd.spawn().map_err(|e| format!("cli_missing: {e}"))?;
     let Some(check) = &opts.preview else {

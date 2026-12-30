@@ -193,7 +193,7 @@ impl OllamaRefiner {
         let req = client
             .post(format!("{}/api/generate", self.base_url))
             .json(&request);
-        let response = crate::projekte::versandschutz::senden(req, schutz, |_| (), ())
+        let response = crate::projekte::versandschutz::senden(req, schutz, |_| (), (), ())
             .await
             .ok()?;
         if !response.status().is_success() {
