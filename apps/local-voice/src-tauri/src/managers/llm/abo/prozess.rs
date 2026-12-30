@@ -222,7 +222,8 @@ mod tests {
     }
 
     fn warten(bedingung: impl Fn() -> bool) {
-        let ende = Instant::now() + Duration::from_secs(20);
+        // Länger als die Frist von 25 s in `baum_pruefen`, kürzer als die 60 s, nach denen das Testkind von selbst endet.
+        let ende = Instant::now() + Duration::from_secs(35);
         while !bedingung() {
             assert!(Instant::now() < ende);
             std::thread::sleep(Duration::from_millis(20));
