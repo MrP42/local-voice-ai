@@ -4474,6 +4474,7 @@
       "description": "Die neue Version konnte nicht heruntergeladen oder installiert werden. Die laufende Version bleibt unverändert.",
       "retry": "Erneut versuchen"
     },
+    "updateGeaendert": "Das Update hat sich inzwischen geändert. Bitte bestätige es noch einmal.",
     "releaseFailed": {
       "title": "Sperre für das Update besteht noch",
       "description": "Aufnahme, Vorlesen und Sprachgespräche starten erst wieder, wenn sie gelöst ist, spätestens nach zehn Minuten.",

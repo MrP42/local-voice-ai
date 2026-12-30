@@ -2255,6 +2255,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             local_update::local_update_install,
             update_gate::update_gate_status,
             update_gate::update_install_begin,
+            update_install::update_angebot,
             update_install::update_download,
             update_install::update_install_run,
             update_gate::update_install_abort,

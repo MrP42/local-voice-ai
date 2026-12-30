@@ -28,6 +28,8 @@ async function setup(page: Page, theme: "light" | "dark") {
       __LV_ABORT?: "fehler" | "stumm" | "spaet";
       __antworte?: () => void;
       __LV_UPDATED?: string;
+      __LV_SIGNATUR?: string;
+      __LV_ONLINE_NOTES?: string;
       __lvEmit: (event: string, payload: unknown) => void;
     };
     updateState.__lvEmit = (event, payload) => {
@@ -126,7 +128,12 @@ async function setup(page: Page, theme: "light" | "dark") {
             return id;
           }
           if (cmd === "plugin:event|unlisten") { listeners.delete(args?.eventId as number); return null; }
-          if (cmd === "update_gate_status") return kern.status();
+          if (cmd === "update_gate_status") {
+            // `test.status`: abgefragte Kennungen; `test.status_stumm`: der Kern antwortet nicht.
+            sessionStorage.setItem("test.status", `${sessionStorage.getItem("test.status") ?? ""}${kern.status().reserviert ?? 0},`);
+            if (sessionStorage.getItem("test.status_stumm")) return new Promise(() => {});
+            return kern.status();
+          }
           if (cmd === "update_verlauf") return { spaeter: JSON.parse(localStorage.getItem("test.update_spaeter") ?? "null"), aktualisiert_auf: updateState.__LV_UPDATED ?? null };
           if (cmd === "update_spaeter") {
             localStorage.setItem("test.update_spaeter", JSON.stringify(args));
@@ -147,10 +154,12 @@ async function setup(page: Page, theme: "light" | "dark") {
           if (cmd === "plugin:process|restart") { calls.push([cmd, args]); return null; }
           if (cmd === "plugin:updater|check") {
             calls.push([cmd, args]);
-            return updateState.__LV_ONLINE_VERSION ? { rid: 1, currentVersion: "0.21.30", version: updateState.__LV_ONLINE_VERSION, body: "- Synthetische Aenderung", rawJson: {} } : null;
+            return updateState.__LV_ONLINE_VERSION ? { rid: 1, currentVersion: "0.21.30", version: updateState.__LV_ONLINE_VERSION, body: updateState.__LV_ONLINE_NOTES ?? "- Synthetische Aenderung", rawJson: {} } : null;
           }
+          if (cmd === "update_angebot") return updateState.__LV_SIGNATUR ?? "sig-1";
           if (cmd === "update_download") {
             calls.push([cmd, args]);
+            if (args?.angebot !== (updateState.__LV_SIGNATUR ?? "sig-1")) throw "update_angebot";
             if (updateState.__LV_DOWNLOAD_FAIL) throw "update_download";
             (window as unknown as { __lvEmit: (event: string, payload: unknown) => void }).__lvEmit("lv-update-progress", { geladen: 10, gesamt: 10 });
             return 2;
@@ -909,6 +918,93 @@ test("Update: nach dem Neuladen erscheint die Warnung wieder und löst die alte 
   expect(await abbrueche(page)).toEqual([1]);
   expect(await aufnahmeMoeglich(page)).toBe(true);
 });
+
+// Gegenproben zur Suche nach dem Laden: Wer nur die zuerst gelesene Kennung prüft oder nach einer
+// fehlenden Antwort aufhört, zeigt hier nie eine Warnung.
+const statusAbfragen = (page: Page) => page.evaluate(() => (sessionStorage.getItem("test.status") ?? "").split(",").filter(Boolean).map(Number));
+const statusStumm = (page: Page, stumm: boolean) => page.evaluate((stumm) => {
+  if (stumm) sessionStorage.setItem("test.status_stumm", "1");
+  else sessionStorage.removeItem("test.status_stumm");
+}, stumm);
+
+test("Update: wechselt die Kennung beim Laden zwischen zwei Abfragen, folgt die Suche der neuen", async ({ page }) => {
+  await haengendeSperre(page, "fehler");
+  await page.evaluate(() => sessionStorage.removeItem("test.status"));
+  await page.reload();
+  await expect.poll(async () => (await statusAbfragen(page)).length).toBeGreaterThanOrEqual(2);
+  expect(new Set(await statusAbfragen(page))).toEqual(new Set([1]));
+  // Reservierung 1 lief ab, 2 ist verwaist; das Ereignis dazu ging verloren.
+  await page.evaluate(() => sessionStorage.setItem("test.tor", JSON.stringify({ zuletzt: 2, inst: { versuch: 2, version: "0.31.0", bestaetigt: false } })));
+  await expect(loesen(page)).toBeVisible({ timeout: 15_000 });
+  await loesen(page).click();
+  await expect(loesen(page)).toHaveCount(0);
+  expect(await abbrueche(page)).toEqual([2]);
+  expect(await aufnahmeMoeglich(page)).toBe(true);
+});
+
+test("Update: bleibt die Antwort beim Laden aus, sucht die Oberfläche weiter", async ({ page }) => {
+  await haengendeSperre(page, "fehler");
+  await statusStumm(page, true);
+  await page.evaluate(() => sessionStorage.removeItem("test.status"));
+  await page.reload();
+  // Beim Laden fragen zwei Stellen, die dritte Abfrage ist die Wiederholung nach der Frist.
+  await expect.poll(async () => (await statusAbfragen(page)).length, { timeout: 15_000 }).toBeGreaterThanOrEqual(3);
+  await expect(loesen(page)).toHaveCount(0);
+  await statusStumm(page, false);
+  await expect(loesen(page)).toBeVisible({ timeout: 20_000 });
+  await loesen(page).click();
+  await expect(loesen(page)).toHaveCount(0);
+  expect(await aufnahmeMoeglich(page)).toBe(true);
+});
+
+test("Update: ein verspäteter Fehlschlag überschreibt die Warnung vor der neueren Kennung nicht", async ({ page }) => {
+  test.setTimeout(60_000);
+  await haengendeSperre(page, "fehler");
+  await freigabeAntwort(page, "stumm");
+  await loesen(page).click();
+  // Die Freigabe von 1 hängt. Im Kern läuft 1 ab, danach scheitert auch die Freigabe von 2.
+  await page.evaluate(() => (window as unknown as Fenster).__kern.frei());
+  await expect(loesen(page)).toHaveCount(0);
+  await freigabeAntwort(page, "fehler");
+  await page.getByTestId("footer-version").click();
+  await page.getByTestId("update-install").click();
+  await expect(loesen(page)).toBeVisible();
+  expect(await reserviert(page)).toBe(2);
+  // Jetzt scheitert 1 endgültig: zweiter Versuch abgewiesen, Statusabfrage ohne Antwort.
+  await statusStumm(page, true);
+  await expect.poll(async () => (await abbrueche(page)).filter((v) => v === 1).length, { timeout: 10_000 }).toBe(4);
+  await page.waitForTimeout(6_000);
+  await expect(loesen(page)).toBeVisible();
+  await freigabeAntwort(page);
+  await loesen(page).click();
+  await expect(loesen(page)).toHaveCount(0);
+  expect((await abbrueche(page)).at(-1)).toBe(2);
+  expect(await aufnahmeMoeglich(page)).toBe(true);
+});
+
+// lva#1382: Bestätigt ist das angezeigte Paket samt Änderungen, nicht nur seine Version.
+for (const [was, neu] of [
+  ["Paket", { __LV_SIGNATUR: "sig-2" }],
+  ["Änderungen", { __LV_ONLINE_NOTES: "- Andere Aenderung" }],
+] as const) {
+  test(`Update: gleiche Version, anderes Angebot (${was}) wird erst wieder gezeigt`, async ({ page }) => {
+    await setup(page, "light");
+    await page.addInitScript(() => { Object.assign(window, { __LV_ONLINE: true, __LV_ONLINE_VERSION: "0.31.0" }); });
+    await page.goto("/");
+    await expect(page.getByTestId("update-install")).toBeVisible();
+    await page.evaluate((neu) => { Object.assign(window, neu); }, neu);
+    await page.getByTestId("update-install").click();
+    await expect(page.locator("[data-sonner-toast]")).toContainText("Update hat sich inzwischen geändert");
+    await expect(page.getByTestId("update-install")).toBeEnabled();
+    await expect(page.getByTestId("update-notes")).toContainText("__LV_ONLINE_NOTES" in neu ? "Andere" : "Synthetische");
+    expect((await callsOf(page)).some(([c]) => c === "update_download" || c === "update_install_begin")).toBe(false);
+    await page.getByTestId("update-install").click();
+    await expect.poll(async () => (await callsOf(page)).some(([c]) => c === "plugin:process|restart")).toBe(true);
+    expect((await callsOf(page)).filter(([c]) => c === "update_download")).toEqual([
+      ["update_download", { rid: 1, angebot: "__LV_SIGNATUR" in neu ? "sig-2" : "sig-1" }],
+    ]);
+  });
+}
 
 test("Update: nach dem Neuladen keine Warnung, wenn nichts oder ein Installer läuft", async ({ page }) => {
   await setup(page, "light");

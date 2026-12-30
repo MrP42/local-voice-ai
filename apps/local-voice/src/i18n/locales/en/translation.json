@@ -4474,6 +4474,7 @@
       "description": "The new version could not be downloaded or installed. The running version is unchanged.",
       "retry": "Try again"
     },
+    "updateGeaendert": "The update has changed in the meantime. Please confirm it again.",
     "releaseFailed": {
       "title": "The update lock is still active",
       "description": "Recording, read aloud and voice calls can start again once it is released, after ten minutes at the latest.",

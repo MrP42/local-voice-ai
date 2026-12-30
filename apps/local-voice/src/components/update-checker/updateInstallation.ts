@@ -1,11 +1,35 @@
 import { Resource } from "@tauri-apps/api/core";
+import type { Update } from "@tauri-apps/plugin-updater";
 import { listen } from "@tauri-apps/api/event";
 import { commands } from "../../bindings";
 import { waitForUpdateGate } from "./updatePolicy";
 
-/** Lädt über den Kern; das Paket muss der Aufrufer schließen. */
+/** Ein Online-Update, wie das Fenster es zeigt und der Nutzer es bestätigt. */
+export interface Angebot {
+  version: string;
+  /** Release-Notes (Markdown). */
+  notes: string | null;
+  /** Signatur des Pakets, sie steht für genau dessen Bytes; leer, wenn der Kern sie nicht nennt. */
+  signatur: string;
+}
+
+/** Hält fest, was gefunden wurde: Das Update selbst wird danach geschlossen. */
+export async function leseAngebot(update: Update): Promise<Angebot> {
+  const result = await commands.updateAngebot(update.rid).catch(() => null);
+  return {
+    version: update.version,
+    notes: update.body ?? null,
+    signatur: result?.status === "ok" ? (result.data ?? "") : "",
+  };
+}
+
+export const gleichesAngebot = (a: Angebot, b: Angebot): boolean =>
+  a.version === b.version && a.notes === b.notes && a.signatur === b.signatur;
+
+/** Lädt genau das bestätigte Paket über den Kern; der Aufrufer muss es schließen. */
 export async function downloadUpdate(
   rid: number,
+  signatur: string,
   fortschritt: (geladen: number, gesamt: number | null) => void,
 ): Promise<Resource> {
   const unlisten = await listen<{ geladen: number; gesamt: number | null }>(
@@ -13,7 +37,7 @@ export async function downloadUpdate(
     ({ payload }) => fortschritt(payload.geladen, payload.gesamt),
   );
   try {
-    const result = await commands.updateDownload(rid);
+    const result = await commands.updateDownload(rid, signatur);
     if (result.status === "error") throw new Error(result.error);
     return new Resource(result.data);
   } finally {
@@ -39,7 +63,9 @@ const mitFrist = <T>(antwort: Promise<T>): Promise<T | null> =>
 let offen: number | null = null;
 const beobachter = new Set<() => void>();
 const freigaben = new Map<number, Promise<boolean>>();
-let eigene: number | null = null;
+let eigene = 0;
+/** Jüngste bekannte Kennung. Der Kern zählt hoch: Gibt es sie, bestehen ältere nicht mehr. */
+let juengste = 0;
 
 const setzeOffen = (versuch: number | null) => {
   if (offen === versuch) return;
@@ -63,9 +89,10 @@ export const offeneFreigabe = {
 /** Reservierung laut Kern; `undefined`, wenn er nicht antwortet. */
 const reserviert = async (): Promise<number | null | undefined> => {
   const status = await mitFrist(commands.updateGateStatus());
-  return status?.status === "ok"
-    ? (status.data?.reserviert ?? null)
-    : undefined;
+  if (status?.status !== "ok") return undefined;
+  const versuch = status.data?.reserviert ?? null;
+  juengste = Math.max(juengste, versuch ?? 0);
+  return versuch;
 };
 
 const freigeben = async (versuch: number): Promise<boolean> => {
@@ -84,7 +111,8 @@ const freigeben = async (versuch: number): Promise<boolean> => {
   }
   // Vielleicht kam nur die Antwort nicht an.
   const stand = await reserviert();
-  if (stand !== undefined && stand !== versuch) {
+  // Ein alter Fehlschlag darf auch die Warnung vor einer neueren nie ersetzen.
+  if (versuch < juengste || (stand !== undefined && stand !== versuch)) {
     erledigt(versuch);
     return true;
   }
@@ -114,16 +142,29 @@ export async function pruefeOffeneFreigabe(): Promise<void> {
   if (stand !== undefined && stand !== versuch) erledigt(versuch);
 }
 
-/** Nach dem Laden der Seite: eine Reservierung, die niemand mehr weiterführt, sichtbar machen. */
+/**
+ * Nach dem Laden der Seite: eine Reservierung, die niemand mehr weiterführt, sichtbar machen. Folgt
+ * der Kennung, die der Kern jeweils meldet, bis keine mehr besteht oder die Warnung steht. Bleibt
+ * eine Antwort aus, fragt sie weiter.
+ */
 export async function sucheVerwaisteReservierung(
   signal: AbortSignal,
 ): Promise<void> {
-  const versuch = await reserviert();
-  if (!versuch) return;
-  // Ein zweites Fenster reserviert unmittelbar vor dem Installieren: das ist gleich vorbei.
-  await warte(FREMDE_FRIST_MS);
-  if (signal.aborted || versuch === eigene) return;
-  if ((await reserviert()) === versuch && !signal.aborted) setzeOffen(versuch);
+  let zuvor: number | null = null;
+  while (!signal.aborted) {
+    const versuch = await reserviert();
+    // Die eigene und alles davor behandelt der Installationsweg dieses Fensters.
+    if (signal.aborted || versuch === null || eigene >= (versuch ?? Infinity)) return;
+    if (versuch !== undefined) {
+      if (versuch === zuvor) {
+        setzeOffen(versuch);
+        return;
+      }
+      zuvor = versuch;
+    }
+    // Ein zweites Fenster reserviert unmittelbar vor dem Installieren: das ist gleich vorbei.
+    await warte(FREMDE_FRIST_MS);
+  }
 }
 
 /** Ergebnis ist die Kennung der Reservierung. Listener zuerst, dann atomar versuchen: auch ein fruehes Frei-Event geht nicht verloren. */
@@ -141,6 +182,7 @@ export async function beginUpdateInstallation(
       if (result.status === "ok") {
         versuch = result.data;
         eigene = versuch;
+        juengste = Math.max(juengste, versuch);
         return "ok";
       }
       if (result.error.code !== "belegt") throw new Error(result.error.code);

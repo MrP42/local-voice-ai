@@ -16,8 +16,11 @@ import { useFirmenrichtlinie } from "../../hooks/useFirmenrichtlinie";
 import { RELEASE_SEITE } from "../../lib/firmenrichtlinie";
 import { useUpdatePolling } from "./useUpdatePolling";
 import {
+  type Angebot,
   beginUpdateInstallation,
   downloadUpdate,
+  gleichesAngebot,
+  leseAngebot,
   offeneFreigabe,
   pruefeOffeneFreigabe,
   releaseUpdateInstallation,
@@ -52,7 +55,6 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
   const { t } = useTranslation();
   // Update checking state
   const [isChecking, setIsChecking] = useState(false);
-  const [updateAvailable, setUpdateAvailable] = useState(false);
   const [isInstalling, setIsInstalling] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState(0);
   /** Abschnitt der Online-Installation für die Fußleiste (lva#869 H3). */
@@ -72,12 +74,10 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
   const [localUpdateFound, setLocalUpdateFound] = useState<LocalUpdate | null>(
     null,
   );
-  // Version des GitHub-Updates, damit lokal und online verglichen werden
+  // Das GitHub-Update; mit seiner Version, damit lokal und online verglichen werden
   // koennen: es wird immer das NEUERE angeboten. Vorher gewann der lokale
   // Ordner unbesehen — 0.18.17 lokal verdeckte 0.19.0 auf GitHub (17.09.2026).
-  const [githubVersion, setGithubVersion] = useState<string | null>(null);
-  /** Release-Notes des Online-Updates (Markdown). */
-  const [githubNotes, setGithubNotes] = useState<string | null>(null);
+  const [angebot, setAngebot] = useState<Angebot | null>(null);
   /** Fenster „neue Version installieren?“. */
   const [dialogOpen, setDialogOpen] = useState(false);
   /** Automatische Nachfrage einmal je Version und Programmlauf. */
@@ -90,7 +90,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
   const [aktualisiertAuf, setAktualisiertAuf] = useState<string | null>(null);
   const [aufschubRevision, setAufschubRevision] = useState(0);
   const installAbort = useRef(new AbortController());
-  const installUpdateRef = useRef<(version: string) => Promise<void>>(
+  const installUpdateRef = useRef<(bestaetigt: Angebot) => Promise<void>>(
     async () => {},
   );
   const installLocalUpdateRef = useRef<() => Promise<void>>(async () => {});
@@ -98,8 +98,8 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
   const lastCheckRef = useRef(0);
   const localUpdate =
     localUpdateFound &&
-    (githubVersion === null ||
-      compareVersions(localUpdateFound.version, githubVersion) >= 0)
+    (angebot === null ||
+      compareVersions(localUpdateFound.version, angebot.version) >= 0)
       ? localUpdateFound
       : null;
 
@@ -176,7 +176,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
         clearTimeout(upToDateTimeoutRef.current);
       }
       setIsChecking(false);
-      setUpdateAvailable(false);
+      setAngebot(null);
       setShowUpToDate(false);
       // The local folder needs no network and no GitHub, so it is still
       // consulted when online checks are off.
@@ -238,17 +238,14 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
       ]);
 
       if (update) {
-        setUpdateAvailable(true);
-        setGithubVersion(update.version);
-        setGithubNotes(update.body ?? null);
+        setAngebot(await leseAngebot(update));
         setShowUpToDate(false);
         if (isManualCheckRef.current) {
           setDialogOpen(true);
         }
         await update.close();
       } else {
-        setUpdateAvailable(false);
-        setGithubVersion(null);
+        setAngebot(null);
 
         if (isManualCheckRef.current && hasLocal) setDialogOpen(true);
 
@@ -290,7 +287,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
   /** Klick auf die Version: vorhandenes Update zeigen, sonst suchen. */
   const onVersionClick = async () => {
     if (isChecking || isInstalling) return;
-    if (localUpdate || updateAvailable) {
+    if (localUpdate || angebot) {
       setDialogOpen(true);
       return;
     }
@@ -346,7 +343,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
     }
   };
 
-  const installUpdate = async (confirmedVersion: string) => {
+  const installUpdate = async (bestaetigt: Angebot) => {
     if (!updateChecksEnabled || installingRef.current) return;
     // Vor dem ersten await: sonst ist das Fenster zu, isInstalling noch false,
     // und die automatische Nachfrage öffnet es sofort wieder (erster Klick
@@ -374,16 +371,17 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
         console.log("No update available during install attempt");
         return;
       }
-      // Nur die Version installieren, die im Fenster bestätigt wurde. Ist inzwischen
-      // eine andere erschienen, zuerst deren Änderungen zeigen (lva#869).
-      if (update.version !== confirmedVersion) {
-        setGithubVersion(update.version);
-        setGithubNotes(update.body ?? null);
+      // Nur installieren, was im Fenster bestätigt wurde. Ist inzwischen etwas anderes
+      // erschienen, auch unter derselben Version, zuerst das zeigen (lva#869, lva#1382).
+      const aktuell = await leseAngebot(update);
+      if (!gleichesAngebot(aktuell, bestaetigt)) {
+        setAngebot(aktuell);
         setDialogOpen(true);
+        toast.info(t("footer.updateGeaendert"), { id: "lv-update-geaendert" });
         return;
       }
 
-      paket = await downloadUpdate(update.rid, (geladen, gesamt) => {
+      paket = await downloadUpdate(update.rid, bestaetigt.signatur, (geladen, gesamt) => {
         groesseBekanntRef.current = !!gesamt;
         // Ohne bekannte Größe nur neu zeichnen, damit „Wird heruntergeladen …“ erscheint.
         setDownloadProgress(
@@ -409,7 +407,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
       if (versuch !== null) await releaseUpdateInstallation(versuch);
       console.error("Failed to install update");
       if (!installAbort.current.signal.aborted)
-        meldeInstallationFehler(() => void installUpdateRef.current(confirmedVersion));
+        meldeInstallationFehler(() => void installUpdateRef.current(bestaetigt));
     } finally {
       // Nach dem Installieren kennt der Kern das Paket nicht mehr.
       await paket?.close().catch(() => {});
@@ -445,9 +443,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
 
   const offered = localUpdate
     ? { version: localUpdate.version, notes: localUpdate.notes }
-    : updateAvailable && githubVersion
-      ? { version: githubVersion, notes: githubNotes }
-      : null;
+    : angebot;
   const offeredVersion = offered?.version ?? null;
   /** Patch ≥ 1 ist per Definition ein Hotfix (lva#869). */
   const istHotfix =
@@ -569,7 +565,8 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
                     // Diese Version gilt als gefragt: das Fenster bleibt zu.
                     promptedRef.current.add(offered.version);
                     setDialogOpen(false);
-                    void (localUpdate ? installLocalUpdate() : installUpdate(offered.version));
+                    if (localUpdate) void installLocalUpdate();
+                    else if (angebot) void installUpdate(angebot);
                   }}
                   data-testid="update-install"
                 >
