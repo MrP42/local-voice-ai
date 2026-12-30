@@ -5365,6 +5365,26 @@ mod online_tests {
         profilwechsel_mit_modellversand(true).await;
     }
 
+    /// Der Versand wartet schon auf die Lesesperre, während „Nur lokal“ gespeichert wird.
+    #[tokio::test]
+    async fn profilwechsel_sperrt_wartenden_modellversand() {
+        let _test = ONLINE_TESTS.lock().await;
+        let data = tempfile::tempdir().unwrap();
+        let pfad = data.path().join("profil.json");
+        profil(&pfad, "eu");
+        testprofil(&pfad);
+        assert!(Nachweis::ohne().cloud().await.is_ok());
+        let wechsel = crate::projekte::versandschutz::profil_gewechselt()
+            .await
+            .unwrap();
+        let versand = Nachweis::ohne().cloud();
+        tokio::pin!(versand);
+        assert!(futures_util::poll!(&mut versand).is_pending());
+        profil(&pfad, "local_only");
+        drop(wechsel);
+        assert!(versand.await.is_err());
+    }
+
     #[tokio::test]
     async fn profilwechsel_frist_gibt_abrufe_wieder_frei() {
         use crate::projekte::versandschutz::{gesperrt, profil_gewechselt};

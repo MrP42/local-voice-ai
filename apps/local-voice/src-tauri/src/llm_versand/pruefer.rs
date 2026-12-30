@@ -210,7 +210,7 @@ impl Versandfreigabe {
             return Ok(schutz);
         }
         self.nachweis
-            .pruefen()
+            .cloud()
             .await
             .map(|schutz| Some(schutz).into())
     }

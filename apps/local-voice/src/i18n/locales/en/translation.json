@@ -3152,6 +3152,7 @@
         },
         "noticeRequired": "Notice to participants is required before recording",
         "noticeRequiredDescription": "Recording starts only after the notice was copied or inserted, or you confirmed “informed verbally”.",
+        "profileFailed": "The rule set “{{profile}}” was not applied. The selection shown still applies. Please try again.",
         "noticeRequiredNeedsFeature": "Switch on “Notice to participants” under Input › Meetings first.",
         "disclaimer": "The classification is based on the providers' documented information (as of 2026-10-06) and is not legal advice."
     },

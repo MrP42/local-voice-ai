@@ -1,5 +1,6 @@
 import React, { useEffect } from "react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import type { ComplianceProfile } from "@/bindings";
 import { noticeSettingsOf } from "@/lib/meetingNotice";
 import { useSettings } from "../../../hooks/useSettings";
@@ -23,6 +24,17 @@ export const ComplianceSettings: React.FC = () => {
   const { setProfile, refresh } = useComplianceStore();
   const profile = (getSetting("compliance_profile") ??
     "eu") as ComplianceProfile;
+
+  // Der Wechsel wartet auf laufende Anfragen und kann scheitern. Die Auswahl
+  // zeigt danach wieder das gespeicherte Regelwerk.
+  const changeProfile = async (next: ComplianceProfile) => {
+    if (!(await setProfile(next).catch(() => false)))
+      toast.error(
+        t("settings.compliance.profileFailed", {
+          profile: t(`settings.compliance.profiles.${next}.label`),
+        }),
+      );
+  };
 
   // G2 (#497): Pflicht zum Hinweis an Teilnehmende vor Aufnahmebeginn.
   const notice = noticeSettingsOf(getSetting("meeting_notice"));
@@ -49,7 +61,7 @@ export const ComplianceSettings: React.FC = () => {
             }))}
             isClearable={false}
             onChange={(value) => {
-              if (value) void setProfile(value as ComplianceProfile);
+              if (value) void changeProfile(value as ComplianceProfile);
             }}
           />
         </div>

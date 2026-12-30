@@ -87,36 +87,37 @@ thread_local! {
 /// Streng von der Platte lesen. Der Store kann eine Änderung schon vor dem
 /// verzögerten Speichern enthalten. Beide Stände müssen den Versand erlauben.
 pub(crate) fn profilstand() -> Option<u64> {
-    use tauri_plugin_store::StoreExt;
     let stand = PROFILSTAND.load(Ordering::SeqCst);
-    if PROFILWECHSEL.load(Ordering::SeqCst) != 0 {
-        return None;
-    }
-    #[cfg(test)]
-    if let Some(pfad) = TESTPROFIL.with(|p| p.borrow().clone()) {
-        return (!crate::mcp::read_ki_sperre(&pfad).ganz_gesperrt()
-            && stand == PROFILSTAND.load(Ordering::SeqCst))
-        .then_some(stand);
-    }
-    let Some((app, pfad)) = PROFIL.get() else {
-        #[cfg(test)]
-        return Some(0);
-        #[cfg(not(test))]
-        return None;
-    };
-    if crate::mcp::read_ki_sperre(pfad).ganz_gesperrt() {
-        return None;
-    }
-    let store = app
-        .store(crate::portable::store_path(
-            crate::settings::SETTINGS_STORE_PATH,
-        ))
-        .ok()?;
-    let roh = store.get("settings")?;
-    let profil = crate::settings::kundenprofil_streng(roh.as_object()?.get("compliance_profile"));
-    (profil != crate::managers::compliance::ComplianceProfile::LocalOnly
+    (PROFILWECHSEL.load(Ordering::SeqCst) == 0
+        && profil_erlaubt_netz()
         && stand == PROFILSTAND.load(Ordering::SeqCst))
     .then_some(stand)
+}
+
+/// Unklare oder unlesbare Einstellungen erlauben nichts.
+fn profil_erlaubt_netz() -> bool {
+    use tauri_plugin_store::StoreExt;
+    #[cfg(test)]
+    if let Some(pfad) = TESTPROFIL.with(|p| p.borrow().clone()) {
+        return !crate::mcp::read_ki_sperre(&pfad).ganz_gesperrt();
+    }
+    let Some((app, pfad)) = PROFIL.get() else {
+        return cfg!(test);
+    };
+    if crate::mcp::read_ki_sperre(pfad).ganz_gesperrt() {
+        return false;
+    }
+    let Ok(store) = app.store(crate::portable::store_path(
+        crate::settings::SETTINGS_STORE_PATH,
+    )) else {
+        return false;
+    };
+    store.get("settings").is_some_and(|roh| {
+        roh.as_object().is_some_and(|e| {
+            crate::settings::kundenprofil_streng(e.get("compliance_profile"))
+                != crate::managers::compliance::ComplianceProfile::LocalOnly
+        })
+    })
 }
 
 #[cfg(test)]
@@ -911,6 +912,17 @@ impl Nachweis {
     /// Die Übergabe hält den Leser bis zur Übernahme der Nutzdaten.
     pub(crate) async fn pruefen(self) -> Result<Versandschutz, VersandFehler> {
         self.pruefen_fuer(None).await
+    }
+
+    /// Für ein Sprachmodell außerhalb dieses Rechners. Die Auswahl des Modells
+    /// kann vor einem Wechsel auf „Nur lokal“ liegen, deshalb zählt das Profil
+    /// unter der Lesesperre. Ein Wechsel wartet bis zur Übergabe.
+    pub(crate) async fn cloud(self) -> Result<Versandschutz, VersandFehler> {
+        let schutz = self.pruefen().await?;
+        if !profil_erlaubt_netz() {
+            return Err(gesperrt());
+        }
+        Ok(schutz)
     }
 
     pub(super) async fn web(self, projekt: &str) -> Result<Versandschutz, VersandFehler> {
