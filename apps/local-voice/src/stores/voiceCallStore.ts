@@ -618,11 +618,15 @@ interface OffeneAufnahme extends Aufnahme {
   zeile?: { id: number; text: string; geaendert?: boolean };
 }
 let aufnahmen: OffeneAufnahme[] = [];
-/** Sätze, deren Erkennung den Abschluss eines Gesprächs überdauert hat; `gilt`: sie nehmen noch den gewöhnlichen Weg. */
+/**
+ * Sätze, deren Erkennung den Abschluss eines Gesprächs überdauert hat. Nach Ablauf der Frist steht ihr Ton zugleich in
+ * `aufnahmen`: Erkennung und Wiederholung laufen dann nebeneinander, der erste Erfolg zählt (`erledigt`).
+ */
 interface OffenerSatz {
   a: OffeneAufnahme;
-  gilt: () => boolean;
   ende: (text: string | null) => void;
+  /** Die Wiederholung war schneller oder der Ton ist verworfen: das Ergebnis der Erkennung zählt nicht mehr. */
+  erledigt: () => void;
 }
 const saetze = new Set<OffenerSatz>();
 /** Zu welchem Gespräch die Frage nach nicht erkannten Aufnahmen gehört; `undefined`: zu allen (Ende der App). */
@@ -998,16 +1002,22 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
         },
         onAssistentStand: (assistentStand) => set({ assistentStand }),
         onAufnahmeOffen: (a) => void aufnahmen.push(offeneAufnahme(a)),
-        onSatzOffen: (aufnahme, gilt) => {
+        onSatzOffen: (aufnahme, ueberholen) => {
           const a = offeneAufnahme(aufnahme);
           const fertig = vormerken(a.t);
           const satz: OffenerSatz = {
             a,
-            gilt,
             ende: (text) => {
               if (!saetze.delete(satz)) return;
-              if (text === null) aufnahmen.push(a);
-              else if (text) aufnahmeUebernehmen(a, text);
+              const uebrig = aufnahmen.filter((x) => x !== a);
+              aufnahmen = text === null ? [...uebrig, a] : uebrig;
+              if (text) aufnahmeUebernehmen(a, text);
+              fertig();
+              frageNachfuehren();
+            },
+            erledigt: () => {
+              if (!saetze.delete(satz)) return;
+              ueberholen();
               fertig();
             },
           };
@@ -1217,6 +1227,30 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
     };
   };
 
+  /** Eine Wiederholung oder das Verwerfen hat über diese Aufnahme entschieden. */
+  const aufnahmeErledigt = (a: OffeneAufnahme): void => {
+    aufnahmen = aufnahmen.filter((x) => x !== a);
+    for (const s of [...saetze]) if (s.a === a) s.erledigt();
+  };
+
+  /** Ein spätes Ergebnis hat eine Aufnahme erledigt, nach der die App gerade fragt. */
+  const frageNachfuehren = (): void => {
+    const frage = get().aufnahmenFrage;
+    if (!frage) return;
+    const anzahl = aufnahmenVon(frageZiel).length;
+    if (anzahl > 0) set({ aufnahmenFrage: { ...frage, anzahl } });
+    else frageSchliessen("geklaert");
+  };
+
+  /**
+   * Die Frist ist abgelaufen: der Ton jedes Satzes, der noch erkannt wird (mit `t` nur dieses Gesprächs), lässt sich
+   * wiederholen oder verwerfen.
+   */
+  const saetzeAblegen = (t?: Target): void => {
+    for (const { a } of saetze)
+      if (!aufnahmen.includes(a) && (!t || gleich(a.t, t))) aufnahmen.push(a);
+  };
+
   /** Nachträglich Erkanntes übernehmen: es ersetzt die Zeile, die sein Ton mit abdeckt, sonst wird es ein Beitrag. */
   const aufnahmeUebernehmen = (a: OffeneAufnahme, text: string): void => {
     const alt = a.zeile;
@@ -1285,12 +1319,6 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
     return (await mitFrist(alles())) === true;
   };
 
-  /** Wartet nicht länger auf überholte Sätze (mit `t` nur dieses Gesprächs): ihr Ton bleibt, die App fragt danach. */
-  const saetzeAufgeben = (t?: Target): void => {
-    for (const s of [...saetze])
-      if (!s.gilt() && (!t || gleich(s.a.t, t))) s.ende(null);
-  };
-
   /** Fragt nach nicht erkannten Aufnahmen (mit `t` nur dieses Gesprächs), falls es welche gibt. */
   const nachAufnahmenFragen = (t?: Target): void => {
     frageZiel = t;
@@ -1346,7 +1374,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
     } else {
       await gesichert;
       if (nr === sicherung && e.erkennungOffen) await e.erkennungenAufgeben();
-      if (nr === sicherung) saetzeAufgeben(t);
+      if (nr === sicherung) saetzeAblegen(t);
     }
     // Hat inzwischen das Ende der App übernommen, legt es selbst auf oder lässt den Anruf laufen.
     if (nr !== sicherung) return false;
@@ -1936,8 +1964,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       set({ sichert: true });
       frageSchliessen("zurueck");
       const gut = await abschluss(nr);
-      // Ein überholter Satz, der auch jetzt nicht erkannt ist, darf das Ende nicht ewig aufhalten: die App fragt.
-      if (!gut && nr === sicherung) saetzeAufgeben();
+      if (!gut && nr === sicherung) saetzeAblegen();
       return gut;
     },
 
@@ -1961,12 +1988,13 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       if (!frage || frage.laeuft) return;
       set({ aufnahmenFrage: { ...frage, laeuft: true } });
       for (const a of aufnahmenVon(frageZiel)) {
+        if (!aufnahmen.includes(a)) continue;
         const text = await getEngine()
           .erkenneErneut(a)
           .catch(() => null);
         // Gescheitert oder inzwischen verworfen.
         if (text === null || !aufnahmen.includes(a)) continue;
-        aufnahmen = aufnahmen.filter((x) => x !== a);
+        aufnahmeErledigt(a);
         if (text) aufnahmeUebernehmen(a, text);
       }
       if (!get().aufnahmenFrage) return;
@@ -1974,8 +2002,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       else nachAufnahmenFragen(frageZiel);
     },
     aufnahmenVerwerfen: () => {
-      const weg = aufnahmenVon(frageZiel);
-      aufnahmen = aufnahmen.filter((a) => !weg.includes(a));
+      aufnahmenVon(frageZiel).forEach(aufnahmeErledigt);
       frageSchliessen("geklaert");
     },
     aufnahmenZurueck: () => frageSchliessen("zurueck"),

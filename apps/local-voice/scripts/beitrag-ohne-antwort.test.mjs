@@ -1516,11 +1516,8 @@ test("Offener Satz, Text gesendet, dann das App-Ende: es wartet auf ihn", async 
   assert.deepEqual(nutzerBeitraege(g), ["Gesprochen", "Getippt"]);
 });
 
-test("Offener Satz, dessen Erkennung hängt: das App-Ende fragt nach ihm, statt nie zu gelingen", async () => {
-  const { g, stt } = await entsperrtMitOffenemSatz(
-    ERKENNUNGSWEGE["freies Gespräch"],
-  );
-  g.engine.interrupt();
+/** Noch ein App-Ende, dessen Frist abläuft; danach ist entsperrt. */
+async function fristLaeuftAb() {
   const uhr = beendenFristen();
   try {
     const ergebnis = S().sichern();
@@ -1530,13 +1527,88 @@ test("Offener Satz, dessen Erkennung hängt: das App-Ende fragt nach ihm, statt 
     uhr.zurueck();
   }
   S().entsperren();
-  assert.deepEqual(S().aufnahmenFrage, { anzahl: 1, laeuft: false });
-  tauri.handlers.voice_call_transcribe = () => "Doch erkannt";
-  await S().aufnahmenErkennen();
-  await stt[0].liefern("Zu spät");
-  assert.deepEqual(nutzerBeitraege(g), ["Doch erkannt"]);
-  assert.equal(await gespraechSichern(), true);
-});
+}
+const FRAGE_OFFEN = { anzahl: 1, laeuft: false };
+for (const [name, weg] of Object.entries(ERKENNUNGSWEGE))
+  for (const esc of [false, true]) {
+    const vorher = weg.davor ?? [];
+    const fall = `Die Erkennung hängt über zwei Fristen (${name}, ${esc ? "mit" : "ohne"} Esc)`;
+    const vorbereitet = async () => {
+      const { g, stt } = await entsperrtMitOffenemSatz(weg);
+      assert.deepEqual(S().aufnahmenFrage, FRAGE_OFFEN, "schon beim ersten");
+      if (esc) g.engine.interrupt();
+      await fristLaeuftAb();
+      assert.deepEqual(S().aufnahmenFrage, FRAGE_OFFEN);
+      const steht = async (...neu) => {
+        await settle();
+        assert.equal(S().aufnahmenFrage, null);
+        assert.deepEqual(nutzerZeilen(), [...vorher, ...neu]);
+        assert.deepEqual(nutzerBeitraege(g), [...vorher, ...neu]);
+      };
+      return { g, stt, steht };
+    };
+    test(`${fall}, dann kommt der Satz doch: er steht einmal da, die Frage ist erledigt`, async () => {
+      const { stt, steht } = await vorbereitet();
+      await stt[0].liefern("Morgen regnet es.");
+      await steht("Morgen regnet es.");
+      assert.equal(await gespraechSichern(), true);
+      assert.equal(stt.length, 1);
+    });
+    test(`${fall}, dann kommt der Satz während der Wiederholung: nur er zählt`, async () => {
+      const { stt, steht } = await vorbereitet();
+      const erneut = S().aufnahmenErkennen();
+      assert.equal(stt.length, 2);
+      await stt[0].liefern("Morgen regnet es.");
+      await steht("Morgen regnet es.");
+      await stt[1].liefern("Wiederholt");
+      await erneut;
+      await steht("Morgen regnet es.");
+      assert.equal(await gespraechSichern(), true);
+    });
+    test(`${fall}, dann ist die Wiederholung schneller: nur sie zählt, nichts stört danach`, async () => {
+      const { g, stt, steht } = await vorbereitet();
+      const erneut = S().aufnahmenErkennen();
+      await stt[1].liefern("Wiederholt");
+      await erneut;
+      await steht("Wiederholt");
+      assert.equal(S().state, "listening");
+      const anfragen = g.anfragen.length;
+      await stt[0].liefern("Morgen regnet es.");
+      await steht("Wiederholt");
+      assert.equal(g.anfragen.length, anfragen);
+      assert.equal(S().error, null);
+      assert.equal(await gespraechSichern(), true);
+    });
+    test(`${fall}, die Wiederholung scheitert: der Satz kommt trotzdem noch an`, async () => {
+      const { stt, steht } = await vorbereitet();
+      const erneut = S().aufnahmenErkennen();
+      await stt[1].scheitern();
+      await erneut;
+      assert.deepEqual(S().aufnahmenFrage, FRAGE_OFFEN);
+      S().aufnahmenZurueck();
+      await stt[0].liefern("Morgen regnet es.");
+      await steht("Morgen regnet es.");
+      assert.equal(await gespraechSichern(), true);
+    });
+    test(`${fall}, dann scheitert sie: der Ton bleibt, einmal, und lässt sich wiederholen`, async () => {
+      const { stt, steht } = await vorbereitet();
+      await stt[0].scheitern();
+      assert.deepEqual(S().aufnahmenFrage, FRAGE_OFFEN);
+      const erneut = S().aufnahmenErkennen();
+      await stt[1].liefern("Wiederholt");
+      await erneut;
+      await steht("Wiederholt");
+      assert.equal(await gespraechSichern(), true);
+    });
+    test(`${fall}, verworfen: ein spätes Ergebnis zählt nicht mehr und nichts hält das Ende auf`, async () => {
+      const { stt, steht } = await vorbereitet();
+      S().aufnahmenVerwerfen();
+      assert.equal(S().state, "listening");
+      await stt[0].liefern("Morgen regnet es.");
+      await steht();
+      assert.equal(await gespraechSichern(), true);
+    });
+  }
 
 test("Offener Satz, Text gesendet, dann aufgelegt, die Erkennung hängt: das Auflegen fragt nach ihm", async () => {
   const { g, stt } = await entsperrtMitOffenemSatz(
@@ -1559,6 +1631,27 @@ test("Offener Satz, Text gesendet, dann aufgelegt, die Erkennung hängt: das Auf
   assert.equal(S().state, "idle");
   await stt[0].liefern("Zu spät");
   assert.deepEqual(nutzerBeitraege(g), ["Doch erkannt", "Getippt"]);
+});
+
+test("Offener Satz, Text gesendet, dann aufgelegt, die Erkennung kommt erst zur Rückfrage: sie ist beantwortet, aufgelegt wird", async () => {
+  const { g, stt } = await entsperrtMitOffenemSatz(
+    ERKENNUNGSWEGE["freies Gespräch"],
+  );
+  void S().sendText("Getippt");
+  await settle();
+  const uhr = beendenFristen();
+  try {
+    void S().stopCall();
+    await uhr.ablauf(7000);
+  } finally {
+    uhr.zurueck();
+  }
+  assert.deepEqual(S().aufnahmenFrage, FRAGE_OFFEN);
+  await stt[0].liefern("Gesprochen");
+  await settle();
+  assert.equal(S().aufnahmenFrage, null);
+  assert.equal(S().state, "idle");
+  assert.deepEqual(nutzerBeitraege(g), ["Gesprochen", "Getippt"]);
 });
 
 test("Offener Satz, sein Gespräch wird gelöscht: er kommt nirgends mehr an und hält nichts auf", async () => {
