@@ -1188,7 +1188,7 @@ fn isbn_passt(dir: &Path, id: &str, isbn: &str) -> bool {
 }
 
 impl Herkunft<'_> {
-    async fn pruefen(self) -> Result<tokio::sync::RwLockReadGuard<'static, ()>, String> {
+    async fn pruefen(self) -> Result<crate::projekte::versandschutz::Versandschutz, String> {
         profilstand().ok_or(LOCAL_ONLY)?;
         let mut gebundene_isbn = false;
         let nachweis = match self {
@@ -1249,14 +1249,15 @@ fn ziel_erlaubt(url: &url::Url, cover: bool) -> bool {
             .strip_prefix("/download/")
             .is_some_and(|pfad| !pfad.is_empty()),
         // Dorthin reicht archive.org weiter, der Rechnername wechselt (geprüft 30.12.2026).
-        (true, Some(host)) => {
-            host.strip_prefix("ia")
-                .and_then(|s| s.strip_suffix(".us.archive.org"))
-                .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-                && url.path() != "/"
-        }
+        (true, Some(host)) => archivrechner(host) && url.path() != "/",
         _ => false,
     }
+}
+
+fn archivrechner(host: &str) -> bool {
+    host.strip_prefix("ia")
+        .and_then(|s| s.strip_suffix(".us.archive.org"))
+        .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
 }
 
 struct Zieldns;
@@ -1293,13 +1294,38 @@ fn gepruefte_adressen(
     Ok(Box::new(adressen.into_iter()))
 }
 
+/// Ein anderer Name als unsere Ziele kann hier nur der eingestellte Proxy sein (`ziel_erlaubt` lässt sonst
+/// nichts bis zum Client). Er steht meist im Firmennetz und darf eine private Adresse haben.
+fn dns_filtern(
+    name: &str,
+    adressen: impl Iterator<Item = std::net::SocketAddr>,
+) -> std::io::Result<reqwest::dns::Addrs> {
+    let ziel = matches!(
+        name,
+        "openlibrary.org" | "covers.openlibrary.org" | "archive.org"
+    ) || archivrechner(name);
+    if ziel {
+        return gepruefte_adressen(adressen);
+    }
+    Ok(Box::new(adressen.collect::<Vec<_>>().into_iter()))
+}
+
 impl reqwest::dns::Resolve for Zieldns {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         Box::pin(async move {
             let adressen = tokio::net::lookup_host((name.as_str(), 0)).await?;
-            Ok(gepruefte_adressen(adressen)?)
+            Ok(dns_filtern(name.as_str(), adressen)?)
         })
     }
+}
+
+/// Mit dem Systemproxy, sonst fiele die Suche in Firmennetzen aus. Über einen Proxy löst dieser das Ziel auf;
+/// Name und Weiterleitungen prüft weiterhin `ziel_erlaubt`, die Echtheit das Zertifikat.
+fn online_client() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .dns_resolver(std::sync::Arc::new(Zieldns))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("LocalVoiceAI (Bibliothek; Metadaten und Cover)")
 }
 
 fn profil_pruefen(stand: u64) -> Result<(), String> {
@@ -1397,12 +1423,10 @@ async fn abruf_mit_profil(
             .unwrap_or_else(|_| url.clone());
         #[cfg(not(test))]
         let ziel = url.clone();
-        // Ein Proxy könnte den Zielnamen selbst und damit ungeprüft auflösen.
-        let builder = reqwest::Client::builder()
-            .no_proxy()
-            .dns_resolver(std::sync::Arc::new(Zieldns))
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent("LocalVoiceAI (Bibliothek; Metadaten und Cover)");
+        let builder = online_client();
+        // Der Testserver steht auf Loopback und darf keinen Proxy des Rechners treffen.
+        #[cfg(test)]
+        let builder = builder.no_proxy();
         let client = builder.build().map_err(|_| OFFLINE)?;
         let (leser, abbruch) = crate::projekte::versandschutz::online_leser();
         tokio::pin!(abbruch);
@@ -5485,14 +5509,53 @@ mod online_tests {
         );
     }
 
+    #[test]
+    fn dns_sperrt_private_ziele_und_laesst_den_proxy_zu() {
+        let privat = || {
+            ["127.0.0.1:0", "10.0.0.5:0"]
+                .into_iter()
+                .map(|a| a.parse::<std::net::SocketAddr>().unwrap())
+        };
+        for ziel in [
+            "openlibrary.org",
+            "covers.openlibrary.org",
+            "archive.org",
+            "ia800505.us.archive.org",
+        ] {
+            assert!(dns_filtern(ziel, privat()).is_err(), "{ziel}");
+        }
+        assert_eq!(
+            dns_filtern("proxy.firma.example", privat())
+                .unwrap()
+                .count(),
+            2
+        );
+    }
+
     #[tokio::test]
-    async fn dns_verbindet_nicht_mit_lokalem_server() {
-        use reqwest::dns::Resolve;
-        let (base, seen) = serve(vec![json_ok(HIT)]).await;
-        let url = url::Url::parse(&base).unwrap();
-        let name = url.host_str().unwrap().parse().unwrap();
-        assert!(Zieldns.resolve(name).await.is_err());
-        assert_eq!(anzahl(&seen), 0);
+    async fn abruf_geht_ueber_den_eingestellten_proxy() {
+        use tokio::io::AsyncReadExt;
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = proxy.local_addr().unwrap().port();
+        let client = online_client()
+            .proxy(reqwest::Proxy::all(format!("http://localhost:{port}")).unwrap())
+            .build()
+            .unwrap();
+        let abruf = client
+            .get("https://covers.openlibrary.org/b/id/1-L.jpg")
+            .send();
+        let annahme = async {
+            let (mut sock, _) = proxy.accept().await.unwrap();
+            let mut kopf = vec![0; 1024];
+            let n = sock.read(&mut kopf).await.unwrap();
+            String::from_utf8_lossy(&kopf[..n]).into_owned()
+        };
+        let (antwort, kopf) = tokio::join!(abruf, annahme);
+        assert!(antwort.is_err());
+        assert!(
+            kopf.starts_with("CONNECT covers.openlibrary.org:443 "),
+            "{kopf}"
+        );
     }
 
     #[tokio::test]
