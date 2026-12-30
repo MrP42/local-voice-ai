@@ -660,7 +660,7 @@ fn layout_setzen(data: &Path, wert: u32) -> Result<(), String> {
 // Seitenindex (nur das Feld `buch`, alles andere bleibt unangetastet)
 // ---------------------------------------------------------------------------
 
-fn index_pfad(data: &Path) -> PathBuf {
+pub(crate) fn index_pfad(data: &Path) -> PathBuf {
     data.join(PROJEKTE).join(INDEX)
 }
 
