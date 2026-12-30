@@ -211,6 +211,8 @@ mod tests {
         if !enkel {
             let _enkel = testkind(ordner)
                 .env("LVA_ABO_TESTENKEL", "1")
+                // Eine eigene Pipe schlösse mit dem Child-Wert, und der Enkel bräche beim Schreiben ab.
+                .stdout(Stdio::inherit())
                 .spawn()
                 .unwrap();
         }
