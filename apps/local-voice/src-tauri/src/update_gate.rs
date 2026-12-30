@@ -18,6 +18,8 @@ pub enum Grund {
     Besprechung,
     Vorlesen,
     Anruf,
+    /// Die App wird gerade beendet, kein Manager-Zustand (nicht in `GRUENDE`).
+    Beenden,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -25,6 +27,8 @@ pub enum Grund {
 pub enum UpdateGateFehler {
     Belegt(Grund),
     UpdateLaeuft,
+    /// Die Reservierung gehoert einem anderen Versuch.
+    AndererVersuch,
     NichtVerfuegbar,
 }
 
@@ -34,23 +38,52 @@ pub struct UpdateGateStatus {
     pub installation: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grund: Option<Grund>,
+    /// Kennung einer Reservierung, die noch nicht installiert. Nur sie laesst sich aufgeben.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reserviert: Option<u32>,
+}
+
+struct Installation {
+    versuch: u32,
+    version: String,
+    seit: Instant,
+    /// Der Installer laeuft: ab hier gibt nur noch sein Ende frei.
+    bestaetigt: bool,
 }
 
 #[derive(Default)]
-struct Gate {
-    installation: Option<(String, Instant, bool)>,
+pub(crate) struct Gate {
+    installation: Option<Installation>,
+    /// Zuletzt vergebene Kennung einer Installation, nie zweimal dieselbe.
+    versuch: u32,
     starts: BTreeMap<u64, Grund>,
     next: u64,
     gemeldet: Option<UpdateGateStatus>,
+    /// Das Beenden besitzt das Tor.
+    beenden: bool,
 }
 
 impl Gate {
+    fn belegt_durch(&self, zustand: Option<Grund>) -> Option<Grund> {
+        self.starts.values().next().copied().or(zustand).or(self.beenden.then_some(Grund::Beenden))
+    }
+    /// `true`: das Tor gehoert dem Beenden. Eine Installation hat Vorrang; nur eine
+    /// unbestaetigte verfaellt nach `FRIST`.
+    pub(crate) fn beenden_beginnen(&mut self, jetzt: Instant) -> bool {
+        self.expire(jetzt);
+        self.beenden = self.beenden || self.installation.is_none();
+        self.beenden
+    }
+    pub(crate) fn beenden_abbrechen(&mut self) {
+        self.beenden = false;
+    }
     fn status(&self, grund: Option<Grund>) -> UpdateGateStatus {
-        let grund = self.starts.values().next().copied().or(grund);
+        let grund = self.belegt_durch(grund);
         UpdateGateStatus {
             belegt: self.installation.is_some() || grund.is_some(),
             installation: self.installation.is_some(),
             grund,
+            reserviert: self.installation.as_ref().filter(|i| !i.bestaetigt).map(|i| i.versuch),
         }
     }
     /// Der Aufrufer haelt das Tor bis nach der Meldung, auch bei gleichem Status.
@@ -60,16 +93,29 @@ impl Gate {
         ergebnis
     }
     fn expire(&mut self, jetzt: Instant) -> bool {
-        if self.installation.as_ref().is_some_and(|(_, seit, installiert)| {
-            !installiert && jetzt.saturating_duration_since(*seit) >= FRIST
+        if self.installation.as_ref().is_some_and(|i| {
+            !i.bestaetigt && jetzt.saturating_duration_since(i.seit) >= FRIST
         }) {
-            self.abort();
+            self.installation = None;
             return true;
         }
         false
     }
-    fn abort(&mut self) {
-        self.installation = None;
+    /// Gibt genau die Reservierung `versuch` auf, nie eine laufende Installation.
+    /// Ist gar nichts reserviert, gibt es nichts mehr zu tun.
+    pub(crate) fn aufgeben(&mut self, versuch: u32) -> Result<(), UpdateGateFehler> {
+        match &self.installation {
+            Some(i) if i.versuch != versuch => Err(UpdateGateFehler::AndererVersuch),
+            Some(i) if i.bestaetigt => Err(UpdateGateFehler::UpdateLaeuft),
+            _ => {
+                self.installation = None;
+                Ok(())
+            }
+        }
+    }
+    /// Das Ende der Installation `versuch`.
+    fn beendet(&mut self, versuch: u32) {
+        self.installation.take_if(|i| i.versuch == versuch);
     }
     fn start(&mut self, grund: Grund, jetzt: Instant) -> Result<u64, &'static str> {
         self.expire(jetzt);
@@ -80,27 +126,32 @@ impl Gate {
         self.starts.insert(self.next, grund);
         Ok(self.next)
     }
-    fn begin(
+    pub(crate) fn begin(
         &mut self,
         version: String,
         grund: Option<Grund>,
         jetzt: Instant,
-    ) -> Result<(), UpdateGateFehler> {
+    ) -> Result<u32, UpdateGateFehler> {
         self.expire(jetzt);
         if self.installation.is_some() {
             return Err(UpdateGateFehler::UpdateLaeuft);
         }
-        if let Some(grund) = self.starts.values().next().copied().or(grund) {
+        if let Some(grund) = self.belegt_durch(grund) {
             return Err(UpdateGateFehler::Belegt(grund));
         }
-        self.installation = Some((version, jetzt, false));
-        Ok(())
+        self.versuch = self.versuch.checked_add(1).ok_or(UpdateGateFehler::NichtVerfuegbar)?;
+        self.installation =
+            Some(Installation { versuch: self.versuch, version, seit: jetzt, bestaetigt: false });
+        Ok(self.versuch)
     }
-    fn install(&mut self, version: &str, jetzt: Instant) -> Result<(), UpdateGateFehler> {
+    /// Hoechstens einmal je Versuch: ein zweiter Aufruf darf nicht mitinstallieren.
+    fn install(&mut self, versuch: u32, version: &str, jetzt: Instant) -> Result<(), UpdateGateFehler> {
         self.expire(jetzt);
         match self.installation.as_mut() {
-            Some((bestaetigt, _, installiert)) if bestaetigt == version => {
-                *installiert = true;
+            Some(i) if i.versuch != versuch => Err(UpdateGateFehler::AndererVersuch),
+            Some(i) if i.bestaetigt => Err(UpdateGateFehler::UpdateLaeuft),
+            Some(i) if i.version == version => {
+                i.bestaetigt = true;
                 Ok(())
             }
             _ => Err(UpdateGateFehler::NichtVerfuegbar),
@@ -110,10 +161,72 @@ impl Gate {
 
 static GATE: Mutex<Gate> = Mutex::new(Gate {
     installation: None,
+    versuch: 0,
     starts: BTreeMap::new(),
     next: 0,
     gemeldet: None,
+    beenden: false,
 });
+
+/// Gibt am Ende die Installation frei, die ihm gehoert, auch bei einem Absturz.
+/// Steht vor dem Bestaetigen: dazwischen gibt es keinen ungeschuetzten Moment.
+struct Freigabe<'a, M: Fn(&Gate), V: Fn(bool)> {
+    gate: &'a Mutex<Gate>,
+    versuch: u32,
+    melden: M,
+    vermerken: V,
+    bestaetigt: bool,
+    gelungen: bool,
+}
+
+impl<M: Fn(&Gate), V: Fn(bool)> Drop for Freigabe<'_, M, V> {
+    fn drop(&mut self) {
+        if !self.bestaetigt {
+            return;
+        }
+        gesundet(self.gate).beendet(self.versuch);
+        // Erst loesen, dann melden. Ein zweiter Absturz hier beendete die ganze App.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            (self.melden)(&gesundet(self.gate));
+        }));
+        if !self.gelungen {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                (self.vermerken)(false);
+            }));
+        }
+    }
+}
+
+/// Bestaetigt die Reservierung `versuch`, installiert und gibt danach in jedem Fall
+/// frei. `melden` laeuft unter der Sperre, `vermerken` nicht.
+fn ausfuehren<E: From<UpdateGateFehler>>(
+    gate: &Mutex<Gate>,
+    versuch: u32,
+    version: &str,
+    melden: impl Fn(&Gate),
+    vermerken: impl Fn(bool),
+    installieren: impl FnOnce() -> Result<(), E>,
+) -> Result<(), E> {
+    let mut freigabe =
+        Freigabe { gate, versuch, melden, vermerken, bestaetigt: false, gelungen: false };
+    {
+        let mut gate = gate.lock().map_err(|_| UpdateGateFehler::NichtVerfuegbar)?;
+        gate.install(versuch, version, Instant::now())?;
+        freigabe.bestaetigt = true;
+        (freigabe.melden)(&gate);
+    }
+    (freigabe.vermerken)(true);
+    let ergebnis = installieren();
+    freigabe.gelungen = ergebnis.is_ok();
+    ergebnis
+}
+
+/// Nach einem Absturz unter der Sperre wieder benutzbar: sonst scheitert jede
+/// Freigabe bis zum Neustart (lva#1377).
+fn gesundet(gate: &Mutex<Gate>) -> std::sync::MutexGuard<'_, Gate> {
+    gate.clear_poison();
+    gate.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn erster_grund(zustaende: [Result<bool, ()>; 4]) -> Option<Grund> {
     GRUENDE.into_iter().zip(zustaende).find_map(|(grund, wert)| {
@@ -198,13 +311,15 @@ pub fn pruefe_start(app: &AppHandle, grund: Grund) -> Result<Start, String> {
     Ok(Start { id, app: app.clone() })
 }
 
+/// Reserviert die Installation. Das Ergebnis ist die Kennung dieses Versuchs:
+/// Installieren und Aufgeben muessen sie nennen.
 #[tauri::command]
 #[specta::specta]
-pub fn update_install_begin(app: AppHandle, version: String) -> Result<(), UpdateGateFehler> {
+pub fn update_install_begin(app: AppHandle, version: String) -> Result<u32, UpdateGateFehler> {
     let mut gate = GATE.lock().map_err(|_| UpdateGateFehler::NichtVerfuegbar)?;
     let jetzt = Instant::now();
     let grund = zustaende_belegt(&app, &gate);
-    gate.aendern(|gate| gate.begin(version, grund, jetzt), |gate| melde(&app, gate))?;
+    let versuch = gate.aendern(|gate| gate.begin(version, grund, jetzt), |gate| melde(&app, gate))?;
     drop(gate);
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(FRIST).await;
@@ -212,33 +327,46 @@ pub fn update_install_begin(app: AppHandle, version: String) -> Result<(), Updat
             gate.aendern(|gate| gate.expire(Instant::now()), |gate| melde(&app, gate));
         }
     });
-    Ok(())
+    Ok(versuch)
 }
 
-/// Unmittelbar vor plugin-updater.install: ab hier keine automatische Freigabe.
-#[tauri::command]
-#[specta::specta]
-pub fn update_install_commit(app: AppHandle, version: String) -> Result<(), UpdateGateFehler> {
-    GATE.lock().map_err(|_| UpdateGateFehler::NichtVerfuegbar)?
-        .aendern(|gate| gate.install(&version, Instant::now()), |gate| melde(&app, gate))?;
-    // Nur der Weg ueber die Oberflaeche kommt hier vorbei: nach dem Neustart sichtbar starten.
-    // Der Vermerk ist Komfort: scheitert das Speichern, laeuft die Installation trotzdem,
-    // der Fehler steht aber im Log.
-    if let Err(e) = vermerk_setzen(&app, Some(&version)) {
-        log::error!("update_nach_start_zeigen: speichern fehlgeschlagen: {e}");
-    }
-    Ok(())
+/// Das Beenden beansprucht das Tor (lva#1375). `false`: eine Installation hat Vorrang.
+pub fn beenden_beginnen(app: &AppHandle) -> bool {
+    let frei = gesundet(&GATE).beenden_beginnen(Instant::now());
+    geaendert(app);
+    frei
 }
 
+/// Die App bleibt offen. Die Meldung geht immer hinaus: ein Update kann darauf warten.
+pub fn beenden_abbrechen(app: &AppHandle) {
+    let mut gate = gesundet(&GATE);
+    gate.aendern(Gate::beenden_abbrechen, |gate| melde(app, gate));
+}
+
+/// Einziger Weg zu einer laufenden Installation: ihr Ende haengt nie an der
+/// Oberflaeche (lva#1375, lva#1377).
+pub(crate) fn installation<E: From<UpdateGateFehler>>(
+    app: &AppHandle,
+    versuch: u32,
+    version: &str,
+    installieren: impl FnOnce() -> Result<(), E>,
+) -> Result<(), E> {
+    // Nach dem Neustart sichtbar starten. Der Vermerk ist Komfort: scheitert das
+    // Speichern, laeuft die Installation trotzdem, der Fehler steht aber im Log.
+    let vermerken = |setzen: bool| {
+        if let Err(e) = vermerk_setzen(app, setzen.then_some(version)) {
+            log::error!("update_nach_start_zeigen: speichern fehlgeschlagen: {e}");
+        }
+    };
+    ausfuehren(&GATE, versuch, version, |gate| melde(app, gate), vermerken, installieren)
+}
+
+/// Gibt die eigene Reservierung auf, die nicht zur Installation fuehrte. Eine
+/// laufende Installation gibt nur ihr eigenes Ende frei.
 #[tauri::command]
 #[specta::specta]
-pub fn update_install_abort(app: AppHandle) -> Result<(), UpdateGateFehler> {
-    GATE.lock().map_err(|_| UpdateGateFehler::NichtVerfuegbar)?
-        .aendern(Gate::abort, |gate| melde(&app, gate));
-    if let Err(e) = vermerk_setzen(&app, None) {
-        log::error!("update_nach_start_zeigen: loeschen fehlgeschlagen: {e}");
-    }
-    Ok(())
+pub fn update_install_abort(app: AppHandle, versuch: u32) -> Result<(), UpdateGateFehler> {
+    gesundet(&GATE).aendern(|gate| gate.aufgeben(versuch), |gate| melde(&app, gate))
 }
 
 static NACH_UPDATE: OnceLock<bool> = OnceLock::new();
@@ -276,7 +404,7 @@ fn vermerk_setzen(app: &AppHandle, version: Option<&str>) -> Result<(), String> 
     mit_speicher(app, |s| update_vermerk::vermerk_setzen(s, version))?
 }
 
-/// Einmal je Prozess: liest und loescht den Vermerk aus `update_install_commit`.
+/// Einmal je Prozess: liest und loescht den Vermerk aus `installation`.
 /// Autostart ohne vorheriges Update bleibt bei `start_hidden`.
 pub fn nach_update_zeigen(app: &AppHandle) -> bool {
     *NACH_UPDATE.get_or_init(|| {
