@@ -18,7 +18,7 @@ interface UseSettingsReturn {
     value: Settings[K],
   ) => Promise<void>;
   resetSetting: (key: keyof Settings) => Promise<void>;
-  refreshSettings: () => Promise<void>;
+  refreshSettings: () => Promise<boolean>;
   refreshAudioDevices: () => Promise<void>;
   refreshOutputDevices: () => Promise<void>;
 

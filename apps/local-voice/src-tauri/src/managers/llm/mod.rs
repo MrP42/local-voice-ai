@@ -5,6 +5,7 @@
 //! holt, startet und beendet. Muster wie bei der Piper-Laufzeit
 //! (`managers::tts::models`): Katalogeintrag je Plattform, Download mit
 //! Pruefsumme, entpacken, aufloesen.
+pub mod abo;
 pub mod app_usage;
 pub mod cli;
 pub mod cli_install;
@@ -304,7 +305,7 @@ async fn server_busy(server: &LocalLlmServer) -> bool {
     let Some(port) = server.status().port else {
         return false;
     };
-    let Ok(client) = reqwest::Client::builder()
+    let Ok(client) = crate::llm_client::lokaler_client()
         .timeout(std::time::Duration::from_secs(2))
         .build()
     else {

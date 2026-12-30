@@ -312,6 +312,7 @@ async function install(
             // Hörprobe im Editor: eine halbe Zehntelsekunde Stille als WAV. `__syntheseWarte`: jede Synthese bleibt
             // offen (`__synthesen`: { args, ok, nein }), bis der Test sie beendet oder `voice_call_cancel` sie mit
             // „abgebrochen“ abbricht, wie der Sprachdienst es tut.
+            case "voice_call_hoerprobe":
             case "voice_call_synthesize": {
               if (w.__syntheseFehler) throw w.__syntheseFehler;
               const stille = () => {
@@ -5195,9 +5196,9 @@ test.describe("Seite Assistenten (lva#556 Teil 2)", () => {
     const knopf = page.getByTestId("assistent-begruessung-hoeren");
     await knopf.click();
     await expect
-      .poll(async () => (await calls(page, "voice_call_synthesize")).length)
+      .poll(async () => (await calls(page, "voice_call_hoerprobe")).length)
       .toBe(1);
-    expect((await calls(page, "voice_call_synthesize"))[0].args.text).toBe(
+    expect((await calls(page, "voice_call_hoerprobe"))[0].args.text).toBe(
       "Hallo Welt.",
     );
     await expect(knopf).toContainText("Begrüßung anhören");
@@ -5211,9 +5212,9 @@ test.describe("Seite Assistenten (lva#556 Teil 2)", () => {
     await expect(knopf).toHaveAttribute("aria-disabled", "true");
   });
 
-  /** Die Anfragen der Synthese (`voice_call_synthesize`) und die Abbrüche (`voice_call_cancel`), jeweils mit ihrer Id. */
+  /** Die Anfragen der Synthese (`voice_call_hoerprobe`) und die Abbrüche (`voice_call_cancel`), jeweils mit ihrer Id. */
   const syntheseIds = async (page: Page) =>
-    (await calls(page, "voice_call_synthesize")).map(
+    (await calls(page, "voice_call_hoerprobe")).map(
       (c) => c.args.requestId as string,
     );
   const abbruchIds = async (page: Page) =>
@@ -6484,6 +6485,22 @@ const NUTZUNG = (sitzung: number) => {
   };
 };
 
+/** Wie beide Anbieter am 30.12.2026 antworteten: kein Sitzungsfenster, Claude auch je Modell. */
+const NUR_WOCHE = (woche: number) => {
+  const n = NUTZUNG(0);
+  const [w] = n.cli.fenster;
+  return {
+    ...n,
+    cli: {
+      ...n.cli,
+      fenster: [
+        { ...w, prozent: woche, dauer_min: null },
+        { ...w, art: "woche_modell", fuer: "Fable", prozent: 7, dauer_min: null },
+      ],
+    },
+  };
+};
+
 test.describe("Modellmenü, Schnellmodus und Abo-Nutzung (lva#1345)", () => {
   const menue = (page: Page) => page.getByTestId("model-menu");
 
@@ -6672,7 +6689,7 @@ test.describe("Modellmenü, Schnellmodus und Abo-Nutzung (lva#1345)", () => {
     expect(await frisch()).toBe(2);
   });
 
-  test("Nutzung: ohne Rücksetzzeit steht der Messzeitpunkt, ein veralteter Stand heißt so", async ({
+  test("Nutzung: ohne Rücksetzzeit steht der Messzeitpunkt, ein zu altes Programm wird benannt", async ({
     page,
   }) => {
     await install(page, "light", { settings: VIELE_MODELLE });
@@ -6685,7 +6702,9 @@ test.describe("Modellmenü, Schnellmodus und Abo-Nutzung (lva#1345)", () => {
     await openPage(page);
     await page.getByTestId("model-picker").click();
     await expect(menue(page).locator('[data-abo="cli"]')).toContainText(/41 % genutzt.*Gemessen: \d{2}:\d{2}/s);
-    await expect(menue(page).locator('[data-abo="codex"]')).toContainText(/Der letzte bekannte Stand von \d{2}:\d{2} gilt nicht mehr/);
+    await expect(menue(page).locator('[data-abo="codex"]')).toContainText(
+      "Das Programm des Anbieters ist zu alt, um die Nutzung zu melden.",
+    );
   });
 
   test("Sofort-Sprecher lässt sich ausschalten und sein Modell wählen", async ({
@@ -6710,6 +6729,43 @@ test.describe("Modellmenü, Schnellmodus und Abo-Nutzung (lva#1345)", () => {
     await expect(wahl).toHaveCount(0);
   });
 
+  test("Nutzung: ohne Meldung eines Sitzungsfensters stehen nur die gemeldeten Fenster da", async ({
+    page,
+  }) => {
+    await install(page, "light", { settings: VIELE_MODELLE });
+    await page.addInitScript((n) => ((window as any).__nutzung = n), NUR_WOCHE(41.7));
+    await openPage(page);
+    await page.getByTestId("model-picker").click();
+    const fenster = (abo: string) =>
+      menue(page)
+        .locator(`[data-abo="${abo}"] [data-abo-fenster]`)
+        .evaluateAll((l) => l.map((e) => e.getAttribute("data-abo-fenster")));
+    await expect.poll(() => fenster("cli")).toEqual(["woche", "woche_modell"]);
+    expect(await fenster("codex")).toEqual(["woche"]);
+    const anzeige = menue(page).getByTestId("abo-nutzung");
+    await expect(anzeige).toContainText("Diese Woche, Fable");
+    await expect(anzeige).not.toContainText("Aktuelle Sitzung");
+    await expect(anzeige).not.toContainText(/(^|\D)0 % genutzt/);
+    await expect(anzeige.getByText(/Wird zurückgesetzt: /)).toHaveCount(3);
+  });
+
+  test("Limit erreicht: auch ein erschöpftes Wochenfenster ohne Sitzungsfenster wird genannt", async ({
+    page,
+  }) => {
+    await install(page, "light", { settings: VIELE_MODELLE });
+    await page.addInitScript((n) => ((window as any).__nutzung = n), NUR_WOCHE(100));
+    await openPage(page);
+    await message(page).fill("Synthetische Frage");
+    await message(page).press("Enter");
+    await expect.poll(() => page.evaluate(() => !!(window as any).__chat)).toBe(true);
+    await page.evaluate(() => (window as any).__chat.reject("voiceCall.fehler.cli_limit"));
+    const leiste = page.getByTestId("projekt-hinweis");
+    await expect(leiste.locator('[data-abo-fenster="woche"]')).toContainText(
+      /Limit erreicht.*Wird zurückgesetzt: .*\d{2}:\d{2}/s,
+    );
+    await expect(leiste.locator('[data-abo-fenster="sitzung"]')).toHaveCount(0);
+  });
+
   test("Vorschaubilder", async ({ browser }) => {
     test.skip(!process.env.SCREENS_DIR, "nur mit SCREENS_DIR");
     for (const [theme, hoehe] of [["light", 900], ["dark", 900], ["light", 520]] as const) {
@@ -6729,7 +6785,7 @@ test.describe("Modellmenü, Schnellmodus und Abo-Nutzung (lva#1345)", () => {
       await page.addInitScript((n) => {
         (window as any).__nutzung = n;
         (window as any).__schnell = true;
-      }, NUTZUNG(100));
+      }, NUR_WOCHE(100));
       await openPage(page);
       await page.getByTestId("model-picker").click();
       await expect(menue(page).getByTestId("abo-nutzung")).toContainText("Limit erreicht");
@@ -6758,5 +6814,158 @@ test.describe("Modellmenü, Schnellmodus und Abo-Nutzung (lva#1345)", () => {
       }
       await ctx.close();
     }
+  });
+});
+
+test.describe("Sichern vor dem Ende der App (lva#1367)", () => {
+  /** Stellt die Frage, wie `entsperren` sie nach einer gescheiterten Erkennung stellt. */
+  const frage = (page: Page, anzahl: number) =>
+    page.evaluate(async (anzahl) => {
+      const pfad = "/src/stores/voiceCallStore.ts";
+      const { useVoiceCallStore } = await import(/* @vite-ignore */ pfad);
+      const w = window as any;
+      w.__wahl = [];
+      const schliesst = (name: string) => () => {
+        w.__wahl.push(name);
+        useVoiceCallStore.setState({ aufnahmenFrage: null });
+      };
+      useVoiceCallStore.setState({
+        aufnahmenErkennen: async () => schliesst("erneut")(),
+        aufnahmenVerwerfen: schliesst("verwerfen"),
+        aufnahmenZurueck: schliesst("zurueck"),
+        aufnahmenFrage: { anzahl, laeuft: false },
+      });
+    }, anzahl);
+  const wahl = (page: Page) => page.evaluate(() => (window as any).__wahl);
+
+  for (const theme of ["light", "dark"] as const) {
+    test(`Nicht erkannter Beitrag: die Frage bietet drei Wege, Escape verwirft nicht (${theme})`, async ({
+      page,
+    }) => {
+      await install(page, theme);
+      await page.goto("/");
+      const dialog = page.getByRole("alertdialog");
+      for (const [name, erwartet] of [
+        ["Erneut erkennen", "erneut"],
+        ["Verwerfen", "verwerfen"],
+        ["Zurück", "zurueck"],
+      ]) {
+        await expect(page.locator("#root")).not.toBeEmpty();
+        await frage(page, 1);
+        await expect(dialog).toContainText(
+          "Die Aufnahme ist noch im Arbeitsspeicher.",
+        );
+        await dialog.getByRole("button", { name, exact: true }).click();
+        await expect(dialog).toHaveCount(0);
+        expect(await wahl(page)).toEqual([erwartet]);
+      }
+      await frage(page, 2);
+      await expect(dialog).toContainText("(2)");
+      const axe = await new AxeBuilder({ page })
+        .include("[role=alertdialog]")
+        .analyze();
+      expect(axe.violations.map((v) => v.id)).toEqual([]);
+      if (SHOTS)
+        await page.screenshot({
+          path: `${SHOTS}/aufnahmen-frage-${theme}.png`,
+        });
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      expect(await wahl(page)).toEqual(["zurueck"]);
+    });
+  }
+
+  /** Stellt die Frage, wie `endCall` sie bei nicht gespeichertem Beitrag stellt (lva#1376). */
+  const speichernFrage = (page: Page, aufgelegt: boolean) =>
+    page.evaluate(async (aufgelegt) => {
+      const pfad = "/src/stores/voiceCallStore.ts";
+      const { useVoiceCallStore } = await import(/* @vite-ignore */ pfad);
+      const w = window as any;
+      w.__wahl = [];
+      const schliesst = (name: string) => () => {
+        w.__wahl.push(name);
+        useVoiceCallStore.setState({ speichernFrage: null });
+      };
+      useVoiceCallStore.setState({
+        speichernErneut: async () => schliesst("erneut")(),
+        speichernTrotzdem: schliesst("trotzdem"),
+        speichernZurueck: schliesst("zurueck"),
+        speichernFrage: { laeuft: false, aufgelegt },
+      });
+    }, aufgelegt);
+
+  for (const theme of ["light", "dark"] as const) {
+    test(`Nicht gespeicherter Beitrag: aufgelegt wird nur ausdrücklich, Escape führt zurück (${theme})`, async ({
+      page,
+    }) => {
+      await install(page, theme);
+      await page.goto("/");
+      const dialog = page.getByRole("alertdialog");
+      await expect(page.locator("#root")).not.toBeEmpty();
+      for (const [name, erwartet] of [
+        ["Erneut versuchen", "erneut"],
+        ["Ohne Sichern auflegen", "trotzdem"],
+        ["Zurück", "zurueck"],
+      ]) {
+        await speichernFrage(page, false);
+        await expect(dialog).toContainText("Beitrag nicht gespeichert");
+        await dialog.getByRole("button", { name, exact: true }).click();
+        await expect(dialog).toHaveCount(0);
+        expect(await wahl(page)).toEqual([erwartet]);
+      }
+      await speichernFrage(page, false);
+      const axe = await new AxeBuilder({ page })
+        .include("[role=alertdialog]")
+        .analyze();
+      expect(axe.violations.map((v) => v.id)).toEqual([]);
+      if (SHOTS)
+        await page.screenshot({
+          path: `${SHOTS}/speichern-frage-${theme}.png`,
+        });
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      expect(await wahl(page)).toEqual(["zurueck"]);
+      // Ist schon aufgelegt, gibt es nichts mehr aufzulegen.
+      await speichernFrage(page, true);
+      await expect(dialog.getByRole("button")).toHaveText([
+        "Erneut versuchen",
+        "Zurück",
+      ]);
+    });
+  }
+
+  test("Sperre: nichts ist bedienbar, danach steht der Fokus, wo er war", async ({
+    page,
+  }) => {
+    await install(page);
+    await page.goto("/");
+    const sperre = (name: "oberflaecheSperren" | "oberflaecheFreigeben") =>
+      page.evaluate(async (name) => {
+        const pfad = "/src/lib/sicherungssperre.ts";
+        (await import(/* @vite-ignore */ pfad))[name]();
+      }, name);
+    const knopf = page
+      .getByRole("navigation", { name: "Hauptnavigation" })
+      .getByRole("button")
+      .first();
+    await knopf.focus();
+    await knopf.evaluate((el) => {
+      (window as any).__klicks = 0;
+      el.addEventListener("click", () => (window as any).__klicks++);
+    });
+    const mitte = (await knopf.boundingBox())!;
+    const bedienen = async () => {
+      await page.mouse.click(mitte.x + 8, mitte.y + 8);
+      await page.keyboard.press("Enter");
+    };
+    await sperre("oberflaecheSperren");
+    await bedienen();
+    await page.keyboard.press("Tab");
+    expect(await page.evaluate(() => (window as any).__klicks)).toBe(0);
+    await sperre("oberflaecheFreigeben");
+    const aktiv = () => knopf.evaluate((el) => el === document.activeElement);
+    expect(await aktiv()).toBe(true);
+    await page.keyboard.press("Enter");
+    expect(await page.evaluate(() => (window as any).__klicks)).toBe(1);
   });
 });

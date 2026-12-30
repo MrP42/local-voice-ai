@@ -179,6 +179,7 @@ pub struct Feed {
 /// Warum kein Feed vorliegt. `code()` fuer Audit und Oberflaeche, `Display` Klartext.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FeedError {
+    LocalOnly,
     NotFound,
     RateLimited,
     Timeout,
@@ -191,6 +192,7 @@ pub enum FeedError {
 impl FeedError {
     pub fn code(&self) -> &'static str {
         match self {
+            FeedError::LocalOnly => crate::managers::youtube::BLOCKED,
             FeedError::NotFound => "feed_not_found",
             FeedError::RateLimited => "feed_rate_limited",
             FeedError::Timeout => "feed_timeout",
@@ -205,6 +207,7 @@ impl FeedError {
 impl std::fmt::Display for FeedError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            FeedError::LocalOnly => f.write_str(self.code()),
             FeedError::NotFound => write!(
                 f,
                 "Der Feed des Kanals wurde nicht gefunden (404). YouTube beantwortet Feeds zeitweise nicht; sonst die Kanal-Kennung prüfen."
@@ -483,6 +486,10 @@ impl HttpFeedFetcher {
     }
 
     pub async fn fetch_async(&self, channel_id: &str) -> Result<String, FeedError> {
+        crate::managers::youtube::online(FeedError::LocalOnly, self.fetch_inner(channel_id)).await
+    }
+
+    async fn fetch_inner(&self, channel_id: &str) -> Result<String, FeedError> {
         let url = self.request_url(channel_id)?;
         let weg = if self.use_env_proxy {
             proxy::weg_fuer_async(url.as_str()).await
@@ -490,6 +497,7 @@ impl HttpFeedFetcher {
             Weg::Direkt
         };
         let client = self.build_client(&weg)?;
+        crate::projekte::versandschutz::profilstand().ok_or(FeedError::LocalOnly)?;
         let mut response = client
             .get(url)
             .header(
@@ -758,6 +766,9 @@ pub fn on_tick(
     now_ms: i64,
 ) -> TickReport {
     let mut report = TickReport::default();
+    if crate::projekte::versandschutz::profilstand().is_none() {
+        return report;
+    }
     let Some(_guard) = state.try_begin() else {
         report
             .skipped
@@ -803,6 +814,9 @@ pub fn on_tick(
                 continue;
             }
         };
+        if crate::projekte::versandschutz::profilstand().is_none() {
+            break;
+        }
         state.clear_problem(wf);
         if fetched >= MAX_FETCH_PER_TICK {
             continue; // der naechste Takt
@@ -851,6 +865,7 @@ pub fn on_tick(
                     &mut report,
                 );
             }
+            Err(FeedError::LocalOnly) => break,
             Err(err) => {
                 let outage = state.record_failure(wf, &spec.channel_id, &err, now_ms, spec.poll_ms);
                 log::warn!(

@@ -528,7 +528,9 @@ async fn warm_speaker(target: WarmTarget) -> Result<(), String> {
         WarmTarget::Ollama { url, model } => {
             crate::model_lifecycle::remember_ollama(&url, &model);
             let body = serde_json::json!({ "model": model, "keep_alive": OLLAMA_KEEP_ALIVE });
-            let resp = reqwest::Client::new()
+            let resp = crate::llm_client::lokaler_client()
+                .build()
+                .expect("Loopback-Client")
                 .post(&url)
                 .json(&body)
                 .send()
@@ -601,6 +603,11 @@ pub async fn voice_call_chat(
     let sprache = assistent::sprache_der_app(&app);
     // Notizbuchdaten (Codex lva#414): auch der alte Weg ersetzt entzogene Inhalte und schickt
     // geschützte nur an einen lokalen Empfänger.
+    let nachweis = crate::projekte::versandschutz::Nachweis::gespraech(
+        &app,
+        conversation_id.as_deref(),
+        &messages,
+    );
     let pruefung =
         crate::commands::voice_tools::schutz_pruefen(&app, messages, conversation_id.as_deref());
     if pruefung.gesperrt {
@@ -621,10 +628,16 @@ pub async fn voice_call_chat(
     if pruefung.geschuetzt && !local {
         return Err(diagnose::Code::NurLokal.fehler());
     }
+    projekt::stimme_vergessen(&request_id);
+    let stimme = projekt::freie_stimme(&app, &request_id, conversation_id.as_deref());
     if let Some(antwort) = tor::modellantwort(&messages, sprache, &model, &provider.label) {
         assistent::schutz::abgeleitet_merken(&pruefung, &antwort, conversation_id.as_deref())
             .map_err(|_| diagnose::Code::SchutzGesperrt.fehler())?;
         tor::ausgabe_merken(conversation_id.as_deref(), &antwort);
+        if let Some(lauf) = &stimme {
+            lauf.text_freigeben(&antwort, projekt::StimmText::Satz(Some(0)));
+            lauf.text_freigeben(&antwort, projekt::StimmText::Zeile);
+        }
         direkte_antwort(&app, &request_id, &antwort, "sentence");
         return Ok(antwort);
     }
@@ -732,8 +745,12 @@ pub async fn voice_call_chat(
         let app = app.clone();
         let request_id = request_id.clone();
         let index = index.clone();
+        let stimme = stimme.clone();
         Arc::new(move |text: String| {
             let mut i = index.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(lauf) = &stimme {
+                lauf.text_freigeben(&text, projekt::StimmText::Satz(Some(*i)));
+            }
             let _ = app.emit(
                 EVENT,
                 serde_json::json!({"kind": "sentence", "request_id": request_id, "index": *i, "text": text, "ohne_quelle": ohne_quelle}),
@@ -768,7 +785,7 @@ pub async fn voice_call_chat(
     // dem Abbruch (dann ist nur der Verbrauch bis dahin gebucht, falls überhaupt).
     let (result, captured) = usage::with_capture(async {
         diagnose::versand(&provider);
-        let call = llm_client::mit_denksenke(
+        let call = nachweis.mit(llm_client::mit_denksenke(
             denksenke(&app, &request_id, pruefung.geschuetzt),
             crate::llm_versand::uebergang::send_chat_completion_stream_routed(
                 Purpose::Chat,
@@ -779,7 +796,7 @@ pub async fn voice_call_chat(
                 &on_delta,
                 pinned_local.as_deref(),
             ),
-        );
+        ));
         // Abbruch zuerst prüfen: ein schon vorliegender Abbruch verhindert
         // den Versand, statt mit ihm zu wetteifern.
         let result = tokio::select! {
@@ -836,6 +853,9 @@ pub async fn voice_call_chat(
                 );
                 return Err(diagnose::Code::SchutzGesperrt.fehler());
             }
+            if let Some(lauf) = &stimme {
+                lauf.text_freigeben(&freigegeben, projekt::StimmText::Zeile);
+            }
             tor::ausgabe_merken(conversation_id.as_deref(), &freigegeben);
             let _ = app.emit(
                 EVENT,
@@ -879,6 +899,14 @@ pub fn voice_call_frist(request_id: String) {
     voice_call_cancel(request_id);
 }
 
+/// Anbieterart, an die diese Anfrage wirklich ging (`claude_cli`, `codex_cli`, …), für die Nutzung im
+/// Fehlerhinweis. `null`, wenn sie vor dem Versand endete oder zu lange her ist.
+#[tauri::command]
+#[specta::specta]
+pub fn voice_call_versandziel(request_id: String) -> Option<String> {
+    diagnose::versandziel(&request_id)
+}
+
 /// Bricht eine laufende Antwort ab (Unterbrechen durch den Sprecher).
 ///
 /// Ohne laufenden Durchgang (`CANCELS`) und ohne laufende Synthese wird der Abbruch vorgemerkt: er
@@ -886,6 +914,7 @@ pub fn voice_call_frist(request_id: String) {
 #[tauri::command]
 #[specta::specta]
 pub fn voice_call_cancel(request_id: String) -> bool {
+    projekt::stimme_vergessen(&request_id);
     unmark_context(&request_id);
     let registered = CANCELS
         .lock()
@@ -973,6 +1002,9 @@ pub async fn voice_call_synthesize(
     text: String,
     request_id: Option<String>,
     teile: Option<Vec<AusspracheTeil>>,
+    conversation_id: Option<String>,
+    sentence_index: Option<u32>,
+    book_id: Option<String>,
 ) -> Result<String, String> {
     // Vor der Anmeldung: ein widersprüchliches `teile` meldet sich als Fehler, ohne dass eine
     // Anmeldung oder Synthese entsteht.
@@ -987,10 +1019,58 @@ pub async fn voice_call_synthesize(
             return Err("abgebrochen".into());
         }
     }
-    let wav = tts.synthesize_wav(&text, &schutz, Some(&cancel)).await;
+    // Die eigenständige Buch-Engine hat keinen Gesprächseintrag. Vor
+    // Buchbefehlen gibt es auch noch keinen Satz aus book_talk_ask.
+    if conversation_id.is_none() && sentence_index.is_none() && schutz.ist_leer() {
+        if let (Some(buch), Some(id)) = (book_id.as_deref(), request_id.as_deref()) {
+            if projekt::feste_ansage(&text) && crate::commands::pages::page_path(&app, buch).is_ok()
+            {
+                let seite = crate::projekte::zustand::Seitenbindung::neu(&app, buch).await;
+                projekt::buchstimme(id, &text, &seite);
+            }
+        }
+    }
+    let mut pruefung = projekt::StimmPruefung::neu(
+        &app,
+        conversation_id.as_deref(),
+        request_id.as_deref(),
+        &text,
+        projekt::StimmText::Satz(sentence_index),
+        !schutz.ist_leer(),
+    )
+    .await;
+    if let Some(buch) = book_id.as_deref() {
+        pruefung.buch_binden(buch);
+    }
+    let wav = tts
+        .synthesize_wav(&text, &schutz, Some(&cancel), Some(&pruefung))
+        .await;
     if let Some(id) = &request_id {
         synth_abmelden(id, &cancel);
     }
+    if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err("abgebrochen".into());
+    }
+    Ok(B64.encode(wav?))
+}
+
+/// Hörprobe im Assistenteneditor außerhalb eines Gesprächs.
+#[tauri::command]
+#[specta::specta]
+pub async fn voice_call_hoerprobe(
+    app: AppHandle,
+    text: String,
+    request_id: String,
+) -> Result<String, String> {
+    let tts = app.state::<Arc<TtsManager>>().inner().clone();
+    let cancel = Arc::new(AtomicBool::new(false));
+    if synth_anmelden(&request_id, &cancel) {
+        return Err("abgebrochen".into());
+    }
+    let wav = tts
+        .synthesize_wav(&text, &Schutz::leer(), Some(&cancel), None)
+        .await;
+    synth_abmelden(&request_id, &cancel);
     if cancel.load(std::sync::atomic::Ordering::SeqCst) {
         return Err("abgebrochen".into());
     }
@@ -1775,10 +1855,12 @@ mod tests {
             rumpf.contains("teile: Option<Vec<AusspracheTeil>>"),
             "`teile` ist optional: alte Aufrufe ohne `teile` laufen weiter"
         );
+        // Zeilenumbrüche von rustfmt sind ohne Belang.
+        let rumpf: String = rumpf.split_whitespace().collect();
         let schritte = [
-            "schutz_fuer(&text, teile.as_deref())?",
+            "schutz_fuer(&text,teile.as_deref())?",
             "synth_anmelden(",
-            "tts.synthesize_wav(&text, &schutz, Some(&cancel))",
+            "tts.synthesize_wav(&text,&schutz,Some(&cancel),Some(&pruefung))",
             "synth_abmelden(",
             "cancel.load(",
             "B64.encode(",

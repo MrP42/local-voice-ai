@@ -1,6 +1,20 @@
 {
   "voiceCall": {
+    "aufnahmen": {
+      "titel": "Konuşma tanınamadı",
+      "text": "Bu sesli mesaj tanınamadı. Kayıt hâlâ bellekte.",
+      "erneut": "Yeniden tanı",
+      "zurueck": "Geri",
+      "verwerfen": "Sil"
+    },
+    "speichern": {
+      "titel": "Mesaj kaydedilmedi",
+      "text": "Görüşme tamamen kaydedilemedi. Mesaj hâlâ bellekte.",
+      "erneut": "Yeniden dene",
+      "trotzdem": "Kaydetmeden kapat"
+    },
     "fehler": {
+      "beenden_offen": "Görüşme tamamen kaydedilemedi. Local Voice açık kalıyor.",
       "titel": "No answer",
       "cli_missing": "CLI is missing.",
       "cli_login": "CLI is not signed in.",

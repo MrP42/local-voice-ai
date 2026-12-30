@@ -11,8 +11,7 @@ const EXIT_TIMEOUT: Duration = Duration::from_millis(1900);
 static USED_OLLAMA: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
 
 fn client() -> Result<reqwest::Client, reqwest::Error> {
-    reqwest::Client::builder()
-        .no_proxy()
+    crate::llm_client::lokaler_client()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(REQUEST_TIMEOUT)
         .build()

@@ -78,7 +78,7 @@ pub struct CliModel {
     pub id: String,
     pub efforts: Vec<String>,
     pub default_effort: Option<String>,
-    /// Bietet den Fast-Modus an (Codex-Katalog: `additional_speed_tiers`).
+    /// Bietet den Fast-Modus an (Codex-Katalog: `service_tiers` oder `additional_speed_tiers`).
     pub fast: bool,
 }
 
@@ -154,7 +154,11 @@ pub(crate) fn codex_catalog(home: &Path) -> Vec<CliModel> {
                 .filter(|e| valid_effort(e))
                 .map(str::to_string)
                 .collect();
-            let fast = m
+            let fast = m["service_tiers"].as_array().is_some_and(|tiers| {
+                tiers
+                    .iter()
+                    .any(|t| matches!(t["id"].as_str(), Some("priority" | "fast")))
+            }) || m
                 .get("additional_speed_tiers")
                 .and_then(|x| x.as_array())
                 .is_some_and(|tiers| tiers.iter().any(|t| t.as_str() == Some("fast")));
@@ -1253,9 +1257,34 @@ pub fn missing_relay_flags(cli: Cli, help: &str) -> Vec<&'static str> {
         .collect()
 }
 
+fn claude_abo_limit(text: &str) -> bool {
+    text.split(['.', '!', '?', '\r', '\n', ';']).any(|satz| {
+        let mut woerter = satz
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|wort| !wort.is_empty());
+        while let Some(wort) = woerter.next() {
+            if wort == "hit" && woerter.next() == Some("your") {
+                let mut temporaer = false;
+                for teil in woerter.by_ref() {
+                    match teil {
+                        "limit" => return true,
+                        "request" if temporaer => break,
+                        "context" | "token" | "tokens" | "max_output_tokens" => break,
+                        _ => temporaer = teil == "temporary",
+                    }
+                }
+            }
+        }
+        false
+    })
+}
+
 /// Fehler der CLI in Codes, die die Oberflaeche erklaeren kann.
 pub(crate) fn classify_error(msg: &str) -> String {
     let lower = msg.to_ascii_lowercase();
+    if claude_abo_limit(&lower) {
+        return "cli_limit_reached: Die Nutzungsgrenze der CLI ist erreicht".to_string();
+    }
     if lower.contains("login")
         || lower.contains("not logged in")
         || lower.contains("authenticat")
@@ -1268,7 +1297,11 @@ pub(crate) fn classify_error(msg: &str) -> String {
         format!(
             "cli_model_not_in_plan: Dieses Modell nimmt der Server von der installierten              Codex-CLI nicht an. Meist hilft ein Update: npm i -g @openai/codex@latest, oder den offiziellen Installer erneut ausfuehren ({msg})"
         )
-    } else if lower.contains("usage limit") || lower.contains("rate limit") || lower.contains("429")
+    } else if lower.contains("usage limit")
+        || lower.contains("rate limit")
+        || lower
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|n| n == "429")
     {
         format!("cli_limit_reached: {msg}")
     } else {
@@ -1483,7 +1516,7 @@ pub(crate) fn run_cancellable(
 /// `-pgid`, nach kurzer Frist `SIGKILL`. Das Kind muss mit `process_group(0)`
 /// gestartet sein (dann ist seine PID die Gruppen-ID).
 #[cfg(unix)]
-fn kill_group(child: &mut std::process::Child) {
+pub(super) fn kill_group(child: &mut std::process::Child) {
     let Ok(pgid) = i32::try_from(child.id()) else {
         return;
     };
@@ -1562,12 +1595,24 @@ pub(crate) fn run_cancellable_in(
 /// Wie [`run_cancellable_in`]; mit `abgriff` geht jede vollstaendige stdout-Zeile schon waehrend
 /// des Laufs an den Abgriff (die gesammelte Ausgabe bleibt gleich).
 pub(crate) fn run_mit_abgriff(
+    child: std::process::Child,
+    input: Option<Vec<u8>>,
+    timeout: Duration,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    group: bool,
+    abgriff: Option<&Zeilenabgriff>,
+) -> Result<std::process::Output, String> {
+    run_mit_schutz(child, input, timeout, cancel, group, abgriff, None)
+}
+
+pub(crate) fn run_mit_schutz(
     mut child: std::process::Child,
     input: Option<Vec<u8>>,
     timeout: Duration,
     cancel: Option<&std::sync::atomic::AtomicBool>,
     group: bool,
     abgriff: Option<&Zeilenabgriff>,
+    schutz: Option<crate::projekte::versandschutz::Versandschutz>,
 ) -> Result<std::process::Output, String> {
     #[cfg(not(unix))]
     let _ = group;
@@ -1609,15 +1654,50 @@ pub(crate) fn run_mit_abgriff(
     // Pruefung nach dem Spawn eine Abweichung fand), bekommt das Programm nichts
     // auf stdin: Prozessbaum beenden, stdin schliessen, nichts schreiben.
     let stdin = child.stdin.take();
+    let timed_out = || -> Result<std::process::Output, String> {
+        Err("cli_timeout: Die CLI hat nicht rechtzeitig geantwortet".to_string())
+    };
+    let cancelled = || Err("cli_cancelled: Der Aufruf wurde abgebrochen".to_string());
     if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
         drop(stdin);
         kill_tree(&mut child, job);
-        return Err("cli_cancelled: Der Aufruf wurde abgebrochen".to_string());
+        return cancelled();
     }
     // Eigener Thread: liest die CLI stdin nicht, blockierte sonst das
     // Schreiben vor der Zeitueberwachung.
-    let writer = match (input, stdin) {
-        (Some(data), Some(mut stdin)) => Some(spawn_into(move || stdin.write_all(&data))),
+    let writer = match (input, stdin, schutz) {
+        (Some(data), Some(mut stdin), Some(schutz)) => {
+            // Der Schreibthread prüft erst nach dem Prozessstart. Der Leser
+            // bleibt bis zur Übergabe erhalten, auch bei verzögertem Threadstart.
+            let (bereit, empfang) = mpsc::channel();
+            let writer = spawn_into(move || {
+                let rest = deadline.saturating_duration_since(Instant::now());
+                let pruefung = schutz.vor_prozess(rest);
+                let frei = pruefung.is_ok();
+                if bereit.send(pruefung).is_err() || !frei {
+                    return Ok(());
+                }
+                drop(schutz);
+                stdin.write_all(&data)
+            });
+            match wait_rx(&empfang, deadline, cancel) {
+                Waited::Got(Ok(())) => {}
+                Waited::Got(Err(e)) => {
+                    kill_tree(&mut child, job);
+                    return Err(e);
+                }
+                Waited::Cancelled => {
+                    kill_tree(&mut child, job);
+                    return cancelled();
+                }
+                Waited::Timeout => {
+                    kill_tree(&mut child, job);
+                    return timed_out();
+                }
+            }
+            Some(writer)
+        }
+        (Some(data), Some(mut stdin), None) => Some(spawn_into(move || stdin.write_all(&data))),
         _ => None,
     };
     fn drain_zeilen(
@@ -1652,15 +1732,12 @@ pub(crate) fn run_mit_abgriff(
     };
     let err_rx = drain(child.stderr.take());
 
-    let timed_out = || -> Result<std::process::Output, String> {
-        Err("cli_timeout: Die CLI hat nicht rechtzeitig geantwortet".to_string())
-    };
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) => {
                 kill_tree(&mut child, job);
-                return Err("cli_cancelled: Der Aufruf wurde abgebrochen".to_string());
+                return cancelled();
             }
             Ok(None) if Instant::now() >= deadline => {
                 kill_tree(&mut child, job);
@@ -1676,7 +1753,6 @@ pub(crate) fn run_mit_abgriff(
     // Wartephasen in kurzen Intervallen MIT Abbruchpruefung: halten Kindprozesse die
     // Pipes offen, laufen sonst Prozessbaum und Schreibthread bis zum Timeout weiter.
     // Bei Abbruch wird der Prozessbaum bzw. die Gruppe beendet (die Pipes schliessen).
-    let cancelled = || Err("cli_cancelled: Der Aufruf wurde abgebrochen".to_string());
     let stdout = match wait_rx(&out_rx, deadline, cancel) {
         Waited::Got(v) => v,
         Waited::Cancelled => {
@@ -2396,6 +2472,84 @@ pub(crate) mod tests {
         assert_eq!(split_spec("gpt-6-luna~fast"), ("gpt-6-luna", None));
         assert_eq!(split_fast("gpt-6-luna@low~fast"), ("gpt-6-luna@low", true));
         assert_eq!(split_fast("gpt-6-luna@low"), ("gpt-6-luna@low", false));
+    }
+
+    #[test]
+    fn claude_abo_grenzen_mit_beiden_apostrophen() {
+        for grenze in [
+            "session limit · resets 3:45pm",
+            "weekly limit · resets Mon 12:00am",
+            "Opus limit",
+            "Sonnet limit",
+            "monthly spend limit",
+            "individual spend limit",
+            "individual usage limit",
+            "org's monthly spend limit",
+        ] {
+            for apostroph in ["'", "’"] {
+                let meldung = format!("You've hit your {grenze}").replace("'", apostroph);
+                let fehler = classify_error(&meldung);
+                assert!(fehler.starts_with("cli_limit_reached:"), "{meldung}");
+                assert!(!fehler.contains(&meldung));
+            }
+        }
+    }
+
+    #[test]
+    fn nur_eigenstaendige_429_ist_ein_limit() {
+        assert!(classify_error("HTTP 429: busy").starts_with("cli_limit_reached:"));
+        for meldung in ["context length 4290", "1429", "id429"] {
+            assert!(classify_error(meldung).starts_with("cli_failed:"));
+        }
+    }
+
+    #[test]
+    fn temporaeres_anfragelimit_ist_kein_abo_limit() {
+        assert!(
+            classify_error("You've hit your temporary request limit").starts_with("cli_failed:")
+        );
+    }
+
+    #[test]
+    fn andere_grenzen_sind_keine_abo_grenzen() {
+        for meldung in [
+            "Server is temporarily limiting requests",
+            "You've hit your context window limit",
+            "You've hit your context limit",
+            "You've hit your max_output_tokens limit",
+            "max_output_tokens",
+            "You've hit your token limit",
+            "You've hit your target. The limit is higher.",
+            "You've hit your target! Limit changed.",
+            "You've hit your target\nlimit",
+            "You've hit your daily limitation",
+        ] {
+            assert!(
+                classify_error(meldung).starts_with("cli_failed:"),
+                "{meldung}"
+            );
+        }
+    }
+
+    #[test]
+    fn codex_fast_aus_beiden_katalogformen() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("models_cache.json"),
+            r#"{"models":[
+                {"slug":"a","visibility":"list","service_tiers":[{"id":"priority"}]},
+                {"slug":"b","visibility":"list","service_tiers":[{"id":"fast"}]},
+                {"slug":"c","visibility":"list","additional_speed_tiers":["fast"]},
+                {"slug":"d","visibility":"list","service_tiers":[{"id":"other","name":"fast"}],
+                 "additional_speed_tiers":["fast"]},
+                {"slug":"e","visibility":"list","service_tiers":[{"id":"other","name":"fast"}]}
+            ]}"#,
+        )
+        .unwrap();
+        let modelle = codex_catalog(dir.path());
+        assert_eq!(modelle.len(), 5);
+        assert!(modelle[..4].iter().all(|m| m.fast));
+        assert!(!modelle[4].fast);
     }
 
     #[test]

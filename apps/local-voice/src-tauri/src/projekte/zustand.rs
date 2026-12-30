@@ -36,6 +36,127 @@ pub struct ProjekteZustand {
     dienste: OnceCell<Arc<Dienste>>,
 }
 
+/// Jede Freigabe liest die aktuelle Zuordnung. Fehlende Dienste, Seiten oder
+/// unlesbare Bestände erlauben ausschließlich lokale Verarbeitung.
+pub(crate) async fn seitenklasse(app: &AppHandle, id: &str) -> wai_projekte::Klasse {
+    use crate::commands::pages;
+    use wai_projekte::Klasse;
+    let Some(zustand) = app.try_state::<ProjekteZustand>() else {
+        return Klasse::Restricted;
+    };
+    let Ok(dienste) = zustand.dienste().await else {
+        return Klasse::Restricted;
+    };
+    let Ok(data) = pages::data_root(app) else {
+        return Klasse::Restricted;
+    };
+    let _g = super::versandschutz::lesen().await;
+    if crate::library_layout::gueltige_seite(id) && pages::page_path(app, id).is_err() {
+        return Klasse::Restricted;
+    }
+    dienste.projekte.seitenklasse_gesperrt(&data, id).await
+}
+
+/// Ein einmal geschützter Lauf bleibt geschützt. Ein zunächst freier Lauf
+/// braucht vor jeder weiteren Netznutzung eine frische Freigabe.
+#[derive(Clone)]
+pub(crate) struct Seitenbindung {
+    id: String,
+    quelle: Seitenquelle,
+    anfang: wai_projekte::Klasse,
+}
+
+#[derive(Clone)]
+enum Seitenquelle {
+    App(AppHandle),
+    #[cfg(test)]
+    Test(Arc<std::sync::atomic::AtomicI64>),
+}
+
+impl Seitenbindung {
+    pub(crate) async fn neu(app: &AppHandle, id: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            quelle: Seitenquelle::App(app.clone()),
+            anfang: seitenklasse(app, id).await,
+        }
+    }
+
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(super) fn vorhanden(&self, _dienst: &ProjektDienst) -> bool {
+        match &self.quelle {
+            Seitenquelle::App(app) => crate::commands::pages::page_path(app, &self.id).is_ok(),
+            #[cfg(test)]
+            Seitenquelle::Test(_) => {
+                _dienst
+                    .quellen
+                    .seiten()
+                    .ok()
+                    .flatten()
+                    .is_some_and(|seiten| {
+                        seiten
+                            .iter()
+                            .any(|seite| seite.id == self.id && seite.lesbar)
+                    })
+            }
+        }
+    }
+
+    pub(crate) fn text_passt(&self, text: [u8; 32]) -> bool {
+        match &self.quelle {
+            Seitenquelle::App(app) => crate::commands::pages::page_path(app, &self.id)
+                .and_then(|dir| crate::book_ai::page_text(&dir))
+                .is_ok_and(|original| crate::voice_call::projekt::merkmal(&original) == text),
+            #[cfg(test)]
+            Seitenquelle::Test(_) => true,
+        }
+    }
+
+    pub(crate) fn nachweis(&self) -> super::versandschutz::Nachweis {
+        super::versandschutz::Nachweis::seite(self)
+    }
+
+    pub(crate) fn anfang_frei(&self) -> bool {
+        self.anfang <= wai_projekte::Klasse::Internal
+    }
+
+    pub(crate) async fn netz_erlaubt(&self) -> bool {
+        if !self.anfang_frei() {
+            return false;
+        }
+        let klasse = match &self.quelle {
+            Seitenquelle::App(app) => seitenklasse(app, &self.id).await,
+            #[cfg(test)]
+            Seitenquelle::Test(klasse) => {
+                wai_projekte::Klasse::aus_zahl(klasse.load(std::sync::atomic::Ordering::Acquire))
+            }
+        };
+        klasse <= wai_projekte::Klasse::Internal
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test(klasse: wai_projekte::Klasse) -> (Self, Arc<std::sync::atomic::AtomicI64>) {
+        Self::test_mit_id("page_test", klasse)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_mit_id(
+        id: &str,
+        klasse: wai_projekte::Klasse,
+    ) -> (Self, Arc<std::sync::atomic::AtomicI64>) {
+        let aktuell = Arc::new(std::sync::atomic::AtomicI64::new(klasse.zahl()));
+        let seite = Self {
+            id: id.into(),
+            quelle: Seitenquelle::Test(aktuell.clone()),
+            anfang: klasse,
+        };
+        (seite, aktuell)
+    }
+}
+
 impl ProjekteZustand {
     pub fn neu(app: AppHandle) -> Self {
         Self {
@@ -125,6 +246,11 @@ impl ProjekteZustand {
                 }
             })
         });
+        let mut projekte = projekte;
+        projekte.gespraeche = self
+            .app
+            .try_state::<Arc<crate::conversations::store::ConversationStore>>()
+            .map(|s| s.inner().clone());
         let projekte = Arc::new(projekte);
         let tor = Arc::new(ProjektTor::neu(
             projekte.clone(),

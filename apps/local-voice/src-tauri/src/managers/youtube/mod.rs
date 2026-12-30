@@ -50,6 +50,36 @@
 //!   Job-Objekt mit RAM-Deckel 1 GB und CPU-Deckel). Bei vollem RAM scheitert der
 //!   Start dieses Prozesses mit Fehlercode; die App bleibt bedienbar.
 
+use crate::projekte::versandschutz::profilstand;
+
+pub(crate) const BLOCKED: &str = "youtube_blocked_local_only";
+
+/// Die Abfrage umfasst auch den Antwortkörper. Beim Profilwechsel fällt
+/// das laufende HTTP-Future aus dem select und wird verworfen.
+pub(crate) async fn online<T, E>(
+    blocked: E,
+    request: impl std::future::Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    let Some(stand) = profilstand() else {
+        return Err(blocked);
+    };
+    let mut timer = tokio::time::interval(std::time::Duration::from_millis(100));
+    tokio::pin!(request);
+    loop {
+        tokio::select! {
+            biased;
+            _ = timer.tick() => {
+                if profilstand() != Some(stand) {
+                    return Err(blocked);
+                }
+            }
+            result = &mut request => {
+                return if profilstand() == Some(stand) { result } else { Err(blocked) };
+            }
+        }
+    }
+}
+
 pub mod fetch;
 pub mod link;
 pub mod oembed;
@@ -75,6 +105,7 @@ pub const INTEGRATION_ID: &str = "youtube";
 /// (die Oberflaeche uebersetzt ihn), `Display` Klartext auf Deutsch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum YoutubeError {
+    LocalOnly,
     Link(LinkError),
     /// Die Integration ist ausgeschaltet oder das Tor verweigert (Text des Tores).
     Disabled(String),
@@ -116,6 +147,7 @@ pub enum YoutubeError {
 impl YoutubeError {
     pub fn code(&self) -> &'static str {
         match self {
+            YoutubeError::LocalOnly => BLOCKED,
             YoutubeError::Link(e) => e.code(),
             YoutubeError::Disabled(_) => "youtube_disabled",
             YoutubeError::Busy => "youtube_busy",
@@ -160,6 +192,7 @@ impl YoutubeError {
 impl std::fmt::Display for YoutubeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            YoutubeError::LocalOnly => f.write_str(BLOCKED),
             YoutubeError::Link(e) => write!(f, "{e}"),
             YoutubeError::Disabled(m) => write!(f, "{m}"),
             YoutubeError::Busy => write!(f, "Dieses Video wird gerade angelegt."),

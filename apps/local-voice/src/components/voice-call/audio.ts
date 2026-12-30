@@ -49,47 +49,70 @@ export interface Capture {
 export interface CaptureOptions {
   deviceId?: string;
   onFrame(frame: Float32Array): void;
+  /** Der Start wird abgebrochen: das Mikrofon schließt sofort, auch wenn der Aufbau gerade hängt. */
+  signal?: AbortSignal;
 }
 
+/** Öffnet das Mikrofon. Gelingt der Aufbau nicht ganz oder wird er abgebrochen, sind alle Tonspuren beendet. */
 export async function startCapture(
   ctx: AudioContext,
-  opts: CaptureOptions,
+  { deviceId, onFrame, signal }: CaptureOptions,
 ): Promise<Capture> {
+  signal?.throwIfAborted();
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: {
-      deviceId: opts.deviceId ? { exact: opts.deviceId } : undefined,
+      deviceId: deviceId ? { exact: deviceId } : undefined,
       channelCount: 1,
       echoCancellation: true,
       noiseSuppression: true,
       autoGainControl: true,
     },
   });
-  const url = URL.createObjectURL(
-    new Blob([WORKLET], { type: "application/javascript" }),
-  );
-  try {
-    await ctx.audioWorklet.addModule(url);
-  } catch (e) {
+  let source: MediaStreamAudioSourceNode | undefined;
+  let node: AudioWorkletNode | undefined;
+  let offen = true;
+  const stop = () => {
+    if (!offen) return;
+    offen = false;
+    // Die Spuren zuerst: sie enden auch, wenn das Trennen der Knoten scheitert.
     stream.getTracks().forEach((t) => t.stop());
+    if (node) node.port.onmessage = null;
+    source?.disconnect();
+    node?.disconnect();
+  };
+  let abbrechen: (() => void) | undefined;
+  try {
+    signal?.throwIfAborted();
+    const abbruch = new Promise<never>((_, reject) => {
+      abbrechen = () => {
+        stop();
+        reject(signal?.reason);
+      };
+      signal?.addEventListener("abort", abbrechen);
+    });
+    const url = URL.createObjectURL(
+      new Blob([WORKLET], { type: "application/javascript" }),
+    );
+    try {
+      await Promise.race([ctx.audioWorklet.addModule(url), abbruch]);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+    signal?.throwIfAborted();
+    source = ctx.createMediaStreamSource(stream);
+    node = new AudioWorkletNode(ctx, "capture", {
+      numberOfInputs: 1,
+      numberOfOutputs: 0,
+    });
+    node.port.onmessage = (e: MessageEvent<Float32Array>) => onFrame(e.data);
+    source.connect(node);
+    return { stop };
+  } catch (e) {
+    stop();
     throw e;
   } finally {
-    URL.revokeObjectURL(url);
+    if (abbrechen) signal?.removeEventListener("abort", abbrechen);
   }
-  const source = ctx.createMediaStreamSource(stream);
-  const node = new AudioWorkletNode(ctx, "capture", {
-    numberOfInputs: 1,
-    numberOfOutputs: 0,
-  });
-  node.port.onmessage = (e: MessageEvent<Float32Array>) => opts.onFrame(e.data);
-  source.connect(node);
-  return {
-    stop() {
-      node.port.onmessage = null;
-      source.disconnect();
-      node.disconnect();
-      stream.getTracks().forEach((t) => t.stop());
-    },
-  };
 }
 
 export function rms(frame: Float32Array): number {

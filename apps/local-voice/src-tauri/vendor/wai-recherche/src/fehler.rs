@@ -2,6 +2,8 @@
 
 #[derive(Debug, thiserror::Error)]
 pub enum RechercheFehler {
+    #[error("Modell nicht verfuegbar oder Aufruf abgelehnt")]
+    Gesperrt,
     #[error("Suchanbieter nicht erreichbar")]
     AnbieterNichtErreichbar,
     #[error("Antwort des Suchanbieters ungueltig")]

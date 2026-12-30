@@ -20,8 +20,8 @@ use serde_json::Value;
 
 use super::count::LlamaCounter;
 use super::prompt::CountFuture;
-use super::{map_error_code, ModelFuture, TalkError, TalkModel, CODE_LLM_FAILED, CODE_OFFLINE};
-use super::{CODE_TIMEOUT, DEFAULT_MAX_ANSWER_TOKENS};
+use super::DEFAULT_MAX_ANSWER_TOKENS;
+use super::{map_error_code, ModelFuture, TalkError, TalkModel, CODE_LLM_FAILED};
 use crate::llm_client::{apply_limits, stream_request_body, StreamLimits, StreamMessage};
 use crate::managers::llm::cli::{self, CallOptions, Cli};
 
@@ -41,8 +41,7 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// OpenAI-kompatibler Server.
 pub struct HttpModel {
-    client: reqwest::Client,
-    url: String,
+    ziel: crate::llm_versand::Ziel,
     model: String,
     api_key: Option<String>,
     local: bool,
@@ -60,13 +59,8 @@ impl HttpModel {
         ollama: bool,
         context_tokens: u32,
     ) -> Result<Self, String> {
-        let client = reqwest::Client::builder()
-            .timeout(HTTP_TIMEOUT)
-            .build()
-            .map_err(|e| format!("HTTP-Client: {e}"))?;
         Ok(Self {
-            client,
-            url: format!("{}/chat/completions", base_url.trim_end_matches('/')),
+            ziel: crate::llm_versand::Ziel::http("book_talk_eval", base_url, model),
             model: model.to_string(),
             api_key: api_key.filter(|k| !k.is_empty()),
             local,
@@ -114,29 +108,16 @@ impl TalkModel for HttpModel {
                     strict: true,
                 },
             );
-            let mut request = self.client.post(&self.url).json(&body);
-            if let Some(key) = &self.api_key {
-                request = request.bearer_auth(key);
-            }
-            let response = request.send().await.map_err(|e| {
-                TalkError::new(if e.is_timeout() {
-                    CODE_TIMEOUT
-                } else if e.is_connect() {
-                    CODE_OFFLINE
-                } else {
-                    CODE_LLM_FAILED
-                })
-            })?;
-            let status = response.status();
-            let text = response
-                .text()
-                .await
-                .map_err(|_| TalkError::new(CODE_LLM_FAILED))?;
-            if !status.is_success() {
-                return Err(TalkError::new(map_error_code(&text)));
-            }
-            let reply = serde_json::from_str::<Value>(&text)
-                .ok()
+            let response = crate::llm_versand::uebergang::bewertung(
+                &self.ziel,
+                &body,
+                self.api_key.as_deref(),
+                HTTP_TIMEOUT,
+            )
+            .await
+            .map_err(|e| TalkError::new(map_error_code(&e.alte_textform())))?;
+            let reply = response
+                .json
                 .as_ref()
                 .and_then(reply_text)
                 .ok_or_else(|| TalkError::new(CODE_LLM_FAILED))?;

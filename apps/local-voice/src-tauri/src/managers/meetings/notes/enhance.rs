@@ -2611,14 +2611,16 @@ fn refresh_action_items(
 
 /// Handbearbeitung speichern: prueft die Fassung (`apply_manual_edit`),
 /// schreibt sie in die bestehende Version (optimistische Sperre ueber
-/// `expected_updated_at`; Fehler `stale_document`) und liefert den neuen
-/// Stempel. Fehlertexte sind Codes der Form `<code>[: <detail>]`.
+/// `expected_updated_at`; Fehler `stale_document`) und liefert das gespeicherte
+/// Dokument, wie es auch `meetings_get_documents` zeigt: neue Eintraege tragen
+/// darin ihre endgueltige ID, an derselben Stelle wie im Uebergebenen
+/// (lva#1360). Fehlertexte sind Codes der Form `<code>[: <detail>]`.
 pub fn update_enhanced(
     store: &MeetingStore,
     document_id: &str,
     edited: EnhancedNotes,
     expected_updated_at: i64,
-) -> Result<i64, String> {
+) -> Result<MeetingDocument, String> {
     let document = store
         .get_document(document_id)
         .map_err(|e| store_err(e).to_string())?
@@ -2628,11 +2630,15 @@ pub fn update_enhanced(
     let edited = restore_relabeled(&stored, edited, &relabeler);
     let merged = apply_manual_edit(&stored, edited)?;
     let body = serde_json::to_string(&merged).map_err(|e| e.to_string())?;
-    let stamp = store
+    let updated_at = store
         .update_document_body(document_id, &body, expected_updated_at)
         .map_err(|e| store_err(e).to_string())?;
     refresh_action_items(store, &document.meeting_id, document_id, &merged);
-    Ok(stamp)
+    Ok(relabeler.document(MeetingDocument {
+        body,
+        updated_at,
+        ..document
+    }))
 }
 
 /// #242: Der Client sieht die Eintraege mit aktuellen Sprechernamen
@@ -5564,10 +5570,11 @@ mod tests {
             .position(|s| s.kind == SectionKind::Tasks)
             .unwrap();
         edited.sections[tasks_index].entries[0].text = "Vertrag bis Freitag prüfen".into();
-        let stamp = update_enhanced(&fx.store, &doc.id, edited.clone(), doc.updated_at).unwrap();
-        assert!(stamp > doc.updated_at);
+        let saved = update_enhanced(&fx.store, &doc.id, edited.clone(), doc.updated_at).unwrap();
+        assert!(saved.updated_at > doc.updated_at);
         let stored = fx.store.get_document(&doc.id).unwrap().unwrap();
-        assert_eq!(stored.updated_at, stamp);
+        assert_eq!(stored.updated_at, saved.updated_at);
+        assert_eq!(stored.body, saved.body);
         assert_eq!(stored.version, doc.version, "in place, keine neue Version");
         let items = fx.store.list_action_items(&fx.meeting_id).unwrap();
         assert_eq!(items.len(), 1);
@@ -5581,6 +5588,42 @@ mod tests {
             fx.store.list_action_items(&fx.meeting_id).unwrap()[0].text,
             "Vertrag bis Freitag prüfen"
         );
+    }
+
+    /// lva#1360: Die Oberflaeche ordnet neue Eintraege ueber die Stelle zu.
+    #[tokio::test]
+    async fn a_saved_hand_edit_returns_the_final_ids_of_new_entries_in_place() {
+        let (fx, doc, _) = enhanced_fixture().await;
+        let mut edited = body_of(&doc);
+        for (n, text) in ["Erster", "Zweiter"].into_iter().enumerate() {
+            let mut entry = edited.sections[0].entries[0].clone();
+            entry.id = format!("new-{}", n + 1);
+            entry.text = text.into();
+            edited.sections[0].entries.push(entry);
+        }
+        let saved = update_enhanced(&fx.store, &doc.id, edited.clone(), doc.updated_at).unwrap();
+        let (sent, got) = (&edited.sections[0].entries, body_of(&saved));
+        let got = &got.sections[0].entries;
+        assert_eq!(got.len(), sent.len());
+        let ids: HashSet<&str> = got.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids.len(), got.len(), "jede ID nur einmal");
+        for (s, g) in sent.iter().zip(got) {
+            assert_eq!(s.text, g.text);
+            assert_eq!(s.id == g.id, !s.id.starts_with("new-"));
+        }
+
+        // Mit den gelieferten IDs weiterbearbeitet: dieselben Eintraege.
+        let mut next = body_of(&saved);
+        next.sections[0].entries.last_mut().unwrap().text = "Zweiter, geprüft".into();
+        let again = update_enhanced(&fx.store, &doc.id, next, saved.updated_at).unwrap();
+        let again = body_of(&again);
+        let again: Vec<&str> = again.sections[0]
+            .entries
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
+        let before: Vec<&str> = got.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(again, before);
     }
 
     #[tokio::test]

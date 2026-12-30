@@ -18,9 +18,12 @@ const FensterZeile: React.FC<{ fenster: AboFenster; jetzt: number }> = ({
   const { t, i18n } = useTranslation();
   const voll = istErschoepft(fenster);
   const prozent = prozentGanz(fenster);
-  const name = t(`aboNutzung.fenster.${fenster.art}`, {
-    modell: fenster.fuer ?? "",
-  });
+  // Der Kern meldet das Modell nicht immer mit Namen.
+  const ohneName = fenster.art === "woche_modell" && !fenster.fuer;
+  const name = t(
+    `aboNutzung.fenster.${fenster.art}${ohneName ? "_ohne_name" : ""}`,
+    { modell: fenster.fuer ?? "" },
+  );
   return (
     <div className="flex flex-col gap-1" data-abo-fenster={fenster.art}>
       <div className="flex items-baseline justify-between gap-3 text-xs">
@@ -58,11 +61,7 @@ const Abo: React.FC<{ stand: AboStand; jetzt: number; laedt: boolean }> = ({
   const fenster = gueltigeFenster(nutzung, jetzt);
   const leer = fenster.length === 0;
   const status =
-    leer && nutzung.status === "ok"
-      ? "nicht_verfuegbar"
-      : leer && nutzung.status === "veraltet"
-        ? "veraltet_leer"
-        : nutzung.status;
+    leer && nutzung.status === "ok" ? "nicht_verfuegbar" : nutzung.status;
   // Ohne Zeitpunkt des Zurücksetzens sagt nur der Messzeitpunkt, wie alt der Wert ist.
   const ohneEnde = fenster.some((f) => f.zurueck_um === null);
   const text =

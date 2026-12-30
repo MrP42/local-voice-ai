@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { geheZu } from "./profilmenue";
 import { diagnoseAn, oeffneModellwahl } from "./profilmenue";
 
 // Speicher, Fish-Server und Schild stehen nur bei eingeschalteter Diagnose
@@ -185,6 +186,8 @@ test.beforeEach(async ({ page }) => {
           if (cmd === "compliance_assess_models")
             return JSON.parse(JSON.stringify(assessments));
           if (cmd === "compliance_set_profile") {
+            if ((window as unknown as { __profilFehler?: boolean }).__profilFehler)
+              throw "besprechung_cloud_gesperrt:nur_lokal";
             saved.profile = args?.profile;
             settings.compliance_profile = args?.profile;
             return null;
@@ -321,4 +324,26 @@ test("the shield turns red on a blocked call and says why", async ({
   await expect(page.locator("[data-compliance-panel]")).toContainText(
     "Verstoß gegen das Regelwerk",
   );
+});
+
+test("a failed rule set change is reported and the old one stays", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/");
+  await page.evaluate(() => {
+    (window as unknown as { __profilFehler?: boolean }).__profilFehler = true;
+  });
+  await geheZu(page, "Einstellungen");
+  await page
+    .getByRole("tab", { name: "KI-Modelle & Anbieter", exact: true })
+    .click();
+  const auswahl = page.locator("[data-compliance-profile]");
+  await auswahl.getByRole("combobox").click();
+  await page.getByRole("option", { name: "Nur lokal" }).click();
+  await expect(
+    page.getByText("Das Regelwerk „Nur lokal“ wurde nicht übernommen."),
+  ).toBeVisible();
+  await expect(auswahl).toHaveAttribute("data-compliance-profile", "eu");
+  await expect(auswahl).toContainText("EU (EU-KI-VO, DSGVO)");
 });
