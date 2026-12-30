@@ -7,16 +7,8 @@
 //! umstellen muss, mit `grep` auffindbar bleibt ([`AUFRUFER`] hält sie vollständig fest, ein
 //! Test hält die Liste mit dem Quelltext zusammen).
 //!
-//! # Was die Fassade **nicht** tut
-//!
-//! Sie prüft **keine Besprechungsquellen**: es gibt hier noch keine Herkunftsangabe, und die
-//! Besprechungspfade werden ausdrücklich **nicht** als [`Quellen::keine`] umetikettiert. Der
-//! Prüfer läuft nicht ([`Pruefung::Uebergang`]); der Transport bindet seine Freigabe an
-//! [`quellen_uebergang`](super::pruefer::quellen_uebergang) (unbestimmt: die Fassade kennt die
-//! Herkunft nicht). Das heißt: **bis #601 die Fassade entfernt, gibt es für diese Aufrufer
-//! keinen Schutz durch den Versandvertrag**, nur den bestehenden (Compliance, Budget,
-//! Lokalschutz einzelner Aufrufer). Erst `versenden` mit belegter Herkunft schützt flächendeckend.
-//! Folge: kein Abschlussvergleich und kein Streamingpuffer auf diesem Weg.
+//! Die Fassade bindet die Besprechungsherkunft an `unbestimmt`. Jeder
+//! Transport prüft die Projektbindung oder den geschützten Bestand erneut.
 //!
 //! # Was sich gegenüber früher ändert (erlaubt, TP3)
 //!
@@ -42,7 +34,7 @@ use std::time::Duration;
 
 use super::anfrage::{Anfrage, ChatInhalt, Inhalt, JsonAntwort};
 use super::fehler::VersandFehler;
-use super::pruefer::{freigabe_uebergang, quellen_uebergang};
+use super::pruefer::{auftrag_uebergang, quellen_uebergang};
 #[cfg(test)]
 use super::testhaken;
 use super::transport::{bild, cli_roh, json, modelle, ollama};
@@ -382,7 +374,7 @@ pub async fn fetch_models(
     }
     let ziel = Ziel::http(&provider.id, &provider.base_url, "");
     modelle::liste(
-        freigabe_uebergang(&ziel).freigabe,
+        auftrag_uebergang(&ziel).freigabe,
         &ziel,
         &quellen_uebergang(),
         provider,
@@ -424,7 +416,7 @@ pub async fn ollama_unload(base_url: &str, model: &str) {
     let url = chat_url.replace("/api/chat", "/api/generate");
     let ziel = Ziel::http("ollama", &url, model);
     ollama::entladen(
-        freigabe_uebergang(&ziel).freigabe,
+        auftrag_uebergang(&ziel).freigabe,
         &ziel,
         &quellen_uebergang(),
     )
@@ -443,12 +435,30 @@ pub async fn json_post(
     timeout: Duration,
 ) -> Result<JsonAntwort, VersandFehler> {
     json::post(
-        freigabe_uebergang(ziel).freigabe,
+        auftrag_uebergang(ziel).freigabe,
         ziel,
         &quellen_uebergang(),
         pfad,
         body,
         timeout,
+    )
+    .await
+}
+
+pub(crate) async fn bewertung(
+    ziel: &Ziel,
+    body: &serde_json::Value,
+    key: Option<&str>,
+    timeout: Duration,
+) -> Result<JsonAntwort, VersandFehler> {
+    json::post_mit_schluessel(
+        auftrag_uebergang(ziel).freigabe,
+        ziel,
+        &quellen_uebergang(),
+        "/chat/completions",
+        body,
+        timeout,
+        key,
     )
     .await
 }
@@ -466,7 +476,7 @@ pub async fn post_image_prompt(
 ) -> Result<ImageReply, String> {
     let ziel = Ziel::eingebaut(model, base_url);
     bild::senden(
-        freigabe_uebergang(&ziel).freigabe,
+        auftrag_uebergang(&ziel).freigabe,
         &ziel,
         &quellen_uebergang(),
         image,
@@ -497,7 +507,7 @@ pub fn cli_mit_zeitgrenze(
 ) -> Result<CliReply, String> {
     let ziel = cli_ziel(cli, model);
     cli_roh::mit_zeitgrenze(
-        freigabe_uebergang(&ziel).freigabe,
+        auftrag_uebergang(&ziel).freigabe,
         &ziel,
         &quellen_uebergang(),
         cli,
@@ -523,7 +533,7 @@ pub fn cli_mit_optionen(
 ) -> Result<CliReply, String> {
     let ziel = cli_ziel(cli, model);
     cli_roh::mit_optionen(
-        freigabe_uebergang(&ziel).freigabe,
+        auftrag_uebergang(&ziel).freigabe,
         &ziel,
         &quellen_uebergang(),
         cli,
@@ -606,13 +616,13 @@ mod tests {
     #[test]
     fn die_fassade_bindet_an_unbestimmt_und_nie_an_keine() {
         let ziel = Ziel::http("openai", "https://api.example.com/v1", "m");
-        let freigabe = freigabe_uebergang(&ziel).freigabe;
+        let freigabe = auftrag_uebergang(&ziel).freigabe;
         // Gegen `keine()` ist die Freigabe der Fassade nicht einlösbar: die Fassade behauptet
         // nicht, es gehe kein Besprechungsinhalt hinaus.
         assert!(freigabe
             .einloesen(&ziel, &crate::llm_versand::Quellen::keine())
             .is_err());
-        let freigabe = freigabe_uebergang(&ziel).freigabe;
+        let freigabe = auftrag_uebergang(&ziel).freigabe;
         assert!(freigabe.einloesen(&ziel, &quellen_uebergang()).is_ok());
     }
 
@@ -735,7 +745,7 @@ mod tests {
     async fn nach_bestandener_vorpruefung_wird_aufgeloest_und_je_versuch_erneut_geprueft() {
         let _wache = testhaken::wache();
         let geprueft = regelwerk(None);
-        let server = mock(|_| RohAntwort::json("Antwort", "stop", 3, 2)).await;
+        let server = mock("m", |_| RohAntwort::json("Antwort", "stop", 3, 2)).await;
         let anbieter = anbieter("custom", &server.basis());
 
         let antwort = send_chat_completion_checked(

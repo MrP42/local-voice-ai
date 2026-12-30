@@ -18,6 +18,9 @@
 //! Darunter liegt nur noch der Store der Einstellungen (`store.get`/`store.set`, intern gesperrt, ruft
 //! nie zurück); unter ihr wird kein anderer Mutex genommen und kein Befehl gerufen. Die Reihenfolge der
 //! Sperren im ganzen Pfad ist deshalb: `RETRIEVING` (nur `try_lock`) -> Berechtigungssperre -> Store.
+//! Für den Profilwechsel (lva#1384) liegt die Versandsperre davor. Nur
+//! `settings::profil_aendern_in` fordert sie an, vor `sperren` und vor dem
+//! frischen Lesen. Die übrigen Einstellungswege halten das Profil fest.
 //! Kein Pfad hält die Berechtigungssperre und fragt dann `RETRIEVING` oder wieder die Berechtigungssperre
 //! (der Mutex ist nicht wiedereintrittsfest) – Folgearbeiten wie `on_settings_changed` laufen erst nach
 //! dem Freigeben.

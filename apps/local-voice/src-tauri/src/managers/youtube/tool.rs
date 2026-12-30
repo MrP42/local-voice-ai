@@ -19,11 +19,10 @@
 //!   heisst „kein yt-dlp“.
 
 use std::ffi::OsStr;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use super::run::{self, RunEnd, RunOpts};
 
 use serde::Serialize;
 use specta::Type;
@@ -36,16 +35,11 @@ mod tests;
 pub const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 /// Mehr Ausgabe wird gelesen und verworfen.
 pub const MAX_OUTPUT_BYTES: usize = 4096;
-#[cfg(windows)]
-const MEMORY_CAP_MB: u64 = 1024;
-#[cfg(windows)]
-const CPU_CAP_PERCENT: u32 = 50;
-/// Wie lange nach dem Ende des Prozesses auf den Rest der Ausgabe gewartet wird.
-const DRAIN_GRACE: Duration = Duration::from_secs(2);
 
 /// Was bei der Erkennung schiefgehen kann; `code()` ist der Text fuer die Oberflaeche.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToolError {
+    LocalOnly,
     NotFound,
     NotAbsolute,
     BadName,
@@ -60,6 +54,7 @@ pub enum ToolError {
 impl ToolError {
     pub fn code(&self) -> &'static str {
         match self {
+            ToolError::LocalOnly => super::BLOCKED,
             ToolError::NotFound => "not_found",
             ToolError::NotAbsolute => "not_absolute",
             ToolError::BadName => "bad_name",
@@ -206,92 +201,36 @@ pub fn detect_with(
 
 /// Erkennung mit dem echten `PATH` und dem echten Start.
 pub fn detect(configured: Option<&str>) -> ToolStatus {
+    if super::profilstand().is_none() {
+        return ToolStatus::failed(None, None, &ToolError::LocalOnly);
+    }
     detect_with(configured, std::env::var_os("PATH").as_deref(), |exe| {
         run_version(exe, VERSION_TIMEOUT)
     })
 }
 
-/// Liest bis zum Ende, behaelt aber nur die ersten `MAX_OUTPUT_BYTES`: so
-/// blockiert ein gespraechiges Programm nie an einer vollen Leitung.
-fn read_limited(mut pipe: impl Read) -> Vec<u8> {
-    let mut kept: Vec<u8> = Vec::new();
-    let mut buf = [0u8; 1024];
-    while let Ok(n) = pipe.read(&mut buf) {
-        if n == 0 {
-            break;
-        }
-        let room = MAX_OUTPUT_BYTES.saturating_sub(kept.len());
-        kept.extend_from_slice(&buf[..n.min(room)]);
-    }
-    kept
-}
-
-/// Startet `<exe> --ignore-config --version` (siehe Moduldoku) und liefert die
-/// Standardausgabe.
+/// Startet die Versionsprobe über denselben Prozessschutz.
 pub fn run_version(exe: &Path, timeout: Duration) -> Result<String, ToolError> {
     if !exe.is_file() {
         return Err(ToolError::NotFound);
     }
-    let mut cmd = Command::new(exe);
-    cmd.args(["--ignore-config", "--version"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let end = run::run(
+        exe,
+        &["--ignore-config".into(), "--version".into()],
+        &RunOpts {
+            timeout,
+            max_stdout: MAX_OUTPUT_BYTES,
+            cancel: None,
+            cwd: None,
+        },
+    )
+    .map_err(ToolError::StartFailed)?;
+    match end {
+        RunEnd::Finished {
+            code: 0, stdout, ..
+        } => Ok(String::from_utf8_lossy(&stdout).into_owned()),
+        RunEnd::Finished { code, .. } => Err(ToolError::Failed(code)),
+        RunEnd::TimedOut | RunEnd::Cancelled => Err(ToolError::Timeout),
+        RunEnd::LocalOnly => Err(ToolError::LocalOnly),
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| ToolError::StartFailed(e.kind().to_string()))?;
-    #[cfg(windows)]
-    let job =
-        crate::process_guard::ProcessGuard::attach(&child, Some(MEMORY_CAP_MB), CPU_CAP_PERCENT);
-    #[cfg(not(windows))]
-    let job: Option<crate::process_guard::ProcessGuard> = None;
-
-    let (tx, rx) = mpsc::channel::<Vec<u8>>();
-    if let Some(stdout) = child.stdout.take() {
-        std::thread::spawn(move || {
-            let _ = tx.send(read_limited(stdout));
-        });
-    } else {
-        drop(tx);
-    }
-
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() >= deadline => {
-                // Beenden ueber dieses Prozess-Handle, danach das Job-Objekt
-                // schliessen: auch Kinder des Programms (Skript, Entpacker) gehen mit.
-                let _ = child.kill();
-                let _ = child.wait();
-                drop(job);
-                return Err(ToolError::Timeout);
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                drop(job);
-                return Err(ToolError::StartFailed(e.kind().to_string()));
-            }
-        }
-    };
-    // Die Ausgabe ist mit dem Ende des Prozesses da; haelt ein Kind die Leitung
-    // offen, wird es nach kurzer Frist mit dem Job-Objekt beendet.
-    let output = match rx.recv_timeout(DRAIN_GRACE) {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            drop(job);
-            rx.recv_timeout(DRAIN_GRACE).unwrap_or_default()
-        }
-    };
-    if !status.success() {
-        return Err(ToolError::Failed(status.code().unwrap_or(-1)));
-    }
-    Ok(String::from_utf8_lossy(&output).into_owned())
 }

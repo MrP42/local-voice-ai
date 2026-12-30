@@ -596,6 +596,40 @@ impl Projektverzeichnis {
         Ok(eintrag_aus(&row))
     }
 
+    /// Alle Zuordnungen in einem Lesestand, auch archivierte und nicht mehr
+    /// anzeigbare. Keine Titel oder Inhalte an den Aufrufer geben.
+    pub async fn zuordnungsklassen(
+        &self,
+        principal: &Principal,
+    ) -> Ergebnis<Vec<(String, String, Klasse, Klasse, bool)>> {
+        self.schreibbar()?;
+        let rows = sqlx::query(
+            "SELECT e.projekt_id, e.ref, e.data_class AS eintrag, p.data_class AS projekt, p.special_category
+             FROM eintraege e LEFT JOIN projekte p
+             ON p.id = e.projekt_id AND p.mandant = e.mandant
+             WHERE e.mandant = ?",
+        )
+        .bind(mandant(principal))
+        .fetch_all(&self.pool)
+        .await?;
+        let mut zuordnungen = Vec::with_capacity(rows.len());
+        for row in rows {
+            let art9: Option<i64> = row.try_get("special_category")?;
+            let projekt: Option<i64> = row.try_get("projekt")?;
+            let (Some(projekt), Some(art9)) = (projekt, art9) else {
+                return Err(ProjektFehler::NichtGefunden);
+            };
+            zuordnungen.push((
+                row.try_get("projekt_id")?,
+                row.try_get("ref")?,
+                Klasse::aus_zahl(row.try_get("eintrag")?),
+                Klasse::aus_zahl(projekt),
+                art9 != 0,
+            ));
+        }
+        Ok(zuordnungen)
+    }
+
     /// Listet Eintraege; Rechte werden bei jedem Aufruf erneut geprueft (Entzug wirkt sofort).
     pub async fn eintraege_auflisten(
         &self,

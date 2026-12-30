@@ -64,7 +64,7 @@ use tokio::sync::mpsc;
 
 use super::contract::{
     sink_stall_count, AudioChunk, AudioEncoding, CancelToken, ProviderCaps, SynthesisOptions,
-    TtsError,
+    TtsError, TtsErrorKind,
 };
 use super::pipeline::next_request_id;
 use super::registry::ProviderRegistry;
@@ -707,6 +707,7 @@ impl Run<'_> {
             ) => r,
         };
         let mut row = self.row_base(item, kind, idx, &started_at, reset);
+        let mut sperre = None;
         let ok = match measured {
             Ok(m) => {
                 let wav_path = match (&m.audio, keep) {
@@ -763,11 +764,18 @@ impl Run<'_> {
                     e.message
                 ));
                 self.error_fields(&mut row, &e);
+                if e.kind == TtsErrorKind::PrivacyBlocked {
+                    sperre = Some(e.message);
+                }
                 false
             }
         };
         self.write_row(&Value::Object(row))?;
-        Ok(self.count(ok))
+        let flow = self.count(ok);
+        if let Some(meldung) = sperre {
+            return Ok(Flow::Stop(Outcome::Aborted(meldung)));
+        }
+        Ok(flow)
     }
 
     fn error_fields(&self, row: &mut serde_json::Map<String, Value>, e: &TtsError) {
@@ -910,6 +918,9 @@ impl Run<'_> {
             };
             match warmup {
                 Ok(m) => (self.log)(&format!("Aufwärmen: {:.0} ms (ohne Zeile)", m.total_ms)),
+                Err(e) if e.kind == TtsErrorKind::PrivacyBlocked => {
+                    return Ok(Some(Outcome::Aborted(e.message)));
+                }
                 Err(e) => (self.log)(&format!(
                     "Aufwärmen fehlgeschlagen ({}): {} — die Messung folgt trotzdem",
                     e.kind.as_str(),
