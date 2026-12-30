@@ -1116,7 +1116,13 @@ async fn fish_und_lokale_clients_ohne_proxy_und_weiterleitung() {
     }
     let fremd = FakeServer::start(|_| Reply::text(200, "")).await;
     let ziel = fremd.root.clone();
-    let lokal = FakeServer::start(move |_| Reply::redirect(&ziel)).await;
+    let lokal = FakeServer::start(move |req| {
+        if req.path == "/api/show" {
+            return Reply::json(200, serde_json::json!({"details":{}}));
+        }
+        Reply::redirect(&ziel)
+    })
+    .await;
     for var in ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
         std::env::set_var(var, &fremd.root);
     }
@@ -1233,7 +1239,7 @@ async fn alias_am_fremden_port_und_wechsel_ohne_wartezeit() {
 }
 
 #[tokio::test]
-async fn fremder_server_ohne_modellauskunft_bleibt_lokal() {
+async fn fehlende_route_bleibt_lokal_unverstaendliche_antwort_sperrt() {
     use crate::managers::tts::providers::test_http::{FakeServer, Reply};
     use crate::projekte::versandschutz::Nachweis;
 
@@ -1248,12 +1254,241 @@ async fn fremder_server_ohne_modellauskunft_bleibt_lokal() {
         })
         .await;
         let (ziel, provider) = lokal(&format!("{}/v1", server.root));
-        assert!(Nachweis::geschuetzt()
-            .mit(chat(&ziel, &provider))
-            .await
-            .is_ok());
+        let antwort = Nachweis::geschuetzt().mit(chat(&ziel, &provider)).await;
         assert_eq!(server.count("/api/show"), 1);
-        assert_eq!(server.count("/v1/chat/completions"), 1);
+        if status == 200 {
+            assert_eq!(fehler(antwort), VersandFehler::gesperrt(grund::NUR_LOKAL));
+            assert_eq!(server.count("/v1/chat/completions"), 0);
+        } else {
+            assert!(antwort.is_ok());
+            assert_eq!(server.count("/v1/chat/completions"), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn unbekannter_pfad_mit_erfolgsstatus_bleibt_lokal() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use crate::projekte::versandschutz::Nachweis;
+
+    // So antwortet LM Studio auf Pfade, die es nicht kennt.
+    let server = FakeServer::start(|req| match req.path.as_str() {
+        "/v1/chat/completions" => Reply::json(
+            200,
+            serde_json::json!({"choices":[{"message":{"role":"assistant","content":"ok"}}]}),
+        ),
+        _ => Reply::json(
+            200,
+            serde_json::json!({"error":"Unexpected endpoint or method."}),
+        ),
+    })
+    .await;
+    let (ziel, provider) = lokal(&format!("{}/v1", server.root));
+    assert!(Nachweis::geschuetzt()
+        .mit(chat(&ziel, &provider))
+        .await
+        .is_ok());
+    assert_eq!(server.count("/v1/chat/completions"), 1);
+}
+
+async fn localhost_listener(
+    test: &str,
+) -> Option<(tokio::net::TcpListener, tokio::net::TcpListener)> {
+    use std::io::ErrorKind;
+    use tokio::net::TcpListener;
+
+    for _ in 0..10 {
+        let v4 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = v4.local_addr().unwrap().port();
+        match TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, port)).await {
+            Ok(v6) => return Some((v4, v6)),
+            Err(e) if e.kind() == ErrorKind::AddrInUse => continue,
+            Err(e)
+                if e.kind() == ErrorKind::AddrNotAvailable
+                    || matches!(e.raw_os_error(), Some(10047 | 97 | 47)) =>
+            {
+                eprintln!("{test} übersprungen, ::1 fehlt ({e})");
+                return None;
+            }
+            Err(e) => panic!("::1: {e}"),
+        }
+    }
+    panic!("Kein gemeinsamer Port für 127.0.0.1 und ::1");
+}
+
+fn lokale_auskunft(
+    req: &crate::managers::tts::providers::test_http::Req,
+) -> crate::managers::tts::providers::test_http::Reply {
+    use crate::managers::tts::providers::test_http::Reply;
+    match req.path.as_str() {
+        "/api/show" => Reply::json(200, serde_json::json!({"details":{}})),
+        "/v1/chat/completions" => Reply::json(
+            200,
+            serde_json::json!({"choices":[{"message":{"role":"assistant","content":"ok"}}]}),
+        ),
+        _ => Reply::text(404, ""),
+    }
+}
+
+async fn localhost_chat(port: u16) -> (Versuch<ChatReply>, Vec<std::net::IpAddr>) {
+    use crate::llm_client::TEST_IPS;
+    use crate::projekte::versandschutz::Nachweis;
+
+    let basis = format!("http://localhost:{port}/v1");
+    let ziel = Ziel::http("ollama", &basis, "m");
+    let provider = anbieter("ollama", &basis);
+    TEST_IPS
+        .scope(Default::default(), async {
+            let antwort = Nachweis::geschuetzt().mit(chat(&ziel, &provider)).await;
+            (antwort, TEST_IPS.with(|ips| ips.take()))
+        })
+        .await
+}
+
+#[tokio::test]
+async fn localhost_nur_ipv4_ohne_ipv6_abfrage() {
+    use crate::managers::tts::providers::test_http::FakeServer;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    let server = FakeServer::start(lokale_auskunft).await;
+    let (antwort, ips) = localhost_chat(server.port).await;
+    assert!(antwort.is_ok());
+    assert_eq!(ips, [IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+    assert_eq!(server.count("/api/show"), 1);
+    assert_eq!(server.count("/v1/chat/completions"), 1);
+    assert_eq!(
+        server.requests()[1].json()["messages"][0]["content"],
+        "Hallo"
+    );
+}
+
+#[tokio::test]
+async fn localhost_nur_ipv6_mit_frischer_auskunft() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let Some((v4, v6)) = localhost_listener("localhost_nur_ipv6_mit_frischer_auskunft").await
+    else {
+        return;
+    };
+    drop(v4);
+    let anfragen = AtomicUsize::new(0);
+    let server = FakeServer::start_auf(v6, move |req| {
+        if req.path == "/api/show" && anfragen.fetch_add(1, Ordering::SeqCst) != 0 {
+            return Reply::json(200, serde_json::json!({"remote_host":"https://ollama.com"}));
+        }
+        lokale_auskunft(req)
+    });
+    let ipv6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
+    let (antwort, ips) = localhost_chat(server.port).await;
+    assert!(antwort.is_ok());
+    assert_eq!(ips, [IpAddr::V4(Ipv4Addr::LOCALHOST), ipv6]);
+    let (antwort, ips) = localhost_chat(server.port).await;
+    assert_eq!(fehler(antwort), VersandFehler::gesperrt(grund::NUR_LOKAL));
+    assert_eq!(ips, [ipv6]);
+    assert_eq!(server.count("/api/show"), 2);
+    assert_eq!(server.count("/v1/chat/completions"), 1);
+    assert_eq!(
+        server.requests()[1].json()["messages"][0]["content"],
+        "Hallo"
+    );
+}
+
+#[tokio::test]
+async fn localhost_ipv4_gebunden_auch_nach_listener_ende() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use crate::projekte::versandschutz::Nachweis;
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::atomic::Ordering;
+
+    let Some((v4, v6)) =
+        localhost_listener("localhost_ipv4_gebunden_auch_nach_listener_ende").await
+    else {
+        return;
+    };
+    let lokal = FakeServer::start_auf(v4, lokale_auskunft);
+    let cloud = FakeServer::start_auf(v6, |_| {
+        Reply::json(200, serde_json::json!({"remote_host":"https://ollama.com"}))
+    });
+    let (antwort, ips) = localhost_chat(lokal.port).await;
+    assert!(antwort.is_ok());
+    assert_eq!(ips, [IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+    assert_eq!(
+        lokal.requests()[1].json()["messages"][0]["content"],
+        "Hallo"
+    );
+
+    let basis = format!("http://localhost:{}/v1", lokal.port);
+    let ziel = Ziel::http("ollama", &basis, "m");
+    let client = http::client(&ziel, None, Some(Duration::from_secs(5)))
+        .await
+        .unwrap();
+    let req = client
+        .post(format!("{basis}/chat/completions"))
+        .body("Hallo");
+    let uebergabe = Nachweis::geschuetzt()
+        .mit(async {
+            let freigabe = freigabe_uebergang(&ziel).freigabe;
+            freigabe.uebergabe(&ziel, &quellen_uebergang()).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(lokal.count("/api/show"), 2);
+    lokal.stop().await;
+    assert!(http::senden(req, uebergabe).await.is_err());
+    assert_eq!(cloud.connections.load(Ordering::SeqCst), 0);
+    assert!(cloud.requests().is_empty());
+}
+
+#[tokio::test]
+async fn localhost_ipv4_schweigt_kein_ausweichen() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::atomic::Ordering;
+
+    let Some((v4, v6)) = localhost_listener("localhost_ipv4_schweigt_kein_ausweichen").await else {
+        return;
+    };
+    let schweigt = FakeServer::start_auf(v4, |_| Reply::Hang);
+    let lokal = FakeServer::start_auf(v6, lokale_auskunft);
+    let (antwort, ips) = localhost_chat(schweigt.port).await;
+    assert_eq!(fehler(antwort), VersandFehler::gesperrt(grund::NUR_LOKAL));
+    assert_eq!(ips, [IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+    assert_eq!(schweigt.count("/api/show"), 1);
+    assert_eq!(schweigt.count("/v1/chat/completions"), 0);
+    assert_eq!(lokal.connections.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn localhost_ipv4_unvollstaendig_kein_ausweichen() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply, StreamEnd};
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::atomic::Ordering;
+
+    for auskunft in [
+        Reply::text(200, "kein JSON"),
+        Reply::stream(
+            vec![br#"{"details":{}}"#.to_vec()],
+            Duration::ZERO,
+            "application/json",
+            StreamEnd::Abort,
+        ),
+    ] {
+        let Some((v4, v6)) =
+            localhost_listener("localhost_ipv4_unvollstaendig_kein_ausweichen").await
+        else {
+            return;
+        };
+        let auskunft = Mutex::new(Some(auskunft));
+        let unklar = FakeServer::start_auf(v4, move |_| auskunft.lock().unwrap().take().unwrap());
+        let lokal = FakeServer::start_auf(v6, lokale_auskunft);
+        let (antwort, ips) = localhost_chat(unklar.port).await;
+        assert_eq!(fehler(antwort), VersandFehler::gesperrt(grund::NUR_LOKAL));
+        assert_eq!(ips, [IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+        assert_eq!(unklar.count("/api/show"), 1);
+        assert_eq!(unklar.count("/v1/chat/completions"), 0);
+        assert_eq!(lokal.connections.load(Ordering::SeqCst), 0);
     }
 }
 

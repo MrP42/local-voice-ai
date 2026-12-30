@@ -36,7 +36,7 @@ pub(in crate::llm_versand) async fn liste(
         .map_err(|fehler| fehler.to_string())?;
     let response = crate::projekte::versandschutz::senden(
         client.get(&url),
-        schutz,
+        schutz.netzschutz,
         netzmeldung,
         crate::llm_versand::VersandFehler::Zeitueberschreitung.alte_textform(),
         crate::llm_versand::VersandFehler::gesperrt(crate::llm_versand::fehler::grund::NUR_LOKAL)

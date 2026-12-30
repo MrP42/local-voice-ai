@@ -125,7 +125,7 @@ pub(in crate::llm_versand) async fn einmal(
     json_schema: Option<&Value>,
     senke: Option<DenkSenke>,
 ) -> Versuch<ChatReply> {
-    let schutz = freigabe.uebergabe(ziel, quellen).await?;
+    let schutz = freigabe.uebergabe(ziel, quellen).await?.netzschutz;
     let binary = cli::locate(which).ok_or_else(|| {
         // Die nächste Modellauflösung sucht neu und weicht auf den Ersatz aus.
         cli::forget_installed();

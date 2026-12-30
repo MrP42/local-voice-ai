@@ -189,7 +189,7 @@ impl Versandfreigabe {
         self,
         ziel: &Ziel,
         quellen: &Quellen,
-    ) -> Result<Option<crate::projekte::versandschutz::Versandschutz>, VersandFehler> {
+    ) -> Result<crate::projekte::versandschutz::Uebergabe, VersandFehler> {
         self.bindung(ziel, quellen)?;
         if ziel.ist_lokal() {
             let basis = ziel.basis_url().ok_or(VersandFehler::Transport)?;
@@ -199,7 +199,7 @@ impl Versandfreigabe {
                 .await?;
             // Bei einem weiterreichenden Modell war die lokale
             // Eingangsprüfung kein Beleg für die Cloud-Sichtbarkeit.
-            if schutz.is_some() && quellen.besprechungs_ids().next().is_some() {
+            if schutz.netzschutz.is_some() && quellen.besprechungs_ids().next().is_some() {
                 let quelle = app::produktiv();
                 let stand = lesen(quelle)?;
                 quellen_pruefen(quelle, &stand, quellen)?;
@@ -209,7 +209,10 @@ impl Versandfreigabe {
             }
             return Ok(schutz);
         }
-        self.nachweis.pruefen().await.map(Some)
+        self.nachweis
+            .pruefen()
+            .await
+            .map(|schutz| Some(schutz).into())
     }
 
     #[cfg(test)]

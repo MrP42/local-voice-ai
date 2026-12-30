@@ -109,7 +109,7 @@ pub(super) mod cli_roh {
             user,
             timeout,
             opts,
-            schutz,
+            schutz.netzschutz,
         )
         .map_err(|fehler| ausgang(cli, &fehler))
     }
