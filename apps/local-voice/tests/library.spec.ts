@@ -318,7 +318,12 @@ test.beforeEach(async ({ page }) => {
             const trash = ((w as { __trash?: unknown[] }).__trash ??= []) as Record<string, unknown>[];
             trash.push(...list.filter((x) => ids.has(String(x.id))));
             w.__books = list.filter((x) => !ids.has(String(x.id)));
-            return null;
+            // Je Buch die Kennung des eingelegten Ordners (ohne Kennung: null, lva#1312).
+            const noIds = (w as { __noIds?: boolean }).__noIds;
+            return [...ids].map((id) => ({ id, folder: noIds ? null : `f-${id}` }));
+          }
+          if (cmd === "library_purge_supported") {
+            return !(w as { __noIds?: boolean }).__noIds;
           }
           if (cmd === "library_restore") {
             const ids = new Set(args?.ids as string[]);
@@ -329,14 +334,21 @@ test.beforeEach(async ({ page }) => {
             const back = trash.filter((x) => ids.has(String(x.id)) && !skip.has(String(x.id)));
             (w as { __trash?: unknown[] }).__trash = trash.filter((x) => !ids.has(String(x.id)));
             w.__books = [...list, ...back];
-            return back;
+            return {
+              books: back,
+              rescued: (w as { __rescued?: string[] }).__rescued ?? [],
+            };
           }
           if (cmd === "library_trash_list") {
             const trash = ((w as { __trash?: unknown[] }).__trash ?? []) as Record<string, unknown>[];
+            const noIds = (w as { __noIds?: boolean }).__noIds;
             return trash.map((book) => ({
               book,
               removed_ms: 1_793_000_000_000,
               bytes: book.audio ? 10_485_760 : 49_152,
+              interrupted: false,
+              folder: noIds ? null : `f-${book.id}`,
+              deletable: !noIds,
             }));
           }
           if (cmd === "library_sizes") {
@@ -346,13 +358,17 @@ test.beforeEach(async ({ page }) => {
             );
           }
           if (cmd === "library_purge") {
-            const ids = args?.ids as string[] | null | undefined;
-            if (ids) {
-              const gone = new Set(ids);
+            // Nur gewählte Bücher mit der Ordnerkennung aus der Liste (lva#1312).
+            const picks = args?.picks as { id: string; folder: string | null }[] | null;
+            if (picks) {
+              if (picks.some((p) => p.folder !== `f-${p.id}`))
+                throw "Ordnerkennung passt nicht; nichts gelöscht.";
+              const gone = new Set(picks.map((p) => p.id));
               const trash = ((w as { __trash?: unknown[] }).__trash ?? []) as Record<string, unknown>[];
               (w as { __trash?: unknown[] }).__trash = trash.filter((x) => !gone.has(String(x.id)));
             }
-            return null;
+            // Wie `purge_in`: die Kennungen der abgeschlossenen Löschungen.
+            return (picks ?? []).map((p) => p.id);
           }
           if (cmd === "library_merge_audio") {
             const target = list.find((x) => x.id === args?.targetId) as Record<string, any>;
@@ -3496,7 +3512,10 @@ test("Entfernen über ⋮: Papierkorb mit Umfang, Rückgängig im Hinweis holt d
   await expect(page.getByRole("dialog")).toContainText("„Der Schimmelreiter“ entfernen?");
   await expect(page.getByTestId("library-remove-summary")).toContainText("10 MB");
   await expect(page.getByTestId("library-remove-scope-trash")).toBeChecked();
-  await expect(dialog).toContainText("30 Tage lang wiederherstellen");
+  await expect(dialog).toContainText("bis du ihn dort endgültig löschst");
+  await expect(dialog).not.toContainText("30 Tage");
+  // lva#1312: Beim Öffnen der Bibliothek räumt nichts den Papierkorb ab.
+  expect(await calls(page, "library_purge")).toEqual([]);
   await expect(dialog).toContainText("Originaldateien");
   await expect(page.getByTestId("library-remove-confirm")).toHaveText("In den Papierkorb legen");
   await page.screenshot({ path: shot("entfernen-dialog-1440.png") });
@@ -3515,7 +3534,27 @@ test("Entfernen über ⋮: Papierkorb mit Umfang, Rückgängig im Hinweis holt d
   expect(await calls(page, "library_restore")).toEqual([{ ids: ["book_2"] }]);
   await page.waitForTimeout(300);
   // Nichts wird endgültig gelöscht (nur das Aufräumen alter Reste ohne Kennungen).
-  expect((await calls(page, "library_purge")).filter((a) => a.ids)).toEqual([]);
+  expect((await calls(page, "library_purge")).filter((a) => a.picks)).toEqual([]);
+});
+
+test("Zurückholen: ein Ordner ohne Buchdaten im Weg wird gerettet, der Hinweis nennt den Ort", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await expect(page.getByTestId("library-card")).toHaveCount(3);
+  await page.getByTestId("library-more-book_2").click();
+  await page.getByTestId("library-remove-book_2").click();
+  await page.getByTestId("library-remove-confirm").click();
+  await expect(page.getByTestId("library-card")).toHaveCount(2);
+  const ort = "/bibliothek/.verwaist-book_2-1700000000000";
+  await page.evaluate((p) => {
+    (window as { __rescued?: string[] }).__rescued = [p];
+  }, ort);
+  await page.locator(".library-undo-toast").getByRole("button", { name: "Rückgängig" }).click();
+  await expect(page.getByTestId("library-card")).toHaveCount(3);
+  await expect(page.getByText(`liegt jetzt unter ${ort}`)).toBeVisible();
+  expect((await calls(page, "library_purge")).filter((a) => a.picks)).toEqual([]);
 });
 
 test("Endgültig löschen: eigene Bestätigung mit Zahl und Größe, sofort samt Text im Vorlesen", async ({
@@ -3531,6 +3570,14 @@ test("Endgültig löschen: eigene Bestätigung mit Zahl und Größe, sofort samt
   await expect(confirm).toBeDisabled();
   await expect(page.getByTestId("library-remove-sure")).toBeVisible();
   await expect(page.getByTestId("library-remove-dialog")).toContainText("endgültig gelöscht");
+  // lva#1312: Die Bestätigung sagt, dass das Löschen auch andere Geräte betrifft.
+  await expect(page.getByTestId("library-remove-delete-hint")).toContainText(
+    "gilt das Löschen auch für deine anderen Geräte",
+  );
+  // lva#1312 Altseiten: auch die Pflichtbestätigung nennt, was als loser Text bleibt.
+  await expect(page.getByTestId("library-remove-sure")).toContainText(
+    "Was davon zusätzlich außerhalb des Eintrags gespeichert ist, bleibt unter „Texte“.",
+  );
   await page.getByTestId("library-remove-sure").check();
   await expect(confirm).toBeEnabled();
   await page.screenshot({ path: shot("endgueltig-loeschen-1440.png") });
@@ -3538,11 +3585,11 @@ test("Endgültig löschen: eigene Bestätigung mit Zahl und Größe, sofort samt
   await expect(page.getByTestId("library-card")).toHaveCount(2);
   await expect
     .poll(async () => await calls(page, "library_purge"))
-    .toContainEqual({ ids: ["book_1"] });
-  await expect
-    .poll(async () => (await calls(page, "pages_delete")).map((a) => a.id))
-    .toEqual(["page_1"]);
+    .toContainEqual({ picks: [{ id: "book_1", folder: "f-book_1" }] });
   await expect(page.getByText("„Effi Briest“ endgültig gelöscht.")).toBeVisible();
+  // Die Seite trägt das Backend mit der bestätigten Löschung aus; die Oberfläche
+  // löscht keine Seite nach Kennung (lva#1312 A3).
+  expect(await calls(page, "pages_delete")).toEqual([]);
   // Kein Rückgängig bei endgültigem Löschen.
   await expect(page.locator(".library-undo-toast")).toHaveCount(0);
 });
@@ -3573,6 +3620,7 @@ test("Papierkorb: Liste, Wiederherstellen und einzeln endgültig löschen", asyn
   await expect(page.getByTestId("library-trash-notice")).toHaveText("„Effi Briest“ wiederhergestellt.");
   await page.getByTestId("library-trash-delete").click();
   await expect(dialog).toContainText("lässt sich nicht rückgängig machen");
+  await expect(dialog).toContainText("gilt das Löschen auch für deine anderen Geräte");
   await page.mouse.move(0, 0);
   await page.waitForTimeout(400);
   await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
@@ -3580,10 +3628,74 @@ test("Papierkorb: Liste, Wiederherstellen und einzeln endgültig löschen", asyn
   await page.getByTestId("library-trash-delete-confirm").click();
   await expect
     .poll(async () => await calls(page, "library_purge"))
-    .toContainEqual({ ids: ["book_2"] });
+    .toContainEqual({ picks: [{ id: "book_2", folder: "f-book_2" }] });
   await expect(page.getByTestId("library-trash-none")).toBeVisible();
   await expect(page.getByTestId("library-trash-notice")).toHaveText("„Der Schimmelreiter“ endgültig gelöscht.");
   await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
+});
+
+test("Papierkorb leeren: alle Fassungen genannt, jede Wahl mit Ordnerkennung, keine Seite nach Kennung gelöscht", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByTestId("library-select-start").click();
+  await page.locator('[data-drop-book="book_1"] [data-testid="library-select"]').check();
+  await page.locator('[data-drop-book="book_2"] [data-testid="library-select"]').check();
+  await page.getByTestId("library-select-remove").click();
+  await page.getByTestId("library-remove-confirm").click();
+  await expect(page.getByTestId("library-card")).toHaveCount(1);
+  await page.getByTestId("library-trash-open").click();
+  const dialog = page.getByTestId("library-trash-dialog");
+  await expect(page.getByTestId("library-trash-item")).toHaveCount(2);
+  await page.getByTestId("library-trash-empty").click();
+  await expect(dialog).toContainText("mit allen Sprachfassungen");
+  await expect(dialog).toContainText("lässt sich nicht rückgängig machen");
+  await page.getByTestId("library-trash-empty-confirm").click();
+  // Je Buch ein Aufruf mit seiner Kennung: scheitert eines, wird für die schon
+  // gelöschten trotzdem aufgeräumt.
+  const picked = async () =>
+    ((await calls(page, "library_purge")) as { picks?: { id: string; folder: string | null }[] }[])
+      .flatMap((a) => a.picks ?? []);
+  await expect.poll(async () => (await picked()).length).toBe(2);
+  const picks = await picked();
+  expect([...picks].sort((a, b) => a.id.localeCompare(b.id))).toEqual([
+    { id: "book_1", folder: "f-book_1" },
+    { id: "book_2", folder: "f-book_2" },
+  ]);
+  await expect(page.getByTestId("library-trash-none")).toBeVisible();
+  await expect(page.getByTestId("library-trash-notice")).toHaveText("2 Einträge endgültig gelöscht.");
+  expect(await calls(page, "pages_delete")).toEqual([]);
+});
+
+test("Datenträger ohne Ordnerkennung: Papierkorb ja, endgültig löschen nicht, vorher gesagt", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    (window as unknown as { __noIds?: boolean }).__noIds = true;
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByTestId("library-more-book_2").click();
+  await page.getByTestId("library-remove-book_2").click();
+  await expect(page.getByTestId("library-remove-scope-delete")).toBeDisabled();
+  await expect(page.getByTestId("library-remove-delete-hint")).toContainText(
+    "keine Ordnerkennung liefert",
+  );
+  await expect(page.getByTestId("library-remove-confirm")).toHaveText("In den Papierkorb legen");
+  await page.getByTestId("library-remove-confirm").click();
+  await expect(page.getByTestId("library-card")).toHaveCount(2);
+  await page.getByTestId("library-trash-open").click();
+  const item = page.getByTestId("library-trash-item");
+  await expect(item).toHaveCount(1);
+  await expect(item.getByTestId("library-trash-not-deletable")).toContainText(
+    "Endgültig löschen ist hier nicht möglich",
+  );
+  await expect(item.getByTestId("library-trash-delete")).toBeDisabled();
+  await expect(item.getByTestId("library-trash-restore")).toBeEnabled();
+  await expect(page.getByTestId("library-trash-empty")).toHaveCount(0);
+  await page.screenshot({ path: shot("papierkorb-ohne-kennung-1440.png") });
+  expect((await calls(page, "library_purge")).filter((a) => a.picks)).toEqual([]);
 });
 
 test("Rückgängig: ein übersprungenes Buch wird nicht als wiederhergestellt gemeldet", async ({
@@ -3626,7 +3738,12 @@ test("Mehrfachauswahl: drei Einträge entfernen, Leiste zeigt die Zahl", async (
   await page.getByTestId("library-select-remove").click();
   await expect(page.getByRole("dialog")).toContainText("3 Einträge entfernen?");
   await page.getByTestId("library-remove-scope-delete").check();
-  await expect(page.getByTestId("library-remove-sure")).toContainText("3 Einträge (");
+  await expect(page.getByTestId("library-remove-sure")).toContainText(
+    "3 Einträge mit allen Sprachfassungen (",
+  );
+  await expect(page.getByTestId("library-remove-sure")).toContainText(
+    "außerhalb der Einträge gespeichert ist, bleibt unter „Texte“.",
+  );
   await page.screenshot({ path: shot("endgueltig-mehrere-1440.png") });
   await page.getByTestId("library-remove-scope-trash").check();
   await page.getByTestId("library-remove-confirm").click();

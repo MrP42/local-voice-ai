@@ -297,7 +297,12 @@ pub fn wanted(app: &AppHandle) -> Result<Vec<FileWanted>, String> {
     let root = library::sync_root(app)?;
     let _guard = library::sync_lock();
     let mut out = Vec::new();
+    // Ein Buch mit unterbrochener endgültiger Löschung lädt nichts nach (lva#1312).
+    let ruhend = crate::library_layout::ruhende_loeschungen_streng(&root.join(books::TRASH))?;
     for (buch, dir) in books::book_dirs(&root)? {
+        if ruhend.iter().any(|(b, _)| b == &buch) {
+            continue;
+        }
         let Ok(offen) = kern::erwartet(&dir) else {
             continue;
         };

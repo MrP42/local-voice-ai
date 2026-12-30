@@ -103,7 +103,7 @@ import {
   deleteBooks,
   listTrash,
   purgeBooks,
-  purgeStaleTrash,
+  purgeSupported,
   restoreBooks,
   trashBooks,
   UNDO_MS,
@@ -426,7 +426,7 @@ export const LibraryPage: React.FC = () => {
   }, [sectionActive, reload]);
   const [cleaning, setCleaning] = useState<LibraryBook[]>([]);
   const [cleanBusy, setCleanBusy] = useState(false);
-  /** Papierkorb: dauerhaft erreichbar, 30 Tage wiederherstellbar. */
+  /** Papierkorb: dauerhaft erreichbar; gelöscht wird nur auf ausdrücklichen Wunsch (lva#1312). */
   const [trash, setTrash] = useState<TrashEntry[]>([]);
   const [trashOpen, setTrashOpen] = useState(false);
   /** Meldung im offenen Papierkorb statt eines Hinweises darüber (lva#221). */
@@ -441,8 +441,11 @@ export const LibraryPage: React.FC = () => {
   };
   const [trashBusy, setTrashBusy] = useState(false);
   const refreshTrash = async () => setTrash(await listTrash());
+  /** Endgültiges Löschen auf diesem Datenträger möglich (Ordnerkennung, lva#1312)? */
+  const [canPurge, setCanPurge] = useState(true);
   useEffect(() => {
-    void purgeStaleTrash().finally(() => void refreshTrash());
+    void refreshTrash();
+    void purgeSupported().then(setCanPurge);
   }, []);
   const toggleSelected = (id: string) =>
     setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
@@ -574,7 +577,8 @@ export const LibraryPage: React.FC = () => {
       // Nur melden, was wirklich zurückkam. Ein ohne Fehler übersprungenes Buch liegt
       // nicht mehr im Papierkorb (endgültig gelöscht, schon zurück oder ohne lesbare
       // buch.json); die Meldung sagt das, statt dorthin zu verweisen (lva#1313).
-      const back = new Set(await restoreBooks(list));
+      const { back: ids, rescued } = await restoreBooks(list);
+      const back = new Set(ids);
       const done = list.filter((b) => back.has(b.id));
       const missed = list.filter((b) => !back.has(b.id));
       const doneText = done.length
@@ -593,6 +597,8 @@ export const LibraryPage: React.FC = () => {
       } else {
         notify(doneText);
       }
+      for (const path of rescued)
+        notify(t("library.remove.rescued", { path }), true);
     } catch (e) {
       notify(e instanceof Error ? e.message : String(e), true);
     } finally {
@@ -600,14 +606,22 @@ export const LibraryPage: React.FC = () => {
       await Promise.all([reload(), refreshTrash()]);
     }
   };
-  const purgeFromTrash = async (list: LibraryBook[]) => {
+  const purgeFromTrash = async (entries: TrashEntry[]) => {
+    const list = entries.map((e) => e.book);
     setTrashBusy(true);
     try {
-      await purgeBooks(list);
+      const gone = new Set(
+        await purgeBooks(
+          list,
+          entries.map((e) => ({ id: e.book.id, folder: e.folder })),
+        ),
+      );
+      // Nur melden, was wirklich gelöscht wurde (lva#1312).
+      const done = list.filter((b) => gone.has(b.id));
       notify(
         t("library.remove.deleted", {
-          count: list.length,
-          title: list[0]?.title ?? "",
+          count: done.length,
+          title: done[0]?.title ?? "",
         }),
       );
     } catch (e) {
@@ -1580,6 +1594,7 @@ export const LibraryPage: React.FC = () => {
         />
         <RemoveDialog
           books={removing}
+          canDelete={canPurge}
           onConfirm={(scope) => void doRemove(scope)}
           onCancel={() => setRemoving([])}
         />
@@ -1597,7 +1612,7 @@ export const LibraryPage: React.FC = () => {
           busy={trashBusy}
           notice={trashNotice}
           onRestore={(list) => void restoreFromTrash(list.map((e) => e.book))}
-          onPurge={(list) => void purgeFromTrash(list.map((e) => e.book))}
+          onPurge={(list) => void purgeFromTrash(list)}
           onClose={() => {
             setTrashOpen(false);
             setTrashNotice(null);

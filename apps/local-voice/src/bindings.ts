@@ -1083,6 +1083,28 @@ async syncStatus() : Promise<SyncStatus> {
     return await TAURI_INVOKE("sync_status");
 },
 /**
+ * Die vorgemerkte Löschung mit ihrer bisherigen Revision senden.
+ */
+async syncLoeschenSenden(schluessel: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_loeschen_senden", { schluessel }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Die Kontofassung dieses Eintrags erneut abrufen.
+ */
+async syncBehalten(schluessel: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_behalten", { schluessel }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Sofort abgleichen (Knopf „Jetzt abgleichen").
  */
 async syncNow() : Promise<Result<SyncStatus, string>> {
@@ -8769,7 +8791,7 @@ async libraryDelete(id: string) : Promise<Result<null, string>> {
  * Bücher in den Papierkorb legen; die Oberfläche bietet „Rückgängig“ an und
  * löscht danach mit [`library_purge`] endgültig.
  */
-async libraryTrash(ids: string[]) : Promise<Result<null, string>> {
+async libraryTrash(ids: string[]) : Promise<Result<PurgeChoice[], string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("library_trash", { ids }) };
 } catch (e) {
@@ -8777,7 +8799,15 @@ async libraryTrash(ids: string[]) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async libraryRestore(ids: string[]) : Promise<Result<LibraryBook[], string>> {
+/**
+ * Bücher aus dem Papierkorb zurückholen. Vor der Bibliothekssperre hält der
+ * Befehl die Laufsperre des Abgleichs (lva#1312, Codex 2): ein laufender Lauf
+ * kann den Ordner eines Buchs im Papierkorb neu anlegen, um dort einen Download
+ * abzulegen; das Zurückholen soll diesen Ordner nie für verwaist halten oder
+ * dem Lauf unter den Füßen wegziehen. Läuft der Abgleich länger, bricht es ab,
+ * ohne etwas zu bewegen ([`restore_guarded`]); die Einträge bleiben im Papierkorb.
+ */
+async libraryRestore(ids: string[]) : Promise<Result<LibraryRestore, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("library_restore", { ids }) };
 } catch (e) {
@@ -8808,12 +8838,25 @@ async librarySizes(ids: string[]) : Promise<Result<number[], string>> {
 }
 },
 /**
- * Endgültig löschen (`ids`), ohne Angabe nur, was länger als 30 Tage im
- * Papierkorb liegt.
+ * Endgültig löschen, nur die gewählten Bücher, jeweils an die Ordnerkennung aus der
+ * Papierkorbliste gebunden; ohne Angabe oder mit leerer Liste geschieht nichts (kein
+ * Ablauf nach Zeit, lva#1312).
  */
-async libraryPurge(ids: string[] | null) : Promise<Result<null, string>> {
+async libraryPurge(picks: PurgeChoice[] | null) : Promise<Result<string[], string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("library_purge", { ids }) };
+    return { status: "ok", data: await TAURI_INVOKE("library_purge", { picks }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Lässt der Datenträger der Bibliothek endgültiges Löschen zu? Ohne Ordnerkennung
+ * (FAT, exFAT, manche Netzlaufwerke) nur Entfernen in den Papierkorb (lva#1312).
+ */
+async libraryPurgeSupported() : Promise<Result<boolean, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("library_purge_supported") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -8853,7 +8896,8 @@ async librarySplitEdition(id: string, editionId: string, newPrimary: string | nu
 }
 },
 /**
- * Sprachfassung löschen (Grabstein, Dateien 30 Tage im Papierkorb).
+ * Sprachfassung löschen (Grabstein; die Dateien bleiben zum Wiederherstellen liegen,
+ * der Papierkorb der Bibliothek zeigt und löscht sie nicht).
  */
 async libraryRemoveEdition(id: string, editionId: string, newPrimary: string | null) : Promise<Result<LibraryBook, string>> {
     try {
@@ -14122,6 +14166,15 @@ platz_benoetigt: number;
  */
 platz_frei: number | null }
 /**
+ * Ergebnis des Zurückholens: die Bücher und, wo ein Ordner ohne Buchdaten im Weg
+ * lag, wohin er gerettet wurde.
+ */
+export type LibraryRestore = { books: LibraryBook[]; 
+/**
+ * Pfade der beiseitegelegten Ordner ohne Buchdaten (`.verwaist-…`).
+ */
+rescued: string[] }
+/**
  * Was das Laufwerk des Datenordners beim Sichern tatsächlich kann (lva#371).
  */
 export type LibrarySyncCheck = { 
@@ -15971,6 +16024,10 @@ voice_switching: boolean; voice: VoiceDescriptor }
  */
 export type ProviderVoiceSample = { voice_id: string; wav_path: string | null }
 export type Pufferzustand = "Fuellend" | "Bereit" | "Leer"
+/**
+ * Auswahl für das endgültige Löschen: Buch und die Ordnerkennung aus der Liste.
+ */
+export type PurgeChoice = { id: string; folder: string | null }
 export type Quelle = "knopf" | "auswahl" | "freitext" | "kalender"
 export type QuelleSicht = { index: number; title: string; url: string; retrievedAt: string; excerpt: string; 
 /**
@@ -16778,7 +16835,11 @@ widerruf_offen?: boolean;
 /**
  * Ein Übergang ist angehalten (z. B. Sicherung nicht lesbar, lva#400 U11).
  */
-uebergang_fehler?: string | null }
+uebergang_fehler?: string | null; 
+/**
+ * Unklare Löschungen als Schlüssel Sammlung/Kennung.
+ */
+zur_entscheidung?: string[] }
 export type SystemMemory = { ram_total_mb: number; ram_used_mb: number; 
 /**
  * Leer, wenn kein Adapter messbar ist. Software-Adapter (Microsoft
@@ -17096,7 +17157,22 @@ removed_ms: number;
 /**
  * Belegter Platz des Buchordners (Bytes).
  */
-bytes: number }
+bytes: number; 
+/**
+ * Endgültiges Löschen war unterbrochen: nur erneutes Löschen hilft, kein
+ * Wiederherstellen (lva#1312). Ohne lesbares `buch.json` trägt `book` nur die Kennung.
+ */
+interrupted: boolean; 
+/**
+ * Kennung des Papierkorbordners, wie die Person ihn sieht; das endgültige Löschen
+ * gilt nur für genau diesen Ordner (lva#1312). `None`: kein Ordner am Namen.
+ */
+folder: string | null; 
+/**
+ * Endgültig löschbar? Nein, wenn der Datenträger keine Ordnerkennung liefert
+ * (FAT, exFAT, manche Netzlaufwerke) oder der Ordner nicht prüfbar ist.
+ */
+deletable: boolean }
 /**
  * Ergebnis von [`trim_meeting`].
  */

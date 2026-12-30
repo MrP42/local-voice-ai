@@ -406,6 +406,26 @@ pub(crate) fn page_path_or_new(app: &AppHandle, id: &str) -> Result<PathBuf, Str
     }
 }
 
+/// Seitenindex für Entscheidungen des Abgleichs (lva#1312 B8): anders als
+/// [`load_index`] wird ein zerstörter Index nicht aus den Ordnern neu aufgebaut,
+/// sondern ist ein Fehler. Ein Neuaufbau kennt die Zuordnung zu Büchern im
+/// Papierkorb nicht, und ein Lauf entschiede auf dieser Lücke über Sperren und
+/// Löschungen.
+pub(crate) fn load_index_streng(app: &AppHandle) -> Result<PagesIndex, String> {
+    index_streng_lesen(&projects_root(app)?.join("index.json"))
+}
+
+fn index_streng_lesen(path: &std::path::Path) -> Result<PagesIndex, String> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(PagesIndex::default()),
+        Err(e) => return Err(format!("could not read pages index: {e}")),
+    };
+    serde_json::from_str(&raw).map_err(|e| {
+        format!("Seitenindex nicht lesbar ({e}); der Abgleich hält an, bis er repariert ist.")
+    })
+}
+
 pub(crate) fn load_index(app: &AppHandle) -> Result<PagesIndex, String> {
     let path = projects_root(app)?.join("index.json");
     // Nur "gibt es nicht" heisst "leer". Jeder andere Lesefehler (Rechte,
@@ -438,9 +458,28 @@ pub(crate) fn load_index(app: &AppHandle) -> Result<PagesIndex, String> {
 }
 
 pub(crate) fn store_index(app: &AppHandle, index: &PagesIndex) -> Result<(), String> {
-    let path = projects_root(app)?.join("index.json");
+    index_schreiben(&projects_root(app)?.join("index.json"), index)
+}
+
+/// Einen beschädigten Index nie überschreiben (lva#1312 B8): der lockere Leser baut ihn
+/// aus den Ordnern neu auf, ohne Titel und Reihenfolge. Würde das gespeichert, läse der
+/// strenge Abgleich danach einen gültigen Index und sendete die Seiten-IDs als Titel an
+/// alle Geräte. Bis zur Reparatur bleibt die Datei, wie sie ist.
+fn index_schreiben(path: &std::path::Path, index: &PagesIndex) -> Result<(), String> {
+    match std::fs::read(path) {
+        Ok(alt) if serde_json::from_slice::<PagesIndex>(&alt).is_err() => {
+            return Err(
+                "Der Seitenindex ist beschädigt und wird nicht überschrieben; \
+                        Seiten lassen sich erst nach seiner Reparatur ändern."
+                    .into(),
+            );
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("could not read pages index: {e}")),
+    }
     let raw = serde_json::to_string_pretty(index).map_err(|e| e.to_string())?;
-    write_atomic(&path, raw.as_bytes())
+    write_atomic(path, raw.as_bytes())
 }
 
 pub(crate) fn fresh_id() -> String {
@@ -776,6 +815,64 @@ pub fn page_file_open(app: AppHandle, id: String, name: String) -> Result<(), St
 
 #[cfg(test)]
 mod tests {
+    /// lva#1312 B8: Der Abgleich liest den Seitenindex nur streng. Der lockere Leser
+    /// baut einen zerstörten Index aus den Ordnern neu auf; im Abgleich könnten daraus
+    /// Seiten-Grabsteine entstehen.
+    /// lva#1312 B8: Ein beschädigter Index wird nicht überschrieben (auch nicht mit dem
+    /// neu aufgebauten), ein gültiger oder fehlender schon.
+    #[test]
+    fn beschaedigter_index_wird_nicht_ueberschrieben() {
+        let dir = std::env::temp_dir().join(format!("lv-index-schutz-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pfad = dir.join("index.json");
+        let _ = std::fs::remove_file(&pfad);
+        let index = super::PagesIndex::default();
+        super::index_schreiben(&pfad, &index).unwrap();
+        super::index_schreiben(&pfad, &index).unwrap();
+        std::fs::write(&pfad, b"{\"pages\":[{\"id\":").unwrap();
+        let fehler = super::index_schreiben(&pfad, &index).unwrap_err();
+        assert!(fehler.contains("beschädigt"), "{fehler}");
+        assert_eq!(std::fs::read(&pfad).unwrap(), b"{\"pages\":[{\"id\":");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn abgleich_liest_den_index_nur_streng() {
+        let locker = concat!("load_", "index(");
+        for (name, quelle) in [
+            ("sync/collect.rs", include_str!("../sync/collect.rs")),
+            ("sync/uebernahme.rs", include_str!("../sync/uebernahme.rs")),
+            ("sync/engine.rs", include_str!("../sync/engine.rs")),
+            ("sync/books.rs", include_str!("../sync/books.rs")),
+        ] {
+            assert!(!quelle.contains(locker), "{name} liest den Index locker");
+        }
+    }
+
+    /// lva#1312 B8: Ein zerstörter Index ist für den Abgleich ein Fehler, kein
+    /// leerer oder neu aufgebauter Index; ein fehlender ist leer.
+    #[test]
+    fn strenger_index_haelt_bei_zerstoertem_index() {
+        let dir = std::env::temp_dir().join(format!("lv-index-streng-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pfad = dir.join("index.json");
+        assert!(super::index_streng_lesen(&pfad).unwrap().pages.is_empty());
+        std::fs::write(
+            &pfad,
+            br#"{"pages":[{"id":"page_1","title":"T","buch":"book_1"}]}"#,
+        )
+        .unwrap();
+        let index = super::index_streng_lesen(&pfad).unwrap();
+        assert_eq!(index.pages.len(), 1);
+        assert_eq!(index.pages[0].buch.as_deref(), Some("book_1"));
+        std::fs::write(&pfad, b"{\"pages\":[{").unwrap();
+        let Err(fehler) = super::index_streng_lesen(&pfad) else {
+            panic!("zerstörter Index gilt als lesbar");
+        };
+        assert!(fehler.contains("Seitenindex nicht lesbar"), "{fehler}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     #[test]

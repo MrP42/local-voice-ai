@@ -88,7 +88,7 @@ pub fn hash(value: &Value) -> String {
 /// der übrigen Seiten nicht an.
 pub fn collect(app: &AppHandle) -> Result<(Vec<LocalObject>, Vec<String>), String> {
     let _guard = pages::lock();
-    let index = pages::load_index(app)?;
+    let index = pages::load_index_streng(app)?;
     let (mut out, held) = collect_pages(&index.pages, |page| {
         pages::page_lookup_in(app, &page.id, Some(page.buch.as_deref()))
     });
@@ -249,7 +249,7 @@ fn write_received_state(dir: &std::path::Path, state: &Value) -> Result<(), Stri
 /// Ein fehlender Ordner oder kaputter Arbeitsstand liefert einen Fehler,
 /// damit die Seite nicht als leer hochgeladen wird.
 pub fn read_page(app: &AppHandle, id: &str) -> Result<Option<Value>, String> {
-    let index = pages::load_index(app)?;
+    let index = pages::load_index_streng(app)?;
     let Some(page) = index.pages.iter().find(|p| p.id == id) else {
         return Ok(None);
     };
@@ -272,7 +272,7 @@ pub fn apply_page(
     device_name: &str,
 ) -> Result<bool, String> {
     let _guard = pages::lock();
-    let local_title = pages::load_index(app)?
+    let local_title = pages::load_index_streng(app)?
         .pages
         .iter()
         .find(|p| p.id == id)
@@ -289,7 +289,7 @@ pub fn apply_page(
         log::info!("Sync-Konflikt bei {id}: lokale Fassung als {copy} gesichert");
         Ok(copy)
     })?;
-    let mut index = pages::load_index(app)?;
+    let mut index = pages::load_index_streng(app)?;
     match index.pages.iter_mut().find(|p| p.id == id) {
         Some(p) => p.title = title,
         None => index.pages.push(pages::PageInfo {
@@ -309,7 +309,7 @@ pub fn tombstone_page(app: &AppHandle, id: &str) -> Result<(), String> {
     // Erst auflösen (der Index-Eintrag nennt das Buch), dann austragen. Liegt
     // die Seite doppelt vor, ändert sich nichts.
     let found = pages::page_lookup(app, id)?;
-    let mut index = pages::load_index(app)?;
+    let mut index = pages::load_index_streng(app)?;
     let before = index.pages.len();
     index.pages.retain(|p| p.id != id);
     if index.pages.len() != before {
@@ -348,7 +348,7 @@ pub fn conflict_copy(
     if let Some(bytes) = state {
         pages::write_atomic(&dir.join("state.json"), bytes)?;
     }
-    let mut index = pages::load_index(app)?;
+    let mut index = pages::load_index_streng(app)?;
     index.pages.push(page.clone());
     pages::store_index(app, &index)?;
     Ok(page.id)

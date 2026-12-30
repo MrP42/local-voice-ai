@@ -39,7 +39,7 @@ const VOICE_PREFIX: &str = "tts.voice.";
 /// Ein Buchtext größer als das ist kein Buch, sondern ein Irrläufer.
 pub const MAX_TEXT_BYTES: u64 = 64 * 1024 * 1024;
 /// Gelöschte Bücher wandern hierhin statt ins Nichts (wie „Entfernen“).
-const TRASH: &str = ".papierkorb";
+pub(crate) const TRASH: &str = ".papierkorb";
 
 // ---------------------------------------------------------------------------
 // Datenformate
@@ -1032,9 +1032,9 @@ fn trash_target(root: &Path, name: &str) -> Result<PathBuf, String> {
     })
 }
 
+/// Grabstein: exklusiv und geprüft in den Papierkorb (lva#1312 C10), nie ersetzend.
 fn move_to_trash(root: &Path, dir: &Path, id: &str) -> Result<(), String> {
-    let target = trash_target(root, id)?;
-    std::fs::rename(dir, &target).map_err(|e| format!("Buch verschieben: {e}"))
+    library::sync_trash(root, dir, id).map_err(|(e, _)| e)
 }
 
 /// Hash des Buchs wie beim Sammeln; der Aufrufer hält die Sperre und hat
@@ -1074,6 +1074,43 @@ pub fn apply_book(
         device_name: "",
     };
     apply_book_on(&host, key, id, value, synced_hash, cache)
+}
+
+/// Ruht der Abgleich dieses Buchs, weil seine endgültige Löschung unterbrochen ist
+/// (lva#1312)? Bis die Person das Löschen im Papierkorb erneut bestätigt, wird das
+/// Buch weder angewandt noch fortgesetzt gelöscht. Nicht prüfbar zählt als „ruht“.
+pub fn loeschung_ruht(app: &AppHandle, id: &str) -> bool {
+    let plain = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !plain {
+        return false;
+    }
+    let host = AppHost {
+        app,
+        device_name: "",
+    };
+    match host.root() {
+        Ok(root) => {
+            crate::library_layout::loeschung_offen(&root.join(TRASH).join(id)).unwrap_or(true)
+        }
+        Err(_) => false,
+    }
+}
+
+/// Alle Bücher, deren endgültige Löschung unterbrochen ist und ruht, mit den Seiten
+/// ihrer Absicht (lva#1312). Ein Lesefehler hält den Lauf an.
+pub fn ruhende_loeschungen(
+    app: &AppHandle,
+) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
+    let host = AppHost {
+        app,
+        device_name: "",
+    };
+    let root = host.root()?;
+    Ok(
+        crate::library_layout::ruhende_loeschungen_streng(&root.join(TRASH))?
+            .into_iter()
+            .collect(),
+    )
 }
 
 fn apply_book_on(
@@ -1174,27 +1211,30 @@ fn apply_book_on(
     if !dir.exists() {
         let korb = root.join(TRASH).join(id);
         if crate::library_layout::loeschung_offen(&korb)? {
-            // Endgültige Löschung war unterbrochen: erst abschließen, nichts
-            // Halbgelöschtes zurückholen. Danach entsteht das Buch neu vom Server.
-            let _pages = crate::commands::pages::lock();
-            if let Some(data) = root.parent() {
-                let r = crate::library_layout::buch_endgueltig_loeschen(data, &korb);
-                crate::commands::library_layout::fundortkarte_neu(data);
-                r.map_err(|e| format!("Unterbrochenes Löschen nicht abschließbar: {e}"))?;
-            }
+            // Endgültige Löschung war unterbrochen: nie von selbst fortsetzen und nichts
+            // Halbgelöschtes zurückholen (lva#1312). Dieses Buch ruht im Abgleich, bis
+            // die Person das Löschen im Papierkorb erneut bestätigt.
+            return Err(format!(
+                "Endgültiges Löschen von {id} war unterbrochen; bitte im Papierkorb erneut \
+                 endgültig löschen. Bis dahin wird das Buch nicht abgeglichen."
+            )
+            .into());
         } else if korb.join("buch.json").is_file() {
             // Umbenennen und Fundortkarte gemeinsam unter Bibliotheks- (oben genommen)
             // und Seitensperre: kein Leser sieht die Fassungen
             // zurück, aber die Karte noch alt. Die Karte wird auch nach einem Fehler neu.
             let _pages = crate::commands::pages::lock();
-            let zurueck = std::fs::rename(&korb, &dir);
-            if zurueck.is_ok() {
-                let _ = std::fs::remove_file(dir.join(".entfernt"));
+            // Der Entfernt-Stempel bleibt liegen (lva#1312); erst ein erneutes Entfernen
+            // setzt ihn sicher neu.
+            // Geprüft und exklusiv (lva#1312); nach einer Abweichung wird auch die
+            // Fundortkarte nicht mehr geschrieben.
+            let zurueck = library::sync_untrash(&root, &korb, &dir);
+            if !matches!(zurueck, Err((_, true))) {
+                if let Some(data) = root.parent() {
+                    crate::commands::library_layout::fundortkarte_neu(data);
+                }
             }
-            if let Some(data) = root.parent() {
-                crate::commands::library_layout::fundortkarte_neu(data);
-            }
-            zurueck.map_err(|e| format!("Buch aus dem Papierkorb zurückholen: {e}"))?;
+            zurueck.map_err(|(e, _)| e)?;
         }
     }
 
@@ -1765,8 +1805,18 @@ pub fn wanted(app: &AppHandle) -> Result<Vec<Wanted>, String> {
 
 fn wanted_in(root: &Path) -> Result<Vec<Wanted>, String> {
     let root = root.to_path_buf();
+    // Bücher mit unterbrochener endgültiger Löschung laden nichts nach (lva#1312 B6);
+    // eine unlesbare Absicht hält alle Downloads an.
+    let ruhend: std::collections::BTreeSet<String> =
+        crate::library_layout::ruhende_loeschungen_streng(&root.join(TRASH))?
+            .into_iter()
+            .map(|(buch, _)| buch)
+            .collect();
     let mut out = Vec::new();
     for (id, dir) in book_dirs(&root)? {
+        if ruhend.contains(&id) {
+            continue;
+        }
         let mut side = read_sidecar(&dir);
         if side.pending.is_empty() {
             continue;
@@ -2362,6 +2412,64 @@ mod tests {
         }
     }
 
+    /// lva#1312 C10: Ein Grabstein bewegt keinen Link (früher ein einfaches
+    /// `rename`, das auch einen Link in den Papierkorb trug).
+    #[cfg(unix)]
+    #[test]
+    fn grabstein_bewegt_keinen_link() {
+        let root = cover_tmp();
+        let fremd = root.join("fremd");
+        std::fs::create_dir_all(&fremd).unwrap();
+        std::os::unix::fs::symlink(&fremd, root.join("book_1")).unwrap();
+        let err = move_to_trash(&root, &root.join("book_1"), "book_1").unwrap_err();
+        assert!(err.contains("kein gewöhnlicher Ordner"), "{err}");
+        assert!(std::fs::symlink_metadata(root.join("book_1")).is_ok());
+        assert!(!root.join(TRASH).join("book_1").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// lva#1312 B6: Ein Buch mit unterbrochener endgültiger Löschung lädt nichts
+    /// nach; eine unlesbare Absicht hält alle Downloads an. Andere Bücher laden.
+    #[test]
+    fn ruhendes_buch_laedt_nichts_nach() {
+        let root = cover_tmp();
+        for id in ["book_1", "book_2"] {
+            let dir = root.join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            let side = Sidecar {
+                pending: BookFiles {
+                    cover: Some(BlobRef {
+                        blob: format!("b-{id}"),
+                        size: 10,
+                        chunks: 1,
+                        kind: Some("png".into()),
+                        file: None,
+                    }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            write_sidecar(&dir, &side).unwrap();
+        }
+        let ids = |w: Vec<Wanted>| {
+            let mut v = w.into_iter().map(|w| w.book_id).collect::<Vec<_>>();
+            v.sort();
+            v
+        };
+        assert_eq!(ids(wanted_in(&root).unwrap()), vec!["book_1", "book_2"]);
+        let korb = root.join(TRASH);
+        std::fs::create_dir_all(&korb).unwrap();
+        std::fs::write(
+            korb.join(".loeschabsicht-book_1.json"),
+            br#"{"buch":"book_1","seiten":[],"ordner":"1-1"}"#,
+        )
+        .unwrap();
+        assert_eq!(ids(wanted_in(&root).unwrap()), vec!["book_2"]);
+        std::fs::write(korb.join(".loeschabsicht-book_1.json"), b"{").unwrap();
+        assert!(wanted_in(&root).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Codex R7: Text wie Cover – DE (flach, Sender-Hauptfassung) und EN
     /// stehen mit Kennung aus; wechselt die Hauptfassung während des
     /// Downloads, landet jeder Text auf der Seite seiner Fassung.
@@ -2638,6 +2746,48 @@ mod tests {
             b"DE"
         );
         assert!(read_sidecar(&dir).pending.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// lva#1312: Ist die endgültige Löschung eines Buchs unterbrochen, holt der Abgleich
+    /// es nicht aus dem Papierkorb zurück und setzt die Löschung auch nicht fort;
+    /// Absicht, Papierkorb und Platz bleiben, wie sie sind. Ohne Absicht kommt es zurück.
+    #[test]
+    fn unterbrochene_loeschung_ruht_im_abgleich() {
+        let key = [3u8; KEY_LEN];
+        let root = cover_tmp();
+        let korb = root.join(TRASH).join("book_1");
+        std::fs::create_dir_all(&korb).unwrap();
+        let roh = r#"{"id":"book_1","title":"Der Weg","authors":[],"language":"de","cover_source":"generated","added_ms":1,"finished":false}"#;
+        std::fs::write(korb.join("buch.json"), roh).unwrap();
+        let absicht = root.join(TRASH).join(".loeschabsicht-book_1.json");
+        let inhalt = r#"{"buch":"book_1","seiten":[]}"#;
+        std::fs::write(&absicht, inhalt).unwrap();
+        let mut remote: Value = serde_json::from_str(roh).unwrap();
+        remote["updated"] = json!(5.0);
+        let host = MemPages(BTreeMap::new(), root.clone());
+        let mut cache = BTreeMap::new();
+        let err = apply_book_on(&host, &key, "book_1", Some(&remote), None, &mut cache)
+            .map(|_| ())
+            .unwrap_err();
+        assert!(format!("{err:?}").contains("unterbrochen"), "{err:?}");
+        assert!(korb.join("buch.json").is_file());
+        assert_eq!(std::fs::read_to_string(&absicht).unwrap(), inhalt);
+        assert!(!root.join("book_1").exists());
+        assert_eq!(
+            crate::library_layout::offene_loeschungen(&root.join(TRASH)),
+            vec!["book_1".to_string()]
+        );
+        std::fs::remove_file(&absicht).unwrap();
+        std::fs::write(korb.join(".entfernt"), b"1").unwrap();
+        apply_book_on(&host, &key, "book_1", Some(&remote), None, &mut cache)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(root.join("book_1").join("buch.json").is_file());
+        assert_eq!(
+            std::fs::read(root.join("book_1").join(".entfernt")).unwrap(),
+            b"1",
+            "Stempel bleibt auch im Abgleich"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -360,6 +360,15 @@ fn other_edition_files(book: &LibraryBook) -> Vec<String> {
 thread_local! {
     /// Prüfhaken nach der ersten Leseprobe eines Imports (Abgleich dazwischen).
     static AFTER_FIRST_READ: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+    /// Prüfhaken des Zurückholens, nachdem ein Ordner ohne Buchdaten beiseitegelegt ist
+    /// (Papierkorbeintrag, Ziel).
+    static AFTER_ASIDE: std::cell::Cell<Option<fn(&Path, &Path)>> = const { std::cell::Cell::new(None) };
+    /// Testnaht: läuft unmittelbar vor dem Beiseitelegen (Ordner austauschen).
+    static BEFORE_ASIDE: std::cell::Cell<Option<fn(&Path, &Path)>> = const { std::cell::Cell::new(None) };
+    /// Testnaht: läuft unmittelbar vor dem Zurückholen aus dem Papierkorb.
+    static BEFORE_MOVE: std::cell::Cell<Option<fn(&Path, &Path)>> = const { std::cell::Cell::new(None) };
+    /// Testnaht: läuft unmittelbar vor dem Rücklauf des Zusammenführens (verschobene Paare).
+    static VOR_RUECKLAUF: std::cell::Cell<Option<fn(&[(PathBuf, PathBuf)])>> = const { std::cell::Cell::new(None) };
     /// Prüfprotokoll: Namen, die `commit_staged` beiseitegelegt hat.
     static PARKED_NAMES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -860,9 +869,14 @@ fn import_tracks_with(
         // Vormerkungen vor dem Anlegen von `audio`: bricht das Lesen ab, bleibt nichts zurück.
         let book = import_source_book(&dir)?;
         let pending = crate::sync::books::pending_audio_names(&dir)?;
-        let missing = std::fs::symlink_metadata(dir.join("audio"))
+        let audio = dir.join("audio");
+        let missing = std::fs::symlink_metadata(&audio)
             .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-        (book, ensure_audio_dir(&dir)?, pending, missing)
+        // `audio` wird erst nach der Prüfung der Startnummer angelegt (lva#1284).
+        if !missing && !std::fs::symlink_metadata(&audio).is_ok_and(|m| m.is_dir()) {
+            return Err("Der Hörbuchordner des Buchs ist kein Ordner; nichts geändert.".into());
+        }
+        (book, audio, pending, missing)
     };
     #[cfg(test)]
     AFTER_FIRST_READ.with(|h| {
@@ -885,8 +899,11 @@ fn import_tracks_with(
         }
     };
     if !sync_paused && start != 1 {
-        drop_new_audio_dir();
         return Err("Der Abgleich hat das Buch gerade ergänzt. Das Hörbuch wurde nicht geändert; bitte erneut importieren.".into());
+    }
+    if new_audio_dir {
+        let _guard = lock();
+        ensure_audio_dir(&dir)?;
     }
     let stage = fresh_work_dir(&audio_dir, ".neu-", now_ms() as i64).inspect_err(|_| drop_new_audio_dir())?;
     let mut staged: Vec<String> = Vec::new();
@@ -1872,8 +1889,6 @@ fn seiten_retten(root: &Path, dir: &Path) -> Result<(), String> {
 
 const TRASH: &str = ".papierkorb";
 const TRASH_STAMP: &str = ".entfernt";
-/// So lange bleibt ein Eintrag im Papierkorb wiederherstellbar.
-const TRASH_KEEP_MS: f64 = 30.0 * 24.0 * 3600.0 * 1000.0;
 
 /// Ein Eintrag im Papierkorb.
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type, PartialEq)]
@@ -1883,6 +1898,50 @@ pub struct TrashEntry {
     pub removed_ms: f64,
     /// Belegter Platz des Buchordners (Bytes).
     pub bytes: f64,
+    /// Endgültiges Löschen war unterbrochen: nur erneutes Löschen hilft, kein
+    /// Wiederherstellen (lva#1312). Ohne lesbares `buch.json` trägt `book` nur die Kennung.
+    pub interrupted: bool,
+    /// Kennung des Papierkorbordners, wie die Person ihn sieht; das endgültige Löschen
+    /// gilt nur für genau diesen Ordner (lva#1312). `None`: kein Ordner am Namen.
+    pub folder: Option<String>,
+    /// Endgültig löschbar? Nein, wenn der Datenträger keine Ordnerkennung liefert
+    /// (FAT, exFAT, manche Netzlaufwerke) oder der Ordner nicht prüfbar ist.
+    pub deletable: bool,
+}
+
+/// Auswahl für das endgültige Löschen: Buch und die Ordnerkennung aus der Liste.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+pub struct PurgeChoice {
+    pub id: String,
+    pub folder: Option<String>,
+}
+
+/// Ordnerkennung als Text (Datenträger und Datei-Kennung), ohne Linkfolge.
+/// `Ok(None)`: der Name fehlt sicher. Link, Datenträger ohne Kennung oder Prüffehler
+/// sind Fehler (lva#1312).
+pub(crate) fn folder_token(path: &Path) -> Result<Option<String>, String> {
+    match dir_check(path) {
+        Ok(None) => Ok(None),
+        Ok(Some(i)) => Ok(Some(format!("{:x}-{:x}", i.volume, i.id))),
+        Err(DirFault::NotPlain) => Err(format!(
+            "{} ist kein gewöhnlicher Ordner; nichts gelöscht.",
+            path.display()
+        )),
+        Err(DirFault::NoId) => Err(format!(
+            "Der Datenträger liefert keine Ordnerkennung (etwa FAT, exFAT oder manche \
+             Netzlaufwerke); dort wird nichts endgültig gelöscht: {}.",
+            path.display()
+        )),
+        Err(DirFault::Io(e)) => Err(format!(
+            "{} nicht prüfbar ({e}); nichts gelöscht.",
+            path.display()
+        )),
+    }
+}
+
+/// Endgültiges Löschen auf diesem Datenträger möglich (Ordnerkennung vorhanden)?
+fn purge_supported(root: &Path) -> bool {
+    dir_identity(root).is_some()
 }
 
 fn dir_bytes(dir: &Path) -> u64 {
@@ -1916,21 +1975,125 @@ fn trash_list_in(root: &Path) -> Vec<TrashEntry> {
     let Ok(entries) = std::fs::read_dir(root.join(TRASH)) else {
         return Vec::new();
     };
+    let offen: std::collections::BTreeSet<String> =
+        crate::library_layout::offene_loeschungen(&root.join(TRASH))
+            .into_iter()
+            .collect();
     let mut list: Vec<TrashEntry> = entries
         .flatten()
         .filter(|e| checked_id(&e.file_name().to_string_lossy()).is_ok())
         .filter_map(|e| {
             let dir = e.path();
             let book = read_book(&dir)?;
+            let folder = folder_token(&dir);
             Some(TrashEntry {
                 removed_ms: removed_ms(&dir).unwrap_or(0.0),
                 bytes: dir_bytes(&dir) as f64,
+                interrupted: offen.contains(&book.id),
+                deletable: matches!(folder, Ok(Some(_))),
+                folder: folder.ok().flatten(),
                 book,
             })
         })
         .collect();
+    // Unterbrochene Löschungen, deren `buch.json` schon fehlt, bleiben sichtbar, damit
+    // die Person sie erneut bestätigen kann.
+    for id in &offen {
+        if list.iter().any(|e| &e.book.id == id) {
+            continue;
+        }
+        let dir = root.join(TRASH).join(id);
+        // Nach einem Abbruch liegt der Ordner womöglich schon am Löschort; dann gilt
+        // dessen Kennung (die Person bestätigt genau ihn).
+        let folder = match folder_token(&dir) {
+            Ok(None) => folder_token(&crate::library_layout::loeschort(&root.join(TRASH), id)),
+            other => other,
+        };
+        // Kein Ordner mehr: die Kennung der Absicht (lva#1312 A3).
+        let folder = match folder {
+            Ok(None) => Ok(crate::library_layout::absicht_kennung(
+                &root.join(TRASH),
+                id,
+            )),
+            other => other,
+        };
+        list.push(TrashEntry {
+            removed_ms: removed_ms(&dir).unwrap_or(0.0),
+            bytes: dir_bytes(&dir) as f64,
+            interrupted: true,
+            // Ohne Ordner am Namen bleibt nur die Absicht abzuschließen.
+            deletable: matches!(folder, Ok(_)),
+            folder: folder.ok().flatten(),
+            book: LibraryBook {
+                id: id.clone(),
+                title: id.clone(),
+                ..Default::default()
+            },
+        });
+    }
     list.sort_by(|a, b| b.removed_ms.total_cmp(&a.removed_ms));
     list
+}
+
+/// Entfernt-Stempel (neu) setzen, nie durch einen Link oder Reparse-Punkt hindurch:
+/// ein Stempel, der keine gewöhnliche Datei ist, bleibt unangetastet. Der neue wird
+/// exklusiv und ohne Linkfolge angelegt und über den alten Namen gelegt (das
+/// Umbenennen ersetzt nur den Eintrag, nie ein Linkziel). Nur zur Anzeige.
+fn write_stamp(dir: &Path) {
+    use std::io::Write;
+    let stamp = dir.join(TRASH_STAMP);
+    match std::fs::symlink_metadata(&stamp) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(m) if m.file_type().is_file() => {}
+        _ => {
+            log::warn!("Papierkorb: {TRASH_STAMP} ist keine gewöhnliche Datei und bleibt.");
+            return;
+        }
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    // Einmaliger Name je Versuch (Prozess, Zeit, Zähler): eine wiederverwendete
+    // Prozessnummer oder ein Rest nach Absturz blockiert den neuen Stempel nicht.
+    static FOLGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut opened = None;
+    for _ in 0..8 {
+        let tmp = dir.join(format!(
+            "{TRASH_STAMP}.neu-{}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0),
+            FOLGE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        match options.open(&tmp) {
+            Ok(f) => {
+                opened = Some((f, tmp));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                log::warn!("Papierkorb: Stempel nicht angelegt ({e})");
+                return;
+            }
+        }
+    }
+    let Some((mut file, tmp)) = opened else {
+        log::warn!("Papierkorb: Stempel nicht angelegt (kein freier Name)");
+        return;
+    };
+    // Die Zwischendatei ist exklusiv selbst angelegt; nur sie weicht nach einem Fehler.
+    let written = file.write_all(format!("{}", now_ms() as i64).as_bytes());
+    drop(file);
+    if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, &stamp)) {
+        log::warn!("Papierkorb: Stempel nicht gesetzt ({e})");
+        let _ = std::fs::remove_file(&tmp);
+    }
 }
 
 fn trash_dir(root: &Path, id: &str) -> Result<PathBuf, String> {
@@ -1939,7 +2102,7 @@ fn trash_dir(root: &Path, id: &str) -> Result<PathBuf, String> {
 
 /// Bücher in den Papierkorb legen (ganzer Ordner, samt Hörbuch und Cover).
 /// Alles oder nichts: scheitert eines, kommen die schon verschobenen zurück.
-fn trash_in(root: &Path, ids: &[String]) -> Result<(), String> {
+fn trash_in(root: &Path, ids: &[String]) -> Result<Vec<PurgeChoice>, String> {
     let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
     let locks = book_locks(&refs);
     let _book_guards: Vec<_> = locks
@@ -1974,98 +2137,551 @@ fn karte_neu(root: &Path) {
 }
 
 /// Wie [`trash_in`], die Sperren hält der Aufrufer (Zusammenlegen: ohne Kaskade).
-fn trash_locked(root: &Path, ids: &[String], kaskade: bool) -> Result<(), String> {
+///
+/// Jede Bewegung (auch der Rücklauf nach einem Fehler) ist ein exklusives Umbenennen;
+/// Bibliothek, Papierkorb und Buchordner werden unmittelbar davor und danach an ihrer
+/// Kennung geprüft ([`checked_move`], lva#1312). Weicht eine Prüfung nach einer
+/// Bewegung ab, wird sofort angehalten: kein Rücklauf, kein Stempel, keine weitere
+/// Schreiboperation; die Meldung nennt alle Orte. Liefert der Datenträger keine
+/// Kennung (FAT, exFAT, manche Netzlaufwerke), wird weiterhin exklusiv und ohne
+/// Linkfolge eingelegt, aber ohne selbsttätigen Rücklauf.
+/// Liefert je eingelegtem Buch die Ordnerkennung des Ordners, der in den Papierkorb
+/// ging (ohne Kennung `None`): an sie bindet „sofort endgültig löschen“ (lva#1312).
+fn trash_locked(root: &Path, ids: &[String], kaskade: bool) -> Result<Vec<PurgeChoice>, String> {
+    trash_locked_halt(root, ids, kaskade, &std::cell::Cell::new(false))
+}
+
+/// Wie [`trash_locked`]; `halt` wird gesetzt, wenn danach nichts mehr geschrieben
+/// werden darf (lva#1312 C9): eine Bewegung ist unklar ausgegangen oder der Rücklauf
+/// hat nicht alles zurückgelegt. Ein Aufrufer nimmt dann auch eigene Schritte nicht
+/// zurück.
+pub(super) fn trash_locked_halt(
+    root: &Path,
+    ids: &[String],
+    kaskade: bool,
+    halt: &std::cell::Cell<bool>,
+) -> Result<Vec<PurgeChoice>, String> {
     // Mit Kaskade wandern Seiten: Leser sollen keinen halben Stand sehen
     // (Sperrreihenfolge: Bibliothek vor Seiten).
     let _pages = kaskade.then(crate::commands::pages::lock);
     std::fs::create_dir_all(root.join(TRASH)).map_err(|e| e.to_string())?;
-    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let undo = |moved: &[(PathBuf, PathBuf)]| {
-        for (from, to) in moved.iter().rev() {
-            let _ = std::fs::rename(to, from);
+    let no_id = |p: &Path| matches!(dir_check(p), Err(DirFault::NoId));
+    let chain = if no_id(root) || no_id(&root.join(TRASH)) {
+        None
+    } else {
+        match TrashChain::open(root)
+            .map_err(|e| e.replace("nichts zurückgeholt", "nichts entfernt"))?
+        {
+            Some(c) => Some(c),
+            None => return Err("Papierkorb nicht anlegbar; nichts entfernt.".into()),
         }
+    };
+    type Id = crate::managers::model::download::safe::Identity;
+    let mut moved: Vec<(PathBuf, PathBuf, Id)> = Vec::new();
+    let mut taken: Vec<PurgeChoice> = Vec::new();
+    // Rücklauf: nur geprüft und exklusiv; gelingt einer nicht, bleibt alles Weitere,
+    // wie es ist, und die Meldung nennt den Ort.
+    let undo = |moved: &[(PathBuf, PathBuf, Id)]| -> String {
+        let Some(chain) = &chain else {
+            return String::new();
+        };
+        for (from, to, id) in moved.iter().rev() {
+            if !matches!(checked_move(chain, to, Some(*id), from), Moved::Done) {
+                halt.set(true);
+                return format!(
+                    " Nicht zurückgelegt, bitte nachsehen: {}, {}.",
+                    to.display(),
+                    from.display()
+                );
+            }
+        }
+        String::new()
     };
     for id in ids {
         let dir = book_dir(root, id)?;
-        if !dir.is_dir() {
-            continue;
-        }
         let to = trash_dir(root, id)?;
+        let fail = |moved: &[(PathBuf, PathBuf, Id)], msg: String| -> String {
+            let left = undo(moved);
+            karte_neu(root);
+            format!("{msg}{left}")
+        };
+        let source = match dir_check(&dir) {
+            Ok(None) => continue,
+            Ok(Some(i)) => Some(i),
+            Err(DirFault::NoId) if chain.is_none() => None,
+            Err(DirFault::NoId) => {
+                return Err(fail(
+                    &moved,
+                    format!("{}", no_id_message(&dir.display().to_string()))
+                        .replace("nicht zurückgeholt", "nicht entfernt"),
+                ))
+            }
+            Err(DirFault::NotPlain) => {
+                return Err(fail(
+                    &moved,
+                    format!(
+                        "{} ist kein gewöhnlicher Ordner; nichts entfernt.",
+                        dir.display()
+                    ),
+                ))
+            }
+            Err(DirFault::Io(e)) => {
+                return Err(fail(
+                    &moved,
+                    format!("{} nicht prüfbar: {e}; nichts entfernt.", dir.display()),
+                ))
+            }
+        };
+        // Eine offene endgültige Löschung dieser Kennung nimmt kein neues Buch auf.
+        match crate::library_layout::loeschung_offen(&to) {
+            Ok(false) => {}
+            Ok(true) => {
+                return Err(fail(
+                    &moved,
+                    format!(
+                        "Das endgültige Löschen eines früheren „{id}“ ist unterbrochen. Bitte \
+                         es erst im Papierkorb erneut endgültig löschen; nichts entfernt."
+                    ),
+                ))
+            }
+            Err(e) => return Err(fail(&moved, e)),
+        }
         // Ein älterer Papierkorb-Eintrag desselben Buchs wird nie ersetzt: er bliebe
         // sonst auch für „Rückgängig“ verloren. Erst wiederherstellen oder löschen.
-        if to.exists() {
-            undo(&moved);
-            karte_neu(root);
-            return Err(format!(
-                "Im Papierkorb liegt schon ein älterer Eintrag von „{id}“. Bitte ihn erst \
-                 wiederherstellen oder endgültig löschen; nichts entfernt."
+        if !surely_missing(&to) {
+            return Err(fail(
+                &moved,
+                format!(
+                    "Im Papierkorb liegt schon ein älterer Eintrag von „{id}“. Bitte ihn erst \
+                     wiederherstellen oder endgültig löschen; nichts entfernt."
+                ),
             ));
         }
         if let Err(e) = kaskade_vorbereiten(root, &dir, kaskade) {
-            undo(&moved);
-            karte_neu(root);
-            return Err(e);
+            return Err(fail(&moved, e));
         }
-        if let Err(e) = std::fs::rename(&dir, &to) {
-            undo(&moved);
-            karte_neu(root);
-            return Err(format!("Entfernen fehlgeschlagen: {e}"));
+        match (&chain, source) {
+            (Some(chain), Some(source)) => match checked_move(chain, &dir, Some(source), &to) {
+                Moved::Done => {
+                    taken.push(PurgeChoice {
+                        id: id.clone(),
+                        folder: Some(format!("{:x}-{:x}", source.volume, source.id)),
+                    });
+                    moved.push((dir, to.clone(), source))
+                }
+                Moved::Changed => {
+                    return Err(fail(
+                        &moved,
+                        format!(
+                            "{} hat sich vor dem Entfernen geändert; nichts entfernt.",
+                            dir.display()
+                        ),
+                    ))
+                }
+                Moved::Failed(e) => {
+                    return Err(fail(&moved, format!("Entfernen fehlgeschlagen: {e}")))
+                }
+                Moved::Unclear => {
+                    // Sofort anhalten: kein Rücklauf, kein Stempel, nichts weiter.
+                    halt.set(true);
+                    return Err(format!(
+                        "Nach dem Entfernen weicht ein Ordner ab; nichts weiter geändert. \
+                         Bitte nachsehen: {}, {}, {}.",
+                        dir.display(),
+                        to.display(),
+                        root.join(TRASH).display()
+                    ));
+                }
+            },
+            _ => {
+                // Ohne Kennung: exklusiv und ohne Linkfolge, aber ohne Rücklauf; die
+                // Kette wird davor und danach geprüft (lva#1312 C11).
+                if let Err((e, stop)) = ohne_kennung_bewegen(root, &dir, &to) {
+                    if stop {
+                        halt.set(true);
+                        return Err(e);
+                    }
+                    karte_neu(root);
+                    return Err(format!("Entfernen fehlgeschlagen: {e}"));
+                }
+                taken.push(PurgeChoice {
+                    id: id.clone(),
+                    folder: None,
+                });
+            }
         }
-        let _ = std::fs::write(to.join(TRASH_STAMP), format!("{}", now_ms() as i64));
-        moved.push((dir, to));
+        write_stamp(&to);
     }
     if kaskade {
         karte_neu(root);
     }
-    Ok(())
+    Ok(taken)
 }
 
-/// Bücher aus dem Papierkorb zurückholen. Ein Buch, dessen Kennung inzwischen
-/// wieder belegt ist, bleibt im Papierkorb (Fehlermeldung nennt es).
-fn restore_in(root: &Path, ids: &[String]) -> Result<Vec<LibraryBook>, String> {
+/// Ergebnis des Zurückholens: die Bücher und, wo ein Ordner ohne Buchdaten im Weg
+/// lag, wohin er gerettet wurde.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+pub struct LibraryRestore {
+    pub books: Vec<LibraryBook>,
+    /// Pfade der beiseitegelegten Ordner ohne Buchdaten (`.verwaist-…`).
+    pub rescued: Vec<String>,
+}
+
+/// Laufsperre des Abgleichs (`SyncEngine::account_guard`). Wer sie hält, schließt
+/// jeden Schreiber im Buchordner aus: Download und Einordnung laufen in einem Lauf
+/// (`sync/engine.rs`), die dauerhafte Vormerkung steht in `sync.json`.
+type RunGuard<'a> = tokio::sync::MutexGuard<'a, ()>;
+
+#[cfg(test)]
+thread_local! {
+    /// Testnaht: Ordner, für die der Datenträger keine Datei-Kennung liefert.
+    static NO_ID: std::cell::Cell<Option<fn(&Path) -> bool>> = const { std::cell::Cell::new(None) };
+    /// Testnaht: zwischen der Prüfung vor einer Bewegung und dem Umbenennen.
+    static IN_MOVE: std::cell::Cell<Option<fn(&Path, &Path)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Warum ein Ordner nicht als echter Ordner mit Kennung gilt.
+#[derive(Debug)]
+enum DirFault {
+    /// Link, Junction, Reparse-Punkt oder etwas anderes als ein Ordner.
+    NotPlain,
+    /// Der Datenträger liefert keine Datei-Kennung (etwa FAT, manche Netzlaufwerke).
+    NoId,
+    Io(std::io::Error),
+}
+
+/// Kennung eines echten Ordners, ohne einem Link oder Reparse-Punkt am letzten
+/// Namen zu folgen. `Ok(None)`: der Name fehlt sicher.
+fn dir_check(
+    path: &Path,
+) -> Result<Option<crate::managers::model::download::safe::Identity>, DirFault> {
+    use crate::managers::model::download::safe;
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(DirFault::Io(e)),
+        Ok(m) if !m.file_type().is_dir() => return Err(DirFault::NotPlain),
+        Ok(_) => {}
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_BACKUP_SEMANTICS (Ordner öffnen) | FILE_FLAG_OPEN_REPARSE_POINT.
+        options.custom_flags(0x0200_0000 | 0x0020_0000);
+    }
+    let dir = match options.open(path) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) if std::fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_dir()) => {
+            return Err(DirFault::NotPlain)
+        }
+        Err(e) => return Err(DirFault::Io(e)),
+    };
+    let info = safe::file_info(&dir).map_err(DirFault::Io)?;
+    if !info.is_dir || info.reparse {
+        return Err(DirFault::NotPlain);
+    }
+    #[cfg(test)]
+    if NO_ID.get().is_some_and(|f| f(path)) {
+        return Err(DirFault::NoId);
+    }
+    info.identity.map(Some).ok_or(DirFault::NoId)
+}
+
+/// Kennung eines echten Ordners; `None` bei allem anderen (auch Prüffehlern).
+fn dir_identity(path: &Path) -> Option<crate::managers::model::download::safe::Identity> {
+    dir_check(path).ok().flatten()
+}
+
+/// Name sicher nicht belegt: nur `NotFound` zählt, jeder Prüffehler nicht.
+fn surely_missing(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Ein echter Ordner (kein Link), in dem sicher keine `buch.json` und kein
+/// Abgleichstand (`sync.json`) liegen. Reste eines Abgleichs (`*.download`,
+/// `*.sync-<PID>`) hindern nicht: das Zurückholen hält die Laufsperre, also schreibt
+/// niemand mehr daran (Codex zu lva#1312). Jeder Prüffehler zählt als „nicht verwaist“.
+fn is_orphan_folder(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_dir())
+        && surely_missing(&dir.join("buch.json"))
+        && surely_missing(&dir.join("sync.json"))
+}
+
+/// Bibliothek und Papierkorb, wie sie zu Beginn geprüft wurden: echte Ordner ohne
+/// Link, Junction oder Reparse-Punkt, mit Kennung. Vor und nach jeder Bewegung wird
+/// beides erneut verglichen (Codex zu lva#1312).
+struct TrashChain {
+    lib: PathBuf,
+    lib_id: crate::managers::model::download::safe::Identity,
+    trash: PathBuf,
+    trash_id: crate::managers::model::download::safe::Identity,
+}
+
+impl TrashChain {
+    /// `Ok(None)`: es gibt keinen Papierkorb, also nichts zurückzuholen.
+    fn open(root: &Path) -> Result<Option<Self>, String> {
+        let check = |p: &Path| match dir_check(p) {
+            Ok(id) => Ok(id),
+            Err(DirFault::NotPlain) => Err(format!(
+                "{} ist kein gewöhnlicher Ordner (Link oder Verknüpfung); nichts zurückgeholt.",
+                p.display()
+            )),
+            Err(DirFault::NoId) => Err(no_id_message(&p.display().to_string())),
+            Err(DirFault::Io(e)) => Err(format!(
+                "{} nicht prüfbar ({e}); nichts zurückgeholt.",
+                p.display()
+            )),
+        };
+        let Some(lib_id) = check(root)? else {
+            return Ok(None);
+        };
+        let trash = root.join(TRASH);
+        let Some(trash_id) = check(&trash)? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            lib: root.to_path_buf(),
+            lib_id,
+            trash,
+            trash_id,
+        }))
+    }
+
+    /// Bibliothek und Papierkorb sind noch dieselben Ordner.
+    fn intact(&self) -> bool {
+        dir_identity(&self.lib) == Some(self.lib_id)
+            && dir_identity(&self.trash) == Some(self.trash_id)
+    }
+}
+
+fn no_id_message(what: &str) -> String {
+    format!(
+        "Der Datenträger liefert keine Datei-Kennung (etwa FAT oder manche Netzlaufwerke); \
+         ein Austausch von Ordnern ist dort nicht prüfbar, nicht zurückgeholt: {what}. \
+         Die Bibliothek bitte auf einen NTFS- oder APFS-Datenträger legen."
+    )
+}
+
+/// Ausgang einer geprüften Bewegung.
+enum Moved {
+    Done,
+    /// Vorher geprüft und abgewichen: nichts bewegt.
+    Changed,
+    /// Umbenennen gescheitert: nichts bewegt.
+    Failed(crate::buch_dateien::AtomarFehler),
+    /// Bewegt, aber die Prüfung danach weicht ab: nichts weiter tun, Orte melden.
+    Unclear,
+}
+
+/// Ordner `from` exklusiv nach `to` umbenennen. Unmittelbar davor und danach müssen
+/// Bibliothek und Papierkorb dieselben sein und `from` bzw. danach `to` den Ordner
+/// `id` nennen (ohne Kennung: nur die Kette).
+fn checked_move(
+    chain: &TrashChain,
+    from: &Path,
+    id: Option<crate::managers::model::download::safe::Identity>,
+    to: &Path,
+) -> Moved {
+    if !chain.intact() || id.is_some_and(|id| dir_identity(from) != Some(id)) {
+        return Moved::Changed;
+    }
+    #[cfg(test)]
+    if let Some(hook) = IN_MOVE.get() {
+        hook(from, to)
+    }
+    if let Err(e) = crate::buch_dateien::verschieben_atomar(from, to) {
+        return Moved::Failed(e);
+    }
+    let landed = match id {
+        Some(id) => dir_identity(to) == Some(id),
+        None => surely_missing(from),
+    };
+    if chain.intact() && landed {
+        Moved::Done
+    } else {
+        Moved::Unclear
+    }
+}
+
+/// Bücher aus dem Papierkorb zurückholen (lva#1274 B1a, lva#1312). Wer aufruft,
+/// hält die Laufsperre des Abgleichs (`_run`). Der Entfernt-Stempel bleibt im
+/// zurückgeholten Ordner liegen; erst ein erneutes Entfernen setzt ihn neu.
+///
+/// Bibliothek, Papierkorb und beteiligte Buchordner werden ohne Linkfolge geprüft,
+/// vor und nach jeder Bewegung erneut ([`checked_move`]); es wird nur exklusiv
+/// umbenannt. Ein Buch, dessen Kennung belegt ist, bleibt im Papierkorb. Nur ein
+/// echter Ordner ohne `buch.json` und `sync.json` wird vorher unverändert
+/// beiseitegelegt; das Ergebnis nennt den Ort. Weicht eine Prüfung nach einer
+/// Bewegung ab, wird nichts weiter bereinigt, und die Meldung nennt die Orte.
+fn restore_in(root: &Path, ids: &[String], _run: &RunGuard<'_>) -> Result<LibraryRestore, String> {
     let _guard = lock();
     let _pages = crate::commands::pages::lock();
+    let chain = match TrashChain::open(root)? {
+        Some(c) => c,
+        None => return Ok(LibraryRestore::default()),
+    };
     let mut restored = Vec::new();
+    let mut rescued: Vec<String> = Vec::new();
     let mut blocked = Vec::new();
+    let mut refused = Vec::new();
+    let mut no_id = Vec::new();
     let mut failed = None;
-    let mut gone = Vec::new();
+    let mut interrupted = Vec::new();
     for id in ids {
         let Ok(from) = trash_dir(root, id) else {
             failed = Some(format!("Ungültige Kennung: {id}"));
             break;
         };
-        if !from.is_dir() {
-            continue;
-        }
+        let source_id = match dir_check(&from) {
+            Ok(None) => continue,
+            Ok(Some(i)) => i,
+            Err(DirFault::NotPlain) => {
+                refused.push(id.clone());
+                continue;
+            }
+            Err(DirFault::NoId) => {
+                no_id.push(id.clone());
+                continue;
+            }
+            Err(DirFault::Io(e)) => {
+                failed = Some(format!("Papierkorb von {id} nicht prüfbar: {e}"));
+                break;
+            }
+        };
         let to = book_dir(root, id)?;
-        if to.exists() {
-            blocked.push(id.clone());
-            continue;
-        }
-        // Unterbrochene endgültige Löschung: erst abschließen, nie ein halb
-        // gelöschtes Buch zurückholen.
-        let offen = match crate::library_layout::loeschung_offen(&from) {
-            Ok(o) => o,
+        let orphan_id = match dir_check(&to) {
+            Ok(None) => None,
+            Ok(Some(i)) if is_orphan_folder(&to) => Some(i),
+            Err(DirFault::NoId) => {
+                no_id.push(id.clone());
+                continue;
+            }
+            // Belegt ist alles außer einem sicher fehlenden Namen (auch ein Prüffehler).
+            _ => {
+                blocked.push(id.clone());
+                continue;
+            }
+        };
+        // Unterbrochene endgültige Löschung: nie von selbst fortsetzen und nie ein
+        // halb gelöschtes Buch zurückholen. Die Person bestätigt das Löschen erneut.
+        match crate::library_layout::loeschung_offen(&from) {
+            Ok(false) => {}
+            Ok(true) => {
+                interrupted.push(id.clone());
+                continue;
+            }
             Err(e) => {
                 failed = Some(e);
                 break;
             }
+        }
+        let places = |extra: &[&Path]| -> String {
+            let mut list = vec![from.display().to_string(), to.display().to_string()];
+            list.extend(extra.iter().map(|p| p.display().to_string()));
+            format!(" Bitte nachsehen: {}.", list.join(", "))
         };
-        if offen {
-            if let Some(data) = root.parent() {
-                if let Err(e) = crate::library_layout::buch_endgueltig_loeschen(data, &from) {
-                    failed = Some(format!("Löschen von {id} nicht abschließbar: {e}"));
+        // Den beiseitegelegten Ordner geprüft an seinen Platz zurück; misslingt das,
+        // nennt die Meldung, wo er jetzt liegt.
+        let put_back = |aside: &Path, expected, msg: &mut String| {
+            if !matches!(
+                checked_move(&chain, aside, Some(expected), &to),
+                Moved::Done
+            ) {
+                msg.push_str(&format!(
+                    " Der Ordner ohne Buchdaten ließ sich nicht sicher zurücklegen.{}",
+                    places(&[aside])
+                ));
+            }
+        };
+        #[cfg(test)]
+        if orphan_id.is_some() {
+            BEFORE_ASIDE.with(|h| {
+                if let Some(hook) = h.get() {
+                    hook(&from, &to)
+                }
+            });
+        }
+        let aside = match orphan_id {
+            Some(expected) => match orphan_aside(&chain, &to, id, expected) {
+                Ok(a) if is_orphan_folder(&a) => Some((a, expected)),
+                Ok(a) => {
+                    let mut msg = format!(
+                        "Zurückholen von {id} abgebrochen: Der Ordner an seinem Platz wurde \
+                         während der Prüfung verändert."
+                    );
+                    put_back(&a, expected, &mut msg);
+                    failed = Some(msg);
                     break;
                 }
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
+            },
+            None => None,
+        };
+        #[cfg(test)]
+        if aside.is_some() {
+            AFTER_ASIDE.with(|h| {
+                if let Some(hook) = h.get() {
+                    hook(&from, &to)
+                }
+            });
+        }
+        #[cfg(test)]
+        BEFORE_MOVE.with(|h| {
+            if let Some(hook) = h.get() {
+                hook(&from, &to)
             }
-            gone.push(id.clone());
-            continue;
+        });
+        match checked_move(&chain, &from, Some(source_id), &to) {
+            Moved::Done => {}
+            Moved::Changed => {
+                let mut msg = format!(
+                    "Zurückholen von {id} abgebrochen: Bibliothek, Papierkorb oder der Ordner \
+                     im Papierkorb wurden während der Prüfung ausgetauscht; nichts zurückgeholt."
+                );
+                if let Some((a, e)) = &aside {
+                    put_back(a, *e, &mut msg);
+                }
+                failed = Some(msg);
+                break;
+            }
+            Moved::Failed(e) => {
+                let mut msg = format!("Zurückholen von {id} fehlgeschlagen: {e}");
+                if let Some((a, e)) = &aside {
+                    put_back(a, *e, &mut msg);
+                }
+                failed = Some(msg);
+                break;
+            }
+            Moved::Unclear => {
+                // Nach einer Abweichung wird nichts mehr geschrieben oder gelöscht, auch
+                // kein Rücklauf (lva#1312); die Meldung nennt alle Orte.
+                let mut msg = format!(
+                    "Zurückholen von {id} abgebrochen: Nach dem Verschieben stimmte die \
+                     Prüfung nicht; es wurde ausgetauscht."
+                );
+                let trash = root.join(TRASH);
+                let mut extra: Vec<&Path> = vec![root, trash.as_path()];
+                extra.extend(aside.iter().map(|(a, _)| a.as_path()));
+                msg.push_str(" Nichts weiter geändert.");
+                msg.push_str(&places(&extra));
+                failed = Some(msg);
+                break;
+            }
         }
-        if let Err(e) = std::fs::rename(&from, &to) {
-            failed = Some(format!("Zurückholen fehlgeschlagen: {e}"));
-            break;
+        if let Some((a, _)) = aside {
+            log::warn!("Ordner ohne Buchdaten beiseitegelegt: {}", a.display());
+            rescued.push(a.display().to_string());
         }
-        let _ = std::fs::remove_file(to.join(TRASH_STAMP));
         if let Some(book) = read_book(&to) {
             restored.push(book);
         }
@@ -2073,74 +2689,149 @@ fn restore_in(root: &Path, ids: &[String]) -> Result<Vec<LibraryBook>, String> {
     // Die Fassungen kamen mit dem Buch zurück (Löschkaskade); auch nach einem Fehler
     // sind schon zurückgeholte Bücher wieder da.
     karte_neu(root);
+    // Ein schon Geretteter wird auch nach einem späteren Fehler genannt.
+    let saved = |msg: String| {
+        if rescued.is_empty() {
+            msg
+        } else {
+            format!("{msg} Beiseitegelegt: {}", rescued.join(", "))
+        }
+    };
     if let Some(e) = failed {
-        return Err(e);
+        return Err(saved(e));
+    }
+    if !refused.is_empty() {
+        return Err(saved(format!(
+            "Im Papierkorb kein gewöhnlicher Ordner (Link oder Datei), nicht zurückgeholt: {}",
+            refused.join(", ")
+        )));
+    }
+    if !no_id.is_empty() {
+        return Err(saved(no_id_message(&no_id.join(", "))));
     }
     if !blocked.is_empty() {
-        return Err(format!("Schon wieder vorhanden: {}", blocked.join(", ")));
+        return Err(saved(format!(
+            "Schon wieder vorhanden: {}",
+            blocked.join(", ")
+        )));
     }
-    if !gone.is_empty() {
-        return Err(format!(
-            "Endgültiges Löschen war unterbrochen und ist jetzt abgeschlossen; nicht \
-             wiederherstellbar: {}",
-            gone.join(", ")
-        ));
+    if !interrupted.is_empty() {
+        return Err(saved(format!(
+            "Endgültiges Löschen war unterbrochen; bitte im Papierkorb erneut endgültig \
+             löschen. Nicht zurückgeholt: {}",
+            interrupted.join(", ")
+        )));
     }
-    Ok(restored)
+    Ok(LibraryRestore {
+        books: restored,
+        rescued,
+    })
 }
 
-/// Endgültig löschen: die genannten Bücher, ohne Angabe alles, was länger
-/// als [`TRASH_KEEP_MS`] im Papierkorb liegt.
-fn purge_in(root: &Path, ids: Option<&[String]>) -> Result<(), String> {
-    let _guard = lock();
-    let trash = root.join(TRASH);
-    // Löschkaskade: die Fassungen gehen mit, ihre Seiten verlassen den Index; der Sync
-    // meldet sie danach als gelöscht.
-    let endgueltig = |dir: &Path| -> Result<(), String> {
-        let Some(data) = root.parent() else {
-            return std::fs::remove_dir_all(dir).map_err(|e| format!("could not delete book: {e}"));
+/// Auf die Laufsperre warten (höchstens `wait`), dann zurückholen. Nach einer
+/// Zeitüberschreitung bleibt alles im Papierkorb; dort läuft nichts selbsttätig ab.
+fn restore_guarded<'a>(
+    root: &Path,
+    ids: &[String],
+    run: impl std::future::Future<Output = RunGuard<'a>>,
+    wait: std::time::Duration,
+) -> Result<LibraryRestore, String> {
+    // Die Frist entsteht erst im Laufzeitkontext (auch außerhalb von `spawn_blocking`).
+    let run = tauri::async_runtime::block_on(async move { tokio::time::timeout(wait, run).await })
+        .map_err(|_| {
+            "Der Abgleich läuft gerade. Nichts wurde zurückgeholt; die Einträge bleiben im \
+         Papierkorb. Bitte gleich noch einmal versuchen."
+                .to_string()
+        })?;
+    restore_in(root, ids, &run)
+}
+
+/// Den verwaisten Ordner `dir` als `.verwaist-<id>-<ms>[-n]` neben die Bücher legen,
+/// geprüft und ohne je zu ersetzen (lva#1274 B1a). Liefert den neuen Pfad.
+fn orphan_aside(
+    chain: &TrashChain,
+    dir: &Path,
+    id: &str,
+    expected: crate::managers::model::download::safe::Identity,
+) -> Result<PathBuf, String> {
+    let stamp = now_ms() as i64;
+    for n in 0..50u32 {
+        let name = if n == 0 {
+            format!(".verwaist-{id}-{stamp}")
+        } else {
+            format!(".verwaist-{id}-{stamp}-{n}")
         };
-        let _pages = crate::commands::pages::lock();
-        crate::library_layout::buch_endgueltig_loeschen(data, dir)
-            .map(|_| ())
-            .map_err(|e| format!("could not delete book: {e}"))
-    };
-    match ids {
-        Some(ids) => {
-            for id in ids {
-                // Auch ohne Ordner: eine unterbrochene Löschung (Absicht) abschließen.
-                endgueltig(&trash_dir(root, id)?)?;
+        let aside = chain.lib.join(name);
+        match checked_move(chain, dir, Some(expected), &aside) {
+            Moved::Done => return Ok(aside),
+            Moved::Failed(crate::buch_dateien::AtomarFehler::Belegt) => continue,
+            Moved::Changed => {
+                return Err(format!(
+                    "Zurückholen von {id} abgebrochen: Der Ordner an seinem Platz wurde \
+                     während der Prüfung ausgetauscht oder verändert; nichts geändert."
+                ))
             }
-        }
-        None => {
-            let Ok(entries) = std::fs::read_dir(&trash) else {
-                return Ok(());
-            };
-            let now = now_ms();
-            // Nur Buch-Einträge; Löschabsichten u. ä. gehören nicht dazu.
-            for entry in entries
-                .flatten()
-                .filter(|e| checked_id(&e.file_name().to_string_lossy()).is_ok())
-            {
-                // Ohne Stempel zählt die Änderungszeit des Ordners (das
-                // Verschieben setzt sie), nie „uralt“.
-                let stamp = removed_ms(&entry.path()).unwrap_or(now);
-                if now - stamp > TRASH_KEEP_MS {
-                    if let Err(e) = endgueltig(&entry.path()) {
-                        log::warn!("Papierkorb: alter Eintrag nicht gelöscht ({e})");
-                    }
-                }
+            Moved::Failed(e) => {
+                return Err(format!(
+                    "Zurückholen von {id} abgebrochen: Der Ordner ohne Buchdaten an seinem \
+                     Platz lässt sich nicht beiseitelegen ({e}); nichts geändert."
+                ))
+            }
+            Moved::Unclear => {
+                return Err(format!(
+                    "Zurückholen von {id} abgebrochen: Nach dem Beiseitelegen stimmte die \
+                     Prüfung nicht; nichts weiter geändert. Bitte nachsehen: {}, {}.",
+                    dir.display(),
+                    aside.display()
+                ))
             }
         }
     }
-    Ok(())
+    Err(format!(
+        "Zurückholen von {id} abgebrochen: kein freier Name zum Beiseitelegen; nichts geändert."
+    ))
+}
+
+/// Endgültig löschen, nur die ausdrücklich gewählten Bücher (lva#1312, Zuschnitt
+/// 0.31): Ohne Auswahl oder mit leerer Auswahl löscht die Bibliothek in ihrem
+/// Papierkorb nichts; ein Ablauf nach Zeit findet nicht statt. Jede Wahl ist an die
+/// Ordnerkennung gebunden, die die Person in der Liste gesehen hat: ein anderer Ordner
+/// unter demselben Namen wird nie gelöscht. Eine unterbrochene Löschung wird nur hier
+/// fortgesetzt, wenn die Person das Buch erneut wählt.
+///
+/// Liefert die Bücher, deren Löschung bestätigt und abgeschlossen ist; nur für sie
+/// räumt die Oberfläche Fortschritt und Aufträge ab.
+fn purge_in(root: &Path, picks: Option<&[PurgeChoice]>) -> Result<Vec<String>, String> {
+    let Some(picks) = picks.filter(|p| !p.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let _guard = lock();
+    // Löschkaskade: die Fassungen gehen mit, ihre Seiten verlassen den Index; der Sync
+    // meldet sie danach als gelöscht.
+    let Some(data) = root.parent() else {
+        return Err("Bibliothek ohne Datenordner; nichts gelöscht.".into());
+    };
+    let mut deleted = Vec::new();
+    for pick in picks {
+        let dir = trash_dir(root, &pick.id)?;
+        let _pages = crate::commands::pages::lock();
+        crate::library_layout::buch_endgueltig_loeschen_mit(
+            data,
+            &dir,
+            pick.folder.as_deref(),
+            &folder_token,
+        )
+        .map_err(|e| format!("could not delete book: {e}"))?;
+        deleted.push(pick.id.clone());
+    }
+    Ok(deleted)
 }
 
 /// Bücher in den Papierkorb legen; die Oberfläche bietet „Rückgängig“ an und
 /// löscht danach mit [`library_purge`] endgültig.
 #[tauri::command]
 #[specta::specta]
-pub async fn library_trash(app: AppHandle, ids: Vec<String>) -> Result<(), String> {
+pub async fn library_trash(app: AppHandle, ids: Vec<String>) -> Result<Vec<PurgeChoice>, String> {
     let _schutz = crate::projekte::versandschutz::bibliothek_schreiben().await;
     let root = library_root(&app)?;
     trash_in(&root, &ids)
@@ -2164,22 +2855,46 @@ pub fn library_sizes(app: AppHandle, ids: Vec<String>) -> Result<Vec<f64>, Strin
         .collect()
 }
 
+/// Bücher aus dem Papierkorb zurückholen. Vor der Bibliothekssperre hält der
+/// Befehl die Laufsperre des Abgleichs (lva#1312, Codex 2): ein laufender Lauf
+/// kann den Ordner eines Buchs im Papierkorb neu anlegen, um dort einen Download
+/// abzulegen; das Zurückholen soll diesen Ordner nie für verwaist halten oder
+/// dem Lauf unter den Füßen wegziehen. Läuft der Abgleich länger, bricht es ab,
+/// ohne etwas zu bewegen ([`restore_guarded`]); die Einträge bleiben im Papierkorb.
 #[tauri::command]
 #[specta::specta]
-pub async fn library_restore(app: AppHandle, ids: Vec<String>) -> Result<Vec<LibraryBook>, String> {
+pub async fn library_restore(app: AppHandle, ids: Vec<String>) -> Result<LibraryRestore, String> {
     let _schutz = crate::projekte::versandschutz::bibliothek_schreiben().await;
     let root = library_root(&app)?;
-    restore_in(&root, &ids)
+    tauri::async_runtime::spawn_blocking(move || {
+        let engine = app.state::<crate::sync::SyncEngine>();
+        restore_guarded(&root, &ids, engine.account_guard(), SYNC_PAUSE)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
-/// Endgültig löschen (`ids`), ohne Angabe nur, was länger als 30 Tage im
-/// Papierkorb liegt.
+/// Endgültig löschen, nur die gewählten Bücher, jeweils an die Ordnerkennung aus der
+/// Papierkorbliste gebunden; ohne Angabe oder mit leerer Liste geschieht nichts (kein
+/// Ablauf nach Zeit, lva#1312).
 #[tauri::command]
 #[specta::specta]
-pub async fn library_purge(app: AppHandle, ids: Option<Vec<String>>) -> Result<(), String> {
+pub async fn library_purge(
+    app: AppHandle,
+    picks: Option<Vec<PurgeChoice>>,
+) -> Result<Vec<String>, String> {
     let _schutz = crate::projekte::versandschutz::bibliothek_schreiben().await;
     let root = library_root(&app)?;
-    purge_in(&root, ids.as_deref())
+    purge_in(&root, picks.as_deref())
+}
+
+/// Lässt der Datenträger der Bibliothek endgültiges Löschen zu? Ohne Ordnerkennung
+/// (FAT, exFAT, manche Netzlaufwerke) nur Entfernen in den Papierkorb (lva#1312).
+#[tauri::command]
+#[specta::specta]
+pub fn library_purge_supported(app: AppHandle) -> Result<bool, String> {
+    let root = library_root(&app)?;
+    Ok(purge_supported(&root))
 }
 
 // ---------------------------------------------------------------------------
@@ -2214,7 +2929,8 @@ pub async fn library_split_edition(
     Ok(vec![kept, fresh])
 }
 
-/// Sprachfassung löschen (Grabstein, Dateien 30 Tage im Papierkorb).
+/// Sprachfassung löschen (Grabstein; die Dateien bleiben zum Wiederherstellen liegen,
+/// der Papierkorb der Bibliothek zeigt und löscht sie nicht).
 #[tauri::command]
 #[specta::specta]
 pub async fn library_remove_edition(
@@ -3043,18 +3759,34 @@ fn merge_commit_staged(
     Ok(warnings)
 }
 
-/// Verschiebt eine Datei; über Laufwerksgrenzen kopieren und löschen. Klappt
-/// das Löschen nach dem Kopieren nicht, verschwindet die Kopie wieder.
+/// Verschiebt eine Datei, ohne je etwas zu ersetzen (lva#1297, Punkte 7–9): ein
+/// einziges Umbenennen ohne Ersetzen. Über Laufwerksgrenzen wird nicht kopiert,
+/// sondern abgelehnt (Zuschnitt B1a, Codex zu lva#1312); die Datei bleibt, wo sie ist.
 fn move_file(from: &Path, to: &Path) -> Result<(), String> {
-    if std::fs::rename(from, to).is_ok() {
-        return Ok(());
-    }
-    std::fs::copy(from, to).map_err(|e| format!("Verschieben fehlgeschlagen: {e}"))?;
-    if let Err(e) = std::fs::remove_file(from) {
-        let _ = std::fs::remove_file(to);
-        return Err(format!("Verschieben fehlgeschlagen: {e}"));
-    }
-    Ok(())
+    move_file_via(from, to, crate::buch_dateien::verschieben_atomar)
+}
+
+/// Kern von [`move_file`]; Tests geben das Umbenennen vor.
+fn move_file_via(
+    from: &Path,
+    to: &Path,
+    rename: impl Fn(&Path, &Path) -> Result<(), crate::buch_dateien::AtomarFehler>,
+) -> Result<(), String> {
+    use crate::buch_dateien::AtomarFehler;
+    rename(from, to).map_err(|e| match e {
+        AtomarFehler::Belegt => format!(
+            "Verschieben abgebrochen: \u{201e}{}\u{201c} gibt es schon; nichts ersetzt.",
+            to.display()
+        ),
+        AtomarFehler::AndererDatentraeger => format!(
+            "Verschieben abgebrochen: \u{201e}{}\u{201c} und \u{201e}{}\u{201c} liegen auf \
+             verschiedenen Datenträgern. Über Laufwerksgrenzen wird nicht verschoben; \
+             nichts geändert.",
+            from.display(),
+            to.display()
+        ),
+        e => format!("Verschieben fehlgeschlagen: {e}; nichts geändert."),
+    })
 }
 
 // Bleibt für die Nachbesserung in B1 (lva#1297); bis dahin gesperrt.
@@ -3117,13 +3849,30 @@ fn merge_audio_in(
     let stage = target_audio_dir.join(format!(".neu-{}", now_ms() as i64));
     std::fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let rollback = |moved: &[(PathBuf, PathBuf)]| {
+    // Zurückrollen ersetzt nie. Der eigene Zwischenordner weicht nur leer
+    // (`remove_dir`); scheitert ein Rückweg, bleibt er samt Inhalt und wird genannt.
+    let rollback = |moved: &[(PathBuf, PathBuf)]| -> String {
+        #[cfg(test)]
+        VOR_RUECKLAUF.with(|h| {
+            if let Some(hook) = h.get() {
+                hook(moved)
+            }
+        });
+        let mut failed = Vec::new();
         for (from, to) in moved.iter().rev() {
             if let Err(e) = move_file(to, from) {
                 log::warn!("Zurückrollen von {} fehlgeschlagen: {e}", from.display());
+                failed.push(e);
             }
         }
-        let _ = std::fs::remove_dir_all(&stage);
+        if failed.is_empty() && std::fs::remove_dir(&stage).is_ok() {
+            return String::new();
+        }
+        format!(
+            " (Zurückrollen unvollständig, Dateien liegen in {}: {})",
+            stage.display(),
+            failed.join("; ")
+        )
     };
     let mut added: Vec<AudioTrack> = Vec::new();
     for (dir, book) in &sources {
@@ -3131,9 +3880,9 @@ fn merge_audio_in(
         for track in tracks_of(audio) {
             let from = dir.join("audio").join(&track.file);
             if !from.is_file() {
-                rollback(&moved);
+                let undo = rollback(&moved);
                 return Err(format!(
-                    "Die Datei \u{201e}{}\u{201c} von \u{201e}{}\u{201c} fehlt.",
+                    "Die Datei \u{201e}{}\u{201c} von \u{201e}{}\u{201c} fehlt.{undo}",
                     track.file, book.title
                 ));
             }
@@ -3146,8 +3895,8 @@ fn merge_audio_in(
             number += 1;
             let to = stage.join(&file);
             if let Err(e) = move_file(&from, &to) {
-                rollback(&moved);
-                return Err(e);
+                let undo = rollback(&moved);
+                return Err(format!("{e}{undo}"));
             }
             moved.push((from, to));
             added.push(AudioTrack {
@@ -3197,11 +3946,12 @@ fn merge_audio_in(
     }) {
         Ok(w) => w,
         Err(e) => {
-            rollback(&moved);
-            return Err(e);
+            let undo = rollback(&moved);
+            return Err(format!("{e}{undo}"));
         }
     };
-    let _ = std::fs::remove_dir_all(&stage);
+    // Leer nach dem Ablegen; sonst bleibt der Rest liegen.
+    let _ = std::fs::remove_dir(&stage);
     for w in &warnings {
         log::warn!("{w}");
     }
@@ -3264,6 +4014,161 @@ pub(crate) fn sync_book_dir(root: &Path, id: &str) -> Result<PathBuf, String> {
     book_dir(root, id)
 }
 
+/// Ein Buch im Abgleich aus dem Papierkorb `from` an seinen Platz `to` holen
+/// (lva#1312): exklusiv umbenennen, Bibliothek, Papierkorb und Ordner unmittelbar davor
+/// und danach an ihrer Kennung prüfen. Fehler: Meldung und, ob nach einer Abweichung
+/// nichts mehr geschrieben werden darf (`true`). Ohne Kennung des Datenträgers wird
+/// exklusiv und ohne Linkfolge verschoben. Ohne Ordner am Namen geschieht nichts.
+pub(crate) fn sync_untrash(root: &Path, from: &Path, to: &Path) -> Result<(), (String, bool)> {
+    let no_id = |p: &Path| matches!(dir_check(p), Err(DirFault::NoId));
+    let soft = |m: String| (m, false);
+    let source = match dir_check(from) {
+        Ok(None) => return Ok(()),
+        Ok(Some(i)) => Some(i),
+        Err(DirFault::NoId) => None,
+        Err(DirFault::NotPlain) => {
+            return Err(soft(format!(
+                "{} ist kein gewöhnlicher Ordner; nichts zurückgeholt.",
+                from.display()
+            )))
+        }
+        Err(DirFault::Io(e)) => {
+            return Err(soft(format!(
+                "{} nicht prüfbar ({e}); nichts zurückgeholt.",
+                from.display()
+            )))
+        }
+    };
+    let moved = |e| soft(format!("Buch aus dem Papierkorb zurückholen: {e}"));
+    if source.is_none() || no_id(root) || no_id(&root.join(TRASH)) {
+        return ohne_kennung_bewegen(root, from, to);
+    }
+    let Some(chain) = TrashChain::open(root).map_err(soft)? else {
+        return Err(soft(
+            "Papierkorb nicht prüfbar; nichts zurückgeholt.".into(),
+        ));
+    };
+    match checked_move(&chain, from, source, to) {
+        Moved::Done => Ok(()),
+        Moved::Changed => Err(soft(format!(
+            "{} hat sich vor dem Zurückholen geändert; nichts zurückgeholt.",
+            from.display()
+        ))),
+        Moved::Failed(e) => Err(moved(e)),
+        Moved::Unclear => Err((
+            format!(
+                "Nach dem Zurückholen weicht ein Ordner ab; nichts weiter geändert. Bitte \
+                 nachsehen: {}, {}, {}, {}.",
+                from.display(),
+                to.display(),
+                root.display(),
+                root.join(TRASH).display()
+            ),
+            true,
+        )),
+    }
+}
+
+/// Ohne Kennung des Datenträgers (lva#1312 C11): Bibliothek und Papierkorb müssen
+/// trotzdem echte Ordner sein, kein Link und kein Reparse-Punkt. Geprüft wird
+/// unmittelbar vor und nach jeder Bewegung ohne Kennung.
+fn kette_ohne_kennung(root: &Path) -> Result<(), String> {
+    for p in [root.to_path_buf(), root.join(TRASH)] {
+        match dir_check(&p) {
+            Ok(Some(_)) | Err(DirFault::NoId) => {}
+            Ok(None) => return Err(format!("{} fehlt.", p.display())),
+            Err(DirFault::NotPlain) => {
+                return Err(format!("{} ist kein gewöhnlicher Ordner.", p.display()))
+            }
+            Err(DirFault::Io(e)) => return Err(format!("{} nicht prüfbar: {e}.", p.display())),
+        }
+    }
+    Ok(())
+}
+
+/// Ohne Kennung exklusiv und ohne Linkfolge verschieben, mit der Prüfung der Kette
+/// davor und danach (lva#1312 C11). Nach der Bewegung ist eine Abweichung ein Halt.
+fn ohne_kennung_bewegen(root: &Path, from: &Path, to: &Path) -> Result<(), (String, bool)> {
+    kette_ohne_kennung(root).map_err(|e| (format!("{e} Nichts bewegt."), false))?;
+    crate::buch_dateien::verschieben_atomar(from, to)
+        .map_err(|e| (format!("Verschieben fehlgeschlagen: {e}"), false))?;
+    kette_ohne_kennung(root).map_err(|e| {
+        (
+            format!(
+                "Nach dem Verschieben weicht ein Ordner ab ({e}); nichts weiter geändert. \
+                 Bitte nachsehen: {}, {}.",
+                from.display(),
+                to.display()
+            ),
+            true,
+        )
+    })
+}
+
+/// Ein Buch im Abgleich (Grabstein) in den Papierkorb legen (lva#1312 C10): exklusiv
+/// umbenennen, nie einen Eintrag ersetzen (belegt: neuer Name mit Zeitstempel),
+/// Bibliothek, Papierkorb und Ordner davor und danach an ihrer Kennung prüfen.
+/// Ohne Ordner am Namen geschieht nichts.
+pub(crate) fn sync_trash(root: &Path, dir: &Path, name: &str) -> Result<(), (String, bool)> {
+    let soft = |m: String| (m, false);
+    let source = match dir_check(dir) {
+        Ok(None) => return Ok(()),
+        Ok(Some(i)) => Some(i),
+        Err(DirFault::NoId) => None,
+        Err(DirFault::NotPlain) => {
+            return Err(soft(format!(
+                "{} ist kein gewöhnlicher Ordner; nichts entfernt.",
+                dir.display()
+            )))
+        }
+        Err(DirFault::Io(e)) => {
+            return Err(soft(format!(
+                "{} nicht prüfbar ({e}); nichts entfernt.",
+                dir.display()
+            )))
+        }
+    };
+    let trash = root.join(TRASH);
+    match std::fs::create_dir(&trash) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => {
+            return Err(soft(format!(
+                "Papierkorb nicht anlegbar: {e}; nichts entfernt."
+            )))
+        }
+    }
+    let mut to = trash.join(name);
+    if !surely_missing(&to) {
+        to = trash.join(format!("{name}-{}", now_ms() as i64));
+    }
+    let no_id = |p: &Path| matches!(dir_check(p), Err(DirFault::NoId));
+    if source.is_none() || no_id(root) || no_id(&trash) {
+        return ohne_kennung_bewegen(root, dir, &to);
+    }
+    let Some(chain) = TrashChain::open(root).map_err(soft)? else {
+        return Err(soft("Papierkorb nicht prüfbar; nichts entfernt.".into()));
+    };
+    match checked_move(&chain, dir, source, &to) {
+        Moved::Done => Ok(()),
+        Moved::Changed => Err(soft(format!(
+            "{} hat sich vor dem Entfernen geändert; nichts entfernt.",
+            dir.display()
+        ))),
+        Moved::Failed(e) => Err(soft(format!("Buch in den Papierkorb legen: {e}"))),
+        Moved::Unclear => Err((
+            format!(
+                "Nach dem Entfernen weicht ein Ordner ab; nichts weiter geändert. Bitte \
+                 nachsehen: {}, {}, {}.",
+                dir.display(),
+                to.display(),
+                trash.display()
+            ),
+            true,
+        )),
+    }
+}
+
 pub(crate) fn sync_read_book(dir: &Path) -> Option<LibraryBook> {
     read_book(dir)
 }
@@ -3299,6 +4204,12 @@ pub(crate) const SYNC_MAX_PROGRESS_VALUE: usize = MAX_PROGRESS_VALUE;
 
 #[cfg(test)]
 mod tests {
+    /// Zurückholen mit einer tatsächlich gehaltenen (frischen) Laufsperre.
+    fn restore_t(root: &Path, ids: &[String]) -> Result<LibraryRestore, String> {
+        let run = tokio::sync::Mutex::new(());
+        let guard = run.blocking_lock();
+        restore_in(root, ids, &guard)
+    }
     use super::*;
 
     fn import_dir(tag: &str) -> PathBuf {
@@ -3477,11 +4388,820 @@ mod tests {
         write_book(&trash, &LibraryBook { id: id.into(), ..Default::default() }).unwrap();
         std::fs::create_dir_all(root.join(id)).unwrap();
         std::fs::write(root.join(id).join("buch.json"), b"{kaputt").unwrap();
-        let err = restore_in(&root, &[id.to_string()]).unwrap_err();
+        let err = restore_t(&root, &[id.to_string()]).unwrap_err();
         assert!(err.contains(id), "{err}");
         assert_eq!(std::fs::read(root.join(id).join("buch.json")).unwrap(), b"{kaputt");
         assert!(trash.join("buch.json").is_file());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn trashed_book(root: &Path, id: &str, title: &str) -> PathBuf {
+        let trash = root.join(TRASH).join(id);
+        std::fs::create_dir_all(&trash).unwrap();
+        write_book(
+            &trash,
+            &LibraryBook {
+                id: id.into(),
+                title: title.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        trash
+    }
+
+    fn aside_dirs(root: &Path, id: &str) -> Vec<PathBuf> {
+        std::fs::read_dir(root)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(&format!(".verwaist-{id}-"))
+            })
+            .map(|e| e.path())
+            .collect()
+    }
+
+    /// B1a: Ein echter Ordner ohne Buchdaten wird beiseitegelegt, das Buch kommt
+    /// zurück, und das Ergebnis nennt den Rettungsort.
+    #[test]
+    fn restore_sets_an_orphan_folder_aside_and_reports_where() {
+        let root = import_dir("rueckholen-verwaist");
+        let id = "book_2";
+        trashed_book(&root, id, "Zurück");
+        std::fs::create_dir_all(root.join(id).join("audio")).unwrap();
+        std::fs::write(root.join(id).join("audio").join("teil_001.mp3"), b"rest").unwrap();
+        let r = restore_t(&root, &[id.to_string()]).unwrap();
+        assert_eq!(r.books.len(), 1);
+        assert_eq!(read_book(&root.join(id)).unwrap().title, "Zurück");
+        let aside = aside_dirs(&root, id);
+        assert_eq!(aside.len(), 1);
+        assert_eq!(r.rescued, vec![aside[0].display().to_string()]);
+        assert_eq!(
+            std::fs::read(aside[0].join("audio").join("teil_001.mp3")).unwrap(),
+            b"rest"
+        );
+        assert!(
+            list_books(&root).iter().all(|b| b.id == id),
+            "Rettung zählt nicht als Buch"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Gegenproben: Datei am Platz, Abgleichstand (wartender Abgleich), Link als
+    /// Buchdaten oder als Ordner. Alles blockiert, nichts ändert sich.
+    #[test]
+    fn restore_blocks_on_anything_but_a_surely_orphaned_folder() {
+        type Setup = fn(&Path);
+        let cases: Vec<(&str, Setup)> = vec![
+            ("datei", |p: &Path| std::fs::write(p, b"datei").unwrap()),
+            ("abgleich", |p: &Path| {
+                std::fs::create_dir_all(p).unwrap();
+                std::fs::write(p.join("sync.json"), b"{}").unwrap();
+            }),
+            #[cfg(unix)]
+            ("buchdaten-link", |p: &Path| {
+                std::fs::create_dir_all(p).unwrap();
+                std::os::unix::fs::symlink(p.join("nirgends.json"), p.join("buch.json")).unwrap();
+            }),
+            #[cfg(unix)]
+            ("ordner-link", |p: &Path| {
+                let echt = p.with_file_name("echt");
+                std::fs::create_dir_all(&echt).unwrap();
+                std::os::unix::fs::symlink(&echt, p).unwrap();
+            }),
+        ];
+        for (name, setup) in cases {
+            let root = import_dir(&format!("rueckholen-block-{name}"));
+            let id = "book_2";
+            let trash = trashed_book(&root, id, "Zurück");
+            let target = root.join(id);
+            setup(&target);
+            let before = std::fs::symlink_metadata(&target).unwrap().file_type();
+            let err = restore_t(&root, &[id.to_string()]).unwrap_err();
+            assert!(err.contains(id), "{name}: {err}");
+            assert_eq!(
+                std::fs::symlink_metadata(&target).unwrap().file_type(),
+                before,
+                "{name}"
+            );
+            assert!(trash.join("buch.json").is_file(), "{name}");
+            assert!(aside_dirs(&root, id).is_empty(), "{name}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    fn occupy_target(_from: &Path, to: &Path) {
+        std::fs::write(to, b"konkurrent").unwrap();
+    }
+
+    fn take_trash_away(from: &Path, _to: &Path) {
+        std::fs::rename(from, from.with_file_name("weg")).unwrap();
+    }
+
+    /// Scheitert das Zurückholen nach dem Beiseitelegen: Mit freiem Platz kommt der
+    /// Ordner zurück. Belegt ein Konkurrent den Platz, wird er nicht ersetzt, und die
+    /// Meldung nennt den Rettungsort.
+    #[test]
+    fn restore_failure_after_setting_aside_puts_back_or_names_the_rescue() {
+        for (name, hook, back) in [
+            ("zurueck", take_trash_away as fn(&Path, &Path), true),
+            ("konkurrent", occupy_target as fn(&Path, &Path), false),
+        ] {
+            let root = import_dir(&format!("rueckholen-rueckweg-{name}"));
+            let id = "book_2";
+            trashed_book(&root, id, "Zurück");
+            std::fs::create_dir_all(root.join(id).join("audio")).unwrap();
+            std::fs::write(root.join(id).join("audio").join("teil_001.mp3"), b"rest").unwrap();
+            AFTER_ASIDE.with(|h| h.set(Some(hook)));
+            let err = restore_t(&root, &[id.to_string()]).unwrap_err();
+            AFTER_ASIDE.with(|h| h.set(None));
+            assert!(err.contains(id), "{name}: {err}");
+            if back {
+                assert_eq!(
+                    std::fs::read(root.join(id).join("audio").join("teil_001.mp3")).unwrap(),
+                    b"rest",
+                    "{name}"
+                );
+                assert!(aside_dirs(&root, id).is_empty(), "{name}");
+            } else {
+                assert_eq!(
+                    std::fs::read(root.join(id)).unwrap(),
+                    b"konkurrent",
+                    "{name}"
+                );
+                let aside = aside_dirs(&root, id);
+                assert_eq!(aside.len(), 1, "{name}");
+                assert!(
+                    err.contains(&aside[0].display().to_string()),
+                    "{name}: {err}"
+                );
+                assert_eq!(
+                    std::fs::read(aside[0].join("audio").join("teil_001.mp3")).unwrap(),
+                    b"rest"
+                );
+                assert!(root.join(TRASH).join(id).join("buch.json").is_file());
+            }
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    fn swap_target_dir(_from: &Path, to: &Path) {
+        std::fs::rename(to, to.with_file_name("geprueft")).unwrap();
+        std::fs::create_dir_all(to).unwrap();
+        std::fs::write(to.join("fremd.txt"), b"fremd").unwrap();
+    }
+
+    fn swap_trash_dir(from: &Path, _to: &Path) {
+        std::fs::rename(from, from.with_file_name("geprueft")).unwrap();
+        std::fs::create_dir_all(from).unwrap();
+        std::fs::write(from.join("fremd.txt"), b"fremd").unwrap();
+    }
+
+    /// Codex 3 (lva#1312): Wird der geprüfte Ordner am Platz des Buchs oder im
+    /// Papierkorb vor dem Verschieben ausgetauscht, bricht das Zurückholen ab, legt
+    /// alles an seinen Ort zurück und löscht nichts.
+    #[test]
+    fn restore_refuses_swapped_folders_and_puts_everything_back() {
+        // Ordner am Platz des Buchs ausgetauscht.
+        let root = import_dir("rueckholen-tausch-ziel");
+        let id = "book_2";
+        let trash = trashed_book(&root, id, "Zurück");
+        std::fs::create_dir_all(root.join(id).join("audio")).unwrap();
+        std::fs::write(root.join(id).join("audio").join("teil_001.mp3"), b"rest").unwrap();
+        BEFORE_ASIDE.with(|h| h.set(Some(swap_target_dir)));
+        let err = restore_t(&root, &[id.to_string()]).unwrap_err();
+        BEFORE_ASIDE.with(|h| h.set(None));
+        assert!(err.contains("ausgetauscht"), "{err}");
+        assert_eq!(
+            std::fs::read(root.join(id).join("fremd.txt")).unwrap(),
+            b"fremd"
+        );
+        assert_eq!(
+            std::fs::read(root.join("geprueft").join("audio").join("teil_001.mp3")).unwrap(),
+            b"rest"
+        );
+        assert!(aside_dirs(&root, id).is_empty());
+        assert!(trash.join("buch.json").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+
+        // Ordner im Papierkorb ausgetauscht.
+        let root = import_dir("rueckholen-tausch-korb");
+        let trash = trashed_book(&root, id, "Zurück");
+        BEFORE_MOVE.with(|h| h.set(Some(swap_trash_dir)));
+        let err = restore_t(&root, &[id.to_string()]).unwrap_err();
+        BEFORE_MOVE.with(|h| h.set(None));
+        assert!(err.contains("ausgetauscht"), "{err}");
+        assert!(surely_missing(&root.join(id)), "nichts am Platz des Buchs");
+        assert_eq!(std::fs::read(trash.join("fremd.txt")).unwrap(), b"fremd");
+        assert!(trash.with_file_name("geprueft").join("buch.json").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Codex 3: Ein Link im Papierkorb wird nie zurückgeholt; Link und sein Ziel
+    /// samt Ablaufstempel bleiben unberührt, die Meldung nennt das Buch.
+    #[cfg(unix)]
+    #[test]
+    fn restore_refuses_a_link_in_the_trash() {
+        let root = import_dir("rueckholen-link");
+        let id = "book_2";
+        let real = root.join("anderswo");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join(TRASH_STAMP), b"1").unwrap();
+        std::fs::create_dir_all(root.join(TRASH)).unwrap();
+        std::os::unix::fs::symlink(&real, root.join(TRASH).join(id)).unwrap();
+        let err = restore_t(&root, &[id.to_string()]).unwrap_err();
+        assert!(
+            err.contains(id) && err.contains("kein gewöhnlicher Ordner"),
+            "{err}"
+        );
+        assert!(std::fs::symlink_metadata(root.join(TRASH).join(id))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(real.join(TRASH_STAMP).is_file());
+        assert!(surely_missing(&root.join(id)));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Uralter, gültiger Stempel: früher wäre der Eintrag abgelaufen, jetzt nie (lva#1312).
+    fn old_stamp(dir: &Path) {
+        std::fs::write(dir.join(TRASH_STAMP), b"1").unwrap();
+    }
+
+    /// Wie die Oberfläche: jede Wahl mit der Ordnerkennung, die die Liste gerade zeigt.
+    /// Löschabsicht, wie `buch_endgueltig_loeschen` sie schreibt: mit der Kennung
+    /// des Papierkorb-Ordners.
+    fn absicht_mit_kennung(root: &Path, id: &str) -> String {
+        let token = folder_token(&root.join(TRASH).join(id)).unwrap().unwrap();
+        serde_json::json!({ "buch": id, "seiten": [], "ordner": token }).to_string()
+    }
+
+    fn purge_ids(root: &Path, ids: &[String]) -> Result<Vec<String>, String> {
+        let picks: Vec<PurgeChoice> = ids
+            .iter()
+            .map(|id| PurgeChoice {
+                id: id.clone(),
+                // Wie die Liste im Papierkorb: Ordner, Löschort, sonst die Absicht.
+                folder: trash_list_in(root)
+                    .into_iter()
+                    .find(|e| &e.book.id == id)
+                    .and_then(|e| e.folder)
+                    .or_else(|| folder_token(&root.join(TRASH).join(id)).ok().flatten()),
+            })
+            .collect();
+        purge_in(root, Some(&picks))
+    }
+
+    fn free_run() -> tokio::sync::Mutex<()> {
+        tokio::sync::Mutex::new(())
+    }
+
+    fn restore_free(root: &Path, ids: &[String]) -> Result<LibraryRestore, String> {
+        let run = free_run();
+        restore_guarded(root, ids, run.lock(), std::time::Duration::from_secs(5))
+    }
+
+    /// Bibliothek oder Papierkorb als Link: nichts wird bewegt, nichts am Linkziel.
+    #[cfg(unix)]
+    #[test]
+    fn restore_refuses_a_linked_library_or_trash() {
+        // Papierkorb als Link auf einen fremden Ordner mit einem Eintrag samt Stempel.
+        let root = scratch("rueck-korb-link");
+        let foreign = root.with_file_name("fremd");
+        std::fs::create_dir_all(foreign.join("book_2")).unwrap();
+        old_stamp(&foreign.join("book_2"));
+        std::os::unix::fs::symlink(&foreign, root.join(TRASH)).unwrap();
+        let err = restore_t(&root, &["book_2".into()]).unwrap_err();
+        assert!(err.contains("kein gewöhnlicher Ordner"), "{err}");
+        assert!(surely_missing(&root.join("book_2")));
+        assert!(foreign.join("book_2").join(TRASH_STAMP).is_file());
+        // Bibliothek als Link.
+        let real = root.with_file_name("echt");
+        std::fs::create_dir_all(&real).unwrap();
+        trashed_book(&real, "book_3", "Zurück");
+        let linked = root.with_file_name("verlinkt");
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+        let err = restore_t(&linked, &["book_3".into()]).unwrap_err();
+        assert!(err.contains("kein gewöhnlicher Ordner"), "{err}");
+        assert!(real.join(TRASH).join("book_3").join("buch.json").is_file());
+        assert!(surely_missing(&real.join("book_3")));
+    }
+
+    fn swap_trash_for_link(from: &Path, _to: &Path) {
+        let trash = from.parent().unwrap();
+        let foreign = trash.parent().unwrap().with_file_name("fremd-korb");
+        std::fs::create_dir_all(foreign.join("book_2")).unwrap();
+        std::fs::write(foreign.join("book_2").join(TRASH_STAMP), b"fremd").unwrap();
+        std::fs::rename(trash, trash.with_file_name("korb-alt")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&foreign, trash).unwrap();
+        #[cfg(not(unix))]
+        std::fs::rename(&foreign, trash).unwrap();
+    }
+
+    /// Austausch des Papierkorbs zwischen der Prüfung und dem Umbenennen: die Prüfung
+    /// danach weicht ab, nichts wird weiter bereinigt, die Meldung nennt die Orte, und
+    /// der fremde Stempel bleibt.
+    #[test]
+    fn restore_after_a_swapped_parent_cleans_nothing_and_names_the_places() {
+        let root = scratch("rueck-eltern");
+        trashed_book(&root, "book_2", "Zurück");
+        IN_MOVE.with(|h| h.set(Some(swap_trash_for_link)));
+        let err = restore_t(&root, &["book_2".into()]).unwrap_err();
+        IN_MOVE.with(|h| h.set(None));
+        assert!(err.contains("Bitte nachsehen"), "{err}");
+        assert!(
+            err.contains(&root.join("book_2").display().to_string()),
+            "{err}"
+        );
+        let foreign = root.parent().unwrap().with_file_name("fremd-korb");
+        let _cleanup = (foreign.clone(),);
+        // Fremder Inhalt: Stempel nicht entfernt, wo immer er jetzt liegt.
+        let stamp_kept = [root.join("book_2"), foreign.join("book_2")]
+            .iter()
+            .any(|d| std::fs::read(d.join(TRASH_STAMP)).is_ok_and(|b| b == b"fremd"));
+        assert!(stamp_kept);
+        assert!(root
+            .join("korb-alt")
+            .join("book_2")
+            .join("buch.json")
+            .is_file());
+        let _ = std::fs::remove_dir_all(&foreign);
+    }
+
+    #[cfg(unix)]
+    fn stamp_to_link(dir: &Path) {
+        let foreign = dir.with_file_name("fremd-stempel");
+        std::fs::write(&foreign, b"fremd").unwrap();
+        std::fs::remove_file(dir.join(TRASH_STAMP)).unwrap();
+        std::os::unix::fs::symlink(&foreign, dir.join(TRASH_STAMP)).unwrap();
+    }
+
+    /// Der Stempel bleibt nach dem Zurückholen stehen (lva#1312). Erneutes Entfernen
+    /// ersetzt ihn sicher; ist er ein Link, bleiben Link und Ziel unverändert.
+    #[test]
+    fn restore_keeps_the_stamp_and_retrash_replaces_it_safely() {
+        let root = scratch("rueck-stempel");
+        let trash = trashed_book(&root, "book_2", "Zurück");
+        old_stamp(&trash);
+        restore_free(&root, &["book_2".into()]).unwrap();
+        let stamp = root.join("book_2").join(TRASH_STAMP);
+        assert_eq!(std::fs::read(&stamp).unwrap(), b"1", "Stempel bleibt");
+        // Rest einer früheren Zwischendatei mit derselben Prozessnummer blockiert nicht.
+        let rest = root
+            .join("book_2")
+            .join(format!("{TRASH_STAMP}.neu-{}", std::process::id()));
+        std::fs::write(&rest, b"rest").unwrap();
+        trash_in(&root, &["book_2".into()]).unwrap();
+        assert_eq!(
+            std::fs::read(trash.join(rest.file_name().unwrap())).unwrap(),
+            b"rest"
+        );
+        std::fs::remove_file(trash.join(rest.file_name().unwrap())).unwrap();
+        let neu = std::fs::read_to_string(trash.join(TRASH_STAMP)).unwrap();
+        assert_ne!(neu, "1", "neuer Stempel");
+        assert!(neu.trim().parse::<u64>().is_ok(), "{neu}");
+        let reste: Vec<_> = std::fs::read_dir(&trash)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".neu-"))
+            .collect();
+        assert!(reste.is_empty(), "keine Zwischendatei");
+        #[cfg(unix)]
+        {
+            restore_free(&root, &["book_2".into()]).unwrap();
+            stamp_to_link(&root.join("book_2"));
+            trash_in(&root, &["book_2".into()]).unwrap();
+            assert!(std::fs::symlink_metadata(trash.join(TRASH_STAMP))
+                .unwrap()
+                .file_type()
+                .is_symlink());
+            assert_eq!(std::fs::read(root.join("fremd-stempel")).unwrap(), b"fremd");
+        }
+    }
+
+    /// Ein tatsächlich laufender Abgleich hält die Laufsperre: das Zurückholen wartet,
+    /// bricht nach der Frist ab, und ein Aufräumen ohne Auswahl lässt den Eintrag stehen.
+    /// Danach gelingt es; Reste beider Arten (`*.download`, `*.sync-<PID>`) werden
+    /// unverändert beiseitegelegt und genannt.
+    #[test]
+    fn restore_waits_for_a_running_sync_and_rescues_its_leftovers_afterwards() {
+        let root = scratch("rueck-lauf");
+        let trash = trashed_book(&root, "book_2", "Zurück");
+        old_stamp(&trash);
+        let place = root.join("book_2");
+        std::fs::create_dir_all(place.join("audio")).unwrap();
+        std::fs::write(
+            place.join("audio").join("teil_001.mp3.download"),
+            b"vorgemerkt",
+        )
+        .unwrap();
+        std::fs::write(place.join("audio").join("teil_002.sync-4242"), b"halb").unwrap();
+        let engine = std::sync::Arc::new(crate::sync::SyncEngine::default());
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let lauf = {
+            let engine = engine.clone();
+            std::thread::spawn(move || {
+                tauri::async_runtime::block_on(async {
+                    let _run = engine.account_guard().await;
+                    held_tx.send(()).unwrap();
+                    let _ = go_rx.recv();
+                })
+            })
+        };
+        held_rx.recv().unwrap();
+        let err = restore_guarded(
+            &root,
+            &["book_2".into()],
+            engine.account_guard(),
+            std::time::Duration::from_millis(200),
+        )
+        .unwrap_err();
+        assert!(err.contains("Abgleich läuft"), "{err}");
+        purge_in(&root, None).unwrap();
+        assert!(trash.join("buch.json").is_file(), "nichts läuft ab");
+        assert!(place.join("audio").join("teil_002.sync-4242").is_file());
+        go_tx.send(()).unwrap();
+        lauf.join().unwrap();
+        let r = restore_guarded(
+            &root,
+            &["book_2".into()],
+            engine.account_guard(),
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(read_book(&place).unwrap().title, "Zurück");
+        let aside = aside_dirs(&root, "book_2");
+        assert_eq!(r.rescued, vec![aside[0].display().to_string()]);
+        let audio = aside[0].join("audio");
+        assert_eq!(
+            std::fs::read(audio.join("teil_001.mp3.download")).unwrap(),
+            b"vorgemerkt"
+        );
+        assert_eq!(
+            std::fs::read(audio.join("teil_002.sync-4242")).unwrap(),
+            b"halb"
+        );
+    }
+
+    /// Fehlt die Datei-Kennung (Papierkorbeintrag, Platz des Buchs oder Kette), sagt
+    /// die Meldung das ausdrücklich; nichts wird bewegt oder gelöscht.
+    #[test]
+    fn restore_names_a_volume_without_file_ids() {
+        type Pick = fn(&Path) -> bool;
+        let cases: [(&str, Pick, bool); 3] = [
+            ("eintrag", |p| p.ends_with(".papierkorb/book_2"), false),
+            (
+                "platz",
+                |p| {
+                    p.file_name().is_some_and(|n| n == "book_2")
+                        && !p.parent().unwrap().ends_with(".papierkorb")
+                },
+                true,
+            ),
+            ("kette", |p| p.ends_with(".papierkorb"), false),
+        ];
+        for (name, pick, occupied) in cases {
+            let root = scratch(&format!("rueck-kennung-{name}"));
+            let trash = trashed_book(&root, "book_2", "Zurück");
+            old_stamp(&trash);
+            if occupied {
+                std::fs::create_dir_all(root.join("book_2")).unwrap();
+            }
+            NO_ID.with(|h| h.set(Some(pick)));
+            let err = restore_free(&root, &["book_2".into()]).unwrap_err();
+            NO_ID.with(|h| h.set(None));
+            assert!(err.contains("keine Datei-Kennung"), "{name}: {err}");
+            assert!(trash.join("buch.json").is_file(), "{name}");
+            purge_in(&root, None).unwrap();
+            assert!(trash.join("buch.json").is_file(), "{name}: nichts läuft ab");
+        }
+    }
+
+    /// Ohne Auswahl löscht nichts, auch nicht uralte Einträge mit Stempel oder solche,
+    /// die eine Mehrfachauswahl nicht zurückholen konnte (lva#1312). Ausdrücklich
+    /// gewählte Einträge gehen; die übrigen bleiben.
+    #[test]
+    fn purge_without_selection_deletes_nothing_even_with_old_stamps() {
+        let root = scratch("purge-nichts");
+        let ok = trashed_book(&root, "book_2", "Gut");
+        let busy = trashed_book(&root, "book_3", "Belegt");
+        let old = trashed_book(&root, "book_4", "Alt");
+        let unstamped = trashed_book(&root, "book_5", "Ohne Stempel");
+        for d in [&ok, &busy, &old] {
+            old_stamp(d);
+        }
+        std::fs::write(root.join("book_3"), b"datei").unwrap();
+        let ids: Vec<String> = ["book_2", "book_3"].map(String::from).into();
+        assert!(restore_free(&root, &ids).is_err());
+        assert!(read_book(&root.join("book_2")).is_some());
+        purge_in(&root, None).unwrap();
+        purge_in(&root, Some(&[])).unwrap();
+        for d in [&busy, &old, &unstamped] {
+            assert!(d.join("buch.json").is_file(), "{}", d.display());
+        }
+        purge_ids(&root, &["book_3".into(), "book_4".into()]).unwrap();
+        assert!(surely_missing(&busy), "ausdrücklich gelöscht");
+        assert!(surely_missing(&old), "ausdrücklich gelöscht");
+        assert!(unstamped.join("buch.json").is_file());
+    }
+
+    /// Die Wahl gilt nur dem Ordner, den die Liste gezeigt hat (lva#1312): ohne
+    /// Kennung, mit fremder Kennung oder nach einem Austausch unter demselben Namen
+    /// wird nichts gelöscht, auch kein neues Buch mit derselben Kennung.
+    #[test]
+    fn purge_binds_to_the_listed_folder() {
+        let root = scratch("purge-bindung");
+        let trash = trashed_book(&root, "book_2", "Gesehen");
+        let entry = trash_list_in(&root)
+            .into_iter()
+            .find(|e| e.book.id == "book_2")
+            .unwrap();
+        assert!(entry.deletable);
+        let seen = entry.folder.clone().unwrap();
+        let pick = |folder: Option<String>| PurgeChoice {
+            id: "book_2".into(),
+            folder,
+        };
+        assert!(purge_in(&root, Some(&[pick(None)])).is_err());
+        assert!(purge_in(&root, Some(&[pick(Some("0-0".into()))])).is_err());
+        assert!(trash.join("buch.json").is_file(), "nichts gelöscht");
+        // Austausch: der gesehene Ordner wandert weg, ein anderer nimmt den Namen ein.
+        let away = root.join("weg");
+        std::fs::rename(&trash, &away).unwrap();
+        trashed_book(&root, "book_2", "Neu");
+        assert!(purge_in(&root, Some(&[pick(Some(seen.clone()))])).is_err());
+        assert!(trash.join("buch.json").is_file(), "das neue Buch bleibt");
+        assert!(away.join("buch.json").is_file(), "der alte Ordner bleibt");
+        // Mit der aktuellen Kennung geht es.
+        let now = folder_token(&trash).unwrap().unwrap();
+        assert_ne!(now, seen);
+        purge_in(&root, Some(&[pick(Some(now))])).unwrap();
+        assert!(surely_missing(&trash));
+        assert!(away.join("buch.json").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// „Sofort endgültig löschen“ bindet an den Ordner, der gerade eingelegt wurde.
+    #[test]
+    fn trash_returns_the_folder_it_moved() {
+        let root = scratch("einlegen-kennung");
+        std::fs::create_dir_all(root.join("book_2")).unwrap();
+        write_book(
+            &root.join("book_2"),
+            &LibraryBook {
+                id: "book_2".into(),
+                title: "Weg".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let before = folder_token(&root.join("book_2")).unwrap();
+        let taken = trash_in(&root, &["book_2".into()]).unwrap();
+        assert_eq!(taken.len(), 1);
+        assert_eq!(taken[0].folder, before);
+        assert_eq!(
+            folder_token(&root.join(TRASH).join("book_2")).unwrap(),
+            before
+        );
+        purge_in(&root, Some(&taken)).unwrap();
+        assert!(surely_missing(&root.join(TRASH).join("book_2")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Eine offene Löschabsicht sperrt Einlegen und Zurückholen derselben Kennung.
+    #[test]
+    fn open_intent_blocks_trash_and_restore() {
+        let root = scratch("absicht-sperrt");
+        let trash = trashed_book(&root, "book_2", "Halb gelöscht");
+        std::fs::write(
+            root.join(TRASH).join(".loeschabsicht-book_2.json"),
+            br#"{"buch":"book_2","seiten":[]}"#,
+        )
+        .unwrap();
+        assert!(restore_free(&root, &["book_2".into()]).is_err());
+        assert!(trash.join("buch.json").is_file());
+        // Ein neues Buch gleicher Kennung kommt nicht in den Papierkorb.
+        let other = root.join("book_3");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::rename(&trash, root.join("weg")).unwrap();
+        std::fs::create_dir_all(root.join("book_2")).unwrap();
+        write_book(
+            &root.join("book_2"),
+            &LibraryBook {
+                id: "book_2".into(),
+                title: "Neu".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let err = trash_in(&root, &["book_2".into()]).unwrap_err();
+        assert!(err.contains("unterbrochen"), "{err}");
+        assert!(root.join("book_2/buch.json").is_file());
+        assert!(!trash.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Ohne Ordnerkennung (FAT, exFAT, manche Netzlaufwerke) bleibt Entfernen in den
+    /// Papierkorb möglich, endgültiges Löschen nicht; die Liste sagt es vorher.
+    /// lva#1312 C11: Auch ohne Kennung des Datenträgers wird geprüft, dass der
+    /// Papierkorb ein echter Ordner ist. Ist er ein Link auf einen fremden Ordner,
+    /// wird nichts bewegt. Früher landete das Buch im Linkziel.
+    #[cfg(unix)]
+    #[test]
+    fn ohne_kennung_kein_bewegen_durch_einen_verlinkten_papierkorb() {
+        let root = scratch("ohne-kennung-link");
+        std::fs::create_dir_all(root.join("book_2")).unwrap();
+        write_book(
+            &root.join("book_2"),
+            &LibraryBook {
+                id: "book_2".into(),
+                title: "FAT".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let fremd = root.with_file_name(format!(
+            "{}-fremd",
+            root.file_name().unwrap().to_string_lossy()
+        ));
+        std::fs::create_dir_all(&fremd).unwrap();
+        std::os::unix::fs::symlink(&fremd, root.join(TRASH)).unwrap();
+        NO_ID.with(|h| h.set(Some(|_: &Path| true)));
+        let trashed = trash_in(&root, &["book_2".into()]);
+        NO_ID.with(|h| h.set(None));
+        let err = trashed.unwrap_err();
+        assert!(err.contains("kein gewöhnlicher Ordner"), "{err}");
+        assert!(root.join("book_2/buch.json").is_file());
+        assert_eq!(std::fs::read_dir(&fremd).unwrap().count(), 0);
+        // Zurückholen ohne Kennung prüft ebenso: aus dem verlinkten Korb nichts.
+        std::fs::create_dir_all(fremd.join("book_3")).unwrap();
+        NO_ID.with(|h| h.set(Some(|_: &Path| true)));
+        let back = sync_untrash(
+            &root,
+            &root.join(TRASH).join("book_3"),
+            &root.join("book_3"),
+        );
+        NO_ID.with(|h| h.set(None));
+        assert!(back.is_err());
+        assert!(fremd.join("book_3").is_dir());
+        assert!(!root.join("book_3").exists());
+        let _ = std::fs::remove_dir_all(&fremd);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// lva#1312 C10: Der Grabstein des Abgleichs legt exklusiv und geprüft in den
+    /// Papierkorb: ein belegter Eintrag bleibt, ein Austausch des Papierkorbs während
+    /// der Bewegung hält an (nichts weiter geändert), ein Link wird nicht bewegt.
+    #[test]
+    fn grabstein_legt_geprueft_in_den_papierkorb() {
+        let root = scratch("grabstein-korb");
+        trashed_book(&root, "book_1", "Alt");
+        std::fs::write(root.join(TRASH).join("book_1").join("fremd.txt"), b"x").unwrap();
+        std::fs::create_dir_all(root.join("book_1")).unwrap();
+        std::fs::write(root.join("book_1").join("buch.json"), b"{}").unwrap();
+        sync_trash(&root, &root.join("book_1"), "book_1").unwrap();
+        assert!(
+            root.join(TRASH).join("book_1/fremd.txt").is_file(),
+            "belegt bleibt"
+        );
+        assert!(!root.join("book_1").exists());
+        let neu: Vec<_> = std::fs::read_dir(root.join(TRASH))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("book_1-"))
+            .collect();
+        assert_eq!(neu.len(), 1, "{neu:?}");
+        // Austausch des Papierkorbs zwischen Prüfung und Umbenennen.
+        std::fs::create_dir_all(root.join("book_2")).unwrap();
+        fn korb_neu(from: &Path, _to: &Path) {
+            let root = from.parent().unwrap();
+            std::fs::rename(root.join(TRASH), root.join(".korb-alt")).unwrap();
+            std::fs::create_dir(root.join(TRASH)).unwrap();
+        }
+        IN_MOVE.with(|h| h.set(Some(korb_neu)));
+        let err = sync_trash(&root, &root.join("book_2"), "book_2").unwrap_err();
+        IN_MOVE.with(|h| h.set(None));
+        assert!(err.1, "nach Abweichung: nichts weiter schreiben");
+        assert!(err.0.contains("Bitte nachsehen"), "{}", err.0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn volume_without_ids_trashes_but_never_purges() {
+        let root = scratch("ohne-kennung");
+        std::fs::create_dir_all(root.join("book_2")).unwrap();
+        write_book(
+            &root.join("book_2"),
+            &LibraryBook {
+                id: "book_2".into(),
+                title: "FAT".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        NO_ID.with(|h| h.set(Some(|_: &Path| true)));
+        let trashed = trash_in(&root, &["book_2".into()]);
+        let supported = purge_supported(&root);
+        let list = trash_list_in(&root);
+        let purged = purge_in(
+            &root,
+            Some(&[PurgeChoice {
+                id: "book_2".into(),
+                folder: Some("1-1".into()),
+            }]),
+        );
+        NO_ID.with(|h| h.set(None));
+        assert_eq!(
+            trashed.unwrap()[0].folder,
+            None,
+            "ohne Kennung keine Bindung"
+        );
+        assert!(!supported);
+        let entry = list.into_iter().find(|e| e.book.id == "book_2").unwrap();
+        assert!(!entry.deletable);
+        assert_eq!(entry.folder, None);
+        let err = purged.unwrap_err();
+        assert!(err.contains("keine Ordnerkennung"), "{err}");
+        assert!(root.join(TRASH).join("book_2/buch.json").is_file());
+        assert!(root.join(TRASH).join("book_2").join(TRASH_STAMP).is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn move_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "lva-move-{tag}-{}-{}",
+            std::process::id(),
+            now_ms() as u64
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn other_drive(_: &Path, _: &Path) -> Result<(), crate::buch_dateien::AtomarFehler> {
+        Err(crate::buch_dateien::AtomarFehler::AndererDatentraeger)
+    }
+
+    fn unsupported(_: &Path, _: &Path) -> Result<(), crate::buch_dateien::AtomarFehler> {
+        Err(crate::buch_dateien::AtomarFehler::NichtUnterstuetzt)
+    }
+
+    /// Beide Dateien unverändert, kein drittes Ziel angelegt.
+    fn unchanged(d: &Path) {
+        assert_eq!(std::fs::read(d.join("a")).unwrap(), b"1");
+        assert_eq!(std::fs::read(d.join("b")).unwrap(), b"2");
+        assert!(surely_missing(&d.join("c")));
+    }
+
+    /// lva#1297 Punkt 7, Zuschnitt B1a (Codex zu lva#1312), in beiden Richtungen:
+    /// exklusives Umbenennen gelingt; ein belegtes Ziel, ein anderer Datenträger und
+    /// ein Dateisystem ohne Umbenennen ohne Ersetzen lassen alles unverändert.
+    #[test]
+    fn move_file_renames_only_and_never_replaces_in_either_direction() {
+        let d = move_dir("belegt");
+        std::fs::write(d.join("a"), b"1").unwrap();
+        std::fs::write(d.join("b"), b"2").unwrap();
+        for (from, to) in [("a", "b"), ("b", "a")] {
+            let err = move_file(&d.join(from), &d.join(to)).unwrap_err();
+            assert!(err.contains("gibt es schon"), "{err}");
+            unchanged(&d);
+            for (to, why) in [(to, "gibt es schon"), ("c", "verschiedenen Datenträgern")] {
+                let err = move_file_via(&d.join(from), &d.join(to), other_drive).unwrap_err();
+                assert!(err.contains("verschiedenen Datenträgern"), "{why}: {err}");
+                assert!(err.contains("nichts geändert"), "{err}");
+                unchanged(&d);
+                let err = move_file_via(&d.join(from), &d.join(to), unsupported).unwrap_err();
+                assert!(err.contains("ohne vorhandene zu ersetzen"), "{err}");
+                unchanged(&d);
+            }
+        }
+        move_file(&d.join("a"), &d.join("c")).unwrap();
+        assert!(surely_missing(&d.join("a")));
+        move_file(&d.join("c"), &d.join("a")).unwrap();
+        unchanged(&d);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Der Rücklauf des Zusammenführens auf einem anderen Datenträger: abgelehnt, die
+    /// Dateien bleiben im eigenen Zwischenordner, und die Meldung nennt ihn.
+    #[test]
+    fn move_file_way_back_on_another_drive_keeps_the_files_and_names_the_place() {
+        let d = move_dir("rueck");
+        let stage = d.join(".neu-1");
+        std::fs::create_dir_all(&stage).unwrap();
+        std::fs::write(stage.join("teil"), b"x").unwrap();
+        let err = move_file_via(&stage.join("teil"), &d.join("teil"), other_drive).unwrap_err();
+        assert!(
+            err.contains(&stage.join("teil").display().to_string()),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(stage.join("teil")).unwrap(), b"x");
+        assert!(surely_missing(&d.join("teil")));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Durchgängig über den echten Einzelimport: fehlende oder unlesbare Buchdaten
@@ -4316,6 +6036,62 @@ mod tests {
         assert_eq!(replaced.transcript_job, None);
     }
 
+    /// Gescheiterter Rücklauf (Zuschnitt B1a): ist der alte Platz inzwischen belegt,
+    /// bleibt der verschobene Teil im eigenen Zwischenordner, das Fremde unverändert,
+    /// und die Meldung nennt den Ort.
+    #[test]
+    fn merge_failed_way_back_keeps_the_content_and_names_the_place() {
+        let root = scratch("merge-rueck");
+        audio_book(&root, "book_1", "Ziel", legacy("hoerbuch.mp3", None, None));
+        touch(&root.join("book_1/audio/hoerbuch.mp3"), "t1");
+        audio_book(
+            &root,
+            "book_2",
+            "Teil 2",
+            legacy("hoerbuch.mp3", None, None),
+        );
+        touch(&root.join("book_2/audio/hoerbuch.mp3"), "t2");
+        // Die Datei von book_3 fehlt: das Zusammenführen bricht ab und rollt zurück.
+        audio_book(
+            &root,
+            "book_3",
+            "Teil 3",
+            legacy("hoerbuch.mp3", None, None),
+        );
+        fn occupy(moved: &[(PathBuf, PathBuf)]) {
+            std::fs::write(&moved[0].0, "fremd").unwrap();
+        }
+        VOR_RUECKLAUF.with(|h| h.set(Some(occupy)));
+        let err = merge_audio_in(&root, "book_1", &["book_2".into(), "book_3".into()], false)
+            .unwrap_err();
+        VOR_RUECKLAUF.with(|h| h.set(None));
+        assert!(err.contains("Zurückrollen unvollständig"), "{err}");
+        let stage = std::fs::read_dir(root.join("book_1/audio"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(".neu-")
+            })
+            .expect("Zwischenordner bleibt");
+        let name = stage.file_name().unwrap().to_string_lossy();
+        assert!(err.contains(name.as_ref()), "{err}");
+        let kept: Vec<_> = std::fs::read_dir(&stage).unwrap().flatten().collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(std::fs::read_to_string(kept[0].path()).unwrap(), "t2");
+        assert_eq!(
+            std::fs::read_to_string(root.join("book_2/audio/hoerbuch.mp3")).unwrap(),
+            "fremd"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("book_1/audio/hoerbuch.mp3")).unwrap(),
+            "t1"
+        );
+    }
+
     #[test]
     fn merge_moves_parts_in_order_and_removes_sources() {
         let root = scratch("merge");
@@ -4440,7 +6216,7 @@ mod tests {
             };
             assert!(result.is_err(), "single={single}");
             assert!(!root.join("book_1").exists(), "kein neu angelegter Buchordner");
-            restore_in(&root, &["book_1".to_string()]).unwrap();
+            restore_t(&root, &["book_1".to_string()]).unwrap();
             assert_eq!(std::fs::read(root.join("book_1/buch.json")).unwrap(), before);
             assert_eq!(std::fs::read_to_string(root.join("book_1/audio/hoerbuch.mp3")).unwrap(), "original");
             assert_eq!(std::fs::read_to_string(root.join("book_1/audio/hoerbuch.pdf")).unwrap(), "pdf");
@@ -4946,15 +6722,27 @@ mod tests {
             // Aufbau wie im Befehl: Sperre im Hintergrundauftrag.
             let engine = std::sync::Arc::new(engine);
             let (engine2, dir2) = (engine.clone(), dir.clone());
+            // Getrennter Nachweis, dass der Import die Sperre wirklich hielt: sonst
+            // ginge auch ein früher Fehlschlag als „Absturz“ durch.
+            let entered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let entered2 = entered.clone();
             let crashed = tauri::async_runtime::spawn_blocking(move || {
                 let run = tauri::async_runtime::block_on(pause_sync(&engine2, &dir2, ms(20)));
-                let run = run.unwrap();
-                assert!(run.is_some());
+                if matches!(run, Ok(Some(_))) {
+                    entered2.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                let _held = run;
                 panic!("Import");
             })
             .await;
             assert!(crashed.is_err());
-            assert!(tokio::time::timeout(ms(20), engine.account_guard()).await.is_ok());
+            assert!(
+                entered.load(std::sync::atomic::Ordering::SeqCst),
+                "Import nie erreicht"
+            );
+            assert!(tokio::time::timeout(ms(20), engine.account_guard())
+                .await
+                .is_ok());
         });
     }
 
@@ -5078,16 +6866,21 @@ mod tests {
         assert!(listed
             .iter()
             .any(|e| e.book.id == "book_1" && e.bytes >= 1.0));
-        let back = restore_in(&root, &["book_1".into()]).unwrap();
-        assert_eq!(back.len(), 1);
+        let back = restore_t(&root, &["book_1".into()]).unwrap();
+        assert_eq!(back.books.len(), 1);
         assert_eq!(list_books(&root).len(), 1);
-        assert!(!root.join("book_1/.entfernt").exists());
+        assert!(
+            root.join("book_1/.entfernt").is_file(),
+            "Stempel bleibt (lva#1312)"
+        );
 
-        // Ohne Angabe bleiben frische Einträge liegen, alte fallen weg.
+        // Ohne Angabe läuft nichts ab, auch kein uralter Eintrag (lva#1312).
         purge_in(&root, None).unwrap();
         assert!(root.join(".papierkorb/book_2").exists());
         std::fs::write(root.join(".papierkorb/book_2/.entfernt"), "0").unwrap();
         purge_in(&root, None).unwrap();
+        assert!(root.join(".papierkorb/book_2/buch.json").is_file());
+        purge_ids(&root, &["book_2".into()]).unwrap();
         assert!(!root.join(".papierkorb/book_2").exists());
 
         trash_in(&root, &["book_1".into()]).unwrap();
@@ -5097,30 +6890,105 @@ mod tests {
         assert!(root.join("book_1").is_dir());
         assert!(root.join(".papierkorb/book_1/audio/hoerbuch.mp3").is_file());
         std::fs::remove_dir_all(root.join("book_1")).unwrap();
-        purge_in(&root, Some(&["book_1".into()])).unwrap();
+        purge_ids(&root, &["book_1".into()]).unwrap();
         assert!(!root.join(".papierkorb/book_1").exists());
         assert!(trash_in(&root, &["../x".into()]).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Eine unterbrochene Löschung wird nie von selbst fortgesetzt (lva#1312): das
+    /// Zurückholen sperrt sie, nennt den Ausweg und lässt Absicht und Ordner, wie sie
+    /// sind; auch ein Aufräumen ohne Auswahl tut nichts. Erst das erneut bestätigte
+    /// Löschen schließt ab, auch ohne Ordner.
     #[test]
-    fn unterbrochenes_loeschen_wird_abgeschlossen_statt_wiederhergestellt() {
+    fn unterbrochenes_loeschen_ruht_bis_zur_erneuten_bestaetigung() {
         let root = scratch("trash-absicht");
         audio_book(&root, "book_1", "A", legacy("hoerbuch.mp3", None, None));
         trash_in(&root, &["book_1".into()]).unwrap();
         let absicht = root.join(".papierkorb/.loeschabsicht-book_1.json");
-        let roh = r#"{"buch":"book_1","seiten":[]}"#;
+        let roh = absicht_mit_kennung(&root, "book_1");
+        let roh = roh.as_str();
         std::fs::write(&absicht, roh).unwrap();
-        // Wiederherstellen holt kein halb gelöschtes Buch zurück, sondern schließt ab.
-        assert!(restore_in(&root, &["book_1".into()]).is_err());
+        let liste = trash_list_in(&root);
+        assert!(liste.iter().any(|e| e.book.id == "book_1" && e.interrupted));
+        let err = restore_t(&root, &["book_1".into()]).unwrap_err();
+        assert!(err.contains("erneut endgültig löschen"), "{err}");
         assert!(!root.join("book_1").exists());
+        assert!(root.join(".papierkorb/book_1/buch.json").is_file());
+        assert_eq!(std::fs::read_to_string(&absicht).unwrap(), roh);
+        purge_in(&root, None).unwrap();
+        assert!(root.join(".papierkorb/book_1/buch.json").is_file());
+        assert_eq!(std::fs::read_to_string(&absicht).unwrap(), roh);
+        std::fs::remove_file(root.join(".papierkorb/book_1/buch.json")).unwrap();
+        let liste = trash_list_in(&root);
+        assert!(
+            liste.iter().any(|e| e.book.id == "book_1" && e.interrupted),
+            "ohne buch.json weiter sichtbar"
+        );
+        purge_ids(&root, &["book_1".into()]).unwrap();
         assert!(!root.join(".papierkorb/book_1").exists());
         assert!(!absicht.exists());
+        assert!(trash_list_in(&root).is_empty());
         // Ein wiederholter Purge ohne Ordner schließt eine liegengebliebene Absicht ab.
         std::fs::write(&absicht, roh).unwrap();
-        purge_in(&root, Some(&["book_1".into()])).unwrap();
+        purge_ids(&root, &["book_1".into()]).unwrap();
         assert!(!absicht.exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Gesamtablauf mit Neustart (lva#1312): Entfernen, Zurückholen, erneut Entfernen,
+    /// unterbrochenes Löschen, Neustart, Abgleich-freie Wartezeit, erneute Bestätigung.
+    /// Zu keinem Zeitpunkt löscht oder bewegt etwas ohne ausdrückliche Auswahl.
+    #[test]
+    fn papierkorb_gesamtablauf_mit_neustart() {
+        let root = scratch("papierkorb-ablauf");
+        let data = root.parent().unwrap().to_path_buf();
+        audio_book(&root, "book_1", "A", legacy("hoerbuch.mp3", None, None));
+        audio_book(&root, "book_2", "B", legacy("hoerbuch.mp3", None, None));
+        trash_in(&root, &["book_1".into(), "book_2".into()]).unwrap();
+        restore_t(&root, &["book_1".into()]).unwrap();
+        trash_in(&root, &["book_1".into()]).unwrap();
+        // Beide uralt gestempelt: früher wären sie beim Öffnen abgelaufen.
+        for id in ["book_1", "book_2"] {
+            std::fs::write(root.join(TRASH).join(id).join(TRASH_STAMP), b"1").unwrap();
+        }
+        // Löschen von book_1 bricht nach dem Schreiben der Absicht ab (Absturz).
+        let absicht = root.join(TRASH).join(".loeschabsicht-book_1.json");
+        std::fs::write(&absicht, absicht_mit_kennung(&root, "book_1")).unwrap();
+        // „Neustart“: Startschritt und Öffnen der Bibliothek.
+        for _ in 0..2 {
+            assert_eq!(
+                crate::commands::library_layout::papierkorb_beim_start(&data),
+                1
+            );
+            purge_in(&root, None).unwrap();
+        }
+        assert!(root.join(TRASH).join("book_1/buch.json").is_file());
+        assert!(root.join(TRASH).join("book_2/buch.json").is_file());
+        assert!(absicht.is_file());
+        let liste = trash_list_in(&root);
+        assert_eq!(liste.len(), 2);
+        assert!(liste.iter().any(|e| e.book.id == "book_1" && e.interrupted));
+        assert!(liste
+            .iter()
+            .any(|e| e.book.id == "book_2" && !e.interrupted));
+        // Zurückholen: book_2 kommt, book_1 bleibt gesperrt und unverändert.
+        let ids: Vec<String> = ["book_1", "book_2"].map(String::from).into();
+        assert!(restore_t(&root, &ids).is_err());
+        assert!(read_book(&root.join("book_2")).is_some());
+        assert!(root.join(TRASH).join("book_1/buch.json").is_file());
+        assert!(!root.join("book_1").exists());
+        // Erst die erneute Bestätigung schließt ab; danach ist nichts mehr offen.
+        purge_ids(&root, &["book_1".into()]).unwrap();
+        assert!(!root.join(TRASH).join("book_1").exists());
+        assert!(!absicht.exists());
+        assert_eq!(
+            crate::commands::library_layout::papierkorb_beim_start(&data),
+            0
+        );
+        assert!(trash_list_in(&root).is_empty());
+        assert!(read_book(&root.join("book_2")).is_some());
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[test]

@@ -50,6 +50,26 @@ pub struct Ledger {
     /// anderen Kontos gilt als leer; fehlt die Angabe (ältere Fassung), wird sie übernommen.
     #[serde(default)]
     pub konto: Option<String>,
+    /// Bücher, deren eingehende Änderungen ein Lauf zurückhielt, weil ihre endgültige
+    /// Löschung ruhte (lva#1312 B7). Der Cursor läuft trotzdem weiter; ruht eines nicht
+    /// mehr, liest der nächste Lauf einmal alles neu ein (bekannte Stände übersprungen).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub nachholen: BTreeSet<String>,
+    /// Gegenrevisionen seit der letzten abgeschlossenen Zuordnung (auch nach Absturz).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub rueckkehr: BTreeSet<String>,
+    /// Ausstehende Grabsteine schützen ihre Schlüssel auch beim erneuten Abruf.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub gehalten: BTreeSet<String>,
+    /// Unklare Zugehörigkeit, bis die Person für diesen Schlüssel entscheidet.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub zur_entscheidung: BTreeSet<String>,
+    /// Ausdrücklich zum Versand freigegebene Grabsteine.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub senden: BTreeSet<String>,
+    /// Ein ausdrücklich freigegebener Abruf darf die Abmeldung einmal übergehen.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub behalten: BTreeSet<String>,
 }
 
 /// 1: iPhone-Buchkennungen `book_<ms>_<hex>` wurden bis 0.23.5 übersprungen.
@@ -85,7 +105,30 @@ impl Ledger {
     pub fn set(&mut self, collection: &str, object_id: &str, entry: Entry) {
         let k = key(collection, object_id);
         self.dead.remove(&k);
+        self.gehalten.remove(&k);
+        self.senden.remove(&k);
+        self.behalten.remove(&k);
+        self.zur_entscheidung.remove(&k);
         self.objects.insert(k, entry);
+    }
+
+    pub fn entscheiden(&mut self, schluessel: &str, senden: bool) -> Result<(), String> {
+        if !self.zur_entscheidung.contains(schluessel)
+            || self.objects.get(schluessel).is_none_or(|e| e.deleted)
+        {
+            return Err("Diese Löschung steht nicht zur Entscheidung.".into());
+        }
+        self.zur_entscheidung.remove(schluessel);
+        self.dead.remove(schluessel);
+        if senden {
+            self.senden.insert(schluessel.to_string());
+        } else {
+            self.gehalten.remove(schluessel);
+            self.behalten.insert(schluessel.to_string());
+            self.objects.remove(schluessel);
+            self.nachholen.insert("*gegenrevision".into());
+        }
+        Ok(())
     }
 
     /// Ein Objekt ist dirty, wenn der Hash seines Klartexts nicht der
@@ -144,10 +187,18 @@ pub fn load(app: &AppHandle) -> Ledger {
         .unwrap_or_default()
 }
 
+pub fn load_streng(app: &AppHandle) -> Result<Ledger, String> {
+    match std::fs::read(path(app)?) {
+        Ok(raw) => serde_json::from_slice(&raw).map_err(|e| format!("Sync-Ledger unlesbar: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Ledger::default()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 pub fn save(app: &AppHandle, ledger: &Ledger) -> Result<(), String> {
     let p = path(app)?;
     let raw = serde_json::to_string(ledger).map_err(|e| e.to_string())?;
-    crate::commands::pages::write_atomic(&p, raw.as_bytes())
+    crate::library_layout::schreibe_atomar(&p, raw.as_bytes())
 }
 
 pub fn remove(app: &AppHandle) {

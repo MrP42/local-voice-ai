@@ -507,6 +507,7 @@ pub fn join_in(root: &Path, target_id: &str, sources: &[String]) -> Result<Libra
         normalize(&mut target);
         let mut taken: BTreeSet<String> = target.editions.iter().map(|e| e.id.clone()).collect();
         let mut moved = Vec::new();
+        let halt = std::cell::Cell::new(false);
         let result = (|| -> Result<(), String> {
             for sid in sources {
                 let sdir = book_dir(root, sid)?;
@@ -587,9 +588,14 @@ pub fn join_in(root: &Path, target_id: &str, sources: &[String]) -> Result<Libra
             normalize(&mut target);
             write_book(&tdir, &target)?;
             // Unter denselben Sperren: niemand ändert die Quellen dazwischen.
-            super::trash_locked(root, sources, false)
+            super::trash_locked_halt(root, sources, false, &halt).map(|_| ())
         })();
         if let Err(e) = result {
+            // Ging eine Bewegung in den Papierkorb unklar aus, wird nichts mehr
+            // geschrieben, auch kein Rücklauf (lva#1312 C9): die Orte stehen in `e`.
+            if halt.get() {
+                return Err(e);
+            }
             // Ganz zurück: Ziel wie vorher, Dateien an ihren alten Ort.
             let _ = std::fs::write(tdir.join("buch.json"), &original);
             undo_moves(&moved);
@@ -766,7 +772,7 @@ pub fn split_in(
     }
 }
 
-/// Sprachfassung löschen: Grabstein im Buch, Dateien 30 Tage im Papierkorb
+/// Sprachfassung löschen: Grabstein im Buch, Dateien zum Wiederherstellen im Papierkorb-Ordner
 /// (`.papierkorb/<buch>~<fassung>/`). Haupt- oder aktive Fassung nur mit Ersatz.
 pub fn remove_in(
     root: &Path,
@@ -1654,6 +1660,42 @@ mod tests {
         });
         normalize(&mut b);
         assert_eq!(b.editions[0].text.as_ref().unwrap().page_id, "p");
+    }
+
+    /// Tauscht zwischen Prüfung und Umbenennen den Papierkorb aus: die Bewegung der
+    /// Quelle geht unklar aus.
+    fn korb_tauschen(from: &Path, _to: &Path) {
+        let root = from.parent().unwrap();
+        std::fs::rename(root.join(TRASH), root.join(".korb-alt")).unwrap();
+        std::fs::create_dir(root.join(TRASH)).unwrap();
+    }
+
+    /// lva#1312 C9: Geht das Entfernen einer Quelle in den Papierkorb unklar aus,
+    /// schreibt das Zusammenlegen nichts mehr: kein Zurückschreiben des Ziels, kein
+    /// Zurückholen der übernommenen Hörbuchteile. Früher lief der Rücklauf trotzdem.
+    #[test]
+    fn zusammenlegen_schreibt_nach_unklarer_bewegung_nichts_zurueck() {
+        let root = tmp();
+        let mut de = base("book_1", "Der Weg", "de");
+        de.audio = Some(audio("teil_001.mp3"));
+        put(&root, &de, &["teil_001.mp3"]);
+        let mut en = base("book_2", "The Way", "en");
+        en.audio = Some(audio("teil_001.mp3"));
+        put(&root, &en, &["teil_001.mp3"]);
+        std::fs::create_dir_all(root.join(TRASH)).unwrap();
+        super::super::IN_MOVE.with(|h| h.set(Some(korb_tauschen)));
+        let err = join_in(&root, "book_1", &["book_2".into()]).unwrap_err();
+        super::super::IN_MOVE.with(|h| h.set(None));
+        assert!(err.contains("Bitte nachsehen"), "{err}");
+        // Das Ziel bleibt im zusammengelegten Stand, die übernommenen Teile bleiben
+        // dort; nichts wurde zurückgeschrieben oder zurückbewegt.
+        let ziel = read_book(&root.join("book_1")).unwrap();
+        assert_eq!(ziel.editions.len(), 2, "kein Rücklauf des Ziels");
+        let e = ziel.editions.iter().find(|e| e.lang == "en").unwrap();
+        let f = &e.audio.as_ref().unwrap().file;
+        assert!(root.join("book_1/audio").join(f).is_file());
+        assert!(!root.join(TRASH).join("book_2/audio/teil_001.mp3").exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
