@@ -162,7 +162,7 @@ const Hinweis: React.FC<{ hinweis: ProjektHinweis; projektId: string }> = ({
       const frage = wiederholungsFrage(hinweis, s.conversationId, s.lines);
       if (frage && !busy) {
         setBusy(true);
-        void s.sendText(frage).finally(() => setBusy(false)).catch(() => undefined);
+        void s.sendText(frage, undefined, undefined, hinweis.turnId).finally(() => setBusy(false)).catch(() => undefined);
       }
     } else {
       // Modellwahl und Verbindungen liegen gemeinsam unter KI-Modelle & Anbieter.

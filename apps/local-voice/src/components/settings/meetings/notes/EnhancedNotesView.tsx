@@ -53,6 +53,7 @@ import { InstructionBar } from "./InstructionBar";
 import { ReadAloudButton } from "../ReadAloudButton";
 import { SourceChips } from "./SourceChips";
 import { TaskChecklist } from "./TaskChecklist";
+import { useLeaveGuard, type LeaveGuard } from "./leaveGuard";
 
 interface EnhancedNotesViewProps {
   meeting: Meeting;
@@ -196,6 +197,8 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
   const stampRef = useRef(0);
   const serverIdsRef = useRef<string[]>([]);
   const dirtyRef = useRef(false);
+  /** Beim letzten Sichern galt schon eine andere Fassung (`stale_document`). */
+  const conflictRef = useRef(false);
   const selectedIdRef = useRef<string | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inflightRef = useRef<Promise<void> | null>(null);
@@ -357,11 +360,17 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
     if (!docId || !snapshot || !dirtyRef.current) return;
     if (hasEmptyEntry(snapshot)) return; // erst beim Verlassen des Feldes bereinigt
     safe(() => setStatus("saving"));
-    const result = await commands.meetingNotesUpdateEnhanced(
-      docId,
-      snapshot,
-      stampRef.current,
-    );
+    let result: Awaited<ReturnType<typeof commands.meetingNotesUpdateEnhanced>>;
+    try {
+      result = await commands.meetingNotesUpdateEnhanced(
+        docId,
+        snapshot,
+        stampRef.current,
+      );
+    } catch (e) {
+      // Geworfene Ausnahme des Aufrufs: ein Speicherfehler wie jeder andere.
+      result = { status: "error", error: String(e) };
+    }
     if (docIdRef.current !== docId) return; // Version wurde gewechselt
     if (result.status === "ok") {
       stampRef.current = result.data;
@@ -382,6 +391,7 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
     }
     if (enhanceErrorCode(result.error) === "stale_document") {
       // Zweites Fenster oder neuer Lauf war schneller: Serverstand laden, Hinweis zeigen.
+      conflictRef.current = true;
       safe(() => setReloaded(true));
       await loadDocs(true);
       void loadItems();
@@ -404,8 +414,11 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
       const before = notesRef.current;
       const run = saveOnce();
       inflightRef.current = run;
-      await run;
-      if (inflightRef.current === run) inflightRef.current = null;
+      try {
+        await run;
+      } finally {
+        if (inflightRef.current === run) inflightRef.current = null;
+      }
       if (notesRef.current === before) return;
     }
   }, [saveOnce]);
@@ -417,6 +430,22 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
       void flush();
     }, AUTOSAVE_DEBOUNCE_MS);
   }, [flush]);
+
+  // Vor dem Wechsel zu einer anderen Besprechung sichern; scheitert das, bleibt
+  // diese offen (Codex zu lva#1365). Ein Versionskonflikt hält den Wechsel
+  // einmal auf, sonst sähe niemand den Hinweis dazu.
+  const leaveGuard = useMemo<LeaveGuard>(
+    () => ({
+      offen: () => dirtyRef.current || inflightRef.current !== null,
+      sichern: async () => {
+        conflictRef.current = false;
+        await flush();
+        return !dirtyRef.current && !conflictRef.current;
+      },
+    }),
+    [flush],
+  );
+  useLeaveGuard(leaveGuard);
 
   // Ausblenden (anderer Tab, Ansicht, Besprechung): Ungespeichertes wegschreiben.
   useEffect(

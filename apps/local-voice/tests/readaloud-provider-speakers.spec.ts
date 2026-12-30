@@ -780,6 +780,24 @@ test("Touchziele bei 390 px: Menüzeilen und Leistenknöpfe sind mindestens 44 p
     return small;
   };
 
+  await expect(editor).toHaveValue("Ein Satz. Noch ein Satz.");
+  // Das Kontextmenü schließt bei jedem Scrollen (TagContextMenu). Playwright
+  // löst sonst selbst einen Seitenscroll unmittelbar vor dem Klick aus, dessen
+  // Ereignis erst danach eintrifft. Deshalb vorher scrollen und warten, bis der
+  // Editor zwei Messungen lang gleich steht; dann genügt genau ein Rechtsklick.
+  await editor.scrollIntoViewIfNeeded();
+  let zuletzt = "";
+  await expect
+    .poll(
+      async () => {
+        const vorher = zuletzt;
+        const box = await editor.boundingBox();
+        zuletzt = JSON.stringify(box);
+        return box !== null && box.width <= 390 && zuletzt === vorher;
+      },
+      { intervals: [250] },
+    )
+    .toBe(true);
   await editor.click({ button: "right", position: { x: 60, y: 200 } });
   await page.getByRole("menuitem", { name: "Tag einfügen" }).click();
   await expect(
@@ -976,7 +994,9 @@ test("Die Stimme gehört zur Seite: ein Seitenwechsel holt die Stimme der neuen 
   await expect.poll(async () => (await selects()).length).toBe(1);
 
   // Seite 2 hat Anton gespeichert: mit der Seite wechselt die Stimme.
+  // Nur die Seite in der Leiste: „Hörbuch“ heißt auch eine Tempo-Vorgabe.
   await page
+    .getByTestId("reader-nested")
     .getByText("Hörbuch", { exact: true })
     .click({ position: { x: 4, y: 4 } });
   // Eine Seite mit Text öffnet in der Leseansicht (lva#148).
@@ -990,7 +1010,9 @@ test("Rechtsklick auf eine Seite öffnet ein Fluent-Menü statt des Browsermenü
 }) => {
   await setup(page, { engine: "provider:phonon", twoPages: true });
   await gotoReadAloud(page);
+  // Nur die Seite in der Leiste: „Hörbuch“ heißt auch eine Tempo-Vorgabe.
   await page
+    .getByTestId("reader-nested")
     .getByText("Hörbuch", { exact: true })
     .click({ button: "right", position: { x: 4, y: 4 } });
   const menu = page.getByRole("menu", { name: "Seiten" });
