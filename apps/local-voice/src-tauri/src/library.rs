@@ -4929,7 +4929,8 @@ mod online_tests {
             ..Default::default()
         };
         write_book(&dir, &book).unwrap();
-        (dir, read_book(&dir).unwrap())
+        let buch = read_book(&dir).unwrap();
+        (dir, buch)
     }
 
     async fn gesperrt(dir: &Path, book: &LibraryBook, code: &str) {
