@@ -192,11 +192,22 @@ impl Versandfreigabe {
     ) -> Result<Option<tokio::sync::RwLockReadGuard<'static, ()>>, VersandFehler> {
         self.bindung(ziel, quellen)?;
         if ziel.ist_lokal() {
-            if ziel.ollama_loopback() {
-                let basis = ziel.basis_url().ok_or(VersandFehler::Transport)?;
-                return self.nachweis.ollama(basis, ziel.modell()).await;
+            let basis = ziel.basis_url().ok_or(VersandFehler::Transport)?;
+            let schutz = self
+                .nachweis
+                .ollama(basis, ziel.modell(), ziel.erwartet_ollama())
+                .await?;
+            // Bei einem weiterreichenden Modell war die lokale
+            // Eingangsprüfung kein Beleg für die Cloud-Sichtbarkeit.
+            if schutz.is_some() && quellen.besprechungs_ids().next().is_some() {
+                let quelle = app::produktiv();
+                let stand = lesen(quelle)?;
+                quellen_pruefen(quelle, &stand, quellen)?;
+                if lesen(quelle)? != stand {
+                    return Err(VersandFehler::gesperrt(grund::WIDERRUF_NACH_START));
+                }
             }
-            return Ok(None);
+            return Ok(schutz);
         }
         self.nachweis.pruefen().await.map(Some)
     }

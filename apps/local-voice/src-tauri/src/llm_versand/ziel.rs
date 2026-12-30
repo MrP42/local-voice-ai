@@ -14,7 +14,7 @@
 //! - **Cloud ist alles andere:** LAN-Adressen (`192.168.x.x`, `10.x.x.x`), sonstige
 //!   Hostnamen (auch `foo.local`), CLI-Programme, unbekannte Anbieter, leere und kaputte URLs
 //!   sowie jedes andere Schema als `http`/`https` (so wird `cli://localhost` nicht lokal).
-//! - Erkennbare Cloud-Modelle sind auch auf Loopback Netz. Bei Ollama prüft
+//! - Erkennbare Cloud-Modelle sind auch auf Loopback Netz. Auf Loopback prüft
 //!   die Übergabe zusätzlich /api/show. Ein selbst betriebenes Gateway, das
 //!   seine Weiterleitung weder im Namen noch in der Auskunft offenlegt, ist
 //!   technisch nicht von lokaler Verarbeitung zu unterscheiden.
@@ -144,11 +144,12 @@ impl Ziel {
         self.art
     }
 
-    pub(super) fn ollama_loopback(&self) -> bool {
-        self.ist_lokal()
-            && self.basis_url().is_some_and(|url| {
-                self.anbieter_id == "ollama" || url.contains(":11434") || url.contains("/api/chat")
-            })
+    /// Hinweise für den Fehlerfall, keine Voraussetzung für die Modellauskunft.
+    pub(super) fn erwartet_ollama(&self) -> bool {
+        self.anbieter_id == "ollama"
+            || self
+                .basis_url()
+                .is_some_and(|url| url.contains(":11434") || url.contains("/api/chat"))
     }
 
     /// Ist das Ziel lokal (Loopback oder eingebautes Modell)?

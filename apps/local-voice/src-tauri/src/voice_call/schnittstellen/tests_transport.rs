@@ -1267,9 +1267,9 @@ fn nur_die_geprueften_ip_und_der_port_des_eintrags() {
 #[test]
 fn system_dns() {
     let _hintergrund = hintergrund_test_sperre();
-    // Der echte Resolver muss Loopback liefern und Abbruch, Frist und Fehler unterscheiden.
+    // Loopback ist fest gebunden. Abbruch, Frist und Fehler bleiben unterscheidbar.
     let ips = SystemDns.aufloesen("localhost", &lauf(30_000)).unwrap();
-    assert!(!ips.is_empty());
+    assert_eq!(ips, ["127.0.0.1", "::1"]);
     assert!(ips
         .iter()
         .all(|ip| ip.parse::<IpAddr>().unwrap().is_loopback()));

@@ -50,22 +50,71 @@ pub(crate) fn bibliothek() -> Result<RwLockWriteGuard<'static, ()>, String> {
     Ok(guard)
 }
 
+#[derive(Clone)]
 pub(super) struct Bestand {
-    data: PathBuf,
-    buch: Option<String>,
     fassung: u64,
-    gelesen: std::time::Instant,
-    klassen: Arc<Klassen>,
+    klassen: Klassen,
+    zuordnungen: Vec<(String, String)>,
 }
+
+type Fingerabdruck = BTreeMap<PathBuf, (bool, u64, std::time::SystemTime)>;
 
 pub(super) struct Buchindex {
     data: PathBuf,
     fassung: u64,
-    gelesen: std::time::Instant,
+    stand: Option<Fingerabdruck>,
     buecher: BTreeMap<String, BTreeSet<String>>,
 }
 
+// Auch die Verzeichnisinhalte erfassen. Ein neuer Eintrag kann bei
+// unveränderter Verzeichniszeit sichtbar werden. Fehlende Pfade fehlen
+// im Schlüsselbestand. Bei unzuverlässiger Metadatenlage entfällt der Cache.
+fn buchstand(data: &Path) -> Option<Fingerabdruck> {
+    use crate::library_layout::{gueltiges_buch, BIBLIOTHEK, BUCH_JSON, FASSUNGEN};
+    let mut stand = Fingerabdruck::new();
+    let mut erfassen = |pfad: &Path| {
+        let meta = match std::fs::symlink_metadata(pfad) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(false),
+            Err(_) => return None,
+        };
+        if !meta.is_file() && !meta.is_dir() {
+            return None;
+        }
+        stand.insert(
+            pfad.to_owned(),
+            (meta.is_dir(), meta.len(), meta.modified().ok()?),
+        );
+        Some(true)
+    };
+    erfassen(&crate::library_layout::index_pfad(data))?;
+    for ordner in [BIBLIOTHEK, "books"] {
+        let wurzel = data.join(ordner);
+        if !erfassen(&wurzel)? {
+            continue;
+        }
+        for eintrag in std::fs::read_dir(wurzel).ok()? {
+            let pfad = eintrag.ok()?.path();
+            erfassen(&pfad)?;
+            if !gueltiges_buch(pfad.file_name()?.to_str()?) {
+                continue;
+            }
+            erfassen(&pfad.join(BUCH_JSON))?;
+            let fassungen = pfad.join(FASSUNGEN);
+            if ordner == BIBLIOTHEK && erfassen(&fassungen)? {
+                for fassung in std::fs::read_dir(fassungen).ok()? {
+                    erfassen(&fassung.ok()?.path())?;
+                }
+            }
+        }
+    }
+    Some(stand)
+}
+
+#[derive(Clone)]
 pub(crate) struct Klassen {
+    index: Option<Arc<Buchindex>>,
+    ablage: Option<BTreeSet<String>>,
     links: HashMap<String, Klasse>,
     projekte: HashMap<String, Klasse>,
     befuellt: BTreeSet<String>,
@@ -139,53 +188,54 @@ impl Klassen {
     }
 }
 
+// Journale hängen auch von der Existenz weiterer Dateien ab. Deshalb
+// immer neu lesen und vor der Freigabe den tatsächlichen Bestand vergleichen.
+async fn ablagebestand(ablage: &Path) -> Option<BTreeSet<String>> {
+    let ablage = ablage.to_owned();
+    let dateien = tokio::task::spawn_blocking(move || super::dateien::bestand(&ablage))
+        .await
+        .ok()?;
+    if dateien.unvollstaendig || !dateien.unklar.is_empty() {
+        return None;
+    }
+    Some(dateien.lebend.into_iter().map(|(p, _)| p).collect())
+}
+
 impl ProjektDienst {
-    // Nur unter Leseschutz. Fremde Dateisystemänderungen haben keine
-    // Versionsnummer, deshalb auch ohne Schreibzugriff regelmäßig neu lesen.
-    async fn bestand(&self, data: &Path, buch: Option<&str>) -> Option<Arc<Klassen>> {
+    // Nur die unter Schreibschutz veränderten Datenbankstände teilen.
+    async fn bestand(&self) -> Option<Bestand> {
         let fassung = FASSUNG.load(Ordering::Relaxed);
         let mut slot = self.versandbestand.lock().await;
-        if let Some(alt) = slot.as_ref() {
-            if alt.data == data
-                && alt.buch.as_deref() == buch
-                && alt.fassung == fassung
-                && alt.gelesen.elapsed() < std::time::Duration::from_secs(1)
-            {
-                return Some(alt.klassen.clone());
-            }
+        if let Some(alt) = slot.as_ref().filter(|alt| alt.fassung == fassung) {
+            return Some(alt.clone());
         }
-        *slot = None;
-        let gelesen = std::time::Instant::now();
-        let klassen = Arc::new(self.versandklassen(data, buch).await?);
-        *slot = Some(Bestand {
-            data: data.to_owned(),
-            buch: buch.map(str::to_owned),
-            fassung,
-            gelesen,
-            klassen: klassen.clone(),
-        });
-        Some(klassen)
+        let bestand = self.datenbank(fassung).await?;
+        *slot = Some(bestand.clone());
+        Some(bestand)
     }
 
     async fn buchindex(&self, data: &Path) -> Option<Arc<Buchindex>> {
         let mut slot = self.verz_index.lock().await;
         let fassung = FASSUNG.load(Ordering::Relaxed);
-        if let Some(index) = slot.as_ref() {
-            if index.data == data
-                && index.fassung == fassung
-                && index.gelesen.elapsed() < std::time::Duration::from_secs(1)
-            {
-                return Some(index.clone());
-            }
-        }
+        let alt = slot
+            .take()
+            .filter(|index| index.data == data && index.fassung == fassung);
         let data = data.to_owned();
         let index = tokio::task::spawn_blocking(move || {
-            let gelesen = std::time::Instant::now();
+            let stand = buchstand(&data);
+            if let Some(index) = alt {
+                if stand.is_some() && index.stand == stand {
+                    return Some(index);
+                }
+            }
             let buecher = crate::library_layout::versand_buecher(&data)?;
+            if stand.is_some() && stand != buchstand(&data) {
+                return None;
+            }
             Some(Arc::new(Buchindex {
                 data,
                 fassung,
-                gelesen,
+                stand,
                 buecher,
             }))
         })
@@ -195,15 +245,15 @@ impl ProjektDienst {
         Some(index)
     }
 
-    /// Aufruf unter der gemeinsamen Sperre. Alle direkten Zuordnungen zuerst,
-    /// anschließend die Buchfassungen in beiden Richtungen aus demselben Stand.
-    pub(super) async fn versandklassen(&self, data: &Path, buch: Option<&str>) -> Option<Klassen> {
+    async fn datenbank(&self, fassung: u64) -> Option<Bestand> {
         let alle = self
             .verz
             .projekte_auflisten(&self.principal, true)
             .await
             .ok()?;
         let mut k = Klassen {
+            index: None,
+            ablage: None,
             links: HashMap::new(),
             projekte: HashMap::new(),
             befuellt: BTreeSet::new(),
@@ -215,6 +265,68 @@ impl ProjektDienst {
                 klasse_wirksam(Klasse::Public, p.data_class, p.special_category),
             );
         }
+        if k.projekte.is_empty() {
+            return Some(Bestand {
+                fassung,
+                klassen: k,
+                zuordnungen: Vec::new(),
+            });
+        }
+        let zuordnungen = self.verz.zuordnungsklassen(&self.principal).await.ok()?;
+        #[cfg(test)]
+        pause(1).await;
+        for (projekt, link, eintrag, klasse, art9) in &zuordnungen {
+            let wirksam = klasse_wirksam(*eintrag, *klasse, *art9);
+            k.projekt(projekt)?;
+            k.befuellt.insert(projekt.clone());
+            k.links
+                .entry(link.clone())
+                .and_modify(|alt| *alt = (*alt).max(wirksam))
+                .or_insert(wirksam);
+            if let Some(id) = buch_id(link) {
+                if !crate::library_layout::gueltiges_buch(id) {
+                    return None;
+                }
+            }
+        }
+        for (projekt, klasse) in self.recherchen.projektklassen(&self.principal).await.ok()? {
+            let raum = k.projekte.get_mut(&projekt)?;
+            *raum = (*raum).max(klasse);
+            k.befuellt.insert(projekt);
+        }
+        if self.gespraeche.is_none() && APP.get().is_some() {
+            return None;
+        }
+        if let Some(store) = &self.gespraeche {
+            for (id, scope) in store.versandbereiche().ok()? {
+                let klasse = klasse_wirksam(
+                    klasse_aus_text(&scope.data_class)?,
+                    Klasse::Public,
+                    scope.special_category,
+                );
+                if let Some(projekt) = &scope.project_id {
+                    let raum = k.projekte.get_mut(projekt)?;
+                    *raum = (*raum).max(klasse);
+                    k.befuellt.insert(projekt.clone());
+                }
+                k.gespraeche.insert(id, (scope.project_id, klasse));
+            }
+        }
+        Some(Bestand {
+            fassung,
+            klassen: k,
+            zuordnungen: zuordnungen.into_iter().map(|(p, l, ..)| (p, l)).collect(),
+        })
+    }
+
+    /// Die Dateianteile werden für jede Prüfung aus dem aktuellen Stand ergänzt.
+    pub(super) async fn versandklassen(&self, data: &Path, buch: Option<&str>) -> Option<Klassen> {
+        let Bestand {
+            mut klassen,
+            zuordnungen,
+            ..
+        } = self.bestand().await?;
+        let k = &mut klassen;
         if k.projekte.is_empty() {
             if let Some(id) = buch {
                 let mut gefunden = false;
@@ -238,29 +350,11 @@ impl ProjektDienst {
                 }
                 k.links.insert(buch_link(id), Klasse::Public);
             }
-            return Some(k);
+            return Some(klassen);
         }
-        let zuordnungen = self.verz.zuordnungsklassen(&self.principal).await.ok()?;
-        #[cfg(test)]
-        pause(1).await;
-        let mut hat_buch = buch.is_some();
-        for (projekt, link, eintrag, klasse, art9) in &zuordnungen {
-            let wirksam = klasse_wirksam(*eintrag, *klasse, *art9);
-            k.projekt(projekt)?;
-            k.befuellt.insert(projekt.clone());
-            k.links
-                .entry(link.clone())
-                .and_modify(|alt| *alt = (*alt).max(wirksam))
-                .or_insert(wirksam);
-            if let Some(id) = buch_id(link) {
-                if !crate::library_layout::gueltiges_buch(id) {
-                    return None;
-                }
-                hat_buch = true;
-            }
-        }
-        if hat_buch {
+        if buch.is_some() || zuordnungen.iter().any(|(_, link)| buch_id(link).is_some()) {
             let index = self.buchindex(data).await?;
+            k.index = Some(index.clone());
             let direkt = k.links.clone();
             for (id, seiten) in &index.buecher {
                 let link = buch_link(id);
@@ -287,41 +381,12 @@ impl ProjektDienst {
             let raum = k.projekte.get_mut(projekt)?;
             *raum = (*raum).max(klasse);
         }
-        for (projekt, klasse) in self.recherchen.projektklassen(&self.principal).await.ok()? {
-            let raum = k.projekte.get_mut(&projekt)?;
-            *raum = (*raum).max(klasse);
-            k.befuellt.insert(projekt);
-        }
-        if self.gespraeche.is_none() && APP.get().is_some() {
-            return None;
-        }
-        if let Some(store) = &self.gespraeche {
-            for (id, scope) in store.versandbereiche().ok()? {
-                let klasse = klasse_wirksam(
-                    klasse_aus_text(&scope.data_class)?,
-                    Klasse::Public,
-                    scope.special_category,
-                );
-                if let Some(projekt) = &scope.project_id {
-                    let raum = k.projekte.get_mut(projekt)?;
-                    *raum = (*raum).max(klasse);
-                    k.befuellt.insert(projekt.clone());
-                }
-                k.gespraeche.insert(id, (scope.project_id, klasse));
-            }
-        }
         if let Some(ablage) = &self.ablage {
-            let ablage = ablage.clone();
-            let dateien = tokio::task::spawn_blocking(move || super::dateien::bestand(&ablage))
-                .await
-                .ok()?;
-            if dateien.unvollstaendig || !dateien.unklar.is_empty() {
-                return None;
-            }
-            k.befuellt
-                .extend(dateien.lebend.into_iter().map(|(p, _)| p));
+            let lebend = ablagebestand(ablage).await?;
+            k.befuellt.extend(lebend.iter().cloned());
+            k.ablage = Some(lebend);
         }
-        Some(k)
+        Some(klassen)
     }
 
     #[cfg(test)]
@@ -377,7 +442,14 @@ pub(crate) async fn senden<E>(
         return Err(fristfehler);
     }
     let (sender, empfang) = tokio::sync::oneshot::channel();
+    #[cfg(test)]
+    let testbody = TESTBODY.try_with(Clone::clone).ok();
     let body = futures_util::stream::once(async move {
+        #[cfg(test)]
+        if let Some((abgerufen, weiter)) = testbody {
+            abgerufen.notify_one();
+            weiter.notified().await;
+        }
         if tokio::time::Instant::now() >= frist || sender.send(()).is_err() {
             return Err(std::io::Error::from(std::io::ErrorKind::TimedOut));
         }
@@ -388,7 +460,12 @@ pub(crate) async fn senden<E>(
     tokio::pin!(antwort);
     tokio::select! {
         biased;
-        ergebnis = antwort.as_mut() => return ergebnis.map_err(fehler),
+        ergebnis = antwort.as_mut() => {
+            if ergebnis.is_err() && tokio::time::Instant::now() >= frist {
+                return Err(fristfehler);
+            }
+            return ergebnis.map_err(fehler);
+        }
         uebernommen = tokio::time::timeout_at(frist, empfang) => {
             if !matches!(uebernommen, Ok(Ok(()))) {
                 return Err(fristfehler);
@@ -549,22 +626,28 @@ impl Nachweis {
         HERKUNFT.scope(nachweis, lauf).await
     }
 
-    /// Ist unbelegter Text erlaubt, bleibt diese Freigabe bis zur Übergabe
-    /// bestehen. Sonst liefert nur eine lokale Modellauskunft den Lokalbeleg.
+    /// Die Modellauskunft läuft ohne Leseschutz. Nur für eine Netzroute
+    /// folgt die Herkunftsprüfung mit Leser bis zur Übergabe.
     pub(crate) async fn ollama(
         self,
         basis: &str,
         modell: &str,
+        erwartet_ollama: bool,
     ) -> Result<Option<RwLockReadGuard<'static, ()>>, VersandFehler> {
         if crate::llm_client::cloud_modell(modell) {
             return self.pruefen().await.map(Some);
         }
-        if matches!(self.0, Herkunft::Ohne) {
-            if let Ok(guard) = Self::ohne().pruefen().await {
-                return Ok(Some(guard));
-            }
+        // Die isolierten Rohtransporttests ohne Projektbestand benutzen
+        // die bereits vorhandene synthetische Netzfreigabe. Mit einem
+        // Testbestand gilt auch für unbelegten Text der echte Prüfweg.
+        #[cfg(test)]
+        if matches!(self.0, Herkunft::Ohne)
+            && APP.get().is_none()
+            && TESTBESTAND.try_with(|_| ()).is_err()
+        {
+            return self.pruefen().await.map(Some);
         }
-        if crate::llm_client::ollama_lokal(basis, modell).await {
+        if crate::llm_client::ollama_lokal(basis, modell, erwartet_ollama).await {
             return Ok(None);
         }
         self.pruefen().await.map(Some)
@@ -649,7 +732,10 @@ impl Nachweis {
                 .filter(|id| crate::library_layout::gueltiges_buch(id)),
             _ => None,
         };
-        let k = dienst.bestand(data, buch).await.ok_or_else(gesperrt)?;
+        let k = dienst
+            .versandklassen(data, buch)
+            .await
+            .ok_or_else(gesperrt)?;
         if let Some(id) = web {
             let projekt = dienst.projekt(id).await.map_err(|_| gesperrt())?;
             if projekt.archived
@@ -693,7 +779,24 @@ impl Nachweis {
         };
         #[cfg(test)]
         pause(2).await;
-        Ok(frei && (!freitext || freitext_frei()))
+        if !frei || (freitext && !freitext_frei()) {
+            return Ok(false);
+        }
+        // Nach allen asynchronen Quellenprüfungen nochmals abgleichen.
+        // Bei fehlenden Metadaten liefert buchindex stets eine neue Lesung.
+        if let Some(alt) = &k.ablage {
+            let ablage = dienst.ablage.as_ref().ok_or_else(gesperrt)?;
+            if &ablagebestand(ablage).await.ok_or_else(gesperrt)? != alt {
+                return Ok(false);
+            }
+        }
+        if let Some(index) = &k.index {
+            let aktuell = dienst.buchindex(data).await.ok_or_else(gesperrt)?;
+            if !Arc::ptr_eq(index, &aktuell) && index.buecher != aktuell.buecher {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -701,6 +804,7 @@ impl Nachweis {
 tokio::task_local! {
     pub(crate) static TESTBESTAND: (Arc<ProjektDienst>, PathBuf);
     pub(crate) static TESTFRIST: std::time::Duration;
+    pub(crate) static TESTBODY: (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 }
 
 #[cfg(test)]

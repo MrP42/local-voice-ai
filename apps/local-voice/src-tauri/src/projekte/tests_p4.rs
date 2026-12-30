@@ -691,10 +691,13 @@ fn allowlist_modellaufrufe_alle_wege_ueber_das_tor() {
             // Prompt und Beleg müssen aus derselben Eingabe stammen.
             if rel == "managers/meetings/chat/controller.rs" && verboten == "projekte::" {
                 let aufruf = rumpf(code, "call_llm");
+                // Text geteilt: Die Aufruferliste zählt sonst diese Datei als Nutzer der Fassade.
                 assert!(aufruf.contains("build_user_prompt(eingabe)"));
                 assert!(aufruf.contains("eingabe\n        .nachweis()"));
-                assert!(aufruf
-                    .contains(".mit(crate::llm_versand::uebergang::send_chat_completion_stream("));
+                assert!(aufruf.contains(concat!(
+                    ".mit(crate::llm_versand::",
+                    "uebergang::send_chat_completion_stream("
+                )));
                 let prompt = code_von(&dateien, "managers/meetings/chat/prompt.rs");
                 let beleg = rumpf(prompt, "nachweis");
                 assert!(beleg.contains("ex.meeting_id.clone()"));
@@ -1205,4 +1208,98 @@ async fn bestand_wird_bis_zum_schreiben_wiederverwendet() {
     );
     d.seite_zuordnen(&p, "page_test").await.unwrap();
     assert!(lesen().await.is_err());
+}
+
+#[tokio::test]
+async fn fremde_buchaenderung_sperrt_sofort() {
+    use super::tests_p4c as f;
+    use super::versandschutz::{Nachweis, TESTBESTAND};
+    let e = f::env().await;
+    let d = &e.dienst;
+    let p = f::projekt(&e, Klasse::Personal).await;
+    let data = e.ordner.parent().unwrap();
+    f::seite(&e, "page_frei", "Beleg");
+    f::buch(&e, "book_test", None, "Beleg");
+    let buch = data.join("books/book_test");
+    std::fs::create_dir_all(&buch).unwrap();
+    let meta = buch.join("buch.json");
+    std::fs::write(
+        &meta,
+        r#"{"id":"book_test","title":"B","created_ms":0,"page_ids":["page_test"],"characters":[]}"#,
+    )
+    .unwrap();
+    d.buch_zuordnen(&p, "book_test").await.unwrap();
+    let (seite, _) = super::zustand::Seitenbindung::test_mit_id("page_frei", Klasse::Internal);
+    let lesen = || {
+        TESTBESTAND.scope(
+            (d.clone(), data.to_owned()),
+            Nachweis::seite(&seite).pruefen(),
+        )
+    };
+    // Das Buch gibt die Schutzklasse an die neu aufgenommene Seite weiter.
+    drop(lesen().await.unwrap());
+    assert!(d.verz_index.lock().await.is_some());
+    std::fs::write(
+        &meta,
+        r#"{"id":"book_test","title":"B","created_ms":0,"page_ids":["page_test","page_frei"],"characters":[]}"#,
+    )
+    .unwrap();
+    assert!(lesen().await.is_err());
+}
+
+#[test]
+fn herkunftsmatrix_einstiege_nur_ueber_freitext() {
+    // Die drei echten Einstiege benötigen Tauri-Zustand und einen TtsManager.
+    // Je Datei genau ein Aufruf, direkt in der geprüften Hülle.
+    for (code, einstieg, huelle, aufruf) in [
+        (
+            include_str!("../sprachdienst/app.rs"),
+            "fn sprechen(",
+            "sprachauftrag",
+            "tts.synthesize_wavs(&text,stimme.as_deref(),&abbruch).await",
+        ),
+        (
+            include_str!("../agent_bridge/tools/app_host.rs"),
+            "fn render_audio(",
+            "audioauftrag",
+            "tts.speak_to_file(text,&target_text,None,)",
+        ),
+        (
+            include_str!("../managers/workflows/app_services.rs"),
+            "fn render_speech(",
+            "audioauftrag",
+            "tts.speak_to_file(text,&out_text,None)",
+        ),
+    ] {
+        let funktion = code
+            .split_once(einstieg)
+            .unwrap()
+            .1
+            .split_once("\n    }")
+            .unwrap()
+            .0;
+        let funktion: String = funktion.chars().filter(|c| !c.is_whitespace()).collect();
+        let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+        let erwartung = if huelle == "sprachauftrag" {
+            format!("{huelle}(asyncmove{{{aufruf}}})")
+        } else {
+            format!("{huelle}({aufruf})")
+        };
+        assert_eq!(funktion.matches(&erwartung).count(), 1, "{einstieg}");
+        assert_eq!(funktion.matches("tts.").count(), 2);
+        for weg in [
+            "speak_to_file(",
+            "synthesize_wavs(",
+            "synthesize(",
+            "speak(",
+        ] {
+            assert_eq!(code.matches(weg).count(), usize::from(aufruf.contains(weg)));
+        }
+        let definition = code.split_once(&format!("asyncfn{huelle}<")).unwrap().1;
+        assert!(definition
+            .split_once('}')
+            .unwrap()
+            .0
+            .contains("Nachweis::auftrag().mit_freitext().mit(lauf).await"));
+    }
 }
