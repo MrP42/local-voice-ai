@@ -118,3 +118,23 @@ fn alle_produktiven_startpfade_reservieren_vor_der_vorbereitung() {
         assert!(!davor.replace("crate::update_gate::pruefe_start(", "entfernt(").contains("crate::update_gate::pruefe_start("));
     }
 }
+
+#[test]
+fn beenden_und_installation_schliessen_sich_aus() {
+    let jetzt = Instant::now();
+    let mut gate = Gate::default();
+    assert!(gate.beenden_beginnen(jetzt));
+    assert_eq!(gate.begin("1.2.3".into(), None, jetzt), Err(UpdateGateFehler::Belegt(Grund::Beenden)));
+    let status = gate.status(None);
+    assert_eq!((status.belegt, status.installation, status.grund), (true, false, Some(Grund::Beenden)));
+    gate.beenden_abbrechen();
+    assert!(!gate.status(None).belegt);
+    gate.begin("1.2.3".into(), None, jetzt).unwrap();
+    assert!(!gate.beenden_beginnen(jetzt), "schon vor dem Commit");
+    // Der Commit setzt die Zeit neu, das Beenden wartet ab hier hoechstens FRIST.
+    let commit = jetzt + FRIST - Duration::from_secs(1);
+    gate.install("1.2.3", commit).unwrap();
+    assert!(!gate.beenden_beginnen(commit + FRIST - Duration::from_nanos(1)));
+    assert!(gate.beenden_beginnen(commit + FRIST), "haengende Installation");
+    assert!(gate.install("1.2.3", commit + FRIST).is_err());
+}

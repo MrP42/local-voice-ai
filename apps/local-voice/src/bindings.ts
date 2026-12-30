@@ -13373,7 +13373,11 @@ shared: boolean }
  * „das Strengste gewinnt“ zu `min`.
  */
 export type GrantMode = "off" | "ask" | "allow"
-export type Grund = "Diktat" | "Besprechung" | "Vorlesen" | "Anruf"
+export type Grund = "Diktat" | "Besprechung" | "Vorlesen" | "Anruf" | 
+/**
+ * Die App wird gerade beendet, kein Manager-Zustand (nicht in `GRUENDE`).
+ */
+"Beenden"
 /**
  * Ein Kanalzustand fuer die Oberflaeche (`MeetingEvent::Health`).
  * `Recovered` nimmt die Bedingung des Kanals zurueck; `VadUnavailable` und
