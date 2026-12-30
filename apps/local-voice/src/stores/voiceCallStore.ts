@@ -1224,9 +1224,11 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
 
   /** Wartet auf angenommene Texte (mit `t` nur dieses Gesprächs), damit sie gleich mitgespeichert werden. */
   const annahmenAbwarten = async (t?: Target): Promise<void> => {
-    await Promise.allSettled(
-      [...annahmen].filter(([, a]) => !t || gleich(a, t)).map(([p]) => p),
-    );
+    const offen = [...annahmen]
+      .filter(([, a]) => !t || gleich(a, t))
+      .map(([p]) => p);
+    if (offen.length === 0) return;
+    await Promise.allSettled(offen);
     // Der angenommene Text kommt gleich danach.
     await new Promise((r) => setTimeout(r));
   };
