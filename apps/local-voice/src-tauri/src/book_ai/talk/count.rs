@@ -34,7 +34,10 @@ fn root(base_url: &str) -> String {
 
 impl LlamaCounter {
     pub fn new(base_url: &str) -> Option<Self> {
-        let client = reqwest::Client::builder()
+        if !crate::llm_versand::Ziel::http("llama", base_url, "").ist_lokal() {
+            return None;
+        }
+        let client = crate::llm_client::lokaler_client()
             .timeout(REQUEST_TIMEOUT)
             .build()
             .ok()?;

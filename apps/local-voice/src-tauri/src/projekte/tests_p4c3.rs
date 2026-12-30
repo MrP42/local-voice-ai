@@ -38,8 +38,9 @@ use super::recherche::{
 };
 use super::tests::server;
 use super::tests_p4c::{
-    ablage_verweis, auszug, buch, env, env_echt, env_echt_mit_ablage, env_mit, env_mit_ablage,
-    freigeschaltet, projekt, seite, seite_text, szene, ziel, Env, GEHEIM, P,
+    ablage_verweis, auszug, buch, buch_auf_platte, env, env_echt, env_echt_mit_ablage, env_mit,
+    env_mit_ablage, freigeschaltet, leerer_raum, projekt, seite, seite_text, szene, ziel, Env,
+    GEHEIM, P, RAUM_FAELLE,
 };
 use super::tor::{Abbruch, Element, StapelAuftrag, Ziel, CODE_KLASSE};
 use super::tor_herkunft;
@@ -93,7 +94,7 @@ type WegHook = Box<dyn Fn(usize) + Send + Sync>;
 /// Der Sendeweg zum Modell, ohne Netz: antwortet nach der Anweisung (Plan, Antwort, Prüfung, sonst der
 /// Text des Dokuments) und zeichnet jeden Aufruf auf. Ein Hook läuft je Aufruf (1-basiert), danach gibt
 /// der Weg einmal die Steuerung ab: Ein Widerruf im Hook gewinnt damit das `select!` des Aufrufers.
-struct FakeWeg {
+pub(super) struct FakeWeg {
     aufrufe: Mutex<Vec<Aufruf>>,
     modus: Mutex<Modus>,
     hook: Mutex<Option<WegHook>>,
@@ -101,7 +102,7 @@ struct FakeWeg {
 }
 
 impl FakeWeg {
-    fn neu() -> Arc<Self> {
+    pub(super) fn neu() -> Arc<Self> {
         Arc::new(Self {
             aufrufe: Mutex::new(Vec::new()),
             modus: Mutex::new(Modus::Normal),
@@ -260,18 +261,27 @@ impl Suchanbieter for ZaehlSuche {
             h();
         }
         tokio::task::yield_now().await;
-        Ok(vec![Treffer {
-            titel: "Treffer a".into(),
-            url: format!("http://127.0.0.1:{}/a", self.port),
-            auszug: "x".into(),
-            datum: None,
-        }])
+        Ok(vec![
+            Treffer {
+                titel: "Treffer a".into(),
+                url: format!("http://127.0.0.1:{}/a", self.port),
+                auszug: format!("{SATZ} Vorschau aus dem Suchindex."),
+                datum: None,
+            },
+            Treffer {
+                titel: "Ohne Vorschau".into(),
+                url: format!("http://127.0.0.1:{}/leer", self.port),
+                auszug: String::new(),
+                datum: None,
+            },
+        ])
     }
 }
 
 struct ZaehlWeb {
     suche: Arc<ZaehlSuche>,
     abruf: Arc<SichererAbruf>,
+    abrufe: Arc<AtomicU32>,
 }
 
 impl Webzugang for ZaehlWeb {
@@ -280,6 +290,7 @@ impl Webzugang for ZaehlWeb {
     }
 
     fn abruf(&self) -> Arc<SichererAbruf> {
+        self.abrufe.fetch_add(1, Ordering::SeqCst);
         self.abruf.clone()
     }
 }
@@ -402,6 +413,7 @@ struct R {
     p: String,
     dienst: Arc<RechercheDienst>,
     suche: Arc<ZaehlSuche>,
+    abrufe: Arc<AtomicU32>,
     weg: Arc<FakeWeg>,
     modelle: Arc<WegModelle>,
     zeit: Arc<Mutex<Duration>>,
@@ -455,7 +467,9 @@ async fn bauen_mit(e: Env, klasse: Klasse, web: bool, adresse: bool, timer: Opti
         anfragen: Mutex::new(Vec::new()),
         hook: Mutex::new(None),
     });
+    let abrufe = Arc::new(AtomicU32::new(0));
     let zugang = Arc::new(ZaehlWeb {
+        abrufe: abrufe.clone(),
         suche: suche.clone(),
         abruf: Arc::new(SichererAbruf::mit(IpPruefer::loopback_erlaubt(), konfig)),
     });
@@ -497,6 +511,7 @@ async fn bauen_mit(e: Env, klasse: Klasse, web: bool, adresse: bool, timer: Opti
         p,
         dienst,
         suche,
+        abrufe,
         weg,
         modelle,
         zeit,
@@ -504,6 +519,18 @@ async fn bauen_mit(e: Env, klasse: Klasse, web: bool, adresse: bool, timer: Opti
 }
 
 impl R {
+    fn kein_web(&self) {
+        assert_eq!(self.suche.anzahl(), 0);
+        assert_eq!(self.abrufe.load(Ordering::SeqCst), 0);
+    }
+
+    /// Nach einem Halt: `lauf` holt den Abrufer genau einmal, bevor es anhält; das Fortsetzen darf ihn
+    /// kein zweites Mal holen.
+    fn kein_web_nach_dem_halt(&self) {
+        assert_eq!(self.suche.anzahl(), 0);
+        assert_eq!(self.abrufe.load(Ordering::SeqCst), 1);
+    }
+
     async fn start(&self) -> LaufAntwort {
         self.dienst
             .starten_mit_kontext(FRAGE, "m", Datenklasse::Internal, Some(self.p.clone()))
@@ -572,22 +599,16 @@ async fn kontext_haelt_immer_an_auch_bei_interner_klasse() {
 }
 
 #[tokio::test]
-async fn halt_ohne_kontext_bleibt_ohne_kontextkennzeichen() {
+async fn personal_ohne_kontext_scheitert_vor_dem_ersten_abruf() {
     let r = aufbau(Klasse::Personal).await;
     let a = r
         .dienst
         .starten(FRAGE, "m", Datenklasse::Internal, Some(r.p.clone()))
         .await;
-    assert_eq!(a.status, "freigabe", "{a:?}");
-    assert!(!r.dienst.freigaben()[0].with_context);
-    let f = r.senden(&a.recherche_id.unwrap(), &["a1"]).await.unwrap();
-    assert_eq!(f.status, "fertig", "{f:?}");
-    let eintrag = r.e.dienst.eintraege(&r.p).await.unwrap();
-    let rec = eintrag
-        .iter()
-        .find(|x| x.link.as_deref().is_some_and(|l| l.contains("/recherche/")))
-        .unwrap();
-    assert_eq!(rec.assigned_by.as_deref(), Some("person"), "wie bisher");
+    assert_eq!(a.code.as_deref(), Some(CODE_KLASSE));
+    assert!(r.dienst.freigaben().is_empty());
+    assert_eq!(r.modelle.zaehler.load(Ordering::SeqCst), 0);
+    r.kein_web();
 }
 
 #[tokio::test]
@@ -756,7 +777,7 @@ async fn frage_aus_einer_besprechung_weist_ein_cloud_ziel_vor_dem_versand_mit_kl
 }
 
 #[tokio::test]
-async fn frage_aus_einer_besprechung_laeuft_mit_lokalem_ziel_bis_zum_halt() {
+async fn frage_aus_einer_besprechung_scheitert_auch_mit_lokalem_ziel() {
     let r = aufbau(Klasse::Internal).await;
     r.e.ziele.setzen(ziel(true));
     let a = r
@@ -768,37 +789,26 @@ async fn frage_aus_einer_besprechung_laeuft_mit_lokalem_ziel_bis_zum_halt() {
             Some(r.p.clone()),
         )
         .await;
-    assert_eq!(a.status, "freigabe", "{a:?}");
-    let id = a.recherche_id.expect("Kennung des Halts");
-    let f = r.senden(&id, &["a1"]).await.unwrap();
-    assert_eq!(f.status, "fertig", "{f:?}");
-    for i in 0..r.weg.zaehl() {
-        assert!(r.weg.aufruf(i).lokal, "Aufruf {i}");
-    }
+    assert_eq!(a.code.as_deref(), Some(CODE_KLASSE));
+    assert!(r.dienst.freigaben().is_empty());
+    assert_eq!(r.weg.zaehl(), 0);
+    r.kein_web();
 }
 
 #[tokio::test]
-async fn zielwechsel_auf_eine_cloud_trifft_auch_die_klasse_der_frage() {
+async fn zielwechsel_auf_eine_cloud_bei_internem_projekt() {
     let r = aufbau(Klasse::Internal).await;
     r.e.ziele.setzen(ziel(true));
-    let a = r
-        .dienst
-        .starten_mit_kontext(
-            FRAGE,
-            "m",
-            frage_klasse(Some("m1"), true),
-            Some(r.p.clone()),
-        )
-        .await;
-    let id = a.recherche_id.expect("Halt mit lokalem Ziel");
-    let vor = r.weg.zaehl();
+    let id = r.halt().await;
+    assert!(r.weg.aufruf(0).lokal);
+    assert_eq!(r.weg.aufruf(0).pinned.as_deref(), Some(LOKAL_ADRESSE));
     r.e.ziele.setzen(ziel(false));
     let b = r.senden(&id, &["a1", "a2"]).await.unwrap();
-    assert_eq!(b.code.as_deref(), Some(CODE_KLASSE), "{b:?}");
-    assert_eq!(r.weg.zaehl(), vor, "nichts ging an die Cloud");
-    assert_eq!(r.suche.anzahl(), 0);
+    assert_eq!(b.status, "fertig", "{b:?}");
+    assert_eq!(r.suche.anzahl(), 2);
+    assert!(!r.weg.aufruf(1).lokal);
     assert_eq!(r.e.tor.offene_laeufe(), 0);
-    assert_eq!(r.dienst.offene_halte(), 0, "der Halt ist verbraucht");
+    assert_eq!(r.dienst.offene_halte(), 0);
 }
 
 #[test]
@@ -827,12 +837,12 @@ async fn persoenliches_projekt_mit_cloud_ziel_scheitert_im_tor_ohne_aufruf() {
 }
 
 #[tokio::test]
-async fn persoenliches_projekt_laeuft_mit_lokalem_ziel_an_der_gebundenen_adresse() {
-    let r = aufbau(Klasse::Personal).await;
+async fn internes_projekt_laeuft_mit_lokalem_ziel_an_der_gebundenen_adresse() {
+    let r = aufbau(Klasse::Internal).await;
     r.e.ziele.setzen(ziel(true));
     let id = r.halt().await;
     let f = r.dienst.freigaben();
-    assert!(f[0].data_class.eq_ignore_ascii_case("personal"), "{f:?}");
+    assert!(f[0].data_class.eq_ignore_ascii_case("internal"), "{f:?}");
     let a = r.senden(&id, &["a1"]).await.unwrap();
     assert_eq!(a.status, "fertig", "{a:?}");
     assert!(r.weg.zaehl() >= 2);
@@ -877,6 +887,7 @@ async fn freigabe_sendet_nur_die_gewaehlten_anfragen_und_speichert_ausgeschaltet
     let a = r.senden(&id, &["a1"]).await.unwrap();
     assert_eq!(a.status, "fertig", "{a:?}");
     assert_eq!(r.suche.texte(), PLAN[0], "nur die gewählte Anfrage");
+    assert_eq!(r.abrufe.load(Ordering::SeqCst), 2);
     assert_eq!(
         r.modelle.zaehler.load(Ordering::SeqCst),
         0,
@@ -985,6 +996,159 @@ async fn widerruf_waehrend_der_websuche_speichert_nichts() {
 }
 
 #[tokio::test]
+async fn personal_und_hoeher_ohne_freigabe_und_ohne_web() {
+    for klasse in [Klasse::Personal, Klasse::Special, Klasse::Restricted] {
+        let r = aufbau(klasse).await;
+        r.e.ziele.setzen(ziel(true));
+        let a = r.start().await;
+        assert_eq!(a.code.as_deref(), Some(CODE_KLASSE), "{a:?}");
+        assert!(a.recherche_id.is_none());
+        assert!(r.dienst.freigaben().is_empty());
+        assert_eq!(r.weg.zaehl(), 0);
+        r.kein_web();
+        assert_eq!(r.gespeichert().await, 0);
+        assert_eq!(r.e.tor.offene_laeufe(), 0);
+    }
+}
+
+#[tokio::test]
+async fn fortsetzung_mit_gueltigem_token_und_geschuetztem_kontext_bleibt_offline() {
+    use wai_recherche::{
+        recherchiere_schnell_fortsetzen, Anfrage, Budget, FreigabeToken, Kontextstueck,
+        RechercheKontext, SchnellOptionen, Status,
+    };
+    let r = aufbau(Klasse::Internal).await;
+    let modell = r.modelle.modell("m");
+    let abruf = SichererAbruf::mit(IpPruefer::loopback_erlaubt(), AbrufKonfig::default());
+    let budget = Budget {
+        searches: 3,
+        fetches: 5,
+        tokens: 30_000,
+        seconds: 50,
+    };
+    for art9 in [false, true] {
+        let kontext = RechercheKontext {
+            id: "test".into(),
+            trace_id: "test".into(),
+            jetzt: "2026-01-01T00:00:00Z".into(),
+            project_id: Some(r.p.clone()),
+            frage_klasse: Datenklasse::Internal,
+            stuecke: vec![Kontextstueck {
+                text: GEHEIM.into(),
+                data_class: if art9 {
+                    Datenklasse::Internal
+                } else {
+                    Datenklasse::Personal
+                },
+                special_category: art9,
+            }],
+            optionen: SchnellOptionen::default(),
+        };
+        let anfragen = vec![Anfrage {
+            text: PLAN[0].into(),
+            data_class: kontext.wirksame_klasse(),
+        }];
+        let token =
+            FreigabeToken::fuer_auswahl(&kontext.trace_id, FRAGE, &anfragen, Budget::default());
+        let ergebnis = recherchiere_schnell_fortsetzen(
+            FRAGE,
+            &kontext,
+            anfragen,
+            &token,
+            true,
+            r.suche.as_ref(),
+            &abruf,
+            modell.as_ref(),
+            budget,
+        )
+        .await;
+        assert_eq!(ergebnis.status, Status::Klasse);
+        assert_eq!(ergebnis.dokument.budget_used.searches, 0);
+        assert_eq!(ergebnis.dokument.budget_used.fetches, 0);
+        assert_eq!(r.suche.anzahl(), 0);
+        assert_eq!(r.weg.zaehl(), 0);
+    }
+}
+
+#[tokio::test]
+async fn personal_oder_art9_nach_dem_halt_sperrt_auch_die_freigabe() {
+    for art9 in [false, true] {
+        let r = aufbau(Klasse::Internal).await;
+        r.ausschalten().await;
+        r.e.ziele.setzen(ziel(true));
+        let id = r.halt().await;
+        let alt = r.e.dienst.projekt(&r.p).await.unwrap();
+        r.e.dienst
+            .verzeichnis()
+            .projekt_aendern(
+                &lokaler_principal(),
+                &r.p,
+                alt.revision,
+                wai_projekte::Aenderung {
+                    data_class: (!art9).then_some(Klasse::Personal),
+                    special_category: art9.then_some(true),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let a = r.senden(&id, &["a1"]).await.unwrap();
+        assert_eq!(a.code.as_deref(), Some(CODE_KLASSE), "{a:?}");
+        assert!(!a.halt_bleibt);
+        assert_eq!(r.dienst.offene_halte(), 0);
+        assert_eq!(r.e.tor.offene_laeufe(), 0);
+        assert_eq!(r.start().await.code.as_deref(), Some(CODE_KLASSE));
+        let ohne = r
+            .dienst
+            .starten(FRAGE, "m", Datenklasse::Internal, Some(r.p.clone()))
+            .await;
+        assert_eq!(ohne.code.as_deref(), Some(CODE_KLASSE));
+        assert!(r.dienst.freigaben().is_empty());
+        r.kein_web_nach_dem_halt();
+        assert_eq!(r.gespeichert().await, 0);
+    }
+}
+
+#[tokio::test]
+async fn projektlesefehler_entwertet_wartenden_halt() {
+    let r = aufbau(Klasse::Internal).await;
+    r.e.ziele.setzen(ziel(true));
+    let id = r.halt().await;
+    let zweiter = r.halt().await;
+    r.e.dienst
+        .verzeichnis()
+        .projekt_loeschen(&lokaler_principal(), &r.p)
+        .await
+        .unwrap();
+    let a = r.senden(&id, &["a1"]).await.unwrap();
+    assert!(!a.halt_bleibt);
+    assert_eq!(r.dienst.offene_halte(), 0);
+    assert_eq!(r.e.tor.offene_laeufe(), 0);
+    assert!(r.senden(&id, &["a1"]).await.is_err());
+    assert!(r.senden(&zweiter, &["a1"]).await.is_err());
+    assert_eq!(r.suche.anzahl(), 0);
+    assert_eq!(r.abrufe.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn geaenderte_suchadresse_verbraucht_den_halt_ohne_versand() {
+    let r = aufbau(Klasse::Internal).await;
+    r.e.ziele.setzen(ziel(true));
+    let id = r.halt().await;
+    r.dienst
+        .konfigurieren(&lokaler_principal(), Some("https://neu.example.test"))
+        .await
+        .unwrap();
+    let a = r.senden(&id, &["a1"]).await.unwrap();
+    assert_eq!(a.code.as_deref(), Some(CODE_KONTEXT_GEAENDERT));
+    assert!(!a.halt_bleibt);
+    assert_eq!(r.suche.anzahl(), 0);
+    assert_eq!(r.gespeichert().await, 0);
+    assert_eq!(r.dienst.offene_halte(), 0);
+    assert_eq!(r.e.tor.offene_laeufe(), 0);
+}
+
+#[tokio::test]
 async fn doppelklick_auf_die_freigabe_fuehrt_genau_einmal_aus() {
     let r = aufbau(Klasse::Internal).await;
     let id = r.halt().await;
@@ -994,6 +1158,14 @@ async fn doppelklick_auf_die_freigabe_fuehrt_genau_einmal_aus() {
     let fehler = ergebnisse.iter().find_map(|x| x.as_ref().err()).unwrap();
     assert_eq!(fehler.code, "recherche.not_found");
     assert_eq!(r.suche.anzahl(), 2, "die zwei gewählten Anfragen, einmal");
+    let a = ergebnisse.iter().find_map(|x| x.as_ref().ok()).unwrap();
+    let d = r
+        .dienst
+        .lesen(a.recherche_id.as_ref().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(d.budget_used.fetches, 2);
+    assert_eq!(d.sources[0].excerpt, SATZ);
     assert_eq!(r.gespeichert().await, 1);
     assert_eq!(r.e.tor.offene_laeufe(), 0);
 }
@@ -1173,13 +1345,27 @@ async fn ziel_wird_nach_dem_halt_frisch_bestimmt() {
 
 #[tokio::test]
 async fn zielwechsel_auf_eine_cloud_nach_dem_halt_bei_persoenlichen_inhalten() {
-    let r = aufbau(Klasse::Personal).await;
+    let r = aufbau(Klasse::Internal).await;
     r.e.ziele.setzen(ziel(true));
     let id = r.halt().await;
+    let alt = r.e.dienst.projekt(&r.p).await.unwrap();
+    r.e.dienst
+        .verzeichnis()
+        .projekt_aendern(
+            &lokaler_principal(),
+            &r.p,
+            alt.revision,
+            wai_projekte::Aenderung {
+                data_class: Some(Klasse::Personal),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
     r.e.ziele.setzen(ziel(false));
     let a = r.senden(&id, &["a1"]).await.unwrap();
     assert_eq!(a.code.as_deref(), Some(CODE_KLASSE), "{a:?}");
-    assert_eq!(r.suche.anzahl(), 0);
+    r.kein_web_nach_dem_halt();
     assert_eq!(r.weg.zaehl(), 1);
     assert_eq!(r.e.tor.offene_laeufe(), 0);
 }
@@ -1839,9 +2025,11 @@ const ROHTEXT: &str = "ROHTEXT-BUCH-4d21";
 
 /// Ein Buch ohne Kurzbuch im Projekt; liefert die Kennung des Eintrags.
 async fn buch_ohne_kurzbuch(e: &Env, p: &str) -> String {
-    buch(e, "b1", None, ROHTEXT);
-    e.dienst.buch_zuordnen(p, "b1").await.unwrap();
-    eintrag_zu(e, p, "wai://lva/buch/b1").await
+    let id = "book_1";
+    buch(e, id, None, ROHTEXT);
+    buch_auf_platte(e, id);
+    e.dienst.buch_zuordnen(p, id).await.unwrap();
+    eintrag_zu(e, p, "wai://lva/buch/book_1").await
 }
 
 /// Der Eintrag liefert ab jetzt seinen Volltext (ausdrückliche Wahl): die Gegenprobe der Abnahme.
@@ -2054,4 +2242,169 @@ async fn stapel_kontrolltext_und_fehlendes_kurzbuch(e: Env) {
         );
     }
     assert_eq!(d.e.tor.offene_laeufe(), 0);
+}
+
+// ---------------------------------------------------------------- Raumklasse ohne Kontext (lva#1324)
+
+#[tokio::test]
+async fn dokument_aus_leerem_raum_je_klasse() {
+    let e = env().await;
+    for (klasse, art9, cloud, mindest) in RAUM_FAELLE {
+        let s = leerer_raum(klasse, art9, ziel(false));
+        let weg = FakeWeg::neu();
+        let ablage = TestAblage::neu(None);
+        let auftrag = || DokumentAuftrag {
+            projekt: P.into(),
+            auftrag: "Schreibe etwas.".into(),
+            ordner: None,
+            name: "Notiz".into(),
+            erwarteter_stand: None,
+        };
+        let versand = WegVersand(weg.clone());
+        let r = dokument::erstellen(&s.tor, &versand, &e.dienst, ablage.as_ref(), auftrag()).await;
+        if cloud {
+            r.unwrap();
+        } else {
+            assert_eq!(
+                r.unwrap_err(),
+                DokumentFehler::Tor(Abbruch::Klasse { code: CODE_KLASSE }),
+                "Cloud: {klasse}, Art. 9: {art9}"
+            );
+            assert_eq!(weg.zaehl(), 0, "nichts ging an die Cloud: {klasse}");
+            assert_eq!(ablage.angelegt(), 0);
+        }
+        s.ziele.setzen(ziel(true));
+        dokument::erstellen(&s.tor, &versand, &e.dienst, ablage.as_ref(), auftrag())
+            .await
+            .unwrap();
+        assert_eq!(ablage.letzte().1, mindest, "{klasse}, Art. 9: {art9}");
+        assert_eq!(s.tor.offene_laeufe(), 0);
+    }
+}
+
+#[tokio::test]
+async fn entwurf_aus_leerem_personal_projekt_ist_personenbezogen() {
+    let e = env_mit_ablage().await;
+    let p = projekt(&e, Klasse::Personal).await;
+    let ablage = TestAblage::neu(Some(e.ablage_dir.clone()));
+    let d = D {
+        e,
+        p,
+        weg: FakeWeg::neu(),
+        ablage,
+    };
+    d.e.ziele.setzen(ziel(false));
+    assert_eq!(
+        d.erstellen().await.unwrap_err(),
+        DokumentFehler::Tor(Abbruch::Klasse { code: CODE_KLASSE })
+    );
+    assert_eq!(d.weg.zaehl(), 0);
+    assert_eq!(ablage_dateien(&d.e), 0);
+    d.e.ziele.setzen(ziel(true));
+    assert_eq!(d.erstellen().await.unwrap().klasse, "personal");
+}
+
+#[tokio::test]
+async fn web_freigabe_und_weiterleitung_pruefen_jede_anfrage() {
+    use super::versandschutz::TESTBESTAND;
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use wai_recherche::SearxngAnbieter;
+
+    struct TestWeb {
+        basis: String,
+        abruf: Arc<SichererAbruf>,
+    }
+
+    impl Webzugang for TestWeb {
+        fn anbieter(&self, _: &str) -> Result<Arc<dyn Suchanbieter>, RechercheFehler> {
+            Ok(Arc::new(SearxngAnbieter::neu(
+                &self.basis,
+                Duration::from_secs(3),
+            )?))
+        }
+
+        fn abruf(&self) -> Arc<SichererAbruf> {
+            self.abruf.clone()
+        }
+    }
+
+    for sperren in ["vorher", "nachher", "weiterleitung"] {
+        let mut r = aufbau(Klasse::Internal).await;
+        let signal = Arc::new(tokio::sync::Notify::new());
+        let eingang = signal.clone();
+        let server = FakeServer::start(move |req| {
+            if req.path.starts_with("/search?") {
+                let host = &req.headers["host"];
+                return Reply::json(
+                    200,
+                    serde_json::json!({"results": [{
+                        "title": "Treffer", "url": format!("http://{host}/a")
+                    }]}),
+                );
+            }
+            if req.path == "/a" {
+                eingang.notify_one();
+                return Reply::delayed(Duration::from_millis(100), Reply::redirect("/b"));
+            }
+            Reply::text(404, "")
+        })
+        .await;
+        let mut konfig = AbrufKonfig::default();
+        konfig.erlaubte_ports.push(server.port);
+        let web = TestWeb {
+            basis: server.root.clone(),
+            abruf: Arc::new(SichererAbruf::mit(IpPruefer::loopback_erlaubt(), konfig)),
+        };
+        r.dienst = Arc::new(
+            RechercheDienst::open(
+                r.e.rstore.clone(),
+                r.e.dienst.clone(),
+                r.modelle.clone(),
+                Arc::new(web),
+                lokaler_principal(),
+            )
+            .await
+            .unwrap()
+            .with_projekt_ki(r.e.tor.clone(), r.weg.clone()),
+        );
+        let data = r.e.ordner.parent().unwrap().to_owned();
+        let lauf = TESTBESTAND.scope((r.e.dienst.clone(), data), async {
+            let privat =
+                r.e.dienst
+                    .anlegen("Privat", Klasse::Personal, false)
+                    .await
+                    .unwrap()
+                    .id;
+            if sperren == "vorher" {
+                r.e.dienst.seite_zuordnen(&privat, "s1").await.unwrap();
+                let a = r
+                    .dienst
+                    .starten(FRAGE, "m", Datenklasse::Internal, Some(r.p.clone()))
+                    .await;
+                assert_eq!(a.code.as_deref(), Some(CODE_KLASSE));
+                assert!(server.requests().is_empty());
+                return;
+            }
+            let id = r.halt().await;
+            assert!(server.requests().is_empty());
+            if sperren == "nachher" {
+                r.e.dienst.seite_zuordnen(&privat, "s1").await.unwrap();
+                let a = r.senden(&id, &["a1"]).await.unwrap();
+                assert!(a.code.is_some());
+                assert!(server.requests().is_empty());
+                return;
+            }
+            let (a, ()) = tokio::join!(r.senden(&id, &["a1"]), async {
+                signal.notified().await;
+                r.e.dienst.seite_zuordnen(&privat, "s1").await.unwrap();
+            });
+            assert_eq!(a.unwrap().code.as_deref(), Some(CODE_KLASSE));
+            assert_eq!(server.count("/robots.txt"), 1);
+            assert_eq!(server.count("/a"), 1);
+            assert_eq!(server.count("/b"), 0);
+        });
+        tokio::time::timeout(Duration::from_secs(5), lauf)
+            .await
+            .unwrap();
+    }
 }

@@ -190,7 +190,8 @@ pub fn books_list(app: AppHandle) -> Result<Vec<Book>, String> {
 
 #[tauri::command]
 #[specta::specta]
-pub fn books_create(app: AppHandle, title: String) -> Result<Book, String> {
+pub async fn books_create(app: AppHandle, title: String) -> Result<Book, String> {
+    let _schutz = crate::projekte::versandschutz::bibliothek_schreiben().await;
     let title = title.trim();
     let book = Book {
         id: format!("book_{}", now_ms() as u64),
@@ -211,7 +212,8 @@ pub fn books_create(app: AppHandle, title: String) -> Result<Book, String> {
 /// Titel, Figuren, Sprache, Seitenreihenfolge speichern (Id bleibt).
 #[tauri::command]
 #[specta::specta]
-pub fn books_update(app: AppHandle, book: Book) -> Result<(), String> {
+pub async fn books_update(app: AppHandle, book: Book) -> Result<(), String> {
+    let _schutz = crate::projekte::versandschutz::bibliothek_schreiben().await;
     let dir = book_dir(&app, &book.id)?;
     let existing = read_book(&dir).ok_or("Unbekanntes Buch")?;
     let updated = Book {
@@ -223,7 +225,8 @@ pub fn books_update(app: AppHandle, book: Book) -> Result<(), String> {
 
 #[tauri::command]
 #[specta::specta]
-pub fn books_delete(app: AppHandle, id: String) -> Result<(), String> {
+pub async fn books_delete(app: AppHandle, id: String) -> Result<(), String> {
+    let _schutz = crate::projekte::versandschutz::bibliothek_schreiben().await;
     let dir = book_dir(&app, &id)?;
     if dir.exists() {
         std::fs::remove_dir_all(&dir).map_err(|e| format!("could not delete book: {e}"))?;
@@ -233,7 +236,12 @@ pub fn books_delete(app: AppHandle, id: String) -> Result<(), String> {
 
 #[tauri::command]
 #[specta::specta]
-pub fn books_add_page(app: AppHandle, book_id: String, page_id: String) -> Result<Book, String> {
+pub async fn books_add_page(
+    app: AppHandle,
+    book_id: String,
+    page_id: String,
+) -> Result<Book, String> {
+    let _schutz = crate::projekte::versandschutz::bibliothek_schreiben().await;
     let dir = book_dir(&app, &book_id)?;
     let mut book = read_book(&dir).ok_or("Unbekanntes Buch")?;
     if !book.page_ids.contains(&page_id) {
@@ -574,7 +582,13 @@ pub async fn generate(
         None,
     )
     .await
-    .map_err(|e| format!("Skript-Erzeugung fehlgeschlagen: {e}"))?
+    .map_err(|e| {
+        if crate::llm_versand::ist_gesperrt_text(&e) {
+            e
+        } else {
+            format!("Skript-Erzeugung fehlgeschlagen: {e}")
+        }
+    })?
     .ok_or_else(|| "Antwort ohne Inhalt".to_string())?;
     let parsed: GeneratedScript = serde_json::from_str(strip_code_fence(&response))
         .map_err(|e| format!("Antwort war kein gültiges JSON: {e}"))?;
@@ -597,12 +611,27 @@ pub async fn books_generate(
         .into_iter()
         .find(|t| t.id == options.template_id)
         .ok_or_else(|| format!("Unbekannte Vorlage: {}", options.template_id))?;
+    let nachweis = match &options.book_id {
+        Some(id) => {
+            let buch = crate::projekte::zustand::Seitenbindung::neu(&app, id).await;
+            crate::projekte::versandschutz::Nachweis::seite(&buch)
+        }
+        None => crate::projekte::versandschutz::Nachweis::ohne(),
+    };
     let (book, memory) = match &options.book_id {
         Some(id) => (read_book(&book_dir(&app, id)?), read_memory(&app, id)?),
         None => (None, Vec::new()),
     };
     let _ = app.emit("llm-activity", serde_json::json!({ "busy": true }));
-    let result = generate(&settings, &template.body, &options, book.as_ref(), &memory).await;
+    let result = nachweis
+        .mit(generate(
+            &settings,
+            &template.body,
+            &options,
+            book.as_ref(),
+            &memory,
+        ))
+        .await;
     let _ = app.emit(
         "llm-activity",
         serde_json::json!({ "busy": false, "error": result.as_ref().err().cloned() }),
@@ -825,7 +854,12 @@ pub fn books_inspect(app: AppHandle, path: String) -> Result<BookPreview, String
 
 #[tauri::command]
 #[specta::specta]
-pub fn books_import(app: AppHandle, path: String, import_voices: bool) -> Result<Book, String> {
+pub async fn books_import(
+    app: AppHandle,
+    path: String,
+    import_voices: bool,
+) -> Result<Book, String> {
+    let _schutz = crate::projekte::versandschutz::bibliothek_schreiben().await;
     let mut zip = open_book(Path::new(&path))?;
     let mut book: Book = serde_json::from_slice(&read_zip_entry(&mut zip, "buch.json")?)
         .map_err(|e| format!("buch.json unlesbar: {e}"))?;

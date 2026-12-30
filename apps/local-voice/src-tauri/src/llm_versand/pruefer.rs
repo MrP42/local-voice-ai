@@ -46,7 +46,7 @@
 //!
 //! 1. [`freigabe_ausstellen`] vor jedem Transportversuch; jeder Fallback (Stream ohne Stream,
 //!    CLI-Neuversuch, JSON-Reparatur) ist ein **neuer** Versuch mit eigener Prüfung.
-//! 2. Compliance und Budget; danach [`Versandfreigabe::einloesen`] unmittelbar vor dem
+//! 2. Compliance und Budget; danach [`Versandfreigabe::uebergabe`] unmittelbar vor dem
 //!    Transport (Zielwechsel bei gleicher Anbieter-ID wird abgewiesen).
 //! 3. Genau **ein** Transportversuch.
 //! 4. [`abschliessen`] mit dem Ergebnis des Transports, **in jedem Fall**: auch nach einem
@@ -96,7 +96,7 @@
 //!
 //! # Versandfreigabe
 //!
-//! Die [`Versandfreigabe`] ist ein **Einmalwert**: besitzend verbraucht ([`Versandfreigabe::einloesen`]
+//! Die [`Versandfreigabe`] ist ein **Einmalwert**: besitzend verbraucht ([`Versandfreigabe::uebergabe`]
 //! nimmt `self`), gebunden an das konkrete [`Ziel`] und den Fingerabdruck der [`Quellen`],
 //! ohne `Clone`, `Copy`, `Default`, `Serialize`, `Deserialize`, mit privaten Feldern. Sie wird
 //! nur hier im Prüfer ausgestellt (privater Konstruktor) und verlässt `llm_versand` nie
@@ -170,6 +170,7 @@ pub trait FreigabeQuelle: versiegelt::Versiegelt + Send + Sync {
 pub(super) struct Versandfreigabe {
     ziel: Ziel,
     quellen: [u8; 32],
+    nachweis: crate::projekte::versandschutz::Nachweis,
 }
 
 impl Versandfreigabe {
@@ -179,13 +180,36 @@ impl Versandfreigabe {
         Self {
             ziel: ziel.clone(),
             quellen: quellen.fingerabdruck(),
+            nachweis: quellen.nachweis(),
         }
+    }
+
+    /// Erst hier entsteht die einmalige Erlaubnis zur Übergabe.
+    pub(super) async fn uebergabe(
+        self,
+        ziel: &Ziel,
+        quellen: &Quellen,
+    ) -> Result<Option<tokio::sync::RwLockReadGuard<'static, ()>>, VersandFehler> {
+        self.bindung(ziel, quellen)?;
+        if ziel.ist_lokal() {
+            if ziel.ollama_loopback() {
+                let basis = ziel.basis_url().ok_or(VersandFehler::Transport)?;
+                return self.nachweis.ollama(basis, ziel.modell()).await;
+            }
+            return Ok(None);
+        }
+        self.nachweis.pruefen().await.map(Some)
+    }
+
+    #[cfg(test)]
+    pub(super) fn einloesen(self, ziel: &Ziel, quellen: &Quellen) -> Result<(), VersandFehler> {
+        self.bindung(ziel, quellen)
     }
 
     /// Verbraucht die Freigabe beim Transport. Gilt nur für genau das Ziel und die Quellen, für
     /// die sie ausgestellt wurde. Ein Zielwechsel (auch bei gleicher Anbieter-ID, etwa eine neue
     /// Basis-URL) und andere Quellen sind `Gesperrt`. Die Route wird nicht neu aufgelöst.
-    pub(super) fn einloesen(self, ziel: &Ziel, quellen: &Quellen) -> Result<(), VersandFehler> {
+    fn bindung(&self, ziel: &Ziel, quellen: &Quellen) -> Result<(), VersandFehler> {
         if self.ziel != *ziel {
             return Err(VersandFehler::gesperrt(grund::ZIEL_GEWECHSELT));
         }
@@ -206,7 +230,7 @@ impl fmt::Debug for Versandfreigabe {
 /// Abschlussvergleich.
 ///
 /// Kein `Clone`: die Freigabe ist ein Einmalwert. Der Transport löst sie ein
-/// ([`Versandfreigabe::einloesen`]), `r2` bleibt für [`abschliessen`] übrig.
+/// ([`Versandfreigabe::uebergabe`]), `r2` bleibt für [`abschliessen`] übrig.
 pub(super) struct Geprueft {
     /// Die einmalige, an Ziel und Quellen gebundene Freigabe.
     pub(super) freigabe: Versandfreigabe,
@@ -304,20 +328,18 @@ pub(super) fn quellen_uebergang() -> Quellen {
     Quellen::unbestimmt()
 }
 
-/// **Übergang bis lva#601:** stellt die Freigabe für die Übergangsfassade
-/// ([`uebergang`](super::uebergang)) aus, **ohne** Besprechungsprüfung und ohne einen Lesezugriff.
-///
-/// Das ist ausdrücklich kein Urteil „kein Besprechungsinhalt“ und keine Umetikettierung der
-/// Aufrufer als `keine()`: die Fassade hat heute keine Herkunftsangabe und verhält sich wie vor
-/// diesem Modul (Compliance und Budget, ein Transport, kein Abschlussvergleich); gebunden wird
-/// an [`quellen_uebergang`] (unbestimmt). Die Freigabe ist an das Ziel gebunden, damit der
-/// Transport einheitlich nur mit einer besitzenden Freigabe erreichbar bleibt. Mit lva#601
-/// entfällt diese Funktion zusammen mit der Fassade; `versenden` ruft sie nie.
-pub(super) fn freigabe_uebergang(ziel: &Ziel) -> Geprueft {
+/// Bindet den Auftrag der Fassade. Eine Versandberechtigung entsteht erst
+/// durch `uebergabe` am Ausgang, auch bei jedem neuen Versuch.
+pub(super) fn auftrag_uebergang(ziel: &Ziel) -> Geprueft {
     Geprueft {
         freigabe: Versandfreigabe::ausstellen(ziel, &quellen_uebergang()),
         r2: None,
     }
+}
+
+#[cfg(test)]
+pub(super) fn freigabe_uebergang(ziel: &Ziel) -> Geprueft {
+    auftrag_uebergang(ziel)
 }
 
 /// Schritt 6 des Vertrags: Abschlussvergleich. Liest R3 frisch und vergleicht mit `r2`, dem Stand

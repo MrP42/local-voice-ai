@@ -1805,8 +1805,7 @@ async rechercheAdresseSetzen(adresse: string | null) : Promise<Result<RechercheS
 },
 /**
  * Chat-Werkzeug "recherche" (Modus Schnell). Der Kontext einer Besprechung ist mindestens
- * `PERSONAL`; die Klasse des Projekts hebt sie an. Ab `PERSONAL` haelt der Lauf an
- * (`status` = "freigabe") und wartet auf die Entscheidung in `recherche_freigabe_entscheiden`.
+ * `PERSONAL`; die Klasse des Projekts hebt sie an. Ab `PERSONAL` ist die Websuche gesperrt.
  * 
  * `mit_kontext` (lva#365 P4c-3): Die Recherche nimmt den Kontext des Projekts hinzu. Den liest das
  * Versandtor frisch, ebenso Klassen und Modell; die Oberflaeche bestimmt davon nichts. Der Lauf haelt
@@ -5008,9 +5007,20 @@ async voiceCallInterfaceUtterance(conversationId: string, answerId: string, mode
  * Mit `teile` gelten Grenzen (höchstens 4096 Stücke, höchstens 64 KiB Text); eine Überschreitung ist ein Fehler
  * ohne Textinhalt, noch vor Anmeldung und Synthese.
  */
-async voiceCallSynthesize(text: string, requestId: string | null, teile: AusspracheTeil[] | null) : Promise<Result<string, string>> {
+async voiceCallSynthesize(text: string, requestId: string | null, teile: AusspracheTeil[] | null, conversationId: string | null, sentenceIndex: number | null, bookId: string | null) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("voice_call_synthesize", { text, requestId, teile }) };
+    return { status: "ok", data: await TAURI_INVOKE("voice_call_synthesize", { text, requestId, teile, conversationId, sentenceIndex, bookId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Hörprobe im Assistenteneditor außerhalb eines Gesprächs.
+ */
+async voiceCallHoerprobe(text: string, requestId: string) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("voice_call_hoerprobe", { text, requestId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -7129,9 +7139,9 @@ async changeMeetingPrepPrefetchSetting(enabled: boolean) : Promise<Result<null, 
     else return { status: "error", error: e  as any };
 }
 },
-async ttsSpeakText(text: string) : Promise<Result<null, string>> {
+async ttsSpeakText(text: string, herkunft: VorleseHerkunft) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_speak_text", { text }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_speak_text", { text, herkunft }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -7235,9 +7245,9 @@ async ttsServerKill() : Promise<Result<string, string>> {
  * Text uebersetzen, ohne ihn abzuspielen. Zwischengespeichert je Text und
  * Sprache; laeuft der Fish-Server, rechnet die Uebersetzung auf der CPU.
  */
-async ttsTranslate(text: string, targetLang: string) : Promise<Result<string, string>> {
+async ttsTranslate(text: string, targetLang: string, pageId: string | null) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_translate", { text, targetLang }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_translate", { text, targetLang, pageId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -7278,9 +7288,9 @@ async readerLiveCancel(sessionId: string, epoch: number) : Promise<boolean> {
  * Live-Zieltext sprechen; wartet bei fehlenden Sätzen. A2b wählt vorher die Zielstimme.
  * Der Aufruf endet am Quellende oder bei Abbruch. Offsets: UTF-16 im Original.
  */
-async ttsLiveSpeak(request: LiveSpeechRequest) : Promise<Result<null, string>> {
+async ttsLiveSpeak(request: LiveSpeechRequest, herkunft: VorleseHerkunft) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_live_speak", { request }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_live_speak", { request, herkunft }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -8119,9 +8129,9 @@ async ttsServerStop() : Promise<Result<null, string>> {
  * Ab einem Satz vorlesen (`only_one`: nur diesen). `char_offset` ist der
  * UTF-16-freie Zeichen-Offset im Text -- das Frontend rechnet ihn um.
  */
-async ttsSpeakTextFrom(text: string, charOffset: number, onlyOne: boolean) : Promise<Result<null, string>> {
+async ttsSpeakTextFrom(text: string, charOffset: number, onlyOne: boolean, herkunft: VorleseHerkunft) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_speak_text_from", { text, charOffset, onlyOne }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_speak_text_from", { text, charOffset, onlyOne, herkunft }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -8133,9 +8143,9 @@ async ttsSpeakTextFrom(text: string, charOffset: number, onlyOne: boolean) : Pro
  * setzen damit "ab Satz n fortsetzen" um, wenn eine andere Wiedergabe die
  * globale Sitzung ersetzt hat.
  */
-async ttsSpeakTextAt(text: string, sentenceIndex: number) : Promise<Result<null, string>> {
+async ttsSpeakTextAt(text: string, sentenceIndex: number, herkunft: VorleseHerkunft) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_speak_text_at", { text, sentenceIndex }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_speak_text_at", { text, sentenceIndex, herkunft }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -8145,9 +8155,9 @@ async ttsSpeakTextAt(text: string, sentenceIndex: number) : Promise<Result<null,
  * Geaenderte Saetze vorab erzeugen (Cache fuellen), ohne Wiedergabe.
  * Kehrt sofort zurueck; Fortschritt kommt ueber `tts-prewarm-progress`.
  */
-async ttsPrewarm(text: string) : Promise<Result<null, string>> {
+async ttsPrewarm(text: string, herkunft: VorleseHerkunft) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_prewarm", { text }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_prewarm", { text, herkunft }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -8165,9 +8175,9 @@ async ttsPrewarmCancel() : Promise<Result<null, string>> {
  * Anlauf fuer den naechsten Buchteil (lva#150): die ersten Saetze still
  * vorberechnen. Kehrt sofort zurueck.
  */
-async ttsPrefetchHead(text: string) : Promise<Result<null, string>> {
+async ttsPrefetchHead(text: string, herkunft: VorleseHerkunft) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_prefetch_head", { text }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_prefetch_head", { text, herkunft }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -9286,9 +9296,9 @@ async ttsVoicechangeFile(wavPath: string) : Promise<Result<string, string>> {
  * Rueckgabe: der Pfad, der TATSAECHLICH entsteht. Das Format bestimmt die
  * Einstellung `tts_export_format`, nicht die Endung des Zielpfads.
  */
-async ttsSpeakToFile(text: string, outPath: string) : Promise<Result<string, string>> {
+async ttsSpeakToFile(text: string, outPath: string, herkunft: VorleseHerkunft) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_speak_to_file", { text, outPath }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_speak_to_file", { text, outPath, herkunft }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -17476,6 +17486,11 @@ size_mb: number }
  * Ergebnis von [`vorlage_anlegen`].
  */
 export type VorlageErgebnis = { template_id: string; meeting_id: string; abschnitte: number }
+/**
+ * Pflichtangabe für jeden Vorleseauftrag. Fehlende Gesprächskennungen
+ * werden als leere Zeichenketten übergeben und lassen nur lokale Stimmen zu.
+ */
+export type VorleseHerkunft = { seite: { page_id: string } } | { recherche: { recherche_id: string } } | { gespraech: { conversation_id: string; request_id: string } } | "frei"
 export type Vorschlag = { nr: number; start: number; ende: number; ortszeit?: Ortszeit | null }
 /**
  * Warum die wartenden Dateien nicht beginnen.

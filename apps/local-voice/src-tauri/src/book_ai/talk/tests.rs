@@ -1327,6 +1327,50 @@ async fn the_local_server_counter_and_its_reported_context_decide() {
     }
 }
 
+#[tokio::test]
+async fn buchmodell_klasse_vor_wahl_und_versand_trotz_zustimmung() {
+    use wai_projekte::Klasse;
+    let provider = crate::settings::PostProcessProvider {
+        id: "openai".into(),
+        label: "Test".into(),
+        base_url: "https://example.invalid".into(),
+        allow_base_url_edit: false,
+        models_endpoint: None,
+        supports_structured_output: false,
+    };
+    for klasse in [
+        Klasse::Public,
+        Klasse::Internal,
+        Klasse::Personal,
+        Klasse::Special,
+    ] {
+        let (seite, aktuell) = Seitenbindung::test(klasse);
+        assert!(modellwaehlbar(&seite, true));
+        assert_eq!(modellwaehlbar(&seite, false), klasse <= Klasse::Internal);
+        assert_eq!(seite.netz_erlaubt().await, klasse <= Klasse::Internal);
+        let modell = ProviderModel::new(
+            provider.clone(),
+            String::new(),
+            "m".into(),
+            8192,
+            None,
+            None,
+            seite,
+        );
+        // Das Modell wurde bereits gewählt und freigegeben. Jetzt kommt eine
+        // Zuordnung hinzu. Der Aufruf muss vor dem LLM-Client enden.
+        aktuell.store(
+            Klasse::Personal.zahl(),
+            std::sync::atomic::Ordering::Release,
+        );
+        let err = modell
+            .complete("System", "Frage".into(), &|_| panic!("Modell aufgerufen"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, CODE_NO_MODEL);
+    }
+}
+
 #[test]
 fn book_talk_sets_the_output_limit_for_every_provider() {
     use crate::llm_client::{apply_limits, is_ollama, StreamLimits};
@@ -1352,6 +1396,7 @@ fn book_talk_sets_the_output_limit_for_every_provider() {
             8_192,
             None,
             None,
+            Seitenbindung::test(wai_projekte::Klasse::Public).0,
         );
         let limits = model.limits();
         assert_eq!(limits.max_tokens, Some(DEFAULT_MAX_ANSWER_TOKENS), "{id}");
@@ -1816,6 +1861,24 @@ fn tombstones_are_bounded() {
     assert!(!CancelRegistration::new("old-0").flag.is_cancelled());
 }
 
+/// Lehnt die Klasse der Seite das Cloudmodell ab, bleibt die Frage im Verlauf (lva#1355).
+#[tokio::test]
+async fn abgelehntes_modell_behaelt_die_buchfrage() {
+    let ix = index_of(&buch());
+    let im_lauf = Fake::failing(CODE_NO_MODEL);
+    for modell in [Model::Missing(CODE_NO_MODEL), Model::Ready(&im_lauf)] {
+        let dir = tempfile::tempdir().unwrap();
+        let req = plain_request(PLAIN_Q);
+        let out = ask_text(&ix, PLAIN_Q, None, BookTalkScope::Book, modell, &[]).await;
+        finish_turn(dir.path(), &req, out.answer(), &CancelFlag::default()).unwrap();
+        let verlauf = store::load(dir.path()).unwrap();
+        assert_eq!(verlauf.len(), 1);
+        assert_eq!(verlauf[0].question, PLAIN_Q);
+        assert!(verlauf[0].answer.found_only);
+        assert_eq!(verlauf[0].answer.reason.as_deref(), Some(CODE_NO_MODEL));
+    }
+}
+
 #[test]
 fn a_cancelled_answer_is_never_stored() {
     let dir = tempfile::tempdir().unwrap();
@@ -2233,6 +2296,7 @@ async fn a_preview_without_a_live_switch_or_with_it_off_never_calls_the_cli() {
         200_000,
         Some(check.clone()),
         Some(PreviewSwitch::new(|| false)),
+        Seitenbindung::test(wai_projekte::Klasse::Public).0,
     );
     let none = ProviderModel::new(
         provider,
@@ -2241,6 +2305,7 @@ async fn a_preview_without_a_live_switch_or_with_it_off_never_calls_the_cli() {
         200_000,
         Some(check),
         None,
+        Seitenbindung::test(wai_projekte::Klasse::Public).0,
     );
     for model in [&off, &none] {
         let seen = Mutex::new(String::new());
@@ -2288,4 +2353,51 @@ fn the_new_settings_default_to_off_and_survive_old_files() {
     obj.remove("book_talk_preview_bindings");
     let old: crate::settings::AppSettings = serde_json::from_value(json).unwrap();
     assert!(!old.book_talk_subscription_preview);
+}
+
+#[tokio::test]
+async fn buchgespraech_herkunftsmatrix_mit_freier_frage_und_verlauf() {
+    use crate::llm_versand::{testhaken, testhilfe};
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use crate::projekte::versandschutz::TESTBESTAND;
+    use wai_projekte::Klasse;
+
+    let _wache = testhaken::wache();
+    testhaken::setze_regelwerk(|_, _, _| Ok(()));
+    let server = FakeServer::start(|_| Reply::text(500, "")).await;
+    testhaken::setze_cloud_proxy(&server.root);
+    let provider = testhilfe::anbieter("custom", "http://cloud.example/v1");
+    let (dir, _mdir, d, projekt) = crate::projekte::tests_p4::versandumgebung().await;
+    let (alt, _) = Seitenbindung::test(Klasse::Internal);
+    d.seite_zuordnen(&projekt, "page_test").await.unwrap();
+    TESTBESTAND
+        .scope((d, dir.path().to_owned()), async {
+            for (fall, seite) in [
+                (
+                    "fehlend",
+                    Seitenbindung::test_mit_id("page_fehlt", Klasse::Internal).0,
+                ),
+                (
+                    "falsch",
+                    Seitenbindung::test_mit_id("page_frei", Klasse::Internal).0,
+                ),
+                ("veraltet", alt),
+            ] {
+                let modell = ProviderModel::new(
+                    provider.clone(),
+                    String::new(),
+                    "m".into(),
+                    8192,
+                    None,
+                    None,
+                    seite,
+                );
+                let antwort = modell
+                    .complete("System", "Verlauf und Frage".into(), &|_| {})
+                    .await;
+                assert!(antwort.is_err(), "{fall}");
+                assert!(server.requests().is_empty(), "{fall}");
+            }
+        })
+        .await;
 }

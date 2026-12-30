@@ -1367,7 +1367,8 @@ pub fn library_list(app: AppHandle) -> Result<Vec<LibraryBook>, String> {
 /// Anlegen (leere Kennung) oder ändern. Gibt das gespeicherte Buch zurück.
 #[tauri::command]
 #[specta::specta]
-pub fn library_save(app: AppHandle, book: LibraryBook) -> Result<LibraryBook, String> {
+pub async fn library_save(app: AppHandle, book: LibraryBook) -> Result<LibraryBook, String> {
+    let _schutz = crate::projekte::versandschutz::bibliothek_schreiben().await;
     let _guard = lock();
     save_locked(app, book)
 }
@@ -1429,7 +1430,8 @@ pub(crate) fn seiten_einlagern(root: &Path, id: &str) {
 /// Wunsch selbst), ebenso der Fortschritt bis zum nächsten Aufräumen.
 #[tauri::command]
 #[specta::specta]
-pub fn library_delete(app: AppHandle, id: String) -> Result<(), String> {
+pub async fn library_delete(app: AppHandle, id: String) -> Result<(), String> {
+    let _schutz = crate::projekte::versandschutz::bibliothek_schreiben().await;
     let _guard = lock();
     let root = library_root(&app)?;
     let dir = book_dir(&root, &id)?;
@@ -1732,7 +1734,8 @@ fn purge_in(root: &Path, ids: Option<&[String]>) -> Result<(), String> {
 /// löscht danach mit [`library_purge`] endgültig.
 #[tauri::command]
 #[specta::specta]
-pub fn library_trash(app: AppHandle, ids: Vec<String>) -> Result<(), String> {
+pub async fn library_trash(app: AppHandle, ids: Vec<String>) -> Result<(), String> {
+    let _schutz = crate::projekte::versandschutz::bibliothek_schreiben().await;
     let root = library_root(&app)?;
     trash_in(&root, &ids)
 }
@@ -1757,7 +1760,8 @@ pub fn library_sizes(app: AppHandle, ids: Vec<String>) -> Result<Vec<f64>, Strin
 
 #[tauri::command]
 #[specta::specta]
-pub fn library_restore(app: AppHandle, ids: Vec<String>) -> Result<Vec<LibraryBook>, String> {
+pub async fn library_restore(app: AppHandle, ids: Vec<String>) -> Result<Vec<LibraryBook>, String> {
+    let _schutz = crate::projekte::versandschutz::bibliothek_schreiben().await;
     let root = library_root(&app)?;
     restore_in(&root, &ids)
 }
@@ -1766,7 +1770,8 @@ pub fn library_restore(app: AppHandle, ids: Vec<String>) -> Result<Vec<LibraryBo
 /// Papierkorb liegt.
 #[tauri::command]
 #[specta::specta]
-pub fn library_purge(app: AppHandle, ids: Option<Vec<String>>) -> Result<(), String> {
+pub async fn library_purge(app: AppHandle, ids: Option<Vec<String>>) -> Result<(), String> {
+    let _schutz = crate::projekte::versandschutz::bibliothek_schreiben().await;
     let root = library_root(&app)?;
     purge_in(&root, ids.as_deref())
 }
@@ -1778,11 +1783,12 @@ pub fn library_purge(app: AppHandle, ids: Option<Vec<String>>) -> Result<(), Str
 /// Bücher als Sprachfassungen in `target_id` übernehmen (Quellen → Papierkorb).
 #[tauri::command]
 #[specta::specta]
-pub fn library_join_editions(
+pub async fn library_join_editions(
     app: AppHandle,
     target_id: String,
     source_ids: Vec<String>,
 ) -> Result<LibraryBook, String> {
+    let _schutz = crate::projekte::versandschutz::bibliothek_schreiben().await;
     let root = library_root(&app)?;
     editions::join_in(&root, &target_id, &source_ids)
 }
@@ -1790,12 +1796,13 @@ pub fn library_join_editions(
 /// Sprachfassung als eigenes Buch abtrennen. Liefert [verbleibend, neu].
 #[tauri::command]
 #[specta::specta]
-pub fn library_split_edition(
+pub async fn library_split_edition(
     app: AppHandle,
     id: String,
     edition_id: String,
     new_primary: Option<String>,
 ) -> Result<Vec<LibraryBook>, String> {
+    let _schutz = crate::projekte::versandschutz::bibliothek_schreiben().await;
     let root = library_root(&app)?;
     let (kept, fresh) = editions::split_in(&root, &id, &edition_id, new_primary.as_deref())?;
     Ok(vec![kept, fresh])
@@ -1804,12 +1811,13 @@ pub fn library_split_edition(
 /// Sprachfassung löschen (Grabstein, Dateien 30 Tage im Papierkorb).
 #[tauri::command]
 #[specta::specta]
-pub fn library_remove_edition(
+pub async fn library_remove_edition(
     app: AppHandle,
     id: String,
     edition_id: String,
     new_primary: Option<String>,
 ) -> Result<LibraryBook, String> {
+    let _schutz = crate::projekte::versandschutz::bibliothek_schreiben().await;
     let root = library_root(&app)?;
     editions::remove_in(&root, &id, &edition_id, new_primary.as_deref())
 }
@@ -1817,24 +1825,26 @@ pub fn library_remove_edition(
 /// Gelöschte Sprachfassung zurückholen (neue Kennung `<alt>_r`).
 #[tauri::command]
 #[specta::specta]
-pub fn library_restore_edition(
+pub async fn library_restore_edition(
     app: AppHandle,
     id: String,
     edition_id: String,
     device: String,
 ) -> Result<LibraryBook, String> {
+    let _schutz = crate::projekte::versandschutz::bibliothek_schreiben().await;
     let root = library_root(&app)?;
     editions::restore_in(&root, &id, &edition_id, &device)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn library_set_primary_edition(
+pub async fn library_set_primary_edition(
     app: AppHandle,
     id: String,
     edition_id: String,
     device: String,
 ) -> Result<LibraryBook, String> {
+    let _schutz = crate::projekte::versandschutz::bibliothek_schreiben().await;
     let root = library_root(&app)?;
     editions::set_primary_in(&root, &id, &edition_id, &device)
 }

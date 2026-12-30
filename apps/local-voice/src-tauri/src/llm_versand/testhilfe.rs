@@ -20,7 +20,7 @@ use tokio::net::TcpListener;
 use crate::settings::PostProcessProvider;
 
 /// Ein Anbieter mit dieser Kennung und Basis-Adresse.
-pub(super) fn anbieter(id: &str, basis_url: &str) -> PostProcessProvider {
+pub(crate) fn anbieter(id: &str, basis_url: &str) -> PostProcessProvider {
     PostProcessProvider {
         id: id.into(),
         label: "Test".into(),
@@ -264,7 +264,7 @@ pub(super) fn sammler() -> (Arc<Mutex<Vec<String>>>, impl Fn(&str) + Send + Sync
 const KIND_VAR: &str = "LVA_VERSAND_TEST_KIND";
 
 /// Bin ich der Kindprozess eines [`kind_ausfuehren`]?
-pub(super) fn ist_kind() -> bool {
+pub(crate) fn ist_kind() -> bool {
     std::env::var_os(KIND_VAR).is_some()
 }
 
@@ -272,7 +272,7 @@ pub(super) fn ist_kind() -> bool {
 /// höchstens eine Minute. Das Kind bekommt eine Umgebung ohne Proxyvariablen und ohne `NO_PROXY`;
 /// es setzt, was es braucht, selbst. Schlägt fehl, wenn das Kind scheitert, hängt oder nicht
 /// genau einen Test ausgeführt hat (falscher Name: `0 tests`).
-pub(super) fn kind_ausfuehren(modulpfad: &str, name: &str) {
+pub(crate) fn kind_ausfuehren(modulpfad: &str, name: &str) {
     let innen = modulpfad.split_once("::").map_or("", |(_, rest)| rest);
     let testname = if innen.is_empty() {
         name.to_string()

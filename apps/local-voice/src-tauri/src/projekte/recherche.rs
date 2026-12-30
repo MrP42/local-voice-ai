@@ -8,9 +8,8 @@
 //! - **Web nur nach Freigabe, Default-Deny.** Jeder Lauf braucht ein verknuepftes Suite-Projekt, das das
 //!   Web freigegeben hat (`web_research_enabled`, Opt-in, protokolliert). Ohne Projekt gilt
 //!   `web_gesperrt`. Die Suchadresse aendert nur die Administration.
-//! - **Halt ab PERSONAL.** Ist die Klasse der Frage (Kontext, Projektklasse als Untergrenze, Art.-9-
-//!   Kennzeichen) `PERSONAL` oder hoeher, haelt `wai-recherche` mit `FreigabeToken` an, BEVOR etwas das
-//!   Haus verlaesst. Der Halt liegt im Speicher (`offen`, 15 Minuten, nach Neustart verfallen =
+//! - **Web nur bis INTERNAL.** Ab PERSONAL oder bei Art. 9 ist auch die Suche gesperrt.
+//!   Ein Halt mit Projektkontext liegt im Speicher (`offen`, 15 Minuten, nach Neustart verfallen =
 //!   fail-closed) und wird in der Oberflaeche (`RechercheFreigabe`) entschieden. Eine Teilauswahl der
 //!   Anfragen bekommt ein Token genau fuer diese Auswahl; alles andere sendet nichts. Vor dem Senden
 //!   werden die Projektregeln erneut geprueft.
@@ -181,6 +180,7 @@ impl RechercheStore {
     }
 
     pub async fn speichern(&self, p: &Principal, d: &Recherchedokument) -> Res<()> {
+        let _schutz = super::versandschutz::schreiben().await;
         let doc = serde_json::to_string(d).map_err(db)?;
         sqlx::query(
             "INSERT INTO recherchen (id, tenant, suite_projekt, klasse, created_ms, doc)
@@ -323,6 +323,24 @@ impl RechercheStore {
             .await
             .map_err(db)?;
         Ok(())
+    }
+
+    pub(super) async fn projektklassen(&self, p: &Principal) -> Res<Vec<(String, Klasse)>> {
+        let rows = sqlx::query(
+            "SELECT suite_projekt, klasse FROM recherchen WHERE tenant = ? AND suite_projekt IS NOT NULL",
+        )
+        .bind(&p.tenant().0)
+        .fetch_all(self.pool())
+        .await
+        .map_err(db)?;
+        rows.into_iter()
+            .map(|r| {
+                Ok((
+                    r.try_get("suite_projekt").map_err(db)?,
+                    Klasse::aus_zahl(r.try_get("klasse").map_err(db)?),
+                ))
+            })
+            .collect()
     }
 
     /// Momentaufnahme fuer `wai-projekte`: alle Dokumente des Mandanten, lesbar fuer den Nutzer.
@@ -606,6 +624,7 @@ pub fn pruefe_adresse(a: &str) -> Res<()> {
 // ---------------------------------------------------------------- Dienst
 
 struct Offen {
+    adresse: String,
     frage: String,
     kontext: RechercheKontext,
     anfragen: Vec<Anfrage>,
@@ -918,8 +937,7 @@ impl RechercheDienst {
 
     // ---- Lauf
 
-    /// Fuehrt Modus Schnell aus. Gibt den Lauf bei `PERSONAL` und hoeher zur Freigabe an (`Halt`); mit
-    /// der Freigabe des Versandtors (Projektkontext) haelt er immer an (Plan E4).
+    /// Mit Projektkontext haelt der Lauf vor der Suche an (Plan E4).
     pub async fn lauf(&self, p: LaufParam<'_>) -> Result<LaufErgebnis, RechercheAbbruch> {
         let LaufParam {
             frage,
@@ -943,7 +961,7 @@ impl RechercheDienst {
                 "Die Frage fehlt oder ist zu lang.",
             ));
         }
-        let (klasse, besonders) = match self.projektregeln(suite_projekt.as_deref(), klasse).await {
+        let mut klasse = match self.projektregeln(suite_projekt.as_deref(), klasse).await {
             Ok(r) => r,
             Err(a) => {
                 self.protokoll("lauf", "ohne_lauf", "abgelehnt", a.code, 0);
@@ -962,21 +980,12 @@ impl RechercheDienst {
                 "Die hinterlegte Suchadresse ist unbrauchbar. Bitte in den Einstellungen prüfen.",
             )
         })?;
-        let leeres_stueck = || Kontextstueck {
-            text: String::new(),
-            data_class: Datenklasse::Special,
-            special_category: true,
-        };
         // Wer den Lauf bestimmt: ohne Kontext die Einstellung der Besprechungs-Recherche, mit Kontext
         // das Ziel des Tors.
         let (modell, stuecke, optionen, projekt, durch) = match freigabe {
             None => (
                 self.modelle.modell(model_id),
-                if besonders {
-                    vec![leeres_stueck()]
-                } else {
-                    Vec::new()
-                },
+                Vec::new(),
                 SchnellOptionen::default(),
                 None,
                 ZugeordnetDurch::Automation,
@@ -1005,11 +1014,12 @@ impl RechercheDienst {
                 // Die Frage selbst kann hoeher sein als der Kontext (aus einer Besprechung: PERSONAL).
                 // Das Ziel muss die hoechste Klasse tragen; sonst scheiterte der Lauf erst im Modell, ohne
                 // den Code des Tors, und nach dem Versand der Frage.
-                if !klasse_zulaessig(klasse_von(wirksame_klasse(klasse, stufe, besonders)), &ziel) {
+                klasse = klasse.max(stufe);
+                if !klasse_zulaessig(klasse_von(klasse), &ziel) {
                     self.protokoll("lauf", "ohne_lauf", "abgelehnt", CODE_KLASSE, 0);
                     return Err(abbruch_aus(&Abbruch::Klasse { code: CODE_KLASSE }));
                 }
-                let mut stuecke: Vec<Kontextstueck> = quellen
+                let stuecke: Vec<Kontextstueck> = quellen
                     .into_iter()
                     .map(|(_, text)| Kontextstueck {
                         text,
@@ -1017,9 +1027,6 @@ impl RechercheDienst {
                         special_category: art9,
                     })
                     .collect();
-                if stuecke.is_empty() && besonders {
-                    stuecke.push(leeres_stueck());
-                }
                 let optionen = SchnellOptionen {
                     freigabe_immer: true,
                     ..SchnellOptionen::default()
@@ -1049,24 +1056,30 @@ impl RechercheDienst {
             Some((s, b, n)) => (Some((s, b)), Some(n)),
             None => (None, None),
         };
-        let r = bis_abbruch(
-            notify.as_ref(),
-            recherchiere_schnell(
-                &frage,
-                &kontext,
-                anbieter.as_ref(),
-                self.web.abruf().as_ref(),
-                modell.as_ref(),
-                budget(),
-            ),
-        )
-        .await;
+        let r = self
+            .web_lauf(
+                suite_projekt.as_deref(),
+                schein.as_ref(),
+                bis_abbruch(
+                    notify.as_ref(),
+                    recherchiere_schnell(
+                        &frage,
+                        &kontext,
+                        anbieter.as_ref(),
+                        self.web.abruf().as_ref(),
+                        modell.as_ref(),
+                        budget(),
+                    ),
+                ),
+            )
+            .await;
         let Some(r) = r else {
             self.protokoll("lauf", &kontext.id, "abgelehnt", CODE_KONTEXT_GEAENDERT, 0);
             return Err(abbruch(CODE_KONTEXT_GEAENDERT, TEXT_KONTEXT_GEAENDERT));
         };
         self.auswerten(
             r,
+            &adresse,
             &frage,
             kontext,
             model_id,
@@ -1145,12 +1158,41 @@ impl RechercheDienst {
             })
     }
 
+    /// Auch ein bereits bestätigter Suchplan braucht für jede Übergabe
+    /// den aktuellen Bestand und die weiterhin gültige Webfreigabe.
+    async fn web_lauf(
+        &self,
+        projekt: Option<&str>,
+        schein: Option<&(Versandschein, Budgetbeleg)>,
+        lauf: impl Future<Output = Option<Recherche>>,
+    ) -> Option<Recherche> {
+        use super::versandschutz::Nachweis;
+        let projekt = projekt?.to_owned();
+        let nachweis = match schein {
+            Some((s, _)) if s.projekt() == projekt => s.nachweis(),
+            Some(_) => return None,
+            None => Nachweis::ohne(),
+        };
+        wai_recherche::mit_pruefung(
+            move || {
+                let projekt = projekt.clone();
+                let nachweis = nachweis.clone();
+                Box::pin(async move {
+                    let guard = nachweis.web(&projekt).await.ok()?;
+                    Some(Box::new(guard) as Box<dyn Send>)
+                })
+            },
+            lauf,
+        )
+        .await
+    }
+
     /// Projektregeln: Web-Freigabe, Archiv, Klasse als Untergrenze, Art.-9-Kennzeichen.
     async fn projektregeln(
         &self,
         suite: Option<&str>,
         klasse: Datenklasse,
-    ) -> Result<(Datenklasse, bool), RechercheAbbruch> {
+    ) -> Result<Datenklasse, RechercheAbbruch> {
         let Some(id) = suite else {
             return Err(abbruch(
                 "web_gesperrt",
@@ -1158,6 +1200,19 @@ impl RechercheDienst {
             ));
         };
         let pr = self.projekte.projekt(id).await.map_err(|_| {
+            // Sämtliche Halte dieses Projekts verlieren ihren Beleg. Die
+            // Scheine erst außerhalb der Sperre fallen lassen.
+            let mut entwertet = Vec::new();
+            if let Ok(mut offen) = self.offen.lock() {
+                let ids: Vec<_> = offen.iter()
+                    .filter(|(_, halt)| halt.suite_projekt.as_deref() == Some(id))
+                    .map(|(kennung, _)| kennung.clone())
+                    .collect();
+                for kennung in ids {
+                    entwertet.extend(offen.remove(&kennung));
+                }
+            }
+            drop(entwertet);
             abbruch(
                 "nicht_gefunden",
                 "Das verknüpfte Suite-Projekt wurde nicht gefunden. Die Recherche wurde nicht ausgeführt.",
@@ -1175,16 +1230,18 @@ impl RechercheDienst {
                 "Das Web ist für das Suite-Projekt nicht freigegeben. Die Person kann es in den Projekteinstellungen freigeben; die Recherche wurde nicht ausgeführt.",
             ));
         }
-        Ok((
-            klasse.max(daten_von_klasse(pr.data_class)),
-            pr.special_category,
-        ))
+        let klasse = wirksame_klasse(klasse, daten_von_klasse(pr.data_class), pr.special_category);
+        if !klasse.web_erlaubt() {
+            return Err(abbruch_aus(&Abbruch::Klasse { code: CODE_KLASSE }));
+        }
+        Ok(klasse)
     }
 
     #[allow(clippy::too_many_arguments)]
     async fn auswerten(
         &self,
         r: Recherche,
+        adresse: &str,
         frage: &str,
         kontext: RechercheKontext,
         model_id: &str,
@@ -1195,6 +1252,10 @@ impl RechercheDienst {
     ) -> Result<LaufErgebnis, RechercheAbbruch> {
         let ms = start.elapsed().as_millis() as u64;
         match r.status.clone() {
+            Status::Klasse => {
+                self.protokoll("lauf", &r.dokument.id, "abgelehnt", CODE_KLASSE, ms);
+                Err(abbruch_aus(&Abbruch::Klasse { code: CODE_KLASSE }))
+            }
             Status::Fehler(m) => {
                 self.protokoll(
                     "lauf",
@@ -1227,6 +1288,7 @@ impl RechercheDienst {
                     offen.insert(
                         id.clone(),
                         Offen {
+                            adresse: adresse.to_string(),
                             frage: frage.to_string(),
                             kontext,
                             anfragen,
@@ -1484,12 +1546,7 @@ impl RechercheDienst {
             .iter()
             .filter(|(_, o)| o.halt.as_ref().is_none_or(|h| h.schein.is_some()))
             .map(|(id, o)| {
-                let stufe = o
-                    .kontext
-                    .stuecke
-                    .iter()
-                    .map(|s| s.data_class)
-                    .fold(o.kontext.frage_klasse, Datenklasse::max);
+                let stufe = o.kontext.wirksame_klasse();
                 FreigabeInfo {
                     id: id.clone(),
                     question: o.frage.clone(),
@@ -1601,32 +1658,37 @@ impl RechercheDienst {
             FreigabeToken::fuer_auswahl(&kontext.trace_id, &frage, &gewaehlt, token.verbraucht)
         };
         // Projektregeln erneut pruefen (Web-Freigabe kann inzwischen entzogen sein, Projekt archiviert).
-        if let Err(a) = self
+        let aktuell = match self
             .projektregeln(suite.as_deref(), kontext.frage_klasse)
             .await
         {
-            self.protokoll("lauf", id, "fehler", a.code, 0);
-            return Ok(LaufAntwort {
-                status: "fehler".into(),
-                recherche_id: None,
-                message: Some(format!(
-                    "{} Der Halt bleibt bestehen; Sie können ihn abbrechen.",
-                    a.text
-                )),
-                code: Some(a.code.into()),
-                halt_bleibt: true,
-            });
-        }
-        let Some(adresse) = self.adresse() else {
-            return Err(fehler(
-                "recherche.unavailable",
-                "Die Recherche ist nicht mehr eingerichtet.",
-            ));
+            Ok(regeln) => regeln,
+            Err(a) if a.code == CODE_KLASSE => {
+                let _verbraucht = self
+                    .offen
+                    .lock()
+                    .map_err(|_| fehler("recherche.storage", "Interner Fehler."))?
+                    .remove(id)
+                    .ok_or_else(nicht_gefunden)?;
+                return Ok(self.abgelehnt(id, &Abbruch::Klasse { code: CODE_KLASSE }));
+            }
+            Err(a) if a.code == "nicht_gefunden" => {
+                return Ok(self.kontext_geaendert(id, 0));
+            }
+            Err(a) => {
+                self.protokoll("lauf", id, "fehler", a.code, 0);
+                return Ok(LaufAntwort {
+                    status: "fehler".into(),
+                    recherche_id: None,
+                    message: Some(format!(
+                        "{} Der Halt bleibt bestehen; Sie können ihn abbrechen.",
+                        a.text
+                    )),
+                    code: Some(a.code.into()),
+                    halt_bleibt: true,
+                });
+            }
         };
-        let anbieter = self
-            .web
-            .anbieter(&adresse)
-            .map_err(|_| fehler("recherche.unavailable", "Die Suchadresse ist unbrauchbar."))?;
         // Erst jetzt verbrauchen: wer den Halt nicht mehr vorfindet, war zu spaet (Doppelklick, Ablauf).
         let o = self
             .offen
@@ -1637,6 +1699,10 @@ impl RechercheDienst {
         if o.bis <= self.jetzt() {
             self.protokoll("lauf", id, "abgelaufen", "freigabe_abgelaufen", 0);
             return Err(nicht_gefunden());
+        }
+        // Die einmalige Freigabe gilt nur fuer die angezeigte Klasse und den Suchanbieter.
+        if aktuell > kontext.wirksame_klasse() {
+            return Ok(self.kontext_geaendert(id, 0));
         }
         // Mit Projektkontext prueft das Tor den Halt erneut (Widerruf, Stand, alle Marken) und bestimmt
         // das Ziel frisch: Zwischen Halt und Freigabe kann der lokale Server gestorben, das Modell
@@ -1659,16 +1725,7 @@ impl RechercheDienst {
                 let freigegeben = fortsetzung.freigegebenes_ziel();
                 let Fortsetzung { ziel, abbruch, .. } = fortsetzung;
                 // Das frische Ziel muss auch die Klasse der Frage tragen (Wechsel auf eine Cloud nach dem Halt).
-                let stufe = kontext
-                    .stuecke
-                    .iter()
-                    .map(|s| s.data_class)
-                    .fold(Datenklasse::Public, Datenklasse::max);
-                let besonders = kontext.stuecke.iter().any(|s| s.special_category);
-                if !klasse_zulaessig(
-                    klasse_von(wirksame_klasse(kontext.frage_klasse, stufe, besonders)),
-                    &ziel,
-                ) {
+                if !klasse_zulaessig(klasse_von(kontext.wirksame_klasse()), &ziel) {
                     return Ok(self.abgelehnt(id, &Abbruch::Klasse { code: CODE_KLASSE }));
                 }
                 let budget = match budget_mit_reserve(h.budget, &ziel, 0) {
@@ -1682,22 +1739,35 @@ impl RechercheDienst {
                 )
             }
         };
+        // Auch waehrend der Zielpruefung kann die Administration die Adresse aendern.
+        if self.adresse().as_deref() != Some(o.adresse.as_str()) {
+            return Ok(self.kontext_geaendert(id, 0));
+        }
+        let anbieter = self
+            .web
+            .anbieter(&o.adresse)
+            .map_err(|_| fehler("recherche.unavailable", "Die Suchadresse ist unbrauchbar."))?;
         let start = Instant::now();
-        let r = bis_abbruch(
-            notify.as_ref(),
-            recherchiere_schnell_fortsetzen(
-                &frage,
-                &kontext,
-                gewaehlt,
-                &token,
-                true,
-                anbieter.as_ref(),
-                self.web.abruf().as_ref(),
-                modell.as_ref(),
-                budget(),
-            ),
-        )
-        .await;
+        let r = self
+            .web_lauf(
+                suite.as_deref(),
+                schein.as_ref(),
+                bis_abbruch(
+                    notify.as_ref(),
+                    recherchiere_schnell_fortsetzen(
+                        &frage,
+                        &kontext,
+                        gewaehlt,
+                        &token,
+                        true,
+                        anbieter.as_ref(),
+                        self.web.abruf().as_ref(),
+                        modell.as_ref(),
+                        budget(),
+                    ),
+                ),
+            )
+            .await;
         // Ein Widerruf waehrend der Websuche: nichts wird gespeichert.
         let Some(r) = r else {
             return Ok(self.kontext_geaendert(id, start.elapsed().as_millis() as u64));
@@ -1708,7 +1778,9 @@ impl RechercheDienst {
             ZugeordnetDurch::Person
         };
         match self
-            .auswerten(r, &frage, kontext, &model_id, suite, start, durch, schein)
+            .auswerten(
+                r, &o.adresse, &frage, kontext, &model_id, suite, start, durch, schein,
+            )
             .await
         {
             Ok(LaufErgebnis::Fertig { recherche, .. }) => Ok(LaufAntwort {
@@ -1725,6 +1797,9 @@ impl RechercheDienst {
                 code: Some("freigabe_nicht_angewendet".into()),
                 halt_bleibt: false,
             }),
+            Err(a) if a.code == CODE_KLASSE => {
+                Ok(self.abgelehnt(id, &Abbruch::Klasse { code: CODE_KLASSE }))
+            }
             Err(a) => Ok(LaufAntwort {
                 status: "fehler".into(),
                 recherche_id: None,
@@ -1855,8 +1930,7 @@ fn kontext_klasse(s: &Versandschein) -> Datenklasse {
     daten_von_klasse(s.klasse_projekt()).max(ablage)
 }
 
-/// Hoechste Klasse eines Laufs mit Projektkontext: die der Frage (mit Projektklasse als Untergrenze),
-/// die der Kontextstuecke und mit Art.-9-Kennzeichen mindestens `SPECIAL`.
+/// Klasse der Frage mit Projektklasse als Untergrenze, bei Art. 9 mindestens `SPECIAL`.
 fn wirksame_klasse(frage: Datenklasse, stufe: Datenklasse, besonders: bool) -> Datenklasse {
     let k = frage.max(stufe);
     if besonders {
@@ -1882,17 +1956,21 @@ fn antwort_text(d: &Recherchedokument) -> String {
 /// Das Ziel kommt als [`FreigegebenesZiel`]: Es entsteht nur aus einer Freigabe oder Fortsetzung des Tors,
 /// ein Versand ohne Tor ist also eine Typfrage und kein Reihenfolge-Test.
 fn weg_modell(weg: Arc<dyn Modellweg>, ziel: FreigegebenesZiel) -> RueckrufModell {
+    let nachweis = ziel.nachweis();
     let ziel = ziel.ziel().clone();
     let (name, lokal) = (ziel.modell.clone(), ziel.anbieter.lokal);
     let ziel = Arc::new(ziel);
     RueckrufModell::neu(&name, lokal, move |anweisung, eingabe| {
+        let nachweis = nachweis.clone();
         let (weg, ziel) = (weg.clone(), ziel.clone());
         Box::pin(async move {
             let nachrichten = vec![
                 StreamMessage::new("system", anweisung),
                 StreamMessage::new("user", eingabe),
             ];
-            weg.senden(&ziel, nachrichten, &|_: &str| {}).await
+            nachweis
+                .mit(weg.senden(&ziel, nachrichten, &|_: &str| {}))
+                .await
         })
     })
 }

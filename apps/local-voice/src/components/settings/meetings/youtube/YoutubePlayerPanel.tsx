@@ -12,6 +12,8 @@ import { ChevronDown, ChevronRight, ExternalLink, Play } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { YoutubeSource } from "@/bindings";
 import { usePersistentState } from "@/hooks/usePersistentState";
+import { useNetzprofil } from "@/hooks/useNetzprofil";
+import { openSettingsTab } from "@/lib/openSettingsTab";
 import { Button } from "../../../ui/Button";
 import {
   embedUrl,
@@ -58,6 +60,9 @@ interface Props {
  *
  * Laedt erst, wenn der Nutzer es will ("Video abspielen" oder ein Klick auf eine
  * Zeitmarke): vorher verbindet sich nichts mit YouTube (Offline-Pfad, QG5).
+ *
+ * Mit dem Profil "Nur lokal" oder solange die Einstellungen fehlen, bleibt er
+ * gesperrt; ein laufender Player wird abgebaut (lva#1386).
  */
 export const YoutubePlayerPanel = forwardRef<YoutubePanelHandle, Props>(
   ({ source, onDuration }, ref) => {
@@ -78,6 +83,10 @@ export const YoutubePlayerPanel = forwardRef<YoutubePanelHandle, Props>(
       String(STAGE_DEFAULT),
       isHeightText,
     );
+    const profil = useNetzprofil();
+    const gesperrt = profil === undefined || profil === "local_only";
+    const gesperrtRef = useRef(gesperrt);
+    gesperrtRef.current = gesperrt;
     const open = openState === "open";
     const height = clampHeight(Number(heightText));
     const setHeight = useCallback(
@@ -119,11 +128,21 @@ export const YoutubePlayerPanel = forwardRef<YoutubePanelHandle, Props>(
       }
     };
 
+    // Sperre waehrend der Wiedergabe: Rahmen abbauen, wartenden Sprung verwerfen.
+    useEffect(() => {
+      if (!gesperrt) return;
+      playerRef.current = null;
+      pendingMs.current = null;
+      setWanted(false);
+      setErrorText(null);
+      setPhase("idle");
+    }, [gesperrt]);
+
     // Den Player an den Rahmen haengen, sobald der Nutzer ihn will. Kein
     // `destroy()`: es entfernt den Rahmen selbst, und React tut es beim Abbau
     // noch einmal.
     useEffect(() => {
-      if (!wanted) return;
+      if (!wanted || gesperrt) return;
       let cancelled = false;
       setPhase("loading");
       setErrorText(null);
@@ -171,7 +190,7 @@ export const YoutubePlayerPanel = forwardRef<YoutubePanelHandle, Props>(
       return () => {
         cancelled = true;
       };
-    }, [wanted, attempt]);
+    }, [wanted, attempt, gesperrt]);
 
     useImperativeHandle(
       ref,
@@ -179,6 +198,7 @@ export const YoutubePlayerPanel = forwardRef<YoutubePanelHandle, Props>(
         seek(ms: number) {
           // Ein Zeitsprung ist ein bewusster Klick: Bereich aufklappen, Player laden.
           if (!openRef.current) setOpenState("open");
+          if (gesperrtRef.current) return;
           const player = playerRef.current;
           if (phaseRef.current === "ready" && player) {
             player.seekTo(ms / 1000, true);
@@ -222,7 +242,7 @@ export const YoutubePlayerPanel = forwardRef<YoutubePanelHandle, Props>(
       setHeight(next);
     };
 
-    const showFrame = wanted;
+    const showFrame = wanted && !gesperrt;
     const overlayVisible = phase !== "ready";
 
     return (
@@ -317,14 +337,34 @@ export const YoutubePlayerPanel = forwardRef<YoutubePanelHandle, Props>(
                       <Button
                         size="sm"
                         data-testid="yt-play"
+                        disabled={gesperrt}
+                        aria-describedby="yt-player-hinweis"
                         onClick={() => setWanted(true)}
                       >
                         <Play width={14} height={14} aria-hidden="true" />
                         {t("meetings.youtube.player.play")}
                       </Button>
-                      <p className="max-w-xs text-xs text-white/70">
-                        {t("meetings.youtube.player.privacy")}
+                      <p
+                        id="yt-player-hinweis"
+                        data-testid="yt-hint"
+                        className="max-w-xs text-xs text-white/70"
+                      >
+                        {profil === "local_only"
+                          ? t("meetings.youtube.player.localOnly")
+                          : gesperrt
+                            ? t("meetings.youtube.player.rulesUnknown")
+                            : t("meetings.youtube.player.privacy")}
                       </p>
+                      {profil === "local_only" && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          data-testid="yt-open-rules"
+                          onClick={() => openSettingsTab("models")}
+                        >
+                          {t("meetings.youtube.player.openRules")}
+                        </Button>
+                      )}
                     </>
                   )}
                   {phase === "loading" && (

@@ -20,9 +20,6 @@ pub(in crate::llm_versand) async fn liste(
     anbieter: &PostProcessProvider,
     api_key: &str,
 ) -> Result<Vec<String>, String> {
-    freigabe
-        .einloesen(ziel, quellen)
-        .map_err(|fehler| fehler.to_string())?;
     let basis = ziel
         .basis_url()
         .ok_or_else(|| "Failed to fetch models: kein HTTP-Ziel".to_string())?;
@@ -33,7 +30,17 @@ pub(in crate::llm_versand) async fn liste(
         .await
         .map_err(|_| "HTTP-Client für die Modellliste nicht aufbaubar.".to_string())?;
 
-    let response = client.get(&url).send().await.map_err(netzmeldung)?;
+    let schutz = freigabe
+        .uebergabe(ziel, quellen)
+        .await
+        .map_err(|fehler| fehler.to_string())?;
+    let response = crate::projekte::versandschutz::senden(
+        client.get(&url),
+        schutz,
+        netzmeldung,
+        crate::llm_versand::VersandFehler::Zeitueberschreitung.alte_textform(),
+    )
+    .await?;
     antwort_lesen(response).await
 }
 

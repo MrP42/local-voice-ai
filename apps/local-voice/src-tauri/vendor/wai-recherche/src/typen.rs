@@ -13,6 +13,12 @@ pub enum Datenklasse {
     Restricted,
 }
 
+impl Datenklasse {
+    pub fn web_erlaubt(self) -> bool {
+        self <= Self::Internal
+    }
+}
+
 /// `Query` des Schemas: Suchanfrage mit Klasse (Wortlaut steht nur im Recherche-Dokument).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Anfrage {

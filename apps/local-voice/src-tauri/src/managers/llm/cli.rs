@@ -1562,12 +1562,24 @@ pub(crate) fn run_cancellable_in(
 /// Wie [`run_cancellable_in`]; mit `abgriff` geht jede vollstaendige stdout-Zeile schon waehrend
 /// des Laufs an den Abgriff (die gesammelte Ausgabe bleibt gleich).
 pub(crate) fn run_mit_abgriff(
+    child: std::process::Child,
+    input: Option<Vec<u8>>,
+    timeout: Duration,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    group: bool,
+    abgriff: Option<&Zeilenabgriff>,
+) -> Result<std::process::Output, String> {
+    run_mit_schutz(child, input, timeout, cancel, group, abgriff, None)
+}
+
+pub(crate) fn run_mit_schutz(
     mut child: std::process::Child,
     input: Option<Vec<u8>>,
     timeout: Duration,
     cancel: Option<&std::sync::atomic::AtomicBool>,
     group: bool,
     abgriff: Option<&Zeilenabgriff>,
+    schutz: Option<tokio::sync::RwLockReadGuard<'static, ()>>,
 ) -> Result<std::process::Output, String> {
     #[cfg(not(unix))]
     let _ = group;
@@ -1620,6 +1632,9 @@ pub(crate) fn run_mit_abgriff(
         (Some(data), Some(mut stdin)) => Some(spawn_into(move || stdin.write_all(&data))),
         _ => None,
     };
+    // Der Schreibthread besitzt jetzt die Eingabe. Die Antwort darf beliebig
+    // lange laufen, ohne die Zuordnung eines Projekts aufzuhalten.
+    drop(schutz);
     fn drain_zeilen(
         pipe: Option<impl Read + Send + 'static>,
         abgriff: Zeilenabgriff,

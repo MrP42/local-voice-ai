@@ -28,9 +28,6 @@ pub(in crate::llm_versand) async fn senden(
     prompt: &str,
     max_tokens: u32,
 ) -> Result<ImageReply, String> {
-    freigabe
-        .einloesen(ziel, quellen)
-        .map_err(|fehler| fehler.to_string())?;
     let basis = ziel
         .basis_url()
         .ok_or_else(|| "request_failed: kein HTTP-Ziel".to_string())?;
@@ -48,12 +45,20 @@ pub(in crate::llm_versand) async fn senden(
     let client = client(ziel, None, Some(IMAGE_TIMEOUT))
         .await
         .map_err(|_| "request_failed: Client nicht aufbaubar".to_string())?;
-    let response = client
-        .post(format!("{}/chat/completions", basis.trim_end_matches('/')))
-        .json(&body)
-        .send()
+    let schutz = freigabe
+        .uebergabe(ziel, quellen)
         .await
-        .map_err(|e| format!("request_failed: {}", netzmeldung(e)))?;
+        .map_err(|fehler| fehler.to_string())?;
+    let req = client
+        .post(format!("{}/chat/completions", basis.trim_end_matches('/')))
+        .json(&body);
+    let response = crate::projekte::versandschutz::senden(
+        req,
+        schutz,
+        |e| format!("request_failed: {}", netzmeldung(e)),
+        crate::llm_versand::VersandFehler::Zeitueberschreitung.alte_textform(),
+    )
+    .await?;
     let status = response.status();
     if !status.is_success() {
         // Der Antworttext des Servers wird nicht gelesen und nicht weitergegeben.

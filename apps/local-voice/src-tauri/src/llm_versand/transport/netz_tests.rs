@@ -1034,3 +1034,146 @@ async fn die_modellliste_kennt_beide_formate_und_meldet_fehler_ohne_text() {
     assert!(!fehlertext.contains(GEHEIM), "{fehlertext}");
     assert!(server.anfragen()[0].zeile.starts_with("GET /v1/models"));
 }
+
+#[tokio::test]
+async fn geschuetzt_kein_netz_an_jedem_ausgang_lokal_bleibt_erlaubt() {
+    use crate::llm_versand::testhaken;
+    use crate::projekte::versandschutz::Nachweis;
+    let _wache = testhaken::wache();
+    let proxy = mock(|_| RohAntwort::json("ok", "stop", 1, 1)).await;
+    testhaken::setze_cloud_proxy(&proxy.adresse());
+    let ziel = Ziel::http("custom", "http://cloud.example/v1", "m");
+    let provider = anbieter("custom", "http://cloud.example/v1");
+    let gesperrt = VersandFehler::gesperrt(grund::NUR_LOKAL);
+    let (_ordner, datei) = bild_datei("a.jpg", b"x");
+    Nachweis::geschuetzt()
+        .mit(async {
+            assert_eq!(fehler(chat(&ziel, &provider).await), gesperrt);
+            assert_eq!(
+                fehler(strom(&ziel, &provider, &StreamLimits::default()).await.0),
+                gesperrt
+            );
+            let auftrag = || freigabe_uebergang(&ziel).freigabe;
+            let quellen = quellen_uebergang();
+            let ausgabe = Ausgabe {
+                on_delta: &|_| {},
+                senke: None,
+            };
+            let ergebnis = http::ohne_strom(
+                auftrag(),
+                &ziel,
+                &quellen,
+                &kontext(&provider),
+                &nachrichten(),
+                &StreamLimits::default(),
+                &ausgabe,
+            )
+            .await;
+            assert_eq!(fehler(ergebnis), gesperrt);
+            assert_eq!(
+                fehler(ollama::nativ(auftrag(), &ziel, &quellen, "x".into(), false).await),
+                gesperrt
+            );
+            ollama::entladen(auftrag(), &ziel, &quellen).await;
+            let ergebnis = json::post(
+                auftrag(),
+                &ziel,
+                &quellen,
+                "/embeddings",
+                &serde_json::json!({"input":["x"]}),
+                Duration::from_secs(2),
+            )
+            .await;
+            assert_eq!(ergebnis.unwrap_err(), gesperrt);
+            let bild = bild::senden(auftrag(), &ziel, &quellen, &datei, "p", 10).await;
+            assert_eq!(bild.unwrap_err(), gesperrt.alte_textform());
+            let liste = modelle::liste(auftrag(), &ziel, &quellen, &provider, "").await;
+            assert_eq!(liste.unwrap_err(), gesperrt.alte_textform());
+            assert_eq!(proxy.treffer(), 0);
+            let (lokales_ziel, lokal_provider) = lokal(&proxy.basis());
+            assert!(chat(&lokales_ziel, &lokal_provider).await.is_ok());
+            assert_eq!(proxy.treffer(), 1);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn fish_und_lokale_clients_ohne_proxy_und_weiterleitung() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use crate::projekte::versandschutz::Nachweis;
+
+    if !ist_kind() {
+        return kind_ausfuehren(
+            module_path!(),
+            "fish_und_lokale_clients_ohne_proxy_und_weiterleitung",
+        );
+    }
+    let fremd = FakeServer::start(|_| Reply::text(200, "")).await;
+    let ziel = fremd.root.clone();
+    let lokal = FakeServer::start(move |_| Reply::redirect(&ziel)).await;
+    for var in ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
+        std::env::set_var(var, &fremd.root);
+    }
+    let url = format!("http://localhost:{}/v1", lokal.port);
+    let client = crate::llm_client::lokaler_client().build().unwrap();
+    assert_eq!(
+        client.get(&url).send().await.unwrap().status().as_u16(),
+        302
+    );
+    let (ziel, provider) = self::lokal(&url);
+    assert!(Nachweis::geschuetzt()
+        .mit(chat(&ziel, &provider))
+        .await
+        .is_err());
+    let fish = crate::managers::tts::TtsCore::for_test(lokal.port);
+    let ergebnis = Nachweis::geschuetzt()
+        .mit(fish.fish_fuer_test(lokal.port))
+        .await;
+    assert!(ergebnis.is_err());
+    assert_eq!(lokal.count("/v1/tts"), 1);
+    assert_eq!(lokal.count("/v1/chat/completions"), 1);
+    assert_eq!(fremd.requests().len(), 0);
+}
+
+#[tokio::test]
+async fn ollama_cloud_im_namen_oder_in_der_modellauskunft() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use crate::projekte::versandschutz::Nachweis;
+    let server = FakeServer::start(|_| {
+        Reply::json(
+            200,
+            serde_json::json!({
+                "remote_host": "https://ollama.com",
+                "remote_model": "modell"
+            }),
+        )
+    })
+    .await;
+    let basis = format!("{}/v1", server.root);
+    let provider = anbieter("ollama", &basis);
+    for modell in ["modell:cloud", "modell:8b-cloud", "alias"] {
+        let ziel = Ziel::http("ollama", &basis, modell);
+        assert_eq!(ziel.ist_cloud(), modell != "alias");
+        let antwort = Nachweis::geschuetzt().mit(chat(&ziel, &provider)).await;
+        assert_eq!(fehler(antwort), VersandFehler::gesperrt(grund::NUR_LOKAL));
+        assert_eq!(server.count("/v1/chat/completions"), 0);
+    }
+    assert_eq!(server.count("/api/show"), 1);
+}
+
+#[tokio::test]
+async fn uebergabefrist_bricht_vor_nutzdaten_ab() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use crate::projekte::versandschutz::{Nachweis, TESTFRIST};
+    let server = FakeServer::start(|_| Reply::text(200, "")).await;
+    let client = crate::llm_client::lokaler_client().build().unwrap();
+    let req = client
+        .post(&server.root)
+        .json(&serde_json::json!({"input":"Text"}));
+    let schutz = Nachweis::ohne().pruefen().await.unwrap();
+    let antwort = TESTFRIST
+        .scope(Duration::ZERO, http::senden(req, Some(schutz)))
+        .await;
+    assert_eq!(antwort.unwrap_err(), VersandFehler::Zeitueberschreitung);
+    assert!(server.requests().is_empty());
+}
