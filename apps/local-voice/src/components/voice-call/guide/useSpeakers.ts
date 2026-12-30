@@ -23,14 +23,20 @@ export function loadSpeakers(): Promise<string[]> {
   return cache;
 }
 
-export function useSpeakers(): string[] {
+/**
+ * `noetig`: erst fragen, wenn es etwas zu zerlegen gibt (lva#1259). Die Seite des
+ * Gesprächs bleibt eingehängt; ohne Zeilen soll sie den Kern nicht nach
+ * Anbieter-Sprechern fragen, etwa während mit Fish vorgelesen wird.
+ */
+export function useSpeakers(noetig = true): string[] {
   const [names, setNames] = useState<string[]>([]);
   useEffect(() => {
+    if (!noetig) return;
     let alive = true;
     void loadSpeakers().then((n) => alive && setNames(n));
     return () => {
       alive = false;
     };
-  }, []);
+  }, [noetig]);
   return names;
 }

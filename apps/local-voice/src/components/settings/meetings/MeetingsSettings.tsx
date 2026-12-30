@@ -12,6 +12,7 @@ import {
 import { toast } from "sonner";
 import { IconButton } from "../../ui/IconButton";
 import { PageShell } from "../../ui/PageShell";
+import { hatOffeneEntwuerfe, saveBeforeLeave } from "./notes/leaveGuard";
 import { PrepSlotContext } from "./people/prepSlot";
 import { usePersistentState } from "../../../hooks/usePersistentState";
 import { useRecordingActive } from "../../../hooks/useRecordingActive";
@@ -168,6 +169,63 @@ export const MeetingsSettings: React.FC = () => {
     },
     [setSelectedId],
   );
+  // Wechsel aus der Liste: ungesicherte KI-Notizen erst speichern. Scheitert das,
+  // bleibt die Besprechung mit dem Entwurf offen (Codex zu lva#1365). Es gilt nur
+  // der jüngste Klick, und nur, solange nichts anderes geöffnet wurde.
+  const wechselRef = useRef<object | null>(null);
+  const wechselMeldung = useRef<string | number | undefined>(undefined);
+  /** Neuer Wechsel: ein älterer samt seiner Meldung gilt nicht mehr. */
+  const neuerWechsel = useCallback(() => {
+    const wechsel = {};
+    wechselRef.current = wechsel;
+    if (wechselMeldung.current !== undefined)
+      toast.dismiss(wechselMeldung.current);
+    wechselMeldung.current = undefined;
+    return wechsel;
+  }, []);
+  const verlassen = useCallback(
+    async (weiter: () => void) => {
+      const wechsel = neuerWechsel();
+      const von = selectedRef.current?.id;
+      if (von === undefined || !hatOffeneEntwuerfe()) {
+        weiter();
+        return;
+      }
+      const gesichert = await saveBeforeLeave();
+      if (wechselRef.current !== wechsel || selectedRef.current?.id !== von)
+        return;
+      if (gesichert) {
+        weiter();
+        return;
+      }
+      wechselMeldung.current = toast.error(
+        t("meetings.enhanced.leaveBlocked"),
+        {
+          duration: 30_000,
+          action: {
+            label: t("meetings.enhanced.leaveAnyway"),
+            onClick: () => {
+              if (
+                wechselRef.current === wechsel &&
+                selectedRef.current?.id === von
+              )
+                weiter();
+            },
+          },
+        },
+      );
+    },
+    [t, neuerWechsel],
+  );
+  /** Die offene Besprechung erneut gewählt: ihr Stand ist neuer als der einer
+   *  Listenzeile und bleibt; ein noch wartender Wechsel gilt nicht mehr. */
+  const offenLassen = (id: string): boolean => {
+    const offen = selectedRef.current;
+    if (offen?.id !== id) return false;
+    neuerWechsel();
+    select(offen);
+    return true;
+  };
   // Chat ueber viele Besprechungen: steht im Reiter "Fragen" der rechten
   // Spalte und bleibt stehen, wenn ein Beleg die Besprechung daneben oeffnet.
   const [globalFilter, setGlobalFilter] = useState<ScopeFilter | null>(null);
@@ -440,10 +498,12 @@ export const MeetingsSettings: React.FC = () => {
         toast.error(t("meetings.chat.citation.deleted"));
         return;
       }
-      select(meeting);
-      setJump(request);
+      await verlassen(() => {
+        select(meeting);
+        setJump(request);
+      });
     },
-    [selected, t, select],
+    [selected, t, select, verlassen],
   );
 
   // C5 (#68): Sprung aus dem Laufprotokoll der Automationen zu einem Segment, das ein
@@ -568,20 +628,24 @@ export const MeetingsSettings: React.FC = () => {
 
   const openPmDoc = useCallback(
     (id: string) => {
-      select(null);
-      setOpenPm({ kind: "doc", id });
-      layout.drawer.setOpen(false);
+      void verlassen(() => {
+        select(null);
+        setOpenPm({ kind: "doc", id });
+        layout.drawer.setOpen(false);
+      });
     },
-    [select, layout.drawer],
+    [select, verlassen, layout.drawer],
   );
 
   const openPmRun = useCallback(
     (folderId: string) => {
-      select(null);
-      setOpenPm({ kind: "run", folderId });
-      layout.drawer.setOpen(false);
+      void verlassen(() => {
+        select(null);
+        setOpenPm({ kind: "run", folderId });
+        layout.drawer.setOpen(false);
+      });
     },
-    [select, layout.drawer],
+    [select, verlassen, layout.drawer],
   );
 
   /** Ein Beleg: die Aufnahme oeffnen und zur Stelle springen (Sprungmechanik der Einzelansicht). */
@@ -608,12 +672,14 @@ export const MeetingsSettings: React.FC = () => {
 
   const openSuiteProject = useCallback(
     (folderId: string) => {
-      select(null);
-      setOpenPm(null);
-      setOpenSuite(folderId);
-      layout.drawer.setOpen(false);
+      void verlassen(() => {
+        select(null);
+        setOpenPm(null);
+        setOpenSuite(folderId);
+        layout.drawer.setOpen(false);
+      });
     },
-    [select, layout.drawer],
+    [select, verlassen, layout.drawer],
   );
 
   const suiteSchmal = openSuite !== null && layout.mode === "narrow";
@@ -791,29 +857,41 @@ export const MeetingsSettings: React.FC = () => {
     },
   ];
   const openFromCommand = ({ meeting, source, query }: MeetingTarget) => {
-    select(meeting);
-    layout.drawer.setOpen(false);
-    if (source === "transcript") {
-      // Reiter Transkript, Suche im Transkript mit dem Suchwort (springt zum ersten
-      // Treffer, spielt nicht ab).
-      setCenterTab("transcript");
-      setFindRequest({ meetingId: meeting.id, query, nonce: Date.now() });
-    } else if (source === "user_notes" || source === "ai_notes") {
-      setRightTab(source === "ai_notes" ? "ai" : "notes");
-      setCenterTab(source === "ai_notes" ? "minutes" : "notes");
+    const zeigen = () => {
+      layout.drawer.setOpen(false);
+      if (source === "transcript") {
+        // Reiter Transkript, Suche im Transkript mit dem Suchwort (springt zum ersten
+        // Treffer, spielt nicht ab).
+        setCenterTab("transcript");
+        setFindRequest({ meetingId: meeting.id, query, nonce: Date.now() });
+      } else if (source === "user_notes" || source === "ai_notes") {
+        setRightTab(source === "ai_notes" ? "ai" : "notes");
+        setCenterTab(source === "ai_notes" ? "minutes" : "notes");
+      }
+    };
+    if (offenLassen(meeting.id)) {
+      zeigen();
+      return;
     }
+    void verlassen(() => {
+      select(meeting);
+      zeigen();
+    });
   };
   const goToProject = (id: string) => {
     projects.select(id);
     showOverview();
   };
-  const showOverview = () => {
-    select(null);
-    setOpenPm(null);
-    setOpenSuite(null);
-    setRightTab(notesTabRef.current);
-    layout.drawer.setOpen(false);
-  };
+  /** Übersicht zeigen. `leisteOffen`: die Projektleiste (schmal ein Fach) bleibt
+   *  offen, weil dort weitergearbeitet wird, etwa beim Auswählen (lva#1259). */
+  const showOverview = (optionen?: { leisteOffen?: boolean }) =>
+    void verlassen(() => {
+      select(null);
+      setOpenPm(null);
+      setOpenSuite(null);
+      setRightTab(notesTabRef.current);
+      if (!optionen?.leisteOffen) layout.drawer.setOpen(false);
+    });
 
   const hint = (text: string) => (
     <p className="p-3 text-sm text-text/60">{text}</p>
@@ -902,8 +980,14 @@ export const MeetingsSettings: React.FC = () => {
             drag={drag}
             actionsEl={projectsActionsEl}
             onSelect={(meeting) => {
-              select(meeting);
-              layout.drawer.setOpen(false);
+              if (offenLassen(meeting.id)) {
+                layout.drawer.setOpen(false);
+                return;
+              }
+              void verlassen(() => {
+                select(meeting);
+                layout.drawer.setOpen(false);
+              });
             }}
             selected={selected}
             onDeleted={(id) => {
@@ -925,6 +1009,7 @@ export const MeetingsSettings: React.FC = () => {
             overviewEl={overview.el}
             onOverviewPrepSlot={setOverviewPrepSlot}
             onOverview={showOverview}
+            schmal={layout.mode === "narrow"}
             onAskAll={() => {
               askAll();
               layout.drawer.setOpen(false);
@@ -1020,11 +1105,22 @@ export const MeetingsSettings: React.FC = () => {
           onPrepSlot={setPrepSlot}
           chatOpen={chatOpen}
           onChatToggle={toggleChat}
-          onMeetingChange={setSelected}
+          onMeetingChange={(fresh) =>
+            // Verspätete Antworten öffnen keine schon verlassene Besprechung.
+            setSelected((current) =>
+              current?.id === fresh.id ? fresh : current,
+            )
+          }
           onDeleted={() => select(null)}
           jumpRequest={jump}
           findRequest={findRequest}
-          onPersonFilter={setPersonFilter}
+          onPersonFilter={(person) => {
+            // Die Besprechung bleibt offen (samt ungesicherter Eingaben); die
+            // gefilterte Liste steht in der Leiste daneben, schmal im Fach.
+            setPersonFilter(person);
+            if (layout.mode === "wide") layout.sessions.setCollapsed(false);
+            else layout.drawer.setOpen(true);
+          }}
           onPersonAsk={(person) =>
             openGlobal({ ...EMPTY_SCOPE, person_id: person.id })
           }
