@@ -154,6 +154,21 @@ struct Parsed {
     loopback: bool,
 }
 
+/// Hält die Projektsperre bis zur Übergabe an den Transport. Ein Sprachserver
+/// auf diesem Rechner ist keine Netzstimme und bleibt frei.
+pub(super) async fn netzschutz(
+    basis_url: &str,
+) -> Result<Option<tokio::sync::RwLockReadGuard<'static, ()>>, TtsError> {
+    if is_loopback_url(basis_url) {
+        return Ok(None);
+    }
+    crate::projekte::versandschutz::Nachweis::auftrag()
+        .pruefen()
+        .await
+        .map(Some)
+        .map_err(|_| TtsError::netzstimme_gesperrt())
+}
+
 /// Ist der Host der URL Loopback (`127.0.0.0/8`, `::1`, IPv4-gemapptes
 /// `::ffff:127.x`, genau `localhost`)? Unparsbare URLs: nein.
 pub fn is_loopback_url(url: &str) -> bool {
@@ -833,10 +848,7 @@ impl OpenAiSpeechProvider {
         if let Some(b) = body {
             req = req.json(b);
         }
-        let schutz = crate::projekte::versandschutz::Nachweis::auftrag()
-            .pruefen()
-            .await
-            .map_err(|_| TtsError::netzstimme_gesperrt())?;
+        let schutz = netzschutz(&self.setup()?.base).await?;
         let mut resp = req.send().await.map_err(|e| self.send_error(e))?;
         drop(schutz);
         let status = resp.status().as_u16();
@@ -907,10 +919,7 @@ impl OpenAiSpeechProvider {
             body["voice"] = json!(v);
         }
         let req = self.with_auth(self.client().await?.post(&url).json(&body))?;
-        let schutz = crate::projekte::versandschutz::Nachweis::auftrag()
-            .pruefen()
-            .await
-            .map_err(|_| TtsError::netzstimme_gesperrt())?;
+        let schutz = netzschutz(&self.setup()?.base).await?;
         let resp = req.send().await.map_err(|e| self.send_error(e))?;
         drop(schutz);
         if !resp.status().is_success() {
@@ -1402,10 +1411,16 @@ mod tests {
     async fn openai_und_registry_sperren_clip_stream_und_stimmenliste() {
         use crate::projekte::versandschutz::Nachweis;
         let server = speech_server().await;
-        let provider = OpenAiSpeechProvider::new(cfg_for(&server));
+        // Reservierte Adresse: Ohne Sperre käme ein Netzfehler, kein PrivacyBlocked.
+        let fern = OpenAiSpeechConfig {
+            base_url: "http://sprachserver.invalid/v1".into(),
+            allow_remote: true,
+            ..cfg_for(&server)
+        };
+        let id = fern.id.clone();
+        let provider = OpenAiSpeechProvider::new(fern);
         let registry = super::super::registry::ProviderRegistry::new();
         registry.register(Arc::new(provider)).unwrap();
-        let id = cfg_for(&server).id;
         Nachweis::geschuetzt()
             .mit(async {
                 let err = registry
@@ -1431,11 +1446,14 @@ mod tests {
                     .await
                     .unwrap_err();
                 assert_eq!(err.kind, TtsErrorKind::PrivacyBlocked);
-                assert!(server.requests().is_empty());
             })
             .await;
-        registry
-            .synthesize(&id, "frei", "Text", &opts())
+        let lokal = super::super::registry::ProviderRegistry::new();
+        let provider = OpenAiSpeechProvider::new(cfg_for(&server));
+        lokal.register(Arc::new(provider)).unwrap();
+        let id = cfg_for(&server).id;
+        Nachweis::geschuetzt()
+            .mit(lokal.synthesize(&id, "frei", "Text", &opts()))
             .await
             .unwrap();
         assert_eq!(server.count("/v1/audio/speech"), 1);

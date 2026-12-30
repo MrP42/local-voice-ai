@@ -109,11 +109,8 @@ where
 /// Auch direkte Registry-Aufrufe müssen die Herkunft mitführen. Die
 /// konkreten Adapter halten den Leser erst am Transport, nie beim Abspielen.
 async fn vor_versuch(provider: &dyn TtsProvider) -> Result<(), TtsError> {
-    if provider.use_subject().base_url.is_some() {
-        crate::projekte::versandschutz::Nachweis::auftrag()
-            .pruefen()
-            .await
-            .map_err(|_| TtsError::netzstimme_gesperrt())?;
+    if let Some(url) = provider.use_subject().base_url {
+        super::openai_speech::netzschutz(&url).await?;
     }
     Ok(())
 }

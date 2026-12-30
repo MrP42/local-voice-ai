@@ -217,7 +217,7 @@ fn stimmnachweis(pruefung: Option<&StimmPruefung>) -> Nachweis {
 impl EngineImpl {
     fn ist_netzstimme(&self) -> bool {
         match self {
-            Self::Provider(p) => !p.is_local(),
+            Self::Provider(p) => !p.bleibt_auf_dem_rechner(),
             #[cfg(test)]
             Self::Mock(m) => m.netz.load(Ordering::Acquire),
             _ => false,
@@ -693,7 +693,7 @@ impl TtsCore {
                 // Ein Anbieter hört auf das Abbruch-Flag auch mitten im Satz.
                 EngineImpl::Provider(p) => {
                     let synthese = p.synthesize_voiced(text, voice, cancel);
-                    if p.is_local() {
+                    if p.bleibt_auf_dem_rechner() {
                         synthese.await
                     } else {
                         let ergebnis = stimmnachweis(pruefung).mit(synthese).await;

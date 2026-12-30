@@ -204,6 +204,18 @@ impl ProviderEngine {
         self.provider.is_some() && self.subject.base_url.is_none()
     }
 
+    /// Verlässt der Text diesen Rechner nicht? Anders als `is_local` gilt das auch
+    /// für einen Sprachserver auf Loopback.
+    pub fn bleibt_auf_dem_rechner(&self) -> bool {
+        self.is_local()
+            || self.provider.is_some()
+                && self
+                    .subject
+                    .base_url
+                    .as_deref()
+                    .is_some_and(super::openai_speech::is_loopback_url)
+    }
+
     pub fn caps(&self) -> EngineCaps {
         self.descriptor
             .as_ref()
@@ -1456,6 +1468,10 @@ mod tests {
             let reg = registry_with(log.clone());
             let engine = ProviderEngine::new(reg, "zzz", None, live_with(&["zzz"]));
             assert_eq!(engine.is_local(), base_url.is_none());
+            assert_eq!(
+                engine.bleibt_auf_dem_rechner(),
+                base_url.is_none_or(super::super::openai_speech::is_loopback_url)
+            );
             let core = core_with(engine);
             let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let (ready, ready_rx) = tokio::sync::watch::channel(0usize);

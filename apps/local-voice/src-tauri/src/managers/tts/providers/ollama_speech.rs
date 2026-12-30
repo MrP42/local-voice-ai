@@ -918,7 +918,22 @@ mod tests {
     async fn ollama_sperrt_auch_stream_und_probe() {
         use crate::projekte::versandschutz::Nachweis;
         let server = Ollama::ok().start().await;
-        let provider = mac(&server);
+        Nachweis::geschuetzt()
+            .mit(async {
+                mac(&server)
+                    .synthesize("Text", &opts(), &CancelToken::detached())
+                    .await
+                    .unwrap();
+            })
+            .await;
+        assert!(!server.requests().is_empty());
+        // Reservierte Adresse: Ohne Sperre käme ein Netzfehler, kein PrivacyBlocked.
+        let provider = OllamaSpeechProvider::new(OllamaSpeechConfig {
+            base_url: "http://ollama.invalid".into(),
+            allow_remote: true,
+            ..Default::default()
+        })
+        .with_host_os("macos");
         Nachweis::geschuetzt()
             .mit(async {
                 let cancel = CancelToken::detached();
@@ -946,7 +961,6 @@ mod tests {
                 })
                 .await
                 .unwrap();
-                assert!(server.requests().is_empty());
             })
             .await;
     }
