@@ -128,13 +128,12 @@ impl Ledger {
         if !self.zur_entscheidung.contains(schluessel) {
             return None;
         }
-        let basis = self.objects.get(schluessel).filter(|e| !e.deleted)?;
-        Some(
-            self.kontostand
+        self.kontostand.get(schluessel).copied().or_else(|| {
+            self.objects
                 .get(schluessel)
-                .copied()
-                .unwrap_or(basis.revision),
-        )
+                .filter(|e| !e.deleted)
+                .map(|e| e.revision)
+        })
     }
 
     /// Eine Entscheidung gilt nur für die Revision, die die Person gesehen hat. Ein

@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { CloudDownload, Trash2 } from "lucide-react";
-import { commands } from "@/bindings";
+import { commands, type LoeschEntscheidung } from "@/bindings";
 import { Dialog } from "../ui/Dialog";
 import { Button } from "../ui/Button";
 
@@ -15,8 +15,8 @@ const SAMMLUNGEN = [
 ] as const;
 
 interface Props {
-  /** Schlüssel `Sammlung/Kennung` aus `syncStatus().zur_entscheidung`. */
-  schluessel: string[];
+  /** Einträge aus `syncStatus().zur_entscheidung`: Schlüssel, gezeigte Kontorevision, Titel. */
+  eintraege: LoeschEntscheidung[];
   /** Läuft gerade ein Abgleich? Dann nichts entscheiden. */
   gesperrt: boolean;
   /** Nach einer Entscheidung den Stand neu laden. */
@@ -30,33 +30,36 @@ interface Props {
  * Ohne Entscheidung bleibt alles, wie es ist.
  */
 export const LoeschEntscheidungen: React.FC<Props> = ({
-  schluessel,
+  eintraege,
   gesperrt,
   onEntschieden,
 }) => {
   const { t } = useTranslation();
   const [laeuft, setLaeuft] = useState<string | null>(null);
-  const [loeschen, setLoeschen] = useState<string | null>(null);
+  const [loeschen, setLoeschen] = useState<LoeschEntscheidung | null>(null);
 
-  if (schluessel.length === 0) return null;
+  if (eintraege.length === 0) return null;
 
-  const teile = (k: string) => {
+  const teile = ({ schluessel: k, titel }: LoeschEntscheidung) => {
     const i = k.indexOf("/");
     const sammlung = i < 0 ? "" : k.slice(0, i);
     const kennung = i < 0 ? k : k.slice(i + 1);
     const art = (SAMMLUNGEN as readonly string[]).includes(sammlung)
       ? t(`sync.entscheidung.art.${sammlung}`)
       : t("sync.entscheidung.art.andere");
-    return { art, kennung };
+    // Der Titel stammt aus dem entschlüsselten Abruf genau dieser Kontorevision.
+    return { art, kennung, name: titel ?? t("sync.entscheidung.ohneTitel") };
   };
 
-  const entscheiden = async (k: string, senden: boolean) => {
-    setLaeuft(k);
+  // Beide Entscheidungen gelten nur für die gezeigte Kontorevision; der Kern weist
+  // eine inzwischen andere Fassung ab.
+  const entscheiden = async (e: LoeschEntscheidung, senden: boolean) => {
+    setLaeuft(e.schluessel);
     let r: Awaited<ReturnType<typeof commands.syncBehalten>>;
     try {
       r = senden
-        ? await commands.syncLoeschenSenden(k)
-        : await commands.syncBehalten(k);
+        ? await commands.syncLoeschenSenden(e.schluessel, e.revision)
+        : await commands.syncBehalten(e.schluessel, e.revision);
     } catch (e) {
       // Eine geworfene Ausnahme darf die Liste nicht dauerhaft sperren.
       r = { status: "error", error: String(e) };
@@ -85,25 +88,27 @@ export const LoeschEntscheidungen: React.FC<Props> = ({
     >
       <div>
         <p className="font-medium">
-          {t("sync.entscheidung.titel", { count: schluessel.length })}
+          {t("sync.entscheidung.titel", { count: eintraege.length })}
         </p>
         <p className="text-text-muted">{t("sync.entscheidung.hinweis")}</p>
       </div>
       <ul className="divide-y divide-mid-gray/15 rounded-md border border-mid-gray/20">
-        {schluessel.map((k) => {
-          const { art, kennung } = teile(k);
+        {eintraege.map((e) => {
+          const { art, kennung, name } = teile(e);
           return (
             <li
-              key={k}
+              key={e.schluessel}
               className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2"
               data-testid="sync-entscheidung"
             >
               <div className="min-w-0 flex-1">
-                <p className="truncate">
-                  {art} · <span className="font-mono">{kennung}</span>
+                <p className="truncate" data-testid="sync-entscheidung-titel">
+                  {art} · {name}
                 </p>
-                <p className="text-text-muted">
-                  {t("sync.entscheidung.zustand")}
+                <p className="truncate text-text-muted">
+                  {t("sync.entscheidung.zustand")} ·{" "}
+                  {t("sync.entscheidung.fassung", { revision: e.revision })} ·{" "}
+                  <span className="font-mono">{kennung}</span>
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-1">
@@ -111,7 +116,7 @@ export const LoeschEntscheidungen: React.FC<Props> = ({
                   variant="secondary"
                   size="sm"
                   className="max-sm:min-h-[44px] pointer-coarse:min-h-[44px]"
-                  onClick={() => void entscheiden(k, false)}
+                  onClick={() => void entscheiden(e, false)}
                   disabled={gesperrt || !!laeuft}
                   title={t("sync.entscheidung.behaltenHinweis")}
                   data-testid="sync-entscheidung-behalten"
@@ -123,7 +128,7 @@ export const LoeschEntscheidungen: React.FC<Props> = ({
                   variant="ghost"
                   size="sm"
                   className="max-sm:min-h-[44px] pointer-coarse:min-h-[44px]"
-                  onClick={() => setLoeschen(k)}
+                  onClick={() => setLoeschen(e)}
                   disabled={gesperrt || !!laeuft}
                   title={t("sync.entscheidung.loeschenHinweis")}
                   data-testid="sync-entscheidung-loeschen"
@@ -144,7 +149,8 @@ export const LoeschEntscheidungen: React.FC<Props> = ({
           offen
             ? t("sync.entscheidung.loeschenText", {
                 art: offen.art,
-                kennung: offen.kennung,
+                kennung: offen.name,
+                revision: loeschen?.revision,
               })
             : undefined
         }

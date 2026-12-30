@@ -206,8 +206,14 @@ test.beforeEach(async ({ page }) => {
               throw new Error("IPC weg");
             }
             const st = (window as any).__syncState;
+            // Nur die gezeigte Revision gilt; eine andere weist der Kern ab.
+            const offen = st.zur_entscheidung.find(
+              (e: any) => e.schluessel === args?.schluessel,
+            );
+            if (!offen || offen.revision !== args?.revision)
+              throw "Die Fassung im Konto hat sich geändert. Bitte neu entscheiden.";
             st.zur_entscheidung = st.zur_entscheidung.filter(
-              (k: string) => k !== args?.schluessel,
+              (e: any) => e.schluessel !== args?.schluessel,
             );
             return null;
           }
@@ -549,7 +555,10 @@ test("Unklare Löschungen: Liste zeigt, was gelöscht wird und was bleibt; Sende
       dead_letters: 0,
       key_mismatch: false,
       pages: 2,
-      zur_entscheidung: ["page/page_7", "book/book_2"],
+      zur_entscheidung: [
+        { schluessel: "page/page_7", revision: 12, titel: "Kapitel Sieben" },
+        { schluessel: "book/book_2", revision: 5, titel: null },
+      ],
     };
   });
   await page.goto("/");
@@ -564,8 +573,14 @@ test("Unklare Löschungen: Liste zeigt, was gelöscht wird und was bleibt; Sende
   );
   const zeilen = liste.getByTestId("sync-entscheidung");
   await expect(zeilen).toHaveCount(2);
-  await expect(zeilen.nth(0)).toContainText("Text · page_7");
-  await expect(zeilen.nth(1)).toContainText("Eintrag der Bibliothek · book_2");
+  // Titel aus dem Abruf, sonst ein Hinweis; Kennung und Kontofassung daneben.
+  await expect(zeilen.nth(0)).toContainText("Text · Kapitel Sieben");
+  await expect(zeilen.nth(0)).toContainText("Kontofassung 12");
+  await expect(zeilen.nth(0)).toContainText("page_7");
+  await expect(zeilen.nth(1)).toContainText(
+    "Eintrag der Bibliothek · Titel nicht lesbar",
+  );
+  await expect(zeilen.nth(1)).toContainText("book_2");
   await expect(zeilen.nth(0)).toContainText(
     "Hier gelöscht · im Konto noch vorhanden",
   );
@@ -575,7 +590,7 @@ test("Unklare Löschungen: Liste zeigt, was gelöscht wird und was bleibt; Sende
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText("Auch im Konto löschen?");
   await expect(dialog).toContainText(
-    "Text „page_7“ wird im Konto und auf allen verbundenen Geräten gelöscht",
+    "Text „Kapitel Sieben“ (Kontofassung 12) wird im Konto und auf allen verbundenen Geräten gelöscht",
   );
   await expect(dialog).toContainText("Andere Einträge bleiben unverändert.");
   await dialog.getByRole("button", { name: "Abbrechen" }).first().click();
@@ -587,7 +602,7 @@ test("Unklare Löschungen: Liste zeigt, was gelöscht wird und was bleibt; Sende
   await page.getByTestId("sync-entscheidung-loeschen-bestaetigen").click();
   await expect
     .poll(entscheide)
-    .toEqual([["sync_loeschen_senden", { schluessel: "page/page_7" }]]);
+    .toEqual([["sync_loeschen_senden", { schluessel: "page/page_7", revision: 12 }]]);
   await expect(zeilen).toHaveCount(1);
 
   await expect(
@@ -608,9 +623,9 @@ test("Unklare Löschungen: Liste zeigt, was gelöscht wird und was bleibt; Sende
   // Behalten löscht nichts und fragt nicht nach.
   await zeilen.nth(0).getByTestId("sync-entscheidung-behalten").click();
   await expect.poll(entscheide).toEqual([
-    ["sync_loeschen_senden", { schluessel: "page/page_7" }],
-    ["sync_behalten", { schluessel: "book/book_2" }],
-    ["sync_behalten", { schluessel: "book/book_2" }],
+    ["sync_loeschen_senden", { schluessel: "page/page_7", revision: 12 }],
+    ["sync_behalten", { schluessel: "book/book_2", revision: 5 }],
+    ["sync_behalten", { schluessel: "book/book_2", revision: 5 }],
   ]);
   await expect(liste).toHaveCount(0);
 });

@@ -75,11 +75,11 @@ pub struct SyncStatus {
     /// Unklare Löschungen: Schlüssel Sammlung/Kennung, die gezeigte Kontorevision und,
     /// soweit lesbar, der Titel. Beide Entscheidungen binden an diese Revision.
     #[serde(default)]
-    pub zur_entscheidung: Vec<Entscheidung>,
+    pub zur_entscheidung: Vec<LoeschEntscheidung>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, specta::Type, PartialEq)]
-pub struct Entscheidung {
+pub struct LoeschEntscheidung {
     pub schluessel: String,
     /// Kontorevision, über die entschieden wird.
     pub revision: i64,
@@ -96,7 +96,7 @@ struct Titelstand {
 
 /// Die Liste zur Entscheidung aus dem Ledger. Ein Titel gilt nur für dasselbe Konto
 /// und dieselbe Revision.
-fn entscheidungen(led: &Ledger, titel: &Titelstand) -> Vec<Entscheidung> {
+fn entscheidungen(led: &Ledger, titel: &Titelstand) -> Vec<LoeschEntscheidung> {
     led.zur_entscheidung
         .iter()
         .filter_map(|k| {
@@ -106,7 +106,7 @@ fn entscheidungen(led: &Ledger, titel: &Titelstand) -> Vec<Entscheidung> {
                 .flatten()
                 .filter(|(r, _)| *r == revision)
                 .and_then(|(_, t)| t.clone());
-            Some(Entscheidung {
+            Some(LoeschEntscheidung {
                 schluessel: k.clone(),
                 revision,
                 titel,
@@ -186,7 +186,7 @@ impl SyncEngine {
             s.hub_url = cfg.as_ref().map(|c| c.url.clone());
             s.dead_letters = led.dead.len() as u32;
             s.zur_entscheidung = if cfg.is_some() {
-                led.zur_entscheidung.into_iter().collect()
+                entscheidungen(&led, &self.titel.lock().unwrap_or_else(|e| e.into_inner()))
             } else {
                 Vec::new()
             };
@@ -2456,6 +2456,81 @@ mod gegenrevision_tests {
         pruefe_laeufe(true);
     }
 
+    /// lva#1312 Codex 2: Ist die neue Fassung von A unlesbar, ist ihre Seitenliste
+    /// unbekannt. Die lose Seite könnte A gehören und geht nicht als Löschung hinaus.
+    #[test]
+    fn unlesbares_buch_haelt_lose_seite() {
+        let (hub, mut led, abmeldungen) = zwei_buecher();
+        hub.objekte
+            .borrow_mut()
+            .get_mut("book/book_A")
+            .unwrap()
+            .payload = "unlesbar".into();
+        for _ in 0..3 {
+            let _ = hub.lauf(&mut led, &abmeldungen);
+        }
+        let k = "page/page_L";
+        assert!(!hub.gesendet(k));
+        assert!(!hub.objekte.borrow()[k].deleted);
+        assert!(led.zur_entscheidung.contains(k));
+    }
+
+    /// lva#1312 Codex 3: Fehlt die Buchbasis von B, gehen bekannte Kinder nicht vor
+    /// dem Abruf hinaus, sondern warten auf eine Entscheidung.
+    #[test]
+    fn fehlende_buchbasis_haelt_bekannte_kinder() {
+        let (hub, mut led, abmeldungen) = zwei_buecher();
+        led.objects.remove("book/book_B");
+        hub.lauf(&mut led, &abmeldungen).unwrap();
+        let datei_b = format!("book_file/{}", datei("book_B"));
+        for k in ["page/page_B", datei_b.as_str()] {
+            assert!(!hub.gesendet(k), "{k}");
+            assert!(!hub.objekte.borrow()[k].deleted, "{k}");
+            assert!(led.zur_entscheidung.contains(k), "{k}");
+            assert_eq!(led.angezeigte_revision(k), Some(4));
+        }
+    }
+
+    /// „Behalten“ gilt der gezeigten Revision. Ein danach eintreffender Grabstein
+    /// trägt eine lokal wieder angelegte Fassung nicht aus.
+    #[test]
+    fn behalten_dann_grabstein_traegt_nicht_aus() {
+        let (hub, mut led, abmeldungen) = zwei_buecher();
+        hub.lauf(&mut led, &abmeldungen).unwrap();
+        let k = unklar();
+        let rev = led.angezeigte_revision(&k).unwrap();
+        led.entscheiden(&k, rev, false).unwrap();
+        {
+            let mut objekte = hub.objekte.borrow_mut();
+            let seq = objekte.values().map(|o| o.server_seq).max().unwrap() + 1;
+            let o = objekte.get_mut(&k).unwrap();
+            o.deleted = true;
+            o.revision = rev + 1;
+            o.server_seq = seq;
+        }
+        hub.lokal
+            .borrow_mut()
+            .insert(k.clone(), json!({"key":UNKLAR,"value":"[]"}));
+        hub.lauf(&mut led, &abmeldungen).unwrap();
+        assert!(hub.lokal.borrow().contains_key(&k));
+        assert!(!hub.gesendet(&k));
+    }
+
+    /// Nach einer Konfliktantwort bindet die Entscheidung an die neue Kontorevision;
+    /// die alte gilt nicht mehr, „Löschen senden“ geht gegen die gezeigte.
+    #[test]
+    fn veraltete_entscheidung_wird_abgewiesen() {
+        let (hub, mut led, abmeldungen) = zwei_buecher();
+        hub.lauf(&mut led, &abmeldungen).unwrap();
+        let k = unklar();
+        let alt = led.angezeigte_revision(&k).unwrap();
+        led.kontostand.insert(k.clone(), alt + 3);
+        assert!(led.entscheiden(&k, alt, true).is_err());
+        assert!(led.zur_entscheidung.contains(&k));
+        led.entscheiden(&k, alt + 3, true).unwrap();
+        assert!(led.senden.contains(&k));
+    }
+
     #[test]
     fn neuerer_abruf_ueberschreibt_keine_wartende_loeschung() {
         let (hub, mut led, abmeldungen) = zwei_buecher();
@@ -2495,9 +2570,13 @@ mod gegenrevision_tests {
             hub.lauf(&mut led, &abmeldungen).unwrap();
             let k = unklar();
             let k = k.as_str();
-            assert!(led.entscheiden("page/page_B", senden).is_err());
-            led.entscheiden(k, senden).unwrap();
-            assert!(led.entscheiden(k, senden).is_err());
+            assert!(led.entscheiden("page/page_B", 0, senden).is_err());
+            let rev = led.angezeigte_revision(k).unwrap();
+            // Eine andere als die gezeigte Revision gilt nicht.
+            assert!(led.entscheiden(k, rev + 1, senden).is_err());
+            assert!(led.zur_entscheidung.contains(k));
+            led.entscheiden(k, rev, senden).unwrap();
+            assert!(led.entscheiden(k, rev, senden).is_err());
             let bytes = serde_json::to_vec(&led).unwrap();
             let mut led = serde_json::from_slice(&bytes).unwrap();
             hub.lauf(&mut led, &abmeldungen).unwrap();
@@ -2517,7 +2596,8 @@ mod gegenrevision_tests {
         assert!(led.zur_entscheidung.contains(k));
         assert!(!hub.lokal.borrow().contains_key(k));
         assert!(!hub.gesendet(k));
-        led.entscheiden(k, false).unwrap();
+        let rev = led.angezeigte_revision(k).unwrap();
+        led.entscheiden(k, rev, false).unwrap();
         hub.lauf(&mut led, &abmeldungen).unwrap();
         assert!(hub.lokal.borrow().contains_key(k));
         assert!(!hub.gesendet(k));

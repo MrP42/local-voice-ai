@@ -352,7 +352,7 @@ export const SyncAccountCard: React.FC = () => {
       {hinweise}
       {status?.connected && (
         <LoeschEntscheidungen
-          schluessel={status.zur_entscheidung ?? []}
+          eintraege={status.zur_entscheidung ?? []}
           gesperrt={busy || status.running}
           onEntschieden={() => void refresh()}
         />

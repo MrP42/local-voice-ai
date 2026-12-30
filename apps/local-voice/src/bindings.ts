@@ -1083,22 +1083,22 @@ async syncStatus() : Promise<SyncStatus> {
     return await TAURI_INVOKE("sync_status");
 },
 /**
- * Die vorgemerkte Löschung mit ihrer bisherigen Revision senden.
+ * Die Löschung gegen die gezeigte Kontorevision senden (nur wenn sie noch gilt).
  */
-async syncLoeschenSenden(schluessel: string) : Promise<Result<null, string>> {
+async syncLoeschenSenden(schluessel: string, revision: number) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("sync_loeschen_senden", { schluessel }) };
+    return { status: "ok", data: await TAURI_INVOKE("sync_loeschen_senden", { schluessel, revision }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
 /**
- * Die Kontofassung dieses Eintrags erneut abrufen.
+ * Genau die gezeigte Kontofassung dieses Eintrags erneut abrufen.
  */
-async syncBehalten(schluessel: string) : Promise<Result<null, string>> {
+async syncBehalten(schluessel: string, revision: number) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("sync_behalten", { schluessel }) };
+    return { status: "ok", data: await TAURI_INVOKE("sync_behalten", { schluessel, revision }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -14376,6 +14376,15 @@ notes: string | null }
  * Lief das Modell auf diesem Rechner oder bei einem entfernten Anbieter?
  */
 export type Locality = "local" | "remote"
+export type LoeschEntscheidung = { schluessel: string; 
+/**
+ * Kontorevision, über die entschieden wird.
+ */
+revision: number; 
+/**
+ * Titel aus dem entschlüsselten Abruf dieses Kontos; nur im Speicher.
+ */
+titel: string | null }
 /**
  * Was beim Loeschen eines Suite-Projekts mitging.
  */
@@ -16837,9 +16846,10 @@ widerruf_offen?: boolean;
  */
 uebergang_fehler?: string | null; 
 /**
- * Unklare Löschungen als Schlüssel Sammlung/Kennung.
+ * Unklare Löschungen: Schlüssel Sammlung/Kennung, die gezeigte Kontorevision und,
+ * soweit lesbar, der Titel. Beide Entscheidungen binden an diese Revision.
  */
-zur_entscheidung?: string[] }
+zur_entscheidung?: LoeschEntscheidung[] }
 export type SystemMemory = { ram_total_mb: number; ram_used_mb: number; 
 /**
  * Leer, wenn kein Adapter messbar ist. Software-Adapter (Microsoft
