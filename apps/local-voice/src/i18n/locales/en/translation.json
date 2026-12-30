@@ -10320,11 +10320,13 @@
       "online": {
         "search": "Search Open Library",
         "again": "Search Open Library again",
-        "hint": "So far only the audiobook itself was searched. On click the app searches Open Library (openlibrary.org, Internet Archive, USA); it then sends {{what}}. Without a click nothing leaves this device.",
+        "hint": "So far only the audiobook itself was searched. On click the app queries Open Library (openlibrary.org, Internet Archive, USA) and sends {{what}}. It does not load preview images; only when you apply a cover does it fetch that image from covers.openlibrary.org. Without a click nothing leaves this device.",
+        "done": "Searched Open Library (openlibrary.org, Internet Archive, USA); sent were {{what}}. The app does not load preview images; only when you apply a cover does it fetch that image from covers.openlibrary.org.",
         "sendTitle": "the title \"{{title}}\"",
-        "sendAuthors": "the authors \"{{authors}}\"",
-        "sendIsbn": "the ISBN {{isbn}}",
+        "sendTitleAuthors": "the title \"{{title}}\" and the authors \"{{authors}}\"",
+        "sendIsbnThen": "the ISBN {{isbn}} and, in a second request, {{rest}}",
         "blocked": {
+          "unknown": "The privacy profile has not loaded yet. Until then, searching Open Library is blocked.",
           "localOnly": "Searching Open Library is blocked because the \"Local only\" profile is set. Title and authors stay on this device. Your own image or the one from the audio file still works.",
           "project": "Searching Open Library is blocked for this entry because it belongs to a protected project. Title and authors stay on this device. Your own image or the one from the audio file still works."
         }

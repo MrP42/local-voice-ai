@@ -20,9 +20,33 @@ const ONLINE_GESPERRT = {
   library_online_blocked_local_only: "localOnly",
   library_online_blocked_project: "project",
 } as const;
-type Sperre = (typeof ONLINE_GESPERRT)[keyof typeof ONLINE_GESPERRT];
+type Sperre =
+  (typeof ONLINE_GESPERRT)[keyof typeof ONLINE_GESPERRT] | "unknown";
 const sperreAus = (error: string): Sperre | null =>
   (ONLINE_GESPERRT as Record<string, Sperre>)[error.split(":")[0]] ?? null;
+
+/** ISBN, wie der Kern sie sendet (`isbn::normalize_isbn`), sonst `null`. */
+export function sentIsbn(raw: string | null | undefined): string | null {
+  let s = (raw ?? "").trim();
+  if (/^isbn/i.test(s)) s = s.slice(4).replace(/^-1[03]/, "");
+  s = s.replace(/^[: \u00a0-]+/, "");
+  const d = s.replace(/[- \u2010\u2011]/g, "").toUpperCase();
+  if (/^\d{9}[\dX]$/.test(d)) {
+    let sum = 0;
+    for (let i = 0; i < 10; i++)
+      sum += (d[i] === "X" ? 10 : Number(d[i])) * (10 - i);
+    return sum % 11 === 0 ? d : null;
+  }
+  if (/^97[89]\d{10}$/.test(d)) {
+    let sum = 0;
+    for (let i = 0; i < 13; i++) sum += Number(d[i]) * (i % 2 ? 3 : 1);
+    return sum % 10 === 0 ? d : null;
+  }
+  return null;
+}
+
+/** Titel und Autoren, wie der Kern sie kürzt (200 bzw. 120 Zeichen). */
+const cut = (s: string, n: number) => Array.from(s.trim()).slice(0, n).join("");
 
 const keyOf = (c: CoverCandidate) =>
   c.source === "audio" ? "audio" : `ol-${c.cover_id}`;
@@ -44,8 +68,10 @@ export const CoverDialog: React.FC<{
   onChanged(book: LibraryBook): Promise<void> | void;
 }> = ({ book, onClose, onChanged }) => {
   const { t } = useTranslation();
-  const { getSetting } = useSettings();
-  const nurLokal = getSetting("compliance_profile") === "local_only";
+  const { settings, isLoading } = useSettings();
+  // Unbekannt (lädt, Ladefehler, fehlt) zählt wie gesperrt.
+  const profil =
+    isLoading || !settings ? undefined : settings.compliance_profile;
   const [candidates, setCandidates] = useState<CoverCandidate[]>([]);
   const [state, setState] = useState<"idle" | "loading" | "done" | "error">(
     "idle",
@@ -58,6 +84,8 @@ export const CoverDialog: React.FC<{
   const [online, setOnline] = useState(false);
   const [gesperrt, setGesperrt] = useState<Sperre | null>(null);
   const ticket = useRef(0);
+  const onlineKnopf = useRef<HTMLButtonElement>(null);
+  const hinweis = useRef<HTMLParagraphElement>(null);
 
   const search = async (id: string, netz: boolean) => {
     const mine = ++ticket.current;
@@ -103,19 +131,53 @@ export const CoverDialog: React.FC<{
     // Nur beim Öffnen für ein anderes Buch neu suchen.
   }, [book?.id]);
 
+  // Wechselt das Profil (auch während einer Suche), gilt nichts aus dem Netz
+  // mehr: laufende Antworten verwerfen, Netztreffer und ihre Wahl entfernen.
+  const erstesProfil = useRef(true);
+  useEffect(() => {
+    if (erstesProfil.current) {
+      erstesProfil.current = false;
+      return;
+    }
+    ticket.current++;
+    setOnline(false);
+    setCandidates((c) => c.filter((x) => x.source === "audio"));
+    setChoice((ch) =>
+      ch.kind === "candidate" && ch.candidate.source !== "audio"
+        ? { kind: "current" }
+        : ch,
+    );
+    setState((st) => (st === "loading" ? "done" : st));
+  }, [profil]);
+
+  const sperre: Sperre | null =
+    profil === undefined
+      ? "unknown"
+      : profil === "local_only"
+        ? "localOnly"
+        : gesperrt;
+
+  // Wird der Knopf mit dem Fokus gesperrt, geht der Fokus auf den Hinweis.
+  useEffect(() => {
+    if (sperre && document.activeElement === onlineKnopf.current)
+      hinweis.current?.focus();
+  }, [sperre]);
+
   if (!book) return null;
 
   const visible = candidates.filter((c) => !broken.has(keyOf(c)));
-  const sperre: Sperre | null = nurLokal ? "localOnly" : gesperrt;
-  const isbn = book.isbn?.trim() || null;
-  const autoren = book.authors.join(", ");
-  const hinaus = [
-    t("library.cover.online.sendTitle", { title: book.title }),
-    autoren && t("library.cover.online.sendAuthors", { authors: autoren }),
-    isbn && t("library.cover.online.sendIsbn", { isbn }),
-  ]
-    .filter(Boolean)
-    .join(", ");
+  const isbn = sentIsbn(book.isbn);
+  const titel = cut(book.title, 200);
+  const autoren = cut(book.authors.join(" "), 120);
+  const titelTeil = autoren
+    ? t("library.cover.online.sendTitleAuthors", {
+        title: titel,
+        authors: autoren,
+      })
+    : t("library.cover.online.sendTitle", { title: titel });
+  const hinaus = isbn
+    ? t("library.cover.online.sendIsbnThen", { isbn, rest: titelTeil })
+    : titelTeil;
   const hasCover = book.cover_source !== "generated";
 
   const finish = async (
@@ -228,6 +290,7 @@ export const CoverDialog: React.FC<{
             {t("library.cover.fromFile")}
           </Button>
           <Button
+            ref={onlineKnopf}
             variant="ghost"
             icon={<Globe size={16} aria-hidden="true" />}
             onClick={() => void search(book.id, true)}
@@ -256,6 +319,8 @@ export const CoverDialog: React.FC<{
           )}
         </div>
         <p
+          ref={hinweis}
+          tabIndex={-1}
           id="library-cover-online-hint"
           className="library-meta"
           data-testid="library-cover-online-hint"
@@ -263,7 +328,9 @@ export const CoverDialog: React.FC<{
         >
           {sperre
             ? t(`library.cover.online.blocked.${sperre}`)
-            : t("library.cover.online.hint", { what: hinaus })}
+            : online
+              ? t("library.cover.online.done", { what: hinaus })
+              : t("library.cover.online.hint", { what: hinaus })}
         </p>
         <p
           className="library-cover-pick__consequence"
@@ -301,25 +368,36 @@ export const CoverDialog: React.FC<{
             )}
           {visible.map((c) => {
             const key = keyOf(c);
-            const src = c.source === "audio" ? assetUrl(c.preview) : c.preview;
             return tile(
               key,
               choice.kind === "candidate" && keyOf(choice.candidate) === key,
               () => setChoice({ kind: "candidate", candidate: c }),
-              <img
-                src={src ?? undefined}
-                alt=""
-                draggable={false}
-                onError={() => {
-                  setBroken((b) => new Set(b).add(key));
-                  // Ein gewähltes Bild, das nicht lädt, ist keine Wahl mehr.
-                  setChoice((ch) =>
-                    ch.kind === "candidate" && keyOf(ch.candidate) === key
-                      ? { kind: "current" }
-                      : ch,
-                  );
-                }}
-              />,
+              c.source !== "audio" ? (
+                // Kein direkter Abruf aus dem Netz (lva#1384); die Vorschau
+                // liefert später der Kern geprüft als Daten.
+                <span
+                  className="library-cover-pick__placeholder"
+                  data-testid="library-cover-placeholder"
+                  aria-hidden="true"
+                >
+                  <Globe size={24} />
+                </span>
+              ) : (
+                <img
+                  src={assetUrl(c.preview) ?? undefined}
+                  alt=""
+                  draggable={false}
+                  onError={() => {
+                    setBroken((b) => new Set(b).add(key));
+                    // Ein gewähltes Bild, das nicht lädt, ist keine Wahl mehr.
+                    setChoice((ch) =>
+                      ch.kind === "candidate" && keyOf(ch.candidate) === key
+                        ? { kind: "current" }
+                        : ch,
+                    );
+                  }}
+                />
+              ),
               c.source === "audio"
                 ? t("library.cover.fromAudio")
                 : t("library.cover.openLibrary"),

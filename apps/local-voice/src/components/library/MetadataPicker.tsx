@@ -4,8 +4,6 @@ import { Search } from "lucide-react";
 import { commands, type LibraryBook, type MetadataCandidate } from "@/bindings";
 import { Button } from "../ui/Button";
 
-const coverUrl = (id: number) => `https://covers.openlibrary.org/b/id/${id}-M.jpg`;
-
 /** Sprache aus Open Library (ISO 639-2) in Klartext, sonst unverändert. */
 const LANG: Record<string, string> = {
   ger: "Deutsch",
@@ -32,8 +30,14 @@ export type MetadataPatch = Partial<
 >;
 
 /** Kandidat als Änderung am Buch; leere Felder bleiben unberührt. */
-export function patchFrom(c: MetadataCandidate, description: string | null): MetadataPatch {
-  const patch: MetadataPatch = { title: c.title, metadata_source: "openlibrary" };
+export function patchFrom(
+  c: MetadataCandidate,
+  description: string | null,
+): MetadataPatch {
+  const patch: MetadataPatch = {
+    title: c.title,
+    metadata_source: "openlibrary",
+  };
   if (c.subtitle) patch.subtitle = c.subtitle;
   if (c.authors.length) patch.authors = c.authors;
   if (c.isbn) patch.isbn = c.isbn;
@@ -90,9 +94,9 @@ export const MetadataPicker: React.FC<{
     if (state.kind !== "done" || chosen === null) return;
     const c = state.hits[chosen];
     const description = c.work_key
-      ? await commands.libraryDescription(c.work_key).then((r) =>
-          r.status === "ok" ? r.data : null,
-        )
+      ? await commands
+          .libraryDescription(c.work_key)
+          .then((r) => (r.status === "ok" ? r.data : null))
       : null;
     onApply(patchFrom(c, description), c.cover_id);
   };
@@ -106,7 +110,9 @@ export const MetadataPicker: React.FC<{
           disabled={state.kind === "loading" || !title.trim()}
           data-testid="library-meta-search"
         >
-          {state.kind === "loading" ? t("library.searching") : t("library.searchOpenLibrary")}
+          {state.kind === "loading"
+            ? t("library.searching")
+            : t("library.searchOpenLibrary")}
         </Button>
         {!onSelect && state.kind === "done" && chosen !== null && (
           <Button variant="primary" onClick={() => void apply()}>
@@ -123,7 +129,11 @@ export const MetadataPicker: React.FC<{
         <p className="library-meta">{t("library.noHits")}</p>
       )}
       {state.kind === "done" && state.hits.length > 0 && (
-        <div className="library-add__cands" role="group" aria-label={t("library.editions")}>
+        <div
+          className="library-add__cands"
+          role="group"
+          aria-label={t("library.editions")}
+        >
           {state.hits.map((c, i) => (
             <button
               type="button"
@@ -133,15 +143,14 @@ export const MetadataPicker: React.FC<{
               onClick={() => choose(chosen === i ? null : i)}
               data-testid="library-candidate"
             >
-              {c.cover_id ? (
-                <img src={coverUrl(c.cover_id)} alt="" loading="lazy" />
-              ) : (
-                <span
-                  className="book-cover"
-                  style={{ background: "var(--lib-line)" }}
-                  aria-hidden="true"
-                />
-              )}
+              {/* Kein direkter Bildabruf aus dem Netz (lva#1384): Platzhalter,
+                  bis der Kern Vorschauen geprüft als Daten liefert. */}
+              <span
+                className="book-cover"
+                style={{ background: "var(--lib-line)" }}
+                aria-hidden="true"
+                data-testid="library-candidate-placeholder"
+              />
               <strong>{c.title}</strong>
               <span className="library-meta">
                 {[c.authors[0], c.first_publish_year, c.publisher]

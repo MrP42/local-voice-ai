@@ -96,6 +96,7 @@ test.beforeEach(async ({ page }) => {
       post_process_api_keys: {},
       push_to_talk: true,
       tts_engine: "piper",
+      compliance_profile: "eu",
     };
     const w = window as unknown as Record<string, unknown>;
     w.__calls = [] as unknown[];
@@ -4005,6 +4006,10 @@ test("Cover ändern: Hörbuch-Cover und mehrere Ausgaben zur Wahl, Übernehmen l
   await addBooks(page, [richDad()]);
   await withCandidates(page);
   await serveCovers(page);
+  const netz: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().includes("openlibrary.org")) netz.push(r.url());
+  });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
   await page.getByTestId("library-more-book_rd").click();
@@ -4017,16 +4022,22 @@ test("Cover ändern: Hörbuch-Cover und mehrere Ausgaben zur Wahl, Übernehmen l
   expect((await calls(page, "library_cover_candidates")).map((a) => a.online)).toEqual([false]);
   // Vor dem Klick steht da, was wohin geht.
   await expect(page.getByTestId("library-cover-online-hint")).toHaveText(
-    "Gesucht wurde bisher nur im Hörbuch selbst. Auf Klick sucht die App bei Open Library " +
-      "(openlibrary.org, Internet Archive, USA); dorthin gehen dann der Titel „Rich Dad Poor Dad“, " +
-      "die Autoren „Robert T. Kiyosaki“. Ohne Klick verlässt nichts dieses Gerät.",
+    "Bisher wurde nur im Hörbuch selbst gesucht. Auf Klick fragt die App Open Library an " +
+      "(openlibrary.org, Internet Archive, USA) und sendet dabei der Titel „Rich Dad Poor Dad“ " +
+      "und die Autoren „Robert T. Kiyosaki“. Vorschaubilder lädt sie nicht; erst beim Übernehmen " +
+      "holt sie das gewählte Bild von covers.openlibrary.org. Ohne Klick verlässt nichts dieses Gerät.",
   );
   await page.getByTestId("library-cover-online").click();
-  // Aktuell + Hörbuch + 5 Ausgaben; das kaputte Bild fällt weg.
-  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(7);
-  await expect(dialog.locator('[data-cover="ol-999"]')).toHaveCount(0);
+  // Aktuell + Hörbuch + 6 Ausgaben, alle als Platzhalter: kein Bild aus dem Netz.
+  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(8);
+  await expect(dialog.getByTestId("library-cover-placeholder")).toHaveCount(6);
   await expect(dialog.locator('[data-cover="audio"]')).toContainText("Aus dem Hörbuch");
-  await expect(dialog.getByRole("status")).toHaveText("6 Cover gefunden.");
+  await expect(dialog.getByRole("status")).toHaveText("7 Cover gefunden.");
+  await expect(page.getByTestId("library-cover-online-hint")).toContainText(
+    "Bei Open Library gesucht (openlibrary.org, Internet Archive, USA); gesendet wurden der Titel",
+  );
+  await expect(page.getByTestId("library-cover-online-hint")).not.toContainText("Bisher wurde nur");
+  expect(netz).toEqual([]);
   // Online gesucht wird genau einmal, und erst nach dem Klick.
   const asked = await calls(page, "library_cover_candidates");
   expect(asked.map((a) => a.online)).toEqual([false, true]);
@@ -4055,6 +4066,22 @@ for (const fall of [
     text: "Die Suche bei Open Library ist gesperrt, weil das Profil „Nur lokal“ eingestellt ist.",
   },
   {
+    name: "unbekanntes Profil",
+    vorher: (w: Record<string, unknown>) => {
+      delete (w.__settings as Record<string, unknown>).compliance_profile;
+    },
+    online: [false],
+    text: "Das Datenschutzprofil ist noch nicht geladen. Bis dahin ist die Suche bei Open Library gesperrt.",
+  },
+  {
+    name: "geschütztes Projekt mit Zusatz im Code",
+    vorher: (w: Record<string, unknown>) => {
+      w.__coverSperre = "library_online_blocked_project:proj_7";
+    },
+    online: [false, true],
+    text: "Die Suche bei Open Library ist für diesen Eintrag gesperrt, weil er zu einem geschützten Projekt gehört.",
+  },
+  {
     name: "geschütztes Projekt (Kern lehnt ab)",
     vorher: (w: Record<string, unknown>) => {
       w.__coverSperre = "library_online_blocked_project";
@@ -4075,9 +4102,10 @@ for (const fall of [
     const knopf = page.getByTestId("library-cover-online");
     if (fall.online.length > 1) await knopf.click();
     await expect(page.getByTestId("library-cover-online-hint")).toContainText(fall.text);
-    await expect(page.getByTestId("library-cover-online-hint")).toContainText(
-      "Titel und Autoren bleiben auf diesem Gerät.",
-    );
+    if (!fall.name.startsWith("unbekannt"))
+      await expect(page.getByTestId("library-cover-online-hint")).toContainText(
+        "Titel und Autoren bleiben auf diesem Gerät.",
+      );
     await expect(knopf).toBeDisabled();
     // Nur lokale Vorschläge, kein Fehler als Meldung.
     await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(2);
@@ -4091,6 +4119,36 @@ for (const fall of [
     await expect.poll(() => calls(page, "library_cover_from_audio")).toEqual([{ id: "book_rd" }]);
   });
 }
+
+test("Cover ändern: der Hinweis nennt genau, was der Kern sendet (ISBN normalisiert, Titel gekürzt)", async ({
+  page,
+}) => {
+  const lang = "T".repeat(230);
+  await addBooks(page, [
+    baseBook("book_i", lang, {
+      authors: ["Ada Beispiel", "Bo Muster"],
+      isbn: "ISBN 978-3-16-148410-0",
+      ...legacyAudio("book_i"),
+    }),
+    baseBook("book_x", "Ohne gültige ISBN", {
+      authors: [],
+      isbn: "978-3-16-148410-9",
+      ...legacyAudio("book_x"),
+    }),
+  ]);
+  await page.goto("/");
+  await page.getByTestId("library-more-book_i").click();
+  await page.getByTestId("library-cover-book_i").click();
+  const hint = page.getByTestId("library-cover-online-hint");
+  await expect(hint).toContainText(
+    `sendet dabei die ISBN 9783161484100 und in einer zweiten Anfrage der Titel „${"T".repeat(200)}“ und die Autoren „Ada Beispiel Bo Muster“.`,
+  );
+  await page.keyboard.press("Escape");
+  await page.getByTestId("library-more-book_x").click();
+  await page.getByTestId("library-cover-book_x").click();
+  await expect(hint).toContainText("sendet dabei der Titel „Ohne gültige ISBN“. Vorschaubilder");
+  await expect(hint).not.toContainText("ISBN 978");
+});
 
 test("Cover ändern: das Bild aus dem Hörbuch übernehmen, eigenes Bild von der Platte", async ({
   page,
@@ -4135,7 +4193,7 @@ test("Produktseite: Klick aufs Cover öffnet die Auswahl, im dunklen Erscheinung
   await page.getByTestId("library-detail-cover").click();
   const dialog = page.getByTestId("library-cover-dialog");
   await page.getByTestId("library-cover-online").click();
-  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(7);
+  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(8);
   await dialog.locator('[data-cover="ol-1"]').click();
   await expect(page.getByTestId("library-cover-apply")).toBeEnabled();
   await page.waitForTimeout(400); // Übergang der Knopffarbe abwarten
@@ -4249,8 +4307,8 @@ test("390 px: Cover-Auswahl und Titelfeld ohne waagerechte Scrollleiste, Ziele �
   await page.getByTestId("library-detail-cover").click();
   const dialog = page.getByTestId("library-cover-dialog");
   await page.getByTestId("library-cover-online").click();
-  // Aktuell + Generiert + Hörbuch + 5 Ausgaben.
-  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(8);
+  // Aktuell + Generiert + Hörbuch + 6 Ausgaben (Platzhalter).
+  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(9);
   await expect(page.getByTestId("library-cover-restore")).toBeVisible();
   expect(await noScroll()).toBe(true);
   // Schließen-X ausdrücklich (Codex-Auflage): ≥ 44 × 44 px bei 390 px.
