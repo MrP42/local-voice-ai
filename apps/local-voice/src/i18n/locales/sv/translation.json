@@ -1,5 +1,12 @@
 {
   "voiceCall": {
+    "aufnahmen": {
+      "titel": "Talet kändes inte igen",
+      "text": "Det här talade meddelandet kunde inte kännas igen. Inspelningen finns kvar i minnet.",
+      "erneut": "Känn igen på nytt",
+      "zurueck": "Tillbaka",
+      "verwerfen": "Ta bort"
+    },
     "fehler": {
       "beenden_offen": "Samtalet kunde inte sparas helt. Local Voice förblir öppet.",
       "titel": "No answer",

@@ -1,5 +1,12 @@
 {
   "voiceCall": {
+    "aufnahmen": {
+      "titel": "Spraak niet herkend",
+      "text": "Dit gesproken bericht kon niet worden herkend. De opname staat nog in het geheugen.",
+      "erneut": "Opnieuw herkennen",
+      "zurueck": "Terug",
+      "verwerfen": "Verwijderen"
+    },
     "fehler": {
       "beenden_offen": "Het gesprek kon niet volledig worden opgeslagen. Local Voice blijft open.",
       "titel": "No answer",

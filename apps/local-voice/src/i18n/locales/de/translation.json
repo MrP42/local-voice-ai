@@ -9200,6 +9200,13 @@
     }
   },
   "voiceCall": {
+    "aufnahmen": {
+      "titel": "Sprachbeitrag nicht erkannt",
+      "text": "Dieser Sprachbeitrag konnte nicht erkannt werden. Die Aufnahme ist noch im Arbeitsspeicher.",
+      "erneut": "Erneut erkennen",
+      "zurueck": "Zurück",
+      "verwerfen": "Verwerfen"
+    },
     "fehler": {
       "beenden_offen": "Das Gespräch ließ sich nicht vollständig speichern. Local Voice bleibt offen.",
       "titel": "Keine Antwort",

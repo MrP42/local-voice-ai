@@ -1,5 +1,12 @@
 {
   "voiceCall": {
+    "aufnahmen": {
+      "titel": "Parole non reconnue",
+      "text": "Ce message vocal n’a pas pu être reconnu. L’enregistrement est encore en mémoire.",
+      "erneut": "Reconnaître à nouveau",
+      "zurueck": "Retour",
+      "verwerfen": "Supprimer"
+    },
     "fehler": {
       "beenden_offen": "La conversation n’a pas pu être enregistrée entièrement. Local Voice reste ouvert.",
       "titel": "No answer",

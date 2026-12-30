@@ -1,5 +1,12 @@
 {
   "voiceCall": {
+    "aufnahmen": {
+      "titel": "音声を認識できませんでした",
+      "text": "この発話を認識できませんでした。録音はまだメモリに残っています。",
+      "erneut": "もう一度認識",
+      "zurueck": "戻る",
+      "verwerfen": "破棄"
+    },
     "fehler": {
       "beenden_offen": "会話を完全には保存できませんでした。Local Voice は開いたままです。",
       "titel": "No answer",

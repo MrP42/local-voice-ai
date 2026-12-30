@@ -1,5 +1,12 @@
 {
   "voiceCall": {
+    "aufnahmen": {
+      "titel": "Konuşma tanınamadı",
+      "text": "Bu sesli mesaj tanınamadı. Kayıt hâlâ bellekte.",
+      "erneut": "Yeniden tanı",
+      "zurueck": "Geri",
+      "verwerfen": "Sil"
+    },
     "fehler": {
       "beenden_offen": "Görüşme tamamen kaydedilemedi. Local Voice açık kalıyor.",
       "titel": "No answer",

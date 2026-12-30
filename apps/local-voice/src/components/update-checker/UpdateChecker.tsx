@@ -14,7 +14,7 @@ import { commands, type LocalUpdate } from "../../bindings";
 import { useFirmenrichtlinie } from "../../hooks/useFirmenrichtlinie";
 import { RELEASE_SEITE } from "../../lib/firmenrichtlinie";
 import { useUpdatePolling } from "./useUpdatePolling";
-import { sichernVorEnde } from "../../lib/quitGuard";
+import { sicherungZuruecknehmen, sichernVorEnde } from "../../lib/quitGuard";
 import { beginUpdateInstallation } from "./updateInstallation";
 import { compareVersions, promptDue } from "./updatePolicy";
 
@@ -327,6 +327,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
 
     let ownsGate = false;
     let offen: string | null = null;
+    let gesichert = false;
     let candidate: Awaited<ReturnType<typeof check>> = null;
     try {
       const portable = await commands.isPortable();
@@ -385,12 +386,15 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
       // Unter Windows beendet das Installieren die App sofort (lva#1367).
       offen = await sichernVorEnde();
       if (offen) throw new Error("update_ungesichert");
+      gesichert = true;
       if (installAbort.current.signal.aborted) throw new Error("update_abgebrochen");
       const committed = await commands.updateInstallCommit(update.version);
       if (committed.status === "error") throw new Error(committed.error.code);
       await update.install();
       await relaunch();
     } catch {
+      // Gesichert, aber nicht installiert: die App bleibt offen und muss bedienbar sein.
+      if (gesichert) sicherungZuruecknehmen();
       if (ownsGate) await commands.updateInstallAbort();
       console.error("Failed to install update");
       if (!installAbort.current.signal.aborted)

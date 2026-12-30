@@ -1,5 +1,12 @@
 {
   "voiceCall": {
+    "aufnahmen": {
+      "titel": "הדיבור לא זוהה",
+      "text": "לא ניתן היה לזהות את ההודעה הקולית הזו. ההקלטה עדיין בזיכרון.",
+      "erneut": "זיהוי מחדש",
+      "zurueck": "חזרה",
+      "verwerfen": "מחיקה"
+    },
     "fehler": {
       "beenden_offen": "לא ניתן היה לשמור את השיחה במלואה. Local Voice נשאר פתוח.",
       "titel": "No answer",

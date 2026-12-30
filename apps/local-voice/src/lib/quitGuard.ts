@@ -3,27 +3,49 @@ import { exit } from "@tauri-apps/plugin-process";
 import { toast } from "sonner";
 import i18n from "@/i18n";
 import { saveBeforeLeave } from "@/components/settings/meetings/notes/leaveGuard";
+import {
+  oberflaecheFreigeben,
+  oberflaecheSperren,
+} from "@/lib/sicherungssperre";
 import { useVoiceCallStore } from "@/stores/voiceCallStore";
 
+/** Zählt Versuche: nur der jüngste darf die Sperre aufheben oder auflegen. */
+let versuch = 0;
+
 /**
- * Der eine Weg, vor dem Ende der App alles zu sichern (Beenden und Installieren
- * eines Updates): KI-Notizen und Sprachgespräch zugleich, jedes mit eigener
- * Frist unter der des Kerns. Was hängt oder scheitert, hält das andere nicht
- * auf. `null` heißt gesichert, sonst der Hinweis, was offen blieb (lva#1367).
+ * Der eine Weg, vor dem Ende der App alles zu sichern (Beenden und Installieren eines Updates): KI-Notizen und
+ * Sprachgespräch zugleich, jedes mit eigener Frist unter der des Kerns. Was hängt oder scheitert, hält das andere
+ * nicht auf. Währenddessen ist die Oberfläche gesperrt.
+ *
+ * `null` heißt gesichert: der Anruf ist beendet, die Sperre bleibt, bis die App endet oder `sicherungZuruecknehmen`
+ * kommt. Sonst der Hinweis, was offen blieb: Sperre aufgehoben, der Anruf läuft weiter (lva#1367).
  */
 export async function sichernVorEnde(): Promise<string | null> {
+  const nr = ++versuch;
+  oberflaecheSperren();
+  const { sichern } = useVoiceCallStore.getState();
   const [notizen, gespraech] = await Promise.all([
     saveBeforeLeave().catch(() => false),
-    useVoiceCallStore
-      .getState()
-      .vorBeenden()
-      .catch(() => false),
+    sichern().catch(() => false),
   ]);
-  const offen = [
-    ...(notizen ? [] : [i18n.t("meetings.enhanced.quitBlocked")]),
-    ...(gespraech ? [] : [i18n.t("voiceCall.fehler.beenden_offen")]),
-  ];
-  return offen.length > 0 ? offen.join(" ") : null;
+  // Überholt: ein neuer Versuch läuft oder dieser ist zurückgenommen, seine Antwort zählt nicht mehr.
+  if (nr !== versuch) return i18n.t("voiceCall.fehler.beenden_offen");
+  // Erst jetzt auflegen: scheitern die KI-Notizen, läuft der Anruf weiter.
+  if (notizen && gespraech && useVoiceCallStore.getState().gesichertAuflegen())
+    return null;
+  sicherungZuruecknehmen();
+  const offen = notizen ? [] : [i18n.t("meetings.enhanced.quitBlocked")];
+  // Ohne Auflegen trotz guter Notizen ist im Gespräch wieder etwas offen.
+  if (notizen || !gespraech)
+    offen.push(i18n.t("voiceCall.fehler.beenden_offen"));
+  return offen.join(" ");
+}
+
+/** Die App bleibt offen: Sperre aufheben. */
+export function sicherungZuruecknehmen(): void {
+  versuch++;
+  oberflaecheFreigeben();
+  useVoiceCallStore.getState().entsperren();
 }
 
 /**

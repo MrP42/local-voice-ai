@@ -104,6 +104,11 @@ export class TurnTaker {
     return this.speaking;
   }
 
+  /** Bisher gemessene Sprache der laufenden Äußerung (ms). */
+  get sprachdauer(): number {
+    return this.speechMs;
+  }
+
   reset(): void {
     this.speaking = false;
     this.candidateSince = null;

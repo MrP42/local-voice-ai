@@ -1,5 +1,12 @@
 {
   "voiceCall": {
+    "aufnahmen": {
+      "titel": "Fala não reconhecida",
+      "text": "Não foi possível reconhecer esta mensagem de voz. A gravação ainda está na memória.",
+      "erneut": "Reconhecer novamente",
+      "zurueck": "Voltar",
+      "verwerfen": "Descartar"
+    },
     "fehler": {
       "beenden_offen": "Não foi possível salvar a conversa por completo. O Local Voice continua aberto.",
       "titel": "No answer",

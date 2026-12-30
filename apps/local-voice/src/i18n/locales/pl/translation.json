@@ -1,5 +1,12 @@
 {
   "voiceCall": {
+    "aufnahmen": {
+      "titel": "Nie rozpoznano mowy",
+      "text": "Nie udało się rozpoznać tej wypowiedzi. Nagranie jest nadal w pamięci.",
+      "erneut": "Rozpoznaj ponownie",
+      "zurueck": "Wstecz",
+      "verwerfen": "Odrzuć"
+    },
     "fehler": {
       "beenden_offen": "Nie udało się w pełni zapisać rozmowy. Local Voice pozostaje otwarty.",
       "titel": "No answer",

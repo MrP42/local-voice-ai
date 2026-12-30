@@ -1,5 +1,12 @@
 {
   "voiceCall": {
+    "aufnahmen": {
+      "titel": "Řeč nebyla rozpoznána",
+      "text": "Tento hlasový příspěvek se nepodařilo rozpoznat. Nahrávka je stále v paměti.",
+      "erneut": "Rozpoznat znovu",
+      "zurueck": "Zpět",
+      "verwerfen": "Zahodit"
+    },
     "fehler": {
       "beenden_offen": "Konverzaci se nepodařilo úplně uložit. Local Voice zůstává otevřený.",
       "titel": "No answer",

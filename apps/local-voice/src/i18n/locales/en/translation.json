@@ -9200,6 +9200,13 @@
     }
   },
   "voiceCall": {
+    "aufnahmen": {
+      "titel": "Speech not recognized",
+      "text": "This spoken message could not be recognized. The recording is still in memory.",
+      "erneut": "Recognize again",
+      "zurueck": "Back",
+      "verwerfen": "Discard"
+    },
     "fehler": {
       "beenden_offen": "The conversation could not be saved completely. Local Voice stays open.",
       "titel": "No answer",

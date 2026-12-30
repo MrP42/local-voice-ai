@@ -1,5 +1,12 @@
 {
   "voiceCall": {
+    "aufnahmen": {
+      "titel": "Không nhận dạng được giọng nói",
+      "text": "Không thể nhận dạng lời nói này. Bản ghi vẫn còn trong bộ nhớ.",
+      "erneut": "Nhận dạng lại",
+      "zurueck": "Quay lại",
+      "verwerfen": "Bỏ"
+    },
     "fehler": {
       "beenden_offen": "Không thể lưu toàn bộ cuộc trò chuyện. Local Voice vẫn mở.",
       "titel": "No answer",

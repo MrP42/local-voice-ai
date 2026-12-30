@@ -53,6 +53,7 @@ import { commands } from "@/bindings";
 import { initializeShortcutsWithNotice } from "@/lib/initializeShortcuts";
 import { installMainCallBridge } from "./components/voice-call/mainCall";
 import { installQuitGuard } from "@/lib/quitGuard";
+import { AufnahmenFrage } from "./components/voice-call/AufnahmenFrage";
 import { getLanguageDirection, initializeRTL } from "@/lib/utils/rtl";
 import { pasteNoticeKeys } from "@/lib/utils/pasteNotice";
 import {
@@ -738,6 +739,7 @@ function App() {
         <HelpDockSlotContext.Provider value={helpDock}>
           {toaster}
           {content}
+          <AufnahmenFrage />
         </HelpDockSlotContext.Provider>
       </TitleContextSlotContext.Provider>
     </PageHeaderSlotContext.Provider>

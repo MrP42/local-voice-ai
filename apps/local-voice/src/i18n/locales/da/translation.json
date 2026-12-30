@@ -1,5 +1,12 @@
 {
   "voiceCall": {
+    "aufnahmen": {
+      "titel": "Tale ikke genkendt",
+      "text": "Dette talte indlæg kunne ikke genkendes. Optagelsen er stadig i hukommelsen.",
+      "erneut": "Genkend igen",
+      "zurueck": "Tilbage",
+      "verwerfen": "Kassér"
+    },
     "fehler": {
       "beenden_offen": "Samtalen kunne ikke gemmes helt. Local Voice forbliver åben.",
       "titel": "No answer",
