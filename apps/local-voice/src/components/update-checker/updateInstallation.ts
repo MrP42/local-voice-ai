@@ -63,7 +63,9 @@ export const offeneFreigabe = {
 /** Reservierung laut Kern; `undefined`, wenn er nicht antwortet. */
 const reserviert = async (): Promise<number | null | undefined> => {
   const status = await mitFrist(commands.updateGateStatus());
-  return status?.status === "ok" ? (status.data.reserviert ?? null) : undefined;
+  return status?.status === "ok"
+    ? (status.data?.reserviert ?? null)
+    : undefined;
 };
 
 const freigeben = async (versuch: number): Promise<boolean> => {
