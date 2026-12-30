@@ -132,3 +132,22 @@ pub async fn update_install_run(
     })?
     .map_err(|e| e.0.to_string())
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    /// Unverändert hätte das Plugin die App hier ohne Meldung beendet (lva#1383).
+    #[test]
+    fn gescheiterter_start_des_installers_ist_ein_fehler() {
+        let ordner = tempfile::tempdir().unwrap();
+        let utf16 = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let fehlt = ordner.path().join("fehlt-setup.exe");
+        let mut aufgeraeumt = false;
+        let start = tauri_plugin_updater::starte_installer(
+            &utf16(fehlt.to_str().unwrap()),
+            &utf16("/UPDATE"),
+            || aufgeraeumt = true,
+        );
+        assert!(start.is_err());
+        assert!(!aufgeraeumt, "Fenster und Infobereich müssen bleiben");
+    }
+}
