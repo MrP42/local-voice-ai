@@ -438,7 +438,11 @@ test.describe("Release in English", () => {
     });
     await page.setViewportSize({ width: 1366, height: 900 });
     await page.goto("/");
-    await page.getByRole("button", { name: "Recordings", exact: true }).click();
+    // Seit Y6 (lva#1028) heißt das Modul „Gespräche“ / „Conversations“.
+    await page
+      .getByLabel("Main navigation")
+      .getByRole("button", { name: "Conversations", exact: true })
+      .click();
     await page.getByTestId("rec-content").waitFor();
     await pickMeeting(page, "m2");
     await page.getByTestId("date-chip").click();

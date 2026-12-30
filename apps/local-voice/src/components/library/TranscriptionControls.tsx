@@ -8,6 +8,15 @@ import type { TranscriptJob } from "./useLibrary";
 
 type Action = "pause" | "resume" | "keep" | "discard";
 
+/** Steuerzustände, die die Zeile kennt; jeder andere zählt als „kein Steuerzustand“. */
+const CONTROL_STATES = new Set([
+  "running",
+  "pausing",
+  "paused",
+  "stopping",
+  "cancelled",
+]);
+
 /**
  * Was die Zeile im Block „In Arbeit“ anbietet (Patrick 26.11.2026: die
  * Knöpfe standen auch bei fehlgeschlagenen und fast fertigen Einträgen).
@@ -22,7 +31,10 @@ export function controlMode(
     "status" | "controlState" | "failed" | "done" | "total"
   >,
 ): "none" | "failed" | "control" {
-  const state = job.controlState;
+  const state =
+    job.controlState && CONTROL_STATES.has(job.controlState)
+      ? job.controlState
+      : undefined;
   if (job.status === "ready") return "none";
   if (state && state !== "running") return "control";
   if (

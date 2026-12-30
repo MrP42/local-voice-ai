@@ -134,7 +134,7 @@ export const Transcript: React.FC<{
   canEdit,
 }) => {
   const { t, i18n } = useTranslation();
-  const speakers = useSpeakers();
+  const speakers = useSpeakers(lines.length > 0);
   // Zerlegung je Text einmal (Transcript rendert bei jedem gestreamten Token neu).
   const storyCache = useMemo(
     () => new Map<string, StorySegment[]>(),
