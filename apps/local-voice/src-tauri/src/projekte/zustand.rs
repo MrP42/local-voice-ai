@@ -105,6 +105,16 @@ impl Seitenbindung {
         }
     }
 
+    pub(crate) fn text_passt(&self, text: [u8; 32]) -> bool {
+        match &self.quelle {
+            Seitenquelle::App(app) => crate::commands::pages::page_path(app, &self.id)
+                .and_then(|dir| crate::book_ai::page_text(&dir))
+                .is_ok_and(|original| crate::voice_call::projekt::merkmal(&original) == text),
+            #[cfg(test)]
+            Seitenquelle::Test(_) => true,
+        }
+    }
+
     pub(crate) fn nachweis(&self) -> super::versandschutz::Nachweis {
         super::versandschutz::Nachweis::seite(self)
     }

@@ -69,7 +69,7 @@ static GRABSTEINE_LISTE: Lazy<Mutex<VecDeque<String>>> = Lazy::new(Default::defa
 static STIMMEN: Lazy<Mutex<VecDeque<Arc<StimmLauf>>>> = Lazy::new(Default::default);
 static SALZ: Lazy<[u8; 32]> = Lazy::new(rand::random);
 
-fn merkmal(text: &str) -> [u8; 32] {
+pub(crate) fn merkmal(text: &str) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(*SALZ);
     h.update(text.as_bytes());
@@ -294,7 +294,11 @@ fn sprechfassung(text: &str) -> String {
 }
 
 /// Die Prüfung reist mit dem Text, auch wenn zwischen zwei Sätzen die Stimme wechselt.
+#[derive(Clone)]
 pub struct StimmPruefung {
+    gesperrt: Arc<std::sync::atomic::AtomicBool>,
+    recherche: Option<String>,
+    seitenmerkmal: Option<[u8; 32]>,
     seite: Option<Seitenbindung>,
     store: Option<Arc<ConversationStore>>,
     tor: Option<Arc<ProjektTor>>,
@@ -349,6 +353,9 @@ impl StimmPruefung {
         let id = id.filter(|s| !s.is_empty());
         let lauf = id.and_then(|id| stimmen().iter().find(|l| l.id == id).cloned());
         Self {
+            gesperrt: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            recherche: None,
+            seitenmerkmal: None,
             seite: None,
             store,
             tor: None,
@@ -366,6 +373,43 @@ impl StimmPruefung {
         let mut pruefung = Self::zuordnen(None, None, None, "", StimmText::Zeile, false);
         pruefung.seite = Some(seite);
         pruefung
+    }
+
+    pub(crate) fn leseseite(seite: Seitenbindung, text: &str) -> Self {
+        let mut pruefung = Self::seite(seite);
+        pruefung.seitenmerkmal = Some(merkmal(text));
+        pruefung
+    }
+
+    pub(crate) fn recherche(id: String, text: &str) -> Self {
+        let mut pruefung = Self::zuordnen(None, None, None, text, StimmText::Zeile, false);
+        pruefung.recherche = Some(id);
+        pruefung
+    }
+
+    /// Eine Ablehnung gilt für den ganzen Lauf, auch bei einer Fortsetzung.
+    pub(crate) fn sperren(&self) -> bool {
+        !self
+            .gesperrt
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+    }
+
+    pub(crate) fn nachweis(&self) -> crate::projekte::versandschutz::Nachweis {
+        use crate::projekte::versandschutz::Nachweis;
+        if self.gesperrt.load(std::sync::atomic::Ordering::Acquire) {
+            return Nachweis::geschuetzt();
+        }
+        if let Some(id) = &self.recherche {
+            Nachweis::recherche(id.clone(), self.text)
+        } else if let Some(seite) = &self.seite {
+            Nachweis::leseseite(seite, self.seitenmerkmal)
+        } else {
+            Nachweis::stimme(self)
+        }
+    }
+
+    pub(crate) fn buch_id(&self) -> Option<&str> {
+        Some(self.lauf.as_ref()?.buch.as_ref()?.seite.id())
     }
 
     pub(crate) fn vorlese_kennung(&mut self) {
@@ -405,6 +449,27 @@ impl StimmPruefung {
         if let Some(seite) = &self.seite {
             return seite.netz_erlaubt().await;
         }
+        if self.recherche.is_some() {
+            return !self.gesperrt.load(std::sync::atomic::Ordering::Acquire);
+        }
+        self.netz_erlaubt_mit(None).await
+    }
+
+    pub(crate) async fn unter_sperre(
+        &self,
+        dienst: &crate::projekte::dienst::ProjektDienst,
+        klassen: &crate::projekte::versandschutz::Klassen,
+    ) -> bool {
+        self.netz_erlaubt_mit(Some((dienst, klassen))).await
+    }
+
+    async fn netz_erlaubt_mit(
+        &self,
+        gesperrt: Option<(
+            &crate::projekte::dienst::ProjektDienst,
+            &crate::projekte::versandschutz::Klassen,
+        )>,
+    ) -> bool {
         let (Some(store), Some(id)) = (&self.store, &self.id) else {
             return false;
         };
@@ -412,7 +477,15 @@ impl StimmPruefung {
             return false;
         }
         if let Some(buch) = self.lauf.as_ref().and_then(|lauf| lauf.buch.as_ref()) {
-            if !matches!(self.art, StimmText::Satz(None)) || !buch.seite.netz_erlaubt().await {
+            let frei = match gesperrt {
+                Some((dienst, k)) => k.seite_frei(
+                    &buch.seite,
+                    dienst,
+                    crate::library_layout::gueltiges_buch(buch.seite.id()),
+                ),
+                None => buch.seite.netz_erlaubt().await,
+            };
+            if !matches!(self.art, StimmText::Satz(None)) || !frei {
                 return false;
             }
             if !self
@@ -426,7 +499,7 @@ impl StimmPruefung {
             }
         }
         let Some(g) = &self.gespraech else {
-            return self.frei_erlaubt();
+            return self.frei_erlaubt() && gesperrt.is_none_or(|(_, k)| !k.geschuetzt());
         };
         if ist_geloescht(g) {
             return false;
@@ -454,17 +527,36 @@ impl StimmPruefung {
         match bindung {
             ProjectBinding::Missing => false,
             ProjectBinding::None => {
+                if let Some((_, k)) = gesperrt {
+                    if gespeichert {
+                        return k.gespraech_frei(g, None);
+                    }
+                    if k.geschuetzt() && self.buch_id().is_none() {
+                        return false;
+                    }
+                }
                 gespeichert
                     || self.frei_erlaubt()
                     || self
                         .aktueller_lauf()
                         .is_some_and(|l| l.buchtext(&self.text))
             }
-            ProjectBinding::Project(p) => self.projekt_erlaubt(g, &p).await,
+            ProjectBinding::Project(p) => {
+                if gesperrt.is_some_and(|(_, k)| !k.gespraech_frei(g, Some(&p))) {
+                    return false;
+                }
+                self.projekt_erlaubt(g, &p, gesperrt.map(|(dienst, _)| dienst))
+                    .await
+            }
         }
     }
 
-    async fn projekt_erlaubt(&self, g: &str, p: &str) -> bool {
+    async fn projekt_erlaubt(
+        &self,
+        g: &str,
+        p: &str,
+        gesperrt: Option<&crate::projekte::dienst::ProjektDienst>,
+    ) -> bool {
         let Some(tor) = &self.tor else {
             return false;
         };
@@ -498,7 +590,7 @@ impl StimmPruefung {
             StimmText::Satz(None) => false,
             StimmText::Zeile => l.antwort == self.text,
         };
-        passt && tor.netzstimme_erlaubt(g, beleg).await
+        passt && tor.netzstimme_erlaubt(g, beleg, gesperrt).await
     }
 }
 

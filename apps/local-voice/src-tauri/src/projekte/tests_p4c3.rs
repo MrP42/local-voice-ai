@@ -2282,3 +2282,108 @@ async fn entwurf_aus_leerem_personal_projekt_ist_personenbezogen() {
     d.e.ziele.setzen(ziel(true));
     assert_eq!(d.erstellen().await.unwrap().klasse, "personal");
 }
+
+#[tokio::test]
+async fn web_freigabe_und_weiterleitung_pruefen_jede_anfrage() {
+    use super::versandschutz::TESTBESTAND;
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use wai_recherche::SearxngAnbieter;
+
+    struct TestWeb {
+        basis: String,
+        abruf: Arc<SichererAbruf>,
+    }
+
+    impl Webzugang for TestWeb {
+        fn anbieter(&self, _: &str) -> Result<Arc<dyn Suchanbieter>, RechercheFehler> {
+            Ok(Arc::new(SearxngAnbieter::neu(
+                &self.basis,
+                Duration::from_secs(3),
+            )?))
+        }
+
+        fn abruf(&self) -> Arc<SichererAbruf> {
+            self.abruf.clone()
+        }
+    }
+
+    for sperren in ["vorher", "nachher", "weiterleitung"] {
+        let mut r = aufbau(Klasse::Internal).await;
+        let signal = Arc::new(tokio::sync::Notify::new());
+        let eingang = signal.clone();
+        let server = FakeServer::start(move |req| {
+            if req.path.starts_with("/search?") {
+                let host = &req.headers["host"];
+                return Reply::json(
+                    200,
+                    serde_json::json!({"results": [{
+                        "title": "Treffer", "url": format!("http://{host}/a")
+                    }]}),
+                );
+            }
+            if req.path == "/a" {
+                eingang.notify_one();
+                return Reply::delayed(Duration::from_millis(100), Reply::redirect("/b"));
+            }
+            Reply::text(404, "")
+        })
+        .await;
+        let mut konfig = AbrufKonfig::default();
+        konfig.erlaubte_ports.push(server.port);
+        let web = TestWeb {
+            basis: server.root.clone(),
+            abruf: Arc::new(SichererAbruf::mit(IpPruefer::loopback_erlaubt(), konfig)),
+        };
+        r.dienst = Arc::new(
+            RechercheDienst::open(
+                r.e.rstore.clone(),
+                r.e.dienst.clone(),
+                r.modelle.clone(),
+                Arc::new(web),
+                lokaler_principal(),
+            )
+            .await
+            .unwrap()
+            .with_projekt_ki(r.e.tor.clone(), r.weg.clone()),
+        );
+        let data = r.e.ordner.parent().unwrap().to_owned();
+        let lauf = TESTBESTAND.scope((r.e.dienst.clone(), data), async {
+            let privat =
+                r.e.dienst
+                    .anlegen("Privat", Klasse::Personal, false)
+                    .await
+                    .unwrap()
+                    .id;
+            if sperren == "vorher" {
+                r.e.dienst.seite_zuordnen(&privat, "s1").await.unwrap();
+                let a = r
+                    .dienst
+                    .starten(FRAGE, "m", Datenklasse::Internal, Some(r.p.clone()))
+                    .await;
+                assert_eq!(a.code.as_deref(), Some(CODE_KLASSE));
+                assert!(server.requests().is_empty());
+                return;
+            }
+            let id = r.halt().await;
+            assert!(server.requests().is_empty());
+            if sperren == "nachher" {
+                r.e.dienst.seite_zuordnen(&privat, "s1").await.unwrap();
+                let a = r.senden(&id, &["a1"]).await.unwrap();
+                assert!(a.code.is_some());
+                assert!(server.requests().is_empty());
+                return;
+            }
+            let (a, ()) = tokio::join!(r.senden(&id, &["a1"]), async {
+                signal.notified().await;
+                r.e.dienst.seite_zuordnen(&privat, "s1").await.unwrap();
+            });
+            assert_eq!(a.unwrap().code.as_deref(), Some(CODE_KLASSE));
+            assert_eq!(server.count("/robots.txt"), 1);
+            assert_eq!(server.count("/a"), 1);
+            assert_eq!(server.count("/b"), 0);
+        });
+        tokio::time::timeout(Duration::from_secs(5), lauf)
+            .await
+            .unwrap();
+    }
+}

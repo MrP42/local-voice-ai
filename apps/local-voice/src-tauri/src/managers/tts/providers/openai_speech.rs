@@ -833,7 +833,12 @@ impl OpenAiSpeechProvider {
         if let Some(b) = body {
             req = req.json(b);
         }
+        let schutz = crate::projekte::versandschutz::Nachweis::auftrag()
+            .pruefen()
+            .await
+            .map_err(|_| TtsError::netzstimme_gesperrt())?;
         let mut resp = req.send().await.map_err(|e| self.send_error(e))?;
+        drop(schutz);
         let status = resp.status().as_u16();
         let bytes = Self::read_limited(&mut resp, JSON_BODY_CAP).await?;
         Ok(HttpReply {
@@ -902,7 +907,12 @@ impl OpenAiSpeechProvider {
             body["voice"] = json!(v);
         }
         let req = self.with_auth(self.client().await?.post(&url).json(&body))?;
+        let schutz = crate::projekte::versandschutz::Nachweis::auftrag()
+            .pruefen()
+            .await
+            .map_err(|_| TtsError::netzstimme_gesperrt())?;
         let resp = req.send().await.map_err(|e| self.send_error(e))?;
+        drop(schutz);
         if !resp.status().is_success() {
             return Err(self.map_status(resp).await);
         }
@@ -1042,6 +1052,7 @@ impl OpenAiSpeechProvider {
             .http_json(Method::GET, &url, None, self.health_timeout)
             .await
         {
+            Err(e) if e.kind == TtsErrorKind::PrivacyBlocked => return Err(e),
             Ok(r) if (200..300).contains(&r.status) => parse_voices(&r.json, &lang),
             _ => Vec::new(),
         };
@@ -1385,6 +1396,49 @@ mod tests {
             _ => Reply::json(404, json!({"detail": "Not Found"})),
         })
         .await
+    }
+
+    #[tokio::test]
+    async fn openai_und_registry_sperren_clip_stream_und_stimmenliste() {
+        use crate::projekte::versandschutz::Nachweis;
+        let server = speech_server().await;
+        let provider = OpenAiSpeechProvider::new(cfg_for(&server));
+        let registry = super::super::registry::ProviderRegistry::new();
+        registry.register(Arc::new(provider)).unwrap();
+        let id = cfg_for(&server).id;
+        Nachweis::geschuetzt()
+            .mit(async {
+                let err = registry
+                    .synthesize(&id, "clip", "Text", &opts())
+                    .await
+                    .unwrap_err();
+                assert_eq!(err.kind, TtsErrorKind::PrivacyBlocked);
+                assert!(!err.retryable);
+                let (tx, _rx) = mpsc::channel(8);
+                let err = registry
+                    .stream_synthesize(&id, "stream", "Text", &pcm_opts(), tx)
+                    .await
+                    .unwrap_err();
+                assert_eq!(err.kind, TtsErrorKind::PrivacyBlocked);
+                let p = registry.get(&id).unwrap();
+                assert_eq!(
+                    p.list_voices(None).await.unwrap_err().kind,
+                    TtsErrorKind::PrivacyBlocked
+                );
+                assert!(!p.health_check().await.available);
+                let err = p
+                    .synthesize("Text", &opts(), &CancelToken::detached())
+                    .await
+                    .unwrap_err();
+                assert_eq!(err.kind, TtsErrorKind::PrivacyBlocked);
+                assert!(server.requests().is_empty());
+            })
+            .await;
+        registry
+            .synthesize(&id, "frei", "Text", &opts())
+            .await
+            .unwrap();
+        assert_eq!(server.count("/v1/audio/speech"), 1);
     }
 
     async fn collect(

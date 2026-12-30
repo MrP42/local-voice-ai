@@ -1,6 +1,6 @@
 //! Eine Sperre für Projektbestand, Bibliotheksfassung und Transportübergabe.
 use super::dienst::{klasse_aus_text, ProjektDienst};
-use super::herkunft::{besprechung_link, buch_id, buch_link, seite_link};
+use super::herkunft::{besprechung_link, buch_id, buch_link, recherche_link, seite_link};
 use super::tor::klasse_wirksam;
 use super::zustand::{ProjekteZustand, Seitenbindung};
 use crate::llm_versand::{fehler::grund, VersandFehler};
@@ -56,7 +56,7 @@ pub(super) struct Buchindex {
     buecher: BTreeMap<String, BTreeSet<String>>,
 }
 
-pub(super) struct Klassen {
+pub(crate) struct Klassen {
     links: HashMap<String, Klasse>,
     projekte: HashMap<String, Klasse>,
     befuellt: BTreeSet<String>,
@@ -79,7 +79,49 @@ impl Klassen {
         self.projekte.get(id).copied()
     }
 
-    fn geschuetzt(&self) -> bool {
+    pub(crate) fn seite_frei(&self, s: &Seitenbindung, dienst: &ProjektDienst, buch: bool) -> bool {
+        let id = s.id();
+        s.anfang_frei()
+            && if buch {
+                self.links
+                    .get(&buch_link(id))
+                    .is_some_and(|klasse| *klasse <= Klasse::Internal)
+            } else {
+                crate::library_layout::gueltige_seite(id)
+                    && self.klasse(&seite_link(id)) <= Klasse::Internal
+                    && s.vorhanden(dienst)
+            }
+    }
+
+    async fn recherche_frei(&self, dienst: &ProjektDienst, id: &str, text: [u8; 32]) -> bool {
+        let Ok(Some(d)) = dienst.recherchen.lesen(&dienst.principal, id).await else {
+            return false;
+        };
+        let Some(projekt) = d.project_id.as_deref() else {
+            return false;
+        };
+        d.id == id
+            && !d.special_category
+            && d.data_class.web_erlaubt()
+            && self.klasse(&recherche_link(id)) <= Klasse::Internal
+            && self
+                .projekt(projekt)
+                .is_some_and(|klasse| klasse <= Klasse::Internal)
+            && dienst.projekt(projekt).await.is_ok_and(|p| !p.archived)
+            && crate::voice_call::projekt::merkmal(&super::recherche::vorlese_text(&d)) == text
+    }
+
+    pub(crate) fn gespraech_frei(&self, id: &str, projekt: Option<&str>) -> bool {
+        self.gespraeche
+            .get(id)
+            .is_some_and(|(p, klasse)| p.as_deref() == projekt && *klasse <= Klasse::Internal)
+            && projekt.is_none_or(|p| {
+                self.projekt(p)
+                    .is_some_and(|klasse| klasse <= Klasse::Internal)
+            })
+    }
+
+    pub(crate) fn geschuetzt(&self) -> bool {
         self.befuellt
             .iter()
             .any(|id| self.projekt(id) > Some(Klasse::Internal))
@@ -263,6 +305,9 @@ enum Herkunft {
     Geschuetzt,
     Ohne,
     Seite(Seitenbindung),
+    Leseseite(Seitenbindung, Option<[u8; 32]>),
+    Recherche(String, [u8; 32]),
+    Stimme(Arc<crate::voice_call::projekt::StimmPruefung>),
     Gespraech(String),
     Projekt(super::tor::Projektbindung),
     Besprechungen(Vec<String>),
@@ -287,6 +332,22 @@ impl Nachweis {
         } else {
             Self::geschuetzt()
         }
+    }
+
+    pub(crate) fn leseseite(seite: &Seitenbindung, text: Option<[u8; 32]>) -> Self {
+        if seite.anfang_frei() {
+            Self(Herkunft::Leseseite(seite.clone(), text))
+        } else {
+            Self::geschuetzt()
+        }
+    }
+
+    pub(crate) fn recherche(id: String, text: [u8; 32]) -> Self {
+        Self(Herkunft::Recherche(id, text))
+    }
+
+    pub(crate) fn stimme(pruefung: &crate::voice_call::projekt::StimmPruefung) -> Self {
+        Self(Herkunft::Stimme(Arc::new(pruefung.clone())))
     }
 
     pub(crate) fn gespraech(
@@ -337,10 +398,14 @@ impl Nachweis {
         Self(Herkunft::Projekt(bindung))
     }
 
-    pub(crate) fn aktuell(quellen: &crate::llm_versand::Quellen) -> Self {
-        let scope = HERKUNFT
+    pub(crate) fn auftrag() -> Self {
+        HERKUNFT
             .try_with(Clone::clone)
-            .unwrap_or_else(|_| Self::ohne());
+            .unwrap_or_else(|_| Self::ohne())
+    }
+
+    pub(crate) fn aktuell(quellen: &crate::llm_versand::Quellen) -> Self {
+        let scope = Self::auftrag();
         let ids: Vec<_> = quellen.besprechungs_ids().map(str::to_owned).collect();
         if matches!(scope.0, Herkunft::Geschuetzt) {
             return scope;
@@ -369,12 +434,26 @@ impl Nachweis {
     /// Die Übergabe hält den Leser bis zum Ende von send() bzw. bis zur
     /// Übernahme der stdin-Daten. Antwortkörper und Wiedergabe folgen danach.
     pub(crate) async fn pruefen(self) -> Result<RwLockReadGuard<'static, ()>, VersandFehler> {
+        self.pruefen_fuer(None).await
+    }
+
+    pub(super) async fn web(
+        self,
+        projekt: &str,
+    ) -> Result<RwLockReadGuard<'static, ()>, VersandFehler> {
+        self.pruefen_fuer(Some(projekt)).await
+    }
+
+    async fn pruefen_fuer(
+        self,
+        web: Option<&str>,
+    ) -> Result<RwLockReadGuard<'static, ()>, VersandFehler> {
         if matches!(self.0, Herkunft::Geschuetzt) {
             return Err(gesperrt());
         }
         #[cfg(test)]
         if let Ok((dienst, data)) = TESTBESTAND.try_with(Clone::clone) {
-            return self.pruefen_mit(&dienst, &data).await;
+            return self.pruefen_mit(&dienst, &data, web).await;
         }
         let Some(Some(app)) = APP.get() else {
             #[cfg(test)]
@@ -386,39 +465,51 @@ impl Nachweis {
         let z = app.try_state::<ProjekteZustand>().ok_or_else(gesperrt)?;
         let d = z.dienste().await.map_err(|_| gesperrt())?;
         let data = crate::commands::pages::data_root(app).map_err(|_| gesperrt())?;
-        self.pruefen_mit(&d.projekte, &data).await
+        self.pruefen_mit(&d.projekte, &data, web).await
     }
 
     async fn pruefen_mit(
         self,
         dienst: &ProjektDienst,
         data: &Path,
+        web: Option<&str>,
     ) -> Result<RwLockReadGuard<'static, ()>, VersandFehler> {
         let guard = lesen().await;
         let buch = match &self.0 {
-            Herkunft::Seite(s) if crate::library_layout::gueltiges_buch(s.id()) => Some(s.id()),
+            Herkunft::Seite(s) | Herkunft::Leseseite(s, _)
+                if crate::library_layout::gueltiges_buch(s.id()) =>
+            {
+                Some(s.id())
+            }
+            Herkunft::Stimme(p) => p
+                .buch_id()
+                .filter(|id| crate::library_layout::gueltiges_buch(id)),
             _ => None,
         };
         let k = dienst
             .versandklassen(data, buch)
             .await
             .ok_or_else(gesperrt)?;
+        if let Some(id) = web {
+            let projekt = dienst.projekt(id).await.map_err(|_| gesperrt())?;
+            if projekt.archived
+                || projekt.web_research_enabled != Some(true)
+                || k.projekt(id).is_none_or(|klasse| klasse > Klasse::Internal)
+            {
+                return Err(gesperrt());
+            }
+        }
         let ist_buch = buch.is_some();
         let frei = match self.0 {
             Herkunft::Geschuetzt => false,
             Herkunft::Ohne => !k.geschuetzt(),
-            Herkunft::Seite(s) => {
-                let id = s.id();
-                if ist_buch {
-                    k.links
-                        .get(&buch_link(id))
-                        .is_some_and(|klasse| *klasse <= Klasse::Internal)
-                } else {
-                    crate::library_layout::gueltige_seite(id)
-                        && k.klasse(&seite_link(id)) <= Klasse::Internal
-                        && s.vorhanden(dienst)
-                }
+            Herkunft::Seite(s) => k.seite_frei(&s, dienst, ist_buch),
+            Herkunft::Leseseite(s, text) => {
+                k.seite_frei(&s, dienst, ist_buch)
+                    && (!k.geschuetzt() || text.is_some_and(|m| s.text_passt(m)))
             }
+            Herkunft::Recherche(id, text) => k.recherche_frei(dienst, &id, text).await,
+            Herkunft::Stimme(p) => p.unter_sperre(dienst, &k).await,
             Herkunft::Gespraech(id) => match k.gespraeche.get(&id) {
                 Some((None, klasse)) => *klasse <= Klasse::Internal,
                 Some((Some(_), _)) => false,

@@ -948,3 +948,93 @@ async fn sql_buchscan_und_uebergabe_beide_reihenfolgen() {
         assert_eq!(anfragen, 0);
     }
 }
+
+#[tokio::test]
+async fn netzstimme_bestand_und_zuordnung_zwischen_zwei_anfragen() {
+    use super::versandschutz::{Nachweis, TESTBESTAND};
+    use crate::managers::tts::providers::{
+        test_http::{speech_reply, FakeServer},
+        CancelToken, OpenAiSpeechConfig, OpenAiSpeechProvider, SynthesisOptions, TtsProvider,
+    };
+    let e = env().await;
+    let d = &e.projekte;
+    let privat = d.anlegen("P", Klasse::Personal, false).await.unwrap().id;
+    seite(&e, "page_test", "Beleg");
+    let server = FakeServer::start(|req| speech_reply(req, std::time::Duration::ZERO)).await;
+    let provider = OpenAiSpeechProvider::new(OpenAiSpeechConfig {
+        base_url: format!("{}/v1", server.root),
+        model: "test-modell".into(),
+        ..Default::default()
+    });
+    let opts = SynthesisOptions::default();
+    let cancel = CancelToken::detached();
+    let senden = || provider.synthesize("Beleg", &opts, &cancel);
+    let (seite, _) = super::zustand::Seitenbindung::test(Klasse::Internal);
+    let nachweis = seite.nachweis();
+    TESTBESTAND
+        .scope((d.clone(), e._dir.path().to_owned()), async {
+            Nachweis::ohne().mit(senden()).await.unwrap();
+            nachweis.clone().mit(senden()).await.unwrap();
+            d.seite_zuordnen(&privat, "page_test").await.unwrap();
+            assert!(nachweis.mit(senden()).await.is_err());
+            assert!(Nachweis::ohne().mit(senden()).await.is_err());
+            assert_eq!(server.count("/v1/audio/speech"), 2);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn netzstimme_uebergabe_blockiert_zuordnung_nur_bis_zum_header() {
+    use super::versandschutz::{TESTBESTAND, TESTPAUSE};
+    use crate::managers::tts::providers::{
+        test_http::{FakeServer, Reply, StreamEnd},
+        AudioEncoding, CancelToken, OpenAiSpeechConfig, OpenAiSpeechProvider, SynthesisOptions,
+        TtsProvider,
+    };
+    use std::time::Duration;
+    use tokio::sync::Barrier;
+
+    let e = env().await;
+    let d = &e.projekte;
+    let privat = d.anlegen("P", Klasse::Personal, false).await.unwrap().id;
+    seite(&e, "page_test", "Beleg");
+    let server =
+        FakeServer::start(|_| Reply::stream(vec![vec![0; 8]], Duration::ZERO, StreamEnd::Stall))
+            .await;
+    let provider = OpenAiSpeechProvider::new(OpenAiSpeechConfig {
+        base_url: format!("{}/v1", server.root),
+        model: "test-modell".into(),
+        ..Default::default()
+    });
+    let cancel = CancelToken::detached();
+    let opts = SynthesisOptions {
+        format: AudioEncoding::Pcm16Le,
+        timeout: Duration::from_secs(10),
+        ..Default::default()
+    };
+    let erreicht = Arc::new(Barrier::new(2));
+    let weiter = Arc::new(Barrier::new(2));
+    let synthese = TESTBESTAND.scope(
+        (d.clone(), e._dir.path().to_owned()),
+        TESTPAUSE.scope(
+            (2, erreicht.clone(), weiter.clone()),
+            provider.synthesize("Beleg", &opts, &cancel),
+        ),
+    );
+    let zuordnung = async {
+        erreicht.wait().await;
+        let mut schreiben = Box::pin(d.seite_zuordnen(&privat, "page_test"));
+        assert!(futures_util::poll!(&mut schreiben).is_pending());
+        weiter.wait().await;
+        schreiben.await.unwrap();
+        assert_eq!(server.count("/v1/audio/speech"), 1);
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            _ = synthese => panic!("Antwortkörper ist noch offen"),
+            _ = zuordnung => {}
+        }
+    })
+    .await
+    .unwrap();
+}

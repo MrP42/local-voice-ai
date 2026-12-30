@@ -1419,7 +1419,12 @@ impl ProjektTor {
     }
 
     /// Für jeden Netzabruf den Raum, die Antwort und alle vererbten Quellen neu prüfen.
-    pub(crate) async fn netzstimme_erlaubt(&self, gespraech: &str, beleg: &Stimmbeleg) -> bool {
+    pub(crate) async fn netzstimme_erlaubt(
+        &self,
+        gespraech: &str,
+        beleg: &Stimmbeleg,
+        gesperrt: Option<&ProjektDienst>,
+    ) -> bool {
         if !self.kontext.freigegeben()
             || beleg.klasse > Klasse::Internal
             || beleg.ablage > Some(AblageKlasse::Internal)
@@ -1435,7 +1440,11 @@ impl ProjektTor {
         if p.archived || klasse_wirksam(beleg.klasse, raum, p.special_category) > Klasse::Internal {
             return false;
         }
-        let Ok(k) = self.kontext.kontext(&beleg.projekt).await else {
+        let kontext = match gesperrt {
+            Some(dienst) => dienst.kontext_lesen(&beleg.projekt).await,
+            None => self.kontext.kontext(&beleg.projekt).await,
+        };
+        let Ok(k) = kontext else {
             return false;
         };
         let Ok(bestand) = self.register_laden().await else {

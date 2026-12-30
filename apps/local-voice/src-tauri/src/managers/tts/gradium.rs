@@ -402,9 +402,17 @@ impl Client {
                     .header(CONTENT_TYPE, content_type.as_str())
                     .body(bytes.clone());
             }
+            let nachweis = crate::projekte::versandschutz::Nachweis::auftrag();
+            let schutz = cancellable(cancel, nachweis.pruefen())
+                .await?
+                .map_err(|_| GradiumError {
+                    kind: GradiumErrorKind::Cancelled,
+                    message: super::providers::TtsError::netzstimme_gesperrt().message,
+                })?;
             let resp = cancellable(cancel, req.send())
                 .await?
                 .map_err(|e| self.net_err(e))?;
+            drop(schutz);
             let status = resp.status();
             if status.is_redirection() {
                 if method != Method::GET {

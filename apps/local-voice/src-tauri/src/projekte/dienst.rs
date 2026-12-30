@@ -1502,7 +1502,7 @@ impl ProjektDienst {
             })
     }
 
-    async fn kontext_lesen(&self, suite_id: &str) -> Res<Kontext> {
+    pub(super) async fn kontext_lesen(&self, suite_id: &str) -> Res<Kontext> {
         Self::projekt_pruefen(suite_id)?;
         let ablage = self.ablage()?.to_path_buf();
         let liste = self.eintraege_lesen(suite_id).await?;

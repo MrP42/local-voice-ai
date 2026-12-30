@@ -1056,18 +1056,23 @@ impl RechercheDienst {
             Some((s, b, n)) => (Some((s, b)), Some(n)),
             None => (None, None),
         };
-        let r = bis_abbruch(
-            notify.as_ref(),
-            recherchiere_schnell(
-                &frage,
-                &kontext,
-                anbieter.as_ref(),
-                self.web.abruf().as_ref(),
-                modell.as_ref(),
-                budget(),
-            ),
-        )
-        .await;
+        let r = self
+            .web_lauf(
+                suite_projekt.as_deref(),
+                schein.as_ref(),
+                bis_abbruch(
+                    notify.as_ref(),
+                    recherchiere_schnell(
+                        &frage,
+                        &kontext,
+                        anbieter.as_ref(),
+                        self.web.abruf().as_ref(),
+                        modell.as_ref(),
+                        budget(),
+                    ),
+                ),
+            )
+            .await;
         let Some(r) = r else {
             self.protokoll("lauf", &kontext.id, "abgelehnt", CODE_KONTEXT_GEAENDERT, 0);
             return Err(abbruch(CODE_KONTEXT_GEAENDERT, TEXT_KONTEXT_GEAENDERT));
@@ -1151,6 +1156,35 @@ impl RechercheDienst {
                 self.protokoll("lauf", "ohne_lauf", "abgelehnt", a.code(), 0);
                 abbruch_aus(&a)
             })
+    }
+
+    /// Auch ein bereits bestätigter Suchplan braucht für jede Übergabe
+    /// den aktuellen Bestand und die weiterhin gültige Webfreigabe.
+    async fn web_lauf(
+        &self,
+        projekt: Option<&str>,
+        schein: Option<&(Versandschein, Budgetbeleg)>,
+        lauf: impl Future<Output = Option<Recherche>>,
+    ) -> Option<Recherche> {
+        use super::versandschutz::Nachweis;
+        let projekt = projekt?.to_owned();
+        let nachweis = match schein {
+            Some((s, _)) if s.projekt() == projekt => s.nachweis(),
+            Some(_) => return None,
+            None => Nachweis::ohne(),
+        };
+        wai_recherche::mit_pruefung(
+            move || {
+                let projekt = projekt.clone();
+                let nachweis = nachweis.clone();
+                Box::pin(async move {
+                    let guard = nachweis.web(&projekt).await.ok()?;
+                    Some(Box::new(guard) as Box<dyn Send>)
+                })
+            },
+            lauf,
+        )
+        .await
     }
 
     /// Projektregeln: Web-Freigabe, Archiv, Klasse als Untergrenze, Art.-9-Kennzeichen.
@@ -1698,21 +1732,26 @@ impl RechercheDienst {
             .anbieter(&o.adresse)
             .map_err(|_| fehler("recherche.unavailable", "Die Suchadresse ist unbrauchbar."))?;
         let start = Instant::now();
-        let r = bis_abbruch(
-            notify.as_ref(),
-            recherchiere_schnell_fortsetzen(
-                &frage,
-                &kontext,
-                gewaehlt,
-                &token,
-                true,
-                anbieter.as_ref(),
-                self.web.abruf().as_ref(),
-                modell.as_ref(),
-                budget(),
-            ),
-        )
-        .await;
+        let r = self
+            .web_lauf(
+                suite.as_deref(),
+                schein.as_ref(),
+                bis_abbruch(
+                    notify.as_ref(),
+                    recherchiere_schnell_fortsetzen(
+                        &frage,
+                        &kontext,
+                        gewaehlt,
+                        &token,
+                        true,
+                        anbieter.as_ref(),
+                        self.web.abruf().as_ref(),
+                        modell.as_ref(),
+                        budget(),
+                    ),
+                ),
+            )
+            .await;
         // Ein Widerruf waehrend der Websuche: nichts wird gespeichert.
         let Some(r) = r else {
             return Ok(self.kontext_geaendert(id, start.elapsed().as_millis() as u64));
@@ -1742,6 +1781,9 @@ impl RechercheDienst {
                 code: Some("freigabe_nicht_angewendet".into()),
                 halt_bleibt: false,
             }),
+            Err(a) if a.code == CODE_KLASSE => {
+                Ok(self.abgelehnt(id, &Abbruch::Klasse { code: CODE_KLASSE }))
+            }
             Err(a) => Ok(LaufAntwort {
                 status: "fehler".into(),
                 recherche_id: None,

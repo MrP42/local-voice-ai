@@ -78,7 +78,8 @@ use tokio::sync::mpsc;
 
 use super::contract::{
     language_matches, AudioChunk, AudioClip, CancelToken, Device, LicenseInfo, ProviderDescriptor,
-    ProviderHealth, SynthesisOptions, TtsError, TtsProvider, UseSubject, VoiceDescriptor,
+    ProviderHealth, SynthesisOptions, TtsError, TtsErrorKind, TtsProvider, UseSubject,
+    VoiceDescriptor,
 };
 use super::openai_speech::{parse_voices, OpenAiSpeechConfig, OpenAiSpeechProvider};
 use super::policy::UseGate;
@@ -488,7 +489,8 @@ impl OllamaSpeechProvider {
         let inner = self.inner.clone();
         let slot = self.probe.clone();
         let timeout = self.probe_timeout;
-        tokio::spawn(async move {
+        let nachweis = crate::projekte::versandschutz::Nachweis::auftrag();
+        tokio::spawn(nachweis.mit(async move {
             let mut run = ProbeRun {
                 slot: slot.clone(),
                 finished: false,
@@ -500,7 +502,7 @@ impl OllamaSpeechProvider {
                 .map_err(|e| e.message);
             *slot.lock() = ProbeState::Done(Instant::now(), result);
             run.finished = true;
-        });
+        }));
     }
 
     /// Stand der Probe für die Gesundheitsprüfung: erst die Guardrails, dann ein
@@ -728,6 +730,7 @@ impl OllamaSpeechProvider {
             )
             .await;
         let mut voices = match reply {
+            Err(e) if e.kind == TtsErrorKind::PrivacyBlocked => return Err(e),
             Ok(r) if (200..300).contains(&r.status) => match find_voices(&r.json, 0) {
                 // Eine Zuordnung Name → Angaben liefert ihre Namen.
                 Some(Value::Object(map)) => {
@@ -909,6 +912,43 @@ mod tests {
             timeout: Duration::from_secs(20),
             ..Default::default()
         }
+    }
+
+    #[tokio::test]
+    async fn ollama_sperrt_auch_stream_und_probe() {
+        use crate::projekte::versandschutz::Nachweis;
+        let server = Ollama::ok().start().await;
+        let provider = mac(&server);
+        Nachweis::geschuetzt()
+            .mit(async {
+                let cancel = CancelToken::detached();
+                let err = provider
+                    .synthesize("Text", &opts(), &cancel)
+                    .await
+                    .unwrap_err();
+                assert_eq!(err.kind, TtsErrorKind::PrivacyBlocked);
+                let (tx, _rx) = mpsc::channel(8);
+                let err = provider
+                    .stream_synthesize("Text", &opts(), &cancel, tx)
+                    .await
+                    .unwrap_err();
+                assert_eq!(err.kind, TtsErrorKind::PrivacyBlocked);
+                assert!(!provider.health_check().await.available);
+                assert_eq!(
+                    provider.list_voices(None).await.unwrap_err().kind,
+                    TtsErrorKind::PrivacyBlocked
+                );
+                provider.spawn_probe();
+                tokio::time::timeout(Duration::from_secs(2), async {
+                    while !matches!(&*provider.probe.lock(), ProbeState::Done(_, _)) {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+                assert!(server.requests().is_empty());
+            })
+            .await;
     }
 
     // ---- Vertrag ------------------------------------------------------------

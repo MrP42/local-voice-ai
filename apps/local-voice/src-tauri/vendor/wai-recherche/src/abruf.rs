@@ -183,9 +183,11 @@ impl SichererAbruf {
             Some(Host::Ipv4(a)) => (None, vec![IpAddr::V4(a)]),
             Some(Host::Ipv6(a)) => (None, vec![IpAddr::V6(a)]),
             Some(Host::Domain(d)) => {
+                let schutz = crate::vor_uebergabe().await?;
                 let adressen = tokio::net::lookup_host((d, port))
                     .await
                     .map_err(|_| RechercheFehler::DnsFehler)?;
+                drop(schutz);
                 (Some(d.to_string()), adressen.map(|s| s.ip()).collect())
             }
         };
@@ -218,6 +220,7 @@ impl SichererAbruf {
             b = b.resolve_to_addrs(d, &adressen);
         }
         let client = b.build().map_err(|_| RechercheFehler::Netzwerk)?;
+        let schutz = crate::vor_uebergabe().await?;
         let mut antwort = client
             .get(url.clone())
             .header(
@@ -233,6 +236,7 @@ impl SichererAbruf {
                     RechercheFehler::Netzwerk
                 }
             })?;
+        drop(schutz);
         let status = antwort.status();
         if status.is_redirection() {
             let ort = antwort

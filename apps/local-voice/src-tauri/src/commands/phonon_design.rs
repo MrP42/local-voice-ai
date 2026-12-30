@@ -460,7 +460,10 @@ pub async fn phonon_design_adopt(
     )?;
     store.mark_adopted(&id, &embedding_id)?;
     if delete_remote {
-        if client.delete_voice(&uid, &job.cancel).await.is_err() {
+        if let Err(e) = client.delete_voice(&uid, &job.cancel).await {
+            if e.kind == gradium::GradiumErrorKind::Cancelled {
+                return Err(e.into());
+            }
             log::warn!("Phonon-Design: Stimme im Gradium-Konto nicht gelöscht");
         }
     }

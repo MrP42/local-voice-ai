@@ -364,7 +364,8 @@ impl TtsManager {
                     .core
                     .playback_cached(&engine, &super::single_voice(parts.clone()), 0)
                 {
-                    finish_engine_start(&run.cancel, self.ensure_engine(engine)).await?;
+                    let start = super::stimmnachweis(pruefung).mit(self.ensure_engine(engine));
+                    finish_engine_start(&run.cancel, start).await?;
                 }
                 self.bind_seed_voice().await;
                 if self.core.voice_epoch() == epoch {

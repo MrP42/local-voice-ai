@@ -1017,3 +1017,31 @@ async fn verwaiste_recherche_dokumente_werden_aufgeraeumt() {
     assert!(e.dienst.sicht(&id).await.is_err());
     assert_eq!(e.projekte.verwaiste_recherchen_raeumen().await.unwrap(), 0);
 }
+
+#[tokio::test]
+async fn recherche_stimme_nur_mit_gespeichertem_text_und_freier_klasse() {
+    use super::versandschutz::TESTBESTAND;
+    use crate::voice_call::projekt::StimmPruefung;
+    let e = env(true).await;
+    let (_, _, suite) = verknuepft_klasse(&e, true, Klasse::Internal).await;
+    let id = recherche_laufen(&e, &suite).await;
+    let text = e.dienst.sicht(&id).await.unwrap().read_aloud;
+    let pruefung = StimmPruefung::recherche(id.clone(), &text);
+    let falsch = StimmPruefung::recherche(id, "Anderer Text");
+    let privat = e
+        .projekte
+        .anlegen("Privat", Klasse::Personal, false)
+        .await
+        .unwrap()
+        .id;
+    let m = ready_meeting(&e.store, "Privat", 1_750_000_001).id;
+    e.projekte.besprechung_zuordnen(&privat, &m).await.unwrap();
+    TESTBESTAND
+        .scope((e.projekte.clone(), e._dir.path().to_owned()), async {
+            assert!(pruefung.nachweis().pruefen().await.is_ok());
+            assert!(falsch.nachweis().pruefen().await.is_err());
+            e.projekte.archivieren_fuer_test(&suite).await.unwrap();
+            assert!(pruefung.nachweis().pruefen().await.is_err());
+        })
+        .await;
+}

@@ -32,6 +32,9 @@ pub enum VorleseHerkunft {
     Seite {
         page_id: String,
     },
+    Recherche {
+        recherche_id: String,
+    },
     Gespraech {
         conversation_id: String,
         request_id: String,
@@ -58,6 +61,7 @@ mod herkunft_tests {
         for wert in [
             json!("frei"),
             json!({"seite": {"page_id": "page_test"}}),
+            json!({"recherche": {"recherche_id": "rch_test"}}),
             json!({"gespraech": {"conversation_id": "", "request_id": ""}}),
         ] {
             assert!(serde_json::from_value::<VorleseHerkunft>(wert).is_ok());
@@ -76,8 +80,9 @@ impl VorleseHerkunft {
             Self::Frei => return None,
             Self::Seite { page_id } => {
                 let seite = crate::projekte::zustand::Seitenbindung::neu(app, &page_id).await;
-                StimmPruefung::seite(seite)
+                StimmPruefung::leseseite(seite, text)
             }
+            Self::Recherche { recherche_id } => StimmPruefung::recherche(recherche_id, text),
             Self::Gespraech {
                 conversation_id,
                 request_id,
@@ -155,10 +160,17 @@ pub async fn tts_live_speak(
     request: LiveSpeechRequest,
     herkunft: VorleseHerkunft,
 ) -> Result<(), String> {
-    if !matches!(&herkunft, VorleseHerkunft::Seite { page_id } if page_id == &request.page_id) {
+    let VorleseHerkunft::Seite { page_id } = herkunft else {
+        return Err("tts_live:invalid_request".into());
+    };
+    if page_id != request.page_id {
         return Err("tts_live:invalid_request".into());
     }
-    let pruefung = herkunft.pruefung(&app, &request.text).await;
+    // Die später gelieferten Zieltexte sind keine belegten Teile der Quellseite.
+    let seite = crate::projekte::zustand::Seitenbindung::neu(&app, &page_id).await;
+    let pruefung = Some(Arc::new(crate::voice_call::projekt::StimmPruefung::seite(
+        seite,
+    )));
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
     tts.live_speak(request, pruefung).await
 }
@@ -195,8 +207,8 @@ pub async fn tts_prewarm(
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
     tauri::async_runtime::spawn(async move {
         let pruefung = herkunft.pruefung(&app, &text).await;
-        if let Err(e) = tts.prewarm(&text, pruefung.as_deref()).await {
-            log::warn!("prewarm: {e}");
+        if tts.prewarm(&text, pruefung.as_deref()).await.is_err() {
+            log::warn!("prewarm");
         }
     });
     Ok(())
@@ -221,8 +233,8 @@ pub async fn tts_prefetch_head(
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
     tauri::async_runtime::spawn(async move {
         let pruefung = herkunft.pruefung(&app, &text).await;
-        if let Err(e) = tts.prefetch_head(&text, pruefung.as_deref()).await {
-            log::warn!("prefetch: {e}");
+        if tts.prefetch_head(&text, pruefung.as_deref()).await.is_err() {
+            log::warn!("prefetch");
         }
     });
     Ok(())
@@ -1022,7 +1034,7 @@ pub fn tts_speak_to_file(
             .speak_to_file(&text, &out_path, pruefung.as_deref())
             .await
         {
-            log::warn!("tts export failed: {e}");
+            log::warn!("tts export failed");
             let _ = tauri::Emitter::emit(
                 &tts.app_handle(),
                 "tts-export-error",

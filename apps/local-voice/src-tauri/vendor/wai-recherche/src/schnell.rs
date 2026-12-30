@@ -606,16 +606,19 @@ async fn lauf(
     const MODELL_FEHLER: &str = "Modellaufruf fehlgeschlagen";
 
     // Beide Einstiege, auch mit einem bereits ausgestellten Freigabetoken.
-    if !klasse.web_erlaubt() {
-        return bauen(
-            &z,
+    let gesperrt = |z: &BudgetZaehler| {
+        bauen(
+            z,
             Vec::new(),
             Vec::new(),
             leer(),
             Some(Abschluss::Cancelled),
             Status::Klasse,
             false,
-        );
+        )
+    };
+    if !klasse.web_erlaubt() {
+        return gesperrt(&z);
     }
 
     // (a) Suchplan
@@ -707,6 +710,7 @@ async fn lauf(
                         }
                     }
                 }
+                Err(RechercheFehler::Gesperrt) => return gesperrt(&z),
                 Err(RechercheFehler::BudgetErreicht(_)) => {
                     abschluss = Abschluss::Budget;
                     break;
@@ -724,6 +728,7 @@ async fn lauf(
             }
             let a = match abruf.abrufen_mit_budget(&t.url, &mut z).await {
                 Ok(a) => a,
+                Err(RechercheFehler::Gesperrt) => return gesperrt(&z),
                 Err(RechercheFehler::BudgetErreicht(_)) => {
                     abschluss = Abschluss::Budget;
                     break;
