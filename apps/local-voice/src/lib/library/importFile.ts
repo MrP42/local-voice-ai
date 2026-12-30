@@ -415,6 +415,9 @@ async function statusOfJob(job: string): Promise<string | null | undefined> {
   return r.status === "ok" ? r.data : undefined;
 }
 
+/** Fehlercode des Kerns: eine andere Buchsteuerung kam dazwischen (lva#1280). */
+export const CONTROL_CHANGED = "audiobook_control_changed";
+
 /** Bücher, für die gerade ein Fortsetzen läuft (kein zweites parallel). */
 const resuming = new Set<string>();
 
@@ -457,13 +460,25 @@ async function resumeLocked(
   // oder nicht fortsetzbare Hilfsauftraege werden darunter mit ihrem Bereich
   // neu angelegt. Erst nach erfolgreichem Speichern die alten loeschen.
   for (const id of ids) {
-    if (statuses.get(id) === "failed" || statuses.get(id) === "cancelled") {
-      try {
-        const resumed = await commands.meetingsContinue(id);
-        if (resumed.status === "ok") statuses.set(id, "queued");
-      } catch {
-        // Auch ein Invoke-Fehler nutzt den bisherigen Teil-Neustart.
+    const before = statuses.get(id);
+    if (before !== "failed" && before !== "cancelled") continue;
+    let error: string;
+    try {
+      const resumed = await commands.meetingsContinue(id);
+      if (resumed.status === "ok") {
+        statuses.set(id, "queued");
+        continue;
       }
+      error = resumed.error;
+    } catch (e) {
+      error = String(e);
+    }
+    // lva#1406: Hat sich das Buch inzwischen geändert (etwa ein Abbruch), ersetzt
+    // das Fortsetzen keine Aufträge nach dem alten Stand. Andere Fehler nutzen den
+    // Teil-Neustart nur, wenn der frisch gelesene Stand noch derselbe ist.
+    if (error === CONTROL_CHANGED || (await statusOfJob(id)) !== before) {
+      onWarning?.(i18n.t("library.resumeChanged"));
+      return (await freshBook(bookId)) ?? book;
     }
   }
   const tracks = tracksOf(book.audio);

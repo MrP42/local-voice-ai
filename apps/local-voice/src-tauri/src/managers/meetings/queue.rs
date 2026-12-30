@@ -660,6 +660,26 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// Begrenzt wiederholen, solange ein Versuch an belegter Datenbank scheitert, bevor
+/// er etwas gespeichert hat. Gewartet wird ohne gehaltene State-Sperre.
+fn busy_retry<T>(mut attempt: impl FnMut() -> Result<T, ControlFailure>) -> Result<T, String> {
+    let mut delay = CONTROL_BUSY_FIRST_DELAY;
+    let mut n = 1;
+    loop {
+        match attempt() {
+            Ok(v) => return Ok(v),
+            Err(ControlFailure::Busy(_)) if n < CONTROL_BUSY_ATTEMPTS => {
+                std::thread::sleep(delay);
+                #[cfg(test)]
+                BETWEEN_CONTROL_ATTEMPTS.with(|hook| hook.borrow_mut().take().map(|f| f()));
+                delay = (delay * 2).min(CONTROL_BUSY_MAX_DELAY);
+                n += 1;
+            }
+            Err(ControlFailure::Busy(e)) | Err(ControlFailure::Other(e)) => return Err(e),
+        }
+    }
+}
+
 /// `Busy` nur, solange nichts gespeichert ist: dann darf wiederholt werden.
 enum ControlFailure {
     Busy(String),
@@ -690,22 +710,8 @@ impl ImportQueue {
         state: &str,
         keep: bool,
     ) -> Result<(), String> {
-        let mut delay = CONTROL_BUSY_FIRST_DELAY;
-        let mut attempt = 1;
         let mut seen = None;
-        loop {
-            match self.control_audiobooks_once(ids, state, keep, &mut seen) {
-                Ok(()) => return Ok(()),
-                Err(ControlFailure::Busy(_)) if attempt < CONTROL_BUSY_ATTEMPTS => {
-                    std::thread::sleep(delay);
-                    #[cfg(test)]
-                    BETWEEN_CONTROL_ATTEMPTS.with(|hook| hook.borrow_mut().take().map(|f| f()));
-                    delay = (delay * 2).min(CONTROL_BUSY_MAX_DELAY);
-                    attempt += 1;
-                }
-                Err(ControlFailure::Busy(e)) | Err(ControlFailure::Other(e)) => return Err(e),
-            }
-        }
+        busy_retry(|| self.control_audiobooks_once(ids, state, keep, &mut seen))
     }
 
     /// `seen` haelt den Steuerstand des ersten Versuchs. Jede Aenderung an
@@ -775,13 +781,10 @@ impl ImportQueue {
                     let _ = self.inner.deps.jobs.resume(id);
                 }
                 "cancelled" => {
+                    // Nicht laufende Teile hat die Transaktion schon verworfen (lva#1402).
                     if let Some(run) = st.running.get(id) {
                         run.stop_requested.store(true, Ordering::Release);
                         let _ = self.inner.deps.jobs.stop(id);
-                    } else {
-                        store
-                            .audiobook_discard_cancelled(id)
-                            .map_err(|e| ControlFailure::Other(e.to_string()))?;
                     }
                 }
                 _ => {}
@@ -921,15 +924,31 @@ impl ImportQueue {
     }
 
     /// Nimmt eine wartende Datei heraus oder stoppt die laufende.
+    ///
+    /// lva#1280: Das Herausnehmen schreibt unter derselben State-Sperre wie die
+    /// Buchsteuerung und zaehlt `control_version` mit. Eine aeltere Wiederholung
+    /// von [`Self::control_audiobooks`] reiht den Teil danach nicht wieder ein.
     pub fn remove(&self, meeting_id: &str) -> Result<RemoveOutcome, String> {
         let deps = &self.inner.deps;
-        let outcome = match deps
-            .store
-            .queue_cancel_waiting(meeting_id)
-            .map_err(|e| format!("queue_remove_failed: {e}"))?
-        {
+        let store = deps.store.nonblocking();
+        let cancelled = busy_retry(|| {
+            let mut st = self.inner.lock();
+            let outcome = store.queue_cancel_waiting(meeting_id).map_err(|e| {
+                let msg = format!("queue_remove_failed: {e}");
+                if super::dsp::is_busy_error(&e) {
+                    ControlFailure::Busy(msg)
+                } else {
+                    ControlFailure::Other(msg)
+                }
+            })?;
+            if matches!(outcome, CancelWaiting::Cancelled) {
+                st.control_version = st.control_version.wrapping_add(1);
+                st.clear_defer(meeting_id);
+            }
+            Ok(outcome)
+        })?;
+        let outcome = match cancelled {
             CancelWaiting::Cancelled => {
-                self.inner.lock().clear_defer(meeting_id);
                 (deps.state_event)(meeting_id, "cancelled");
                 RemoveOutcome::Cancelled
             }
@@ -2833,6 +2852,110 @@ mod tests {
             .unwrap()
             .iter()
             .all(|row| !ids.contains(&row.meeting_id)));
+    }
+
+    /// Codex zu b16446dd: Ein Entfernen aus der Warteschlange in der Wartezeit
+    /// zaehlt mit. Die aeltere Wiederholung reiht den Teil nicht wieder ein.
+    #[test]
+    fn retried_resume_keeps_a_removal_from_the_queue_in_the_wait() {
+        let r = rig(RigOptions {
+            manual_ticks: true,
+            ..RigOptions::default()
+        });
+        r.recording.store(true, Ordering::SeqCst);
+        let ids: Vec<String> = (0..2)
+            .map(|i| r.add_part(&format!("synthetic{i}"), None))
+            .collect();
+        r.queue.control_audiobooks(&ids, "paused", true).unwrap();
+        let waiting = |id: &String| {
+            r.store
+                .queue_rows()
+                .unwrap()
+                .iter()
+                .any(|row| &row.meeting_id == id && row.state == "waiting")
+        };
+        assert!(waiting(&ids[0]));
+        let holder = r.store.get_connection().unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        let (waiting_tx, waiting_rx) = std::sync::mpsc::channel::<()>();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let resumed = std::thread::scope(|s| {
+            let worker = s.spawn(|| {
+                BETWEEN_CONTROL_ATTEMPTS.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move || {
+                        waiting_tx.send(()).unwrap();
+                        go_rx.recv().unwrap();
+                    }));
+                });
+                r.queue.control_audiobooks(&ids, "running", true)
+            });
+            waiting_rx.recv().unwrap();
+            holder.execute_batch("COMMIT;").unwrap();
+            assert_eq!(r.queue.remove(&ids[0]).unwrap(), RemoveOutcome::Cancelled);
+            go_tx.send(()).unwrap();
+            worker.join().unwrap()
+        });
+        assert_eq!(resumed.unwrap_err(), "audiobook_control_changed");
+        assert!(!waiting(&ids[0]), "entfernter Teil wieder eingereiht");
+        assert_eq!(r.status(&ids[0]), "cancelled");
+    }
+
+    /// lva#1402: Verwerfen eines mehrteiligen Buchs ist mit dem Abbruch eine
+    /// Transaktion. Scheitert es an einem Teil, bleibt kein Teil halb verworfen
+    /// und kein Abbruch gespeichert; gelingt es, ist jeder Teil verworfen.
+    #[test]
+    fn discard_of_every_part_commits_with_the_cancel_or_not_at_all() {
+        let r = rig(RigOptions {
+            manual_ticks: true,
+            ..RigOptions::default()
+        });
+        r.recording.store(true, Ordering::SeqCst);
+        let ids: Vec<String> = (0..3)
+            .map(|i| r.add_part(&format!("synthetic{i}"), None))
+            .collect();
+        r.queue.control_audiobooks(&ids, "paused", true).unwrap();
+        let conn = r.store.get_connection().unwrap();
+        conn.execute("UPDATE audiobook_control SET next_sample = 160", [])
+            .unwrap();
+        let cursor = |id: &String| -> Option<i64> {
+            conn.query_row(
+                "SELECT next_sample FROM audiobook_control WHERE meeting_id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        let desired = |id: &String| {
+            r.store
+                .audiobook_control(id)
+                .unwrap()
+                .unwrap()
+                .desired_state
+        };
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER reject_discard BEFORE UPDATE OF next_sample ON audiobook_control
+             WHEN NEW.meeting_id = '{}' AND NEW.next_sample = 0
+             BEGIN SELECT RAISE(ABORT, 'synthetic'); END;",
+            ids[1]
+        ))
+        .unwrap();
+        assert!(r
+            .queue
+            .control_audiobooks(&ids, "cancelled", false)
+            .is_err());
+        for id in &ids {
+            assert_eq!(desired(id), "paused", "{id}");
+            assert_eq!(cursor(id), Some(160), "{id}");
+        }
+        conn.execute_batch("DROP TRIGGER reject_discard;").unwrap();
+        r.queue
+            .control_audiobooks(&ids, "cancelled", false)
+            .unwrap();
+        for id in &ids {
+            assert_eq!(desired(id), "cancelled", "{id}");
+            assert_eq!(cursor(id), Some(0), "{id}");
+            assert_eq!(r.status(id), "cancelled", "{id}");
+        }
     }
 
     #[test]

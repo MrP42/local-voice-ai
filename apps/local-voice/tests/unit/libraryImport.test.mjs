@@ -267,3 +267,80 @@ test("Textimport: Seite bleibt bei book_saved_unreadable, weicht bei anderem Feh
   const refused = await run("Ein Buch braucht einen Titel.");
   assert.deepEqual(refused.removed, ["page_epub"]);
 });
+
+// lva#1406: Ein Fortsetzen, in das ein Abbruch fällt, ersetzt keine Aufträge.
+function resumeSetup(parts, code = source) {
+  const paths = Array.from({ length: parts }, (_, i) => `synthetic/part-${i + 1}.mp3`);
+  const tracks = paths.map((file, i) => ({ file, duration_ms: 1000, transcript_job: `synthetic-old-${i + 1}` }));
+  const book = {
+    id: "synthetic-book",
+    title: "Synthetic",
+    text: null,
+    audio: parts === 1 ? tracks[0] : { tracks },
+    audio_path: paths[0],
+    audio_paths: paths,
+  };
+  const current = library(code, book);
+  const status = new Map(tracks.map((t) => [t.transcript_job, "failed"]));
+  const warnings = [];
+  const saves = [];
+  Object.assign(current.api, {
+    RESTART_STATUSES: new Set(["failed", "cancelled", "missing"]),
+    isSectioned: (t) => !!t.transcript_jobs?.length,
+    i18n: { t: (key) => key },
+  });
+  const save = current.api.commands.librarySave;
+  current.api.commands.librarySave = async (next) => {
+    saves.push(next);
+    return save(next);
+  };
+  current.api.commands.meetingsGetStatus = async (id) => ({ status: "ok", data: status.get(id) ?? null });
+  return { ...current, status, warnings, saves, warn: (m) => warnings.push(m) };
+}
+
+for (const parts of [1, 3]) {
+  test(`Fortsetzen mit ${parts} Teil(en): Abbruch in der Wartezeit ersetzt nichts, mit Gegenprobe`, async () => {
+    for (const fixed of [true, false]) {
+      const code = fixed
+        ? source
+        : source.replace("if (error === CONTROL_CHANGED || (await statusOfJob(id)) !== before) {", "if (false) {");
+      if (!fixed) assert.notEqual(code, source);
+      const setup = resumeSetup(parts, code);
+      // Der Kern lehnt das Fortsetzen ab, weil inzwischen abgebrochen wurde.
+      setup.api.commands.meetingsContinue = async (id) => {
+        for (const key of setup.status.keys()) setup.status.set(key, "cancelled");
+        return { status: "error", error: "audiobook_control_changed" };
+      };
+      await setup.api.resumeTranscription("synthetic-book", setup.warn);
+      if (fixed) {
+        assert.equal(setup.started.length, 0);
+        assert.equal(setup.deleted.length, 0);
+        assert.equal(setup.saves.length, 0);
+        assert.deepEqual(setup.warnings, ["library.resumeChanged"]);
+      } else {
+        assert.ok(setup.started.length > 0);
+        assert.ok(setup.deleted.length > 0);
+      }
+    }
+  });
+
+  test(`Fortsetzen mit ${parts} Teil(en): anderer Fehler ersetzt nur bei unverändertem Stand`, async () => {
+    // Stand inzwischen abgebrochen: nichts ersetzen.
+    const changed = resumeSetup(parts);
+    changed.api.commands.meetingsContinue = async (id) => {
+      changed.status.set(id, "cancelled");
+      return { status: "error", error: "queue_busy" };
+    };
+    await changed.api.resumeTranscription("synthetic-book", changed.warn);
+    assert.equal(changed.started.length, 0);
+    assert.equal(changed.deleted.length, 0);
+    assert.deepEqual(changed.warnings, ["library.resumeChanged"]);
+    // Stand unverändert fehlgeschlagen: bisheriger Teil-Neustart.
+    const same = resumeSetup(parts);
+    same.api.commands.meetingsContinue = async () => ({ status: "error", error: "queue_busy" });
+    await same.api.resumeTranscription("synthetic-book", same.warn);
+    assert.equal(same.started.length, parts);
+    assert.equal(same.deleted.length, parts);
+    assert.deepEqual(same.warnings, []);
+  });
+}

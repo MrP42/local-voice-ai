@@ -401,6 +401,14 @@ impl MeetingStore {
                 tx.execute("UPDATE meetings SET status = 'queued' WHERE id = ?1 AND status IN ('cancelled', 'failed', 'processing', 'queued')", params![id])?;
             }
         }
+        // lva#1402: Nicht laufende Teile werden in derselben Transaktion verworfen. Eine
+        // belegte Datenbank kann das Verwerfen nach dem Abbruch so nicht mehr abschneiden;
+        // laufende Teile verwirft ihr RunGuard nach dem Ende des Laufs.
+        if state == "cancelled" {
+            for id in ids.iter().filter(|id| !active.contains(id)) {
+                Self::discard_cancelled_tx(&tx, id)?;
+            }
+        }
         tx.commit()?;
         Ok(())
     }
@@ -471,6 +479,12 @@ impl MeetingStore {
     pub fn audiobook_discard_cancelled(&self, id: &str) -> Result<()> {
         let mut conn = self.get_connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::discard_cancelled_tx(&tx, id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn discard_cancelled_tx(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<()> {
         let discard: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM audiobook_control WHERE meeting_id = ?1 AND desired_state = 'cancelled' AND keep_partial = 0)",
             params![id], |r| r.get(0),
@@ -493,7 +507,6 @@ impl MeetingStore {
              AND EXISTS(SELECT 1 FROM audiobook_control WHERE meeting_id = ?1 AND desired_state = 'cancelled')",
             params![id],
         )?;
-        tx.commit()?;
         Ok(())
     }
 

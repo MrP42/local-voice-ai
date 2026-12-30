@@ -10597,6 +10597,7 @@
       "done_other": "{{count}} titles cleaned up."
     },
     "drm": "“{{name}}” is protected by Audible DRM and cannot be imported. Use a DRM-free version (MP3, M4B).",
+    "resumeChanged": "The audiobook changed in the meantime, for example it was cancelled. Nothing was restarted; the current state is loaded.",
     "addedParts": "“{{title}}” added with {{count}} parts.",
     "attachedParts": "{{count}} parts added to “{{title}}”.",
     "addRest": "{{count}} more files will be added afterwards",
