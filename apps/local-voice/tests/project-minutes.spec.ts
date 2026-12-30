@@ -477,9 +477,14 @@ test("das Ergebnis steht im Projekt als Eintrag, ist erneut oeffnbar und traegt 
   await expect(row).toHaveAttribute("aria-current", "true");
 
   // ... und erneut oeffnbar: erst eine Aufnahme ansehen, dann zurueck.
-  await rowOf(page, "m4").click();
+  // Die Aufnahmen des Projekts stehen seit lva#1211 unter dem Projekt in der
+  // Leiste (eigene Kennung, damit `data-meeting-id` eindeutig bleibt).
+  const railRow = page.locator(
+    '[data-testid="project-meeting-row"][data-rail-meeting-id="m4"]',
+  );
+  await railRow.click();
   await expect(page.getByTestId("pm-view")).toHaveCount(0);
-  await expect(rowOf(page, "m4")).toHaveAttribute("aria-current", "true");
+  await expect(railRow).toHaveAttribute("aria-current", "true");
   await page.getByTestId("pm-row").click();
   await expect(page.getByTestId("pm-view")).toBeVisible();
   await expect(page.getByTestId("pm-title")).toHaveText(
@@ -650,6 +655,10 @@ test("schmales Fenster: Auswahl und Ergebnis bleiben ohne waagerechtes Scrollen 
   await setup(page, 480, 800);
   await page.getByTestId("sessions-open").click();
   await projectRow(page, PM_FOLDER).click();
+  // Schmal schließt die Wahl des Projekts die Projektleiste (Übersicht zeigen);
+  // „Mehr“ liegt in ihrem Kopf und ist nach erneutem Öffnen erreichbar. Das
+  // Auswählen selbst lässt die Leiste offen, dort stehen die Aufnahmen.
+  await page.getByTestId("sessions-open").click();
   await page.getByTestId("projects-more").click();
   await page.getByTestId("projects-pm").click();
   await expect(page.getByTestId("pm-bar")).toBeVisible();

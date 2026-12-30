@@ -550,6 +550,7 @@ export const SuiteProjektSeite: React.FC<Props> = ({
                 <ReadAloudButton
                   speakKey={`recherche:${rechercheId}`}
                   getMarkdown={() => vorlese}
+                  rechercheId={rechercheId}
                   testId="suite-readaloud"
                   disabled={vorlesenGesperrt}
                 />

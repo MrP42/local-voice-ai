@@ -538,6 +538,11 @@ export const TtsSettings = () => {
   // für eine andere Seite begonnen wurden, setzen nichts mehr: bei gleichem
   // Text landete sonst Text der alten Seite per Autosave auf der neuen.
   const textSeite = useRef<string | null>(null);
+  // Mit dem Text dieses Renders festhalten, auch wenn der Aufruf erst nach
+  // dem Speichern-Dialog oder dem Laden des Lexikons erfolgt.
+  const vorleseHerkunft = textSeite.current
+    ? { seite: { page_id: textSeite.current } }
+    : ("frei" as const);
   /** Fortlaufende Nummer jedes gelungenen Ladens (lva#1249). Ein Auftrag merkt sie
    *  sich beim Start; nur bei gleicher Nummer darf sein Ergebnis übernommen,
    *  gespeichert oder rückgängig gemacht werden. Das trennt auch A, B, A. */
@@ -1822,6 +1827,7 @@ export const TtsSettings = () => {
       canon.text,
       canon.offset,
       onlyOne,
+      vorleseHerkunft,
     );
     if (result.status === "error") {
       endPartSession(session);
@@ -1901,6 +1907,7 @@ export const TtsSettings = () => {
       ? lexikonKontextFehler()
       : await commands.ttsPrewarm(
       canonicalizeTags(toSpokenScript(spokenText)),
+      vorleseHerkunft,
     );
     if (result.status === "error") {
       setPrewarm(null);
@@ -1945,6 +1952,7 @@ export const TtsSettings = () => {
       ? lexikonKontextFehler()
       : await commands.ttsSpeakText(
       canonicalizeTags(toSpokenScript(spokenText)),
+      vorleseHerkunft,
     );
     if (result.status === "error") {
       endPartSession(session);
@@ -2098,6 +2106,7 @@ export const TtsSettings = () => {
       : await commands.ttsSpeakToFile(
       canonicalizeTags(toSpokenScript(spokenText)),
       target,
+      vorleseHerkunft,
     );
     if (result.status === "error") {
       setSaving(false);
@@ -2428,18 +2437,20 @@ export const TtsSettings = () => {
       tabVoices[voiceKey] ??
       (tab === "translation" ? tabVoices.translation : undefined);
     if (!wanted) return;
+    const marker = `${activePage ?? ""}|${voiceKey}|${wanted}|${fishReady}`;
+    // Schon aktiv (z. B. gerade im Dropdown gewaehlt): als erledigt merken, damit
+    // ein spaeteres Zurueckschalten auf diese Wahl nicht an einer alten Marke haengt.
+    // Vor der Fish-Sperre: sonst bliebe bei unbekanntem Fish-Stand die Marke des
+    // vorigen Reiters stehen, und der Rückweg dorthin griffe nicht (lva#1259).
+    if (wanted === voiceValue) {
+      appliedFor.current = marker;
+      return;
+    }
     // Erst mit bekanntem Fish-Stand; ändert er sich, darf die Wahl neu greifen
     // (eine gemerkte Fish-Stimme kommt zurück, sobald Fish lauffähig ist).
     const isFishValue =
       !wanted.startsWith("piper:") && !wanted.startsWith("provider:");
     if (isFishValue && !fishKnown) return;
-    const marker = `${activePage ?? ""}|${voiceKey}|${wanted}|${fishReady}`;
-    // Schon aktiv (z. B. gerade im Dropdown gewaehlt): als erledigt merken, damit
-    // ein spaeteres Zurueckschalten auf diese Wahl nicht an einer alten Marke haengt.
-    if (wanted === voiceValue) {
-      appliedFor.current = marker;
-      return;
-    }
     if (appliedFor.current === marker) return;
     appliedFor.current = marker;
     pendingApply.current = {
@@ -3340,6 +3351,7 @@ export const TtsSettings = () => {
         if (!nextText.trim()) return;
         void commands.ttsPrefetchHead(
           canonicalizeTags(toSpokenScript(nextText)),
+          { seite: { page_id: nextPart.id } },
         );
       })
       .catch(() => {
@@ -3920,6 +3932,7 @@ export const TtsSettings = () => {
       ? lexikonKontextFehler()
       : await commands.ttsSpeakText(
       canonicalizeTags(toSpokenScript(script)),
+      vorleseHerkunft,
     );
     if (result.status === "error") setLastError(result.error);
   };
@@ -4044,7 +4057,11 @@ export const TtsSettings = () => {
     streamRef.current = emptyStream();
     resyncJob.current = false;
     // Die Seitenmarken bleiben im Text; das Backend maskiert sie selbst.
-    const result = await commands.ttsTranslate(forText, forLang);
+    const result = await commands.ttsTranslate(
+      forText,
+      forLang,
+      textSeite.current ?? null,
+    );
     setTranslating(false);
     translatingRef.current = false;
     resyncJob.current = false;
@@ -4917,15 +4934,18 @@ export const TtsSettings = () => {
   );
   // Die Stimme gehört zu den Modellen des Moduls und steht deshalb immer an
   // derselben Stelle: links unten in der Fußleiste (Patrick 02.11.).
+  // Nur solange Vorlesen offen ist: die Seite bleibt hinter anderen Modulen
+  // eingehängt (KeepAlive) und hängte die Stimme sonst in deren Fußleiste.
   const fussPlatz = useFussleisteStore((st) => st.modulPlatz);
-  const voiceInFooter = fussPlatz
-    ? createPortal(
-        <span className="lv-fuss-stimme" data-testid="fuss-stimme">
-          {voicePickerOf(true)}
-        </span>,
-        fussPlatz,
-      )
-    : null;
+  const voiceInFooter =
+    fussPlatz && sectionActive
+      ? createPortal(
+          <span className="lv-fuss-stimme" data-testid="fuss-stimme">
+            {voicePickerOf(true)}
+          </span>,
+          fussPlatz,
+        )
+      : null;
   // Fenster „Sprache“ der Wiedergabeleiste (lva#781): Original und fertige
   // Übersetzungen wählen, Buchfassung wechseln, neu übersetzen.
   const languageName = (lang: string) =>

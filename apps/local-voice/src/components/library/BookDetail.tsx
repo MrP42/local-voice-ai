@@ -782,6 +782,7 @@ export const BookDetail: React.FC<Props> = ({
               title={book.title}
               authors={book.authors}
               isbn={book.isbn}
+              bookId={book.id}
               onApply={(patch, coverId) =>
                 run("meta", async () => {
                   const saved = await onSave(book.id, (fresh) => ({ ...fresh, ...patch }));

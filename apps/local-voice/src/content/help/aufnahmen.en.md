@@ -1,4 +1,4 @@
-# Recordings
+# Conversations
 
 Record meetings or import files, take notes live, transcribe them and condense everything into notes and minutes. Everything stays on this machine.
 

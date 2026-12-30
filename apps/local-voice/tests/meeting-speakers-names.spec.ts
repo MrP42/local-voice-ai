@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test, expect, type Page } from "@playwright/test";
 import { geheZu } from "./profilmenue";
+import { meetingRow } from "./meetingRow";
 
 // U8: Sprecher benennen in der neuen Oberfläche. Popover am Transkript mit
 // Autovervollständigung aus den Personen, Menüeintrag "Sprecher benennen …" mit
@@ -227,6 +228,10 @@ test.beforeEach(async ({ page }) => {
               return null;
             case "meetings_list":
               return w.__meetings;
+            case "meetings_get":
+              return (
+                w.__meetings.find((m: any) => m.id === args.meetingId) ?? null
+              );
             case "meetings_get_segments":
               return w.__segments;
             case "meetings_segment_epoch":
@@ -375,7 +380,7 @@ const openDetail = async (page: Page) => {
   await page.setViewportSize({ width: 1280, height: 1000 });
   await page.goto("/");
   await page.getByRole("button", { name: "Gespräche", exact: true }).click();
-  await page.getByText("Kundentermin Meyer", { exact: true }).click();
+  await meetingRow(page, "Kundentermin Meyer").click();
   await expect(page.locator('[data-segment-index="1"]')).toBeVisible();
 };
 
@@ -727,7 +732,7 @@ test.describe("Mein Name", () => {
     ).toEqual({ name: "Patrick Wolff" });
 
     await page.getByRole("button", { name: "Gespräche", exact: true }).click();
-    await page.getByText("Kundentermin Meyer", { exact: true }).click();
+    await meetingRow(page, "Kundentermin Meyer").click();
     await expect(who(page, 0)).toHaveText("Patrick Wolff");
 
     // Wieder leeren: zurück zu „Ich“.

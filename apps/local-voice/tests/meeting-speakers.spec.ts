@@ -175,6 +175,10 @@ test.beforeEach(async ({ page }) => {
               return null;
             case "meetings_list":
               return w.__meetings;
+            case "meetings_get":
+              return (
+                w.__meetings.find((m: any) => m.id === args.meetingId) ?? null
+              );
             case "meetings_start":
               return { ...w.__meetings[0], id: "m-neu", status: "recording" };
             case "meetings_get_segments":

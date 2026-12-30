@@ -1,6 +1,20 @@
 {
   "voiceCall": {
+    "aufnahmen": {
+      "titel": "Parole non reconnue",
+      "text": "Ce message vocal n’a pas pu être reconnu. L’enregistrement est encore en mémoire.",
+      "erneut": "Reconnaître à nouveau",
+      "zurueck": "Retour",
+      "verwerfen": "Supprimer"
+    },
+    "speichern": {
+      "titel": "Message non enregistré",
+      "text": "La conversation n’a pas pu être enregistrée entièrement. Le message est encore en mémoire.",
+      "erneut": "Réessayer",
+      "trotzdem": "Raccrocher sans enregistrer"
+    },
     "fehler": {
+      "beenden_offen": "La conversation n’a pas pu être enregistrée entièrement. Local Voice reste ouvert.",
       "titel": "No answer",
       "cli_missing": "CLI is missing.",
       "cli_login": "CLI is not signed in.",

@@ -128,7 +128,7 @@ fn read_settings_value(path: &Path) -> Option<Value> {
         }
         let text = std::fs::read_to_string(path).ok()?;
         if let Ok(value) = serde_json::from_str::<Value>(&text) {
-            return Some(value["settings"].clone());
+            return value.get("settings").filter(|s| s.is_object()).cloned();
         }
     }
     None
