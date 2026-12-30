@@ -175,7 +175,7 @@ test("Hinweisleiste von B wird durch den Hintergrundfehler A nicht ersetzt", () 
   assert.equal(state.projektHinweis.conversationId, "synthetisch-c1");
 });
 
-test("Abo-Limit: der Fehler nennt die Verbindung des Modells, das ihn auslöste (lva#1345)", async () => {
+test("Abo-Limit: der Fehler nennt die Kennung des Durchgangs, der ihn auslöste (lva#1345)", async () => {
   tauri.calls = [];
   tauri.handlers = {
     get_app_settings: () => ({
@@ -192,15 +192,14 @@ test("Abo-Limit: der Fehler nennt die Verbindung des Modells, das ihn auslöste 
   const fehler = [];
   const s = new OrchestrationSession({
     subscribe: async () => () => {}, onUsage() {}, onStatus() {},
-    onFehler: (e, id, verbindung) => fehler.push([e, id, verbindung]),
+    onFehler: (e, id, anfrage) => fehler.push([e, id, anfrage]),
   });
   const { side } = await s.prepare({
     systemPrompt: "synthetisch", denkerModelId: "d", souveraenitaet: "frei",
     useTools: false, sofort: false,
   });
   await side.chat("synthetisch-L", [{ role: "user", content: "Frage" }], () => {}).catch(() => {});
-  const gefragt = tauri.calls.filter((c) => c.cmd === "voice_call_turn").map((c) => c.args.modelId);
-  assert.equal(gefragt[0], "m");
-  assert.deepEqual(fehler[0], ["voiceCall.fehler.cli_limit", "synthetisch-L", "claude"]);
-  assert.equal(fehler.some(([, , v]) => v === "gpt"), gefragt.includes("d"));
+  const gefragt = tauri.calls.filter((c) => c.cmd === "voice_call_turn").map((c) => c.args.requestId);
+  assert.ok(gefragt.length >= 1 && gefragt.every((id) => id.startsWith("synthetisch-L~")));
+  assert.deepEqual(fehler, gefragt.map((id) => ["voiceCall.fehler.cli_limit", "synthetisch-L", id]));
 });

@@ -362,7 +362,18 @@ async function install(
             // Einstufung (ADR-0028 A2): ohne Vorgabe keine (Ansagen aus).
             case "assistent_einstufen":
               return w.__einstufung ?? null;
+            // Wie der Kern: Das Ziel steht mit dem Absenden fest, spätere Wechsel ändern es nicht.
+            case "voice_call_versandziel":
+              if (w.__zielStumm) await new Promise((r) => (w.__zielAntwort = r));
+              return w.__ziele?.[args.requestId] ?? null;
             case "voice_call_chat":
+              if (!w.__zielUnbekannt) {
+                const id = settings.function_models?.voice_speaker?.model_id ?? settings.llm_active_model_id;
+                const modell = settings.llm_models?.find((m: { id: string }) => m.id === id);
+                (w.__ziele ??= {})[args.requestId] = settings.llm_connections?.find(
+                  (c: { id: string }) => c.id === modell?.connection_id,
+                )?.kind;
+              }
               return new Promise((resolve, reject) => {
                 w.__chat = { args, resolve, reject };
               });
@@ -6600,10 +6611,42 @@ test.describe("Modellmenü, Schnellmodus und Abo-Nutzung (lva#1345)", () => {
     await page.getByTestId("model-picker").click();
     await page.getByRole("menuitemradio", { name: "GPT-6.3-Astra" }).click();
     await expect(page.getByTestId("model-picker")).toContainText("GPT-6.3-Astra");
-    await page.evaluate(() => (window as any).__chat.reject("voiceCall.fehler.cli_limit"));
+    // Der Fehler kommt vor der Antwort des Kerns, wohin die Anfrage ging: bis dahin keine Nutzung.
+    await page.evaluate(() => {
+      (window as any).__zielStumm = true;
+      (window as any).__chat.reject("voiceCall.fehler.cli_limit");
+    });
     const leiste = page.getByTestId("projekt-hinweis");
+    await expect(leiste).toBeVisible();
+    await expect.poll(() => page.evaluate(() => !!(window as any).__zielAntwort)).toBe(true);
+    await expect(leiste.getByTestId("abo-nutzung")).toHaveCount(0);
+    await page.evaluate(() => (window as any).__zielAntwort());
     await expect(leiste.locator('[data-abo="cli"]')).toContainText("Limit erreicht");
     await expect(leiste.locator('[data-abo="codex"]')).toHaveCount(0);
+    const gesendet = (await calls(page, "voice_call_chat")).at(-1)!.args as { requestId: string };
+    expect((await calls(page, "voice_call_versandziel")).map((c) => c.args)).toEqual([
+      { requestId: gesendet.requestId },
+    ]);
+  });
+
+  test("Limit erreicht: kennt der Kern das Ziel der Anfrage nicht, erscheint keine Nutzung", async ({
+    page,
+  }) => {
+    await install(page, "light", { settings: VIELE_MODELLE });
+    await page.addInitScript((n) => {
+      (window as any).__nutzung = n;
+      (window as any).__zielUnbekannt = true;
+    }, NUTZUNG(100));
+    await openPage(page);
+    await message(page).fill("Synthetische Frage");
+    await message(page).press("Enter");
+    await expect.poll(() => page.evaluate(() => !!(window as any).__chat)).toBe(true);
+    await page.evaluate(() => (window as any).__chat.reject("voiceCall.fehler.cli_limit"));
+    await expect(page.getByTestId("projekt-hinweis")).toBeVisible();
+    await expect.poll(async () => (await calls(page, "voice_call_versandziel")).length).toBe(1);
+    await page.waitForTimeout(500);
+    await expect(page.getByTestId("projekt-hinweis").getByTestId("abo-nutzung")).toHaveCount(0);
+    expect(await calls(page, "llm_abo_nutzung")).toHaveLength(0);
   });
 
   test("Nutzung: läuft ein Fenster bei offenem Menü ab, verschwindet es und der Kern wird neu gefragt", async ({

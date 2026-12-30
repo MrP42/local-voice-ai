@@ -64,13 +64,31 @@ const STOERUNG: readonly string[] = [
 const zahl = (n: number | undefined, sprache: string): string =>
   (n ?? 0).toLocaleString(sprache);
 
-/** Bei erreichtem Limit: Nutzung des Abos, das den Fehler ausgelöst hat, auch nach einem Modellwechsel. */
-const LimitNutzung: React.FC<{ verbindung: string }> = ({ verbindung }) => {
+/**
+ * Bei erreichtem Limit: Nutzung des Abos, an das die gescheiterte Anfrage ging, auch nach einem Modellwechsel.
+ * Kennt der Kern das Ziel nicht, erscheint nichts.
+ */
+const LimitNutzung: React.FC<{ versandziel: Promise<string | null> }> = ({
+  versandziel,
+}) => {
   const { getSetting } = useSettings();
+  const [art, setArt] = useState<string | null>(null);
+  useEffect(() => {
+    let aktuell = true;
+    setArt(null);
+    void versandziel.then((ziel) => {
+      if (aktuell) setArt(ziel);
+    });
+    return () => {
+      aktuell = false;
+    };
+  }, [versandziel]);
   const connections = (getSetting("llm_connections") ?? []) as LlmConnection[];
+  // Verbindungen derselben Art teilen sich die Anmeldung der CLI: eine genügt.
+  const abo = connections.find((c) => c.enabled !== false && c.kind === art);
   return (
     <AboNutzungAnzeige
-      connections={connections.filter((c) => c.id === verbindung)}
+      connections={abo ? [abo] : []}
       frisch
       className="mt-2 max-w-sm pb-1"
     />
@@ -160,8 +178,8 @@ const Hinweis: React.FC<{ hinweis: ProjektHinweis; projektId: string }> = ({
       <MessageBarBody>
         <MessageBarTitle>{titel}</MessageBarTitle>
         {text}
-        {limit && hinweis.verbindung && (
-          <LimitNutzung verbindung={hinweis.verbindung} />
+        {limit && hinweis.versandziel && (
+          <LimitNutzung versandziel={hinweis.versandziel} />
         )}
       </MessageBarBody>
       <MessageBarActions

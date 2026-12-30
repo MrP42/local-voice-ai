@@ -19,7 +19,6 @@ import {
 import {
   DEFAULT_ORCHESTRATION,
   OrchestrationSession,
-  sprecherVerbindung,
   type AssistentSicht,
   type CallStatus,
   type OrchestrationConfig,
@@ -622,8 +621,8 @@ function kontextStand(settings: unknown): string {
 
 export class VoiceCallEngine {
   private modellFehlerId: string | null = null;
-  /** Schritt → Verbindung seiner letzten Anfrage (nur die jüngsten Schritte). */
-  private readonly verbindungen = new Map<string, string>();
+  /** Schritt → Ziel seiner am Limit gescheiterten Anfrage (nur die jüngsten Schritte). */
+  private readonly versandziele = new Map<string, Promise<string | null>>();
   private cb: CallCallbacks;
   private cfg: CallConfig;
   private ctx: AudioContext | null = null;
@@ -750,11 +749,14 @@ export class VoiceCallEngine {
       },
       onUsage: (u) => this.cb.onUsage?.(u),
       onStatus: (s) => this.statusWeiter(s),
-      onFehler: (e, id, verbindung) => {
-        this.merkeVerbindung(id, verbindung);
+      onFehler: (e, id, anfrage) => {
+        const h = hinweisAusFehler(e);
+        // Vor der Prüfung: Ein Auftrag im Hintergrund meldet denselben Fehler später selbst.
+        if (h?.code === "voiceCall.fehler.cli_limit" && anfrage)
+          void this.versandziel(id, anfrage);
         if (this.textRun?.id !== id && this.turn?.id !== id) return;
         this.modellFehlerId = id;
-        this.meldeProjekt(hinweisAusFehler(e), id);
+        this.meldeProjekt(h, id);
       },
       conversationId: async () => (await this.cb.conversationId?.()) ?? null,
       ausgabeKey: () => this.ausgabeSchluessel(),
@@ -995,23 +997,32 @@ export class VoiceCallEngine {
     turnId = this.textRun?.id ?? this.turn?.id,
   ): void {
     if (!h) return;
-    const verbindung =
+    const versandziel =
       h.code === "voiceCall.fehler.cli_limit" && turnId
-        ? this.verbindungen.get(turnId)
+        ? this.versandziel(turnId, turnId)
         : undefined;
-    this.cb.onProjekt?.({ ...h, turnId, ...(verbindung ? { verbindung } : {}) });
+    this.cb.onProjekt?.({ ...h, turnId, ...(versandziel ? { versandziel } : {}) });
   }
 
   /**
-   * Verbindung, an die die Anfrage eines Schritts ging. Die Fehlerleiste zeigt damit die Nutzung des Abos,
-   * das den Fehler ausgelöst hat, auch wenn inzwischen ein anderes Modell gewählt ist.
+   * Wohin die gescheiterte Anfrage eines Schritts wirklich ging. Das weiß nur der Kern: Die Auswahl kann seit
+   * dem Absenden gewechselt haben. Gefragt wird einmal je Schritt; ohne Antwort `null` (keine Nutzung statt
+   * einer falschen).
    */
-  private merkeVerbindung(id: string, verbindung: string | undefined): void {
-    if (!verbindung) return;
-    this.verbindungen.delete(id);
-    this.verbindungen.set(id, verbindung);
-    const [aelteste] = this.verbindungen.keys();
-    if (this.verbindungen.size > 8) this.verbindungen.delete(aelteste);
+  private versandziel(id: string, anfrage: string): Promise<string | null> {
+    let ziel = this.versandziele.get(id);
+    if (!ziel) {
+      ziel = invoke<string | null>("voice_call_versandziel", {
+        requestId: anfrage,
+      }).then(
+        (art) => art ?? null,
+        () => null,
+      );
+      this.versandziele.set(id, ziel);
+      const [aeltestes] = this.versandziele.keys();
+      if (this.versandziele.size > 8) this.versandziele.delete(aeltestes);
+    }
+    return ziel;
   }
 
   /** Kontext für einen Schritt; `null`, wenn er nicht gilt (siehe `globalContext`). */
@@ -2690,7 +2701,6 @@ export class VoiceCallEngine {
           if (stale()) return;
           this.ausgabeKey = { id: conversationId };
           let abgelehnt = false;
-          void sprecherVerbindung().then((v) => this.merkeVerbindung(id, v));
           const chat = invoke<string>("voice_call_chat", {
             requestId: id,
             messages,
@@ -3216,7 +3226,6 @@ export class VoiceCallEngine {
         if (denkerTot()) return;
         this.schluesselDesLaufs(turn, { id: conversationId });
         let abgelehnt = false;
-        void sprecherVerbindung().then((v) => this.merkeVerbindung(turn.id, v));
         const chat = invoke<string>("voice_call_chat", {
           requestId: turn.id,
           messages,
