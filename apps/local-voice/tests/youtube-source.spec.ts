@@ -216,6 +216,27 @@ test.describe("Link einfügen", () => {
     await expect(page.locator('[data-meeting-id="y-neu"]')).toHaveCount(0);
   });
 
+  test("Nur lokal: der Kern sperrt das Einfügen, die Meldung sagt warum (lva#1384)", async ({
+    page,
+  }) => {
+    await setup(page, { existing: false });
+    await page.evaluate(() => {
+      const w = window as any;
+      const inner = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
+        if (cmd === "youtube_add_source") throw "youtube_blocked_local_only";
+        return inner(cmd, args);
+      };
+    });
+    const dialog = await openDialog(page);
+    await dialog.getByTestId("yt-link-input").fill(LINK);
+    await dialog.getByTestId("yt-add").click();
+    await expect(dialog.getByTestId("yt-link-error")).toHaveText(
+      "YouTube ist gesperrt, weil das Regelwerk auf „Nur lokal“ steht: Es geht keine Anfrage an YouTube. Ändern lässt sich das in den Einstellungen unter „KI-Modelle & Anbieter“.",
+    );
+    await expect(page.locator('[data-meeting-id="y-neu"]')).toHaveCount(0);
+  });
+
   test("Strg+V mit einem YouTube-Link öffnet den Dialog, anderer Text nicht", async ({
     page,
   }) => {

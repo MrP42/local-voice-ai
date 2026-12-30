@@ -5,9 +5,11 @@ import { Check, Globe, ImageIcon, RotateCcw } from "lucide-react";
 import { commands, type CoverCandidate, type LibraryBook } from "@/bindings";
 import { netzprofilJetzt, useNetzprofil } from "@/hooks/useNetzprofil";
 import { assetUrl } from "@/lib/library/books";
+import { sperreAus, type Sperre } from "@/lib/library/coverPreview";
 import { Dialog } from "../ui/Dialog";
 import { Button } from "../ui/Button";
 import { BookCover } from "./BookCover";
+import { CoverVorschau } from "./CoverVorschau";
 
 /** Was gewählt ist: das aktuelle Cover, ein Vorschlag oder das generierte. */
 type Choice =
@@ -16,14 +18,6 @@ type Choice =
   | { kind: "candidate"; candidate: CoverCandidate };
 
 /** Ablehnung der Netzsuche durch den Kern (gemeinsame Sperre aus lva#1334). */
-const ONLINE_GESPERRT = {
-  library_online_blocked_local_only: "localOnly",
-  library_online_blocked_project: "project",
-} as const;
-type Sperre =
-  (typeof ONLINE_GESPERRT)[keyof typeof ONLINE_GESPERRT] | "unknown";
-const sperreAus = (error: string): Sperre | null =>
-  (ONLINE_GESPERRT as Record<string, Sperre>)[error.split(":")[0]] ?? null;
 
 /** ISBN, wie der Kern sie sendet (`isbn::normalize_isbn`), sonst `null`. */
 export function sentIsbn(raw: string | null | undefined): string | null {
@@ -59,7 +53,7 @@ const keyOf = (c: CoverCandidate) =>
  * Lokal wird sofort gesucht. Open Library fragt der Dialog nur auf
  * ausdrücklichen Klick an; vorher steht da, was hinausgeht und wohin.
  * Mit dem Profil „Nur lokal“ ist die Suche gesperrt, ebenso wenn der Kern sie
- * ablehnt (geschütztes Projekt, Codes in `ONLINE_GESPERRT`).
+ * ablehnt (geschütztes Projekt, Codes in `lib/library/coverPreview.ts`).
  */
 export const CoverDialog: React.FC<{
   book: LibraryBook | null;
@@ -393,15 +387,15 @@ export const CoverDialog: React.FC<{
               choice.kind === "candidate" && keyOf(choice.candidate) === key,
               () => setChoice({ kind: "candidate", candidate: c }),
               c.source !== "audio" ? (
-                // Kein direkter Abruf aus dem Netz (lva#1384); die Vorschau
-                // liefert später der Kern geprüft als Daten.
-                <span
-                  className="library-cover-pick__placeholder"
-                  data-testid="library-cover-placeholder"
-                  aria-hidden="true"
-                >
-                  <Globe size={24} />
-                </span>
+                // Kein direkter Abruf aus dem Netz (lva#1384): Der Kern lädt
+                // die Vorschau geprüft und liefert sie als Daten.
+                <CoverVorschau
+                  coverId={c.cover_id}
+                  bookId={book.id}
+                  placeholderClassName="library-cover-pick__placeholder"
+                  testId="library-cover"
+                  onSperre={setGesperrt}
+                />
               ) : (
                 <img
                   src={assetUrl(c.preview) ?? undefined}

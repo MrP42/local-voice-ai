@@ -5895,7 +5895,8 @@
         "youtube_no_subtitles": "This video has no subtitles.",
         "youtube_cancelled": "Cancelled.",
         "target_not_empty": "This entry is no longer empty. The link was not added.",
-        "meeting_not_found": "The entry the link was meant for no longer exists."
+        "meeting_not_found": "The entry the link was meant for no longer exists.",
+        "youtube_blocked_local_only": "YouTube is blocked because the rule set is “Local only”: no request goes to YouTube. You can change this in the settings for AI models and providers."
       },
       "player": {
         "region": "YouTube video",
@@ -10323,8 +10324,8 @@
       "online": {
         "search": "Search Open Library",
         "again": "Search Open Library again",
-        "hint": "So far only the audiobook itself was searched. On click the app queries Open Library (openlibrary.org, Internet Archive, USA) and sends {{what}}. It does not load preview images; only when you apply a cover does it fetch that image from covers.openlibrary.org. Without a click nothing leaves this device.",
-        "done": "Searched Open Library (openlibrary.org, Internet Archive, USA); sent were {{what}}. The app does not load preview images; only when you apply a cover does it fetch that image from covers.openlibrary.org.",
+        "hint": "So far only the audiobook itself was searched. On click the app queries Open Library (openlibrary.org, Internet Archive, USA) and sends {{what}}. It then fetches the preview images of the results from covers.openlibrary.org. Without a click nothing leaves this device.",
+        "done": "Searched Open Library (openlibrary.org, Internet Archive, USA); sent were {{what}}. The app fetches the preview images of the results from covers.openlibrary.org.",
         "sendTitle": "the title \"{{title}}\"",
         "sendTitleAuthors": "the title \"{{title}}\" and the authors \"{{authors}}\"",
         "sendIsbnThen": "the ISBN {{isbn}} and, in a second request, {{rest}}",

@@ -5895,7 +5895,8 @@
         "youtube_no_subtitles": "Dieses Video hat keine Untertitel.",
         "youtube_cancelled": "Abgebrochen.",
         "target_not_empty": "Dieser Eintrag ist nicht mehr leer. Der Link wurde nicht übernommen.",
-        "meeting_not_found": "Der Eintrag, in den der Link soll, existiert nicht mehr."
+        "meeting_not_found": "Der Eintrag, in den der Link soll, existiert nicht mehr.",
+        "youtube_blocked_local_only": "YouTube ist gesperrt, weil das Regelwerk auf „Nur lokal“ steht: Es geht keine Anfrage an YouTube. Ändern lässt sich das in den Einstellungen unter „KI-Modelle & Anbieter“."
       },
       "player": {
         "region": "YouTube-Video",
@@ -10323,8 +10324,8 @@
       "online": {
         "search": "Bei Open Library suchen",
         "again": "Erneut bei Open Library suchen",
-        "hint": "Bisher wurde nur im Hörbuch selbst gesucht. Auf Klick fragt die App Open Library an (openlibrary.org, Internet Archive, USA) und sendet dabei {{what}}. Vorschaubilder lädt sie nicht; erst beim Übernehmen holt sie das gewählte Bild von covers.openlibrary.org. Ohne Klick verlässt nichts dieses Gerät.",
-        "done": "Bei Open Library gesucht (openlibrary.org, Internet Archive, USA); gesendet wurden {{what}}. Vorschaubilder lädt die App nicht; erst beim Übernehmen holt sie das gewählte Bild von covers.openlibrary.org.",
+        "hint": "Bisher wurde nur im Hörbuch selbst gesucht. Auf Klick fragt die App Open Library an (openlibrary.org, Internet Archive, USA) und sendet dabei {{what}}. Danach holt sie für die Vorschau die Bilder der Treffer von covers.openlibrary.org. Ohne Klick verlässt nichts dieses Gerät.",
+        "done": "Bei Open Library gesucht (openlibrary.org, Internet Archive, USA); gesendet wurden {{what}}. Die Vorschaubilder der Treffer holt die App von covers.openlibrary.org.",
         "sendTitle": "der Titel „{{title}}“",
         "sendTitleAuthors": "der Titel „{{title}}“ und die Autoren „{{authors}}“",
         "sendIsbnThen": "die ISBN {{isbn}} und in einer zweiten Anfrage {{rest}}",

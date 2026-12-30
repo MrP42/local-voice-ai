@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Search } from "lucide-react";
 import { commands, type LibraryBook, type MetadataCandidate } from "@/bindings";
 import { Button } from "../ui/Button";
+import { CoverVorschau } from "./CoverVorschau";
 
 /** Sprache aus Open Library (ISO 639-2) in Klartext, sonst unverändert. */
 const LANG: Record<string, string> = {
@@ -58,11 +59,13 @@ export const MetadataPicker: React.FC<{
   title: string;
   authors: string[];
   isbn?: string | null;
+  /** Bibliothekseintrag, zu dem gesucht wird; ohne Eintrag `null`. */
+  bookId?: string | null;
   /** Ausgewählt und bestätigt: Metadaten und Cover-Kennung. */
   onApply(patch: MetadataPatch, coverId: number | null): void;
   /** Statt eines Bestätigungsknopfs: Auswahl sofort melden (Dialog). */
   onSelect?(candidate: MetadataCandidate | null): void;
-}> = ({ title, authors, isbn, onApply, onSelect }) => {
+}> = ({ title, authors, isbn, bookId = null, onApply, onSelect }) => {
   const { t } = useTranslation();
   const [state, setState] = useState<
     | { kind: "idle" }
@@ -143,13 +146,15 @@ export const MetadataPicker: React.FC<{
               onClick={() => choose(chosen === i ? null : i)}
               data-testid="library-candidate"
             >
-              {/* Kein direkter Bildabruf aus dem Netz (lva#1384): Platzhalter,
-                  bis der Kern Vorschauen geprüft als Daten liefert. */}
-              <span
+              {/* Kein direkter Bildabruf aus dem Netz (lva#1384): Der Kern
+                  lädt die Vorschau geprüft und liefert sie als Daten. */}
+              <CoverVorschau
+                coverId={c.cover_id}
+                bookId={bookId}
                 className="book-cover"
-                style={{ background: "var(--lib-line)" }}
-                aria-hidden="true"
-                data-testid="library-candidate-placeholder"
+                placeholderClassName="book-cover"
+                placeholderStyle={{ background: "var(--lib-line)" }}
+                testId="library-candidate"
               />
               <strong>{c.title}</strong>
               <span className="library-meta">
