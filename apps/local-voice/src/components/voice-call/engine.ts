@@ -744,11 +744,6 @@ export class VoiceCallEngine {
     this.cb = cb;
     this.cfg = cfg;
     this.taker = new TurnTaker({ ...(cfg.turn ?? DEFAULT_TURN_CONFIG) });
-    try {
-      this.taker.config.debug ||= localStorage.getItem("lva.debug.turn") === "1";
-    } catch {
-      // Diagnose bleibt auch bei gesperrtem Browserspeicher optional.
-    }
     this.session = new OrchestrationSession({
       subscribe: async (id, handler) => {
         await this.ensureListener();
@@ -1271,7 +1266,10 @@ export class VoiceCallEngine {
       this.player.onIdle = () => this.playerLeer();
       await this.ensureListener();
       const capture = await startCapture(ctx, {
-        onFrame: (f) => this.onFrame(f),
+        // Öffnet das Mikrofon erst nach dem Auflegen, gehört sein Ton nicht in den nächsten Anruf.
+        onFrame: (f) => {
+          if (!aborted()) this.onFrame(f);
+        },
       });
       if (aborted()) {
         capture.stop();
@@ -1310,7 +1308,9 @@ export class VoiceCallEngine {
     this.player = null;
     await this.ctx?.close().catch(() => undefined);
     this.ctx = null;
+    // Puffer und Anfangsindex gehören zusammen (lva#1354): sonst schneidet nach einem Neustart jede Äußerung zu spät an.
     this.frames = [];
+    this.firstFrame = this.frameIndex;
     this.utt = null;
     this.held = null;
     this.holdRun++;

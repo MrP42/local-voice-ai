@@ -4,6 +4,7 @@ import {
   minutesErrorDetail,
   progressPercent,
 } from "../src/lib/meetingMinutes";
+import { meetingRow } from "./meetingRow";
 
 // P1k: Protokoll-Reiter mit Vorlagenwahl (auch "Automatisch (nach Inhalt)"),
 // Laufzustand ueber Reiterwechsel (B14) und Warnung bei Luecken. Gegen die
@@ -181,6 +182,10 @@ test.beforeEach(async ({ page }) => {
               return null;
             case "meetings_list":
               return w.__meetings;
+            case "meetings_get":
+              return (
+                w.__meetings.find((m: any) => m.id === args.meetingId) ?? null
+              );
             case "meetings_get_segments":
               return [];
             case "meetings_get_documents":
@@ -279,7 +284,7 @@ const openRecordings = async (page: Page) => {
 
 const openMinutes = async (page: Page) => {
   await openRecordings(page);
-  await page.getByText("Kundentermin Meyer", { exact: true }).click();
+  await meetingRow(page, "Kundentermin Meyer").click();
   await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
 };
 
