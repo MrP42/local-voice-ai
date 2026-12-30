@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { open as openFile } from "@tauri-apps/plugin-dialog";
 import { Check, Globe, ImageIcon, RotateCcw } from "lucide-react";
 import { commands, type CoverCandidate, type LibraryBook } from "@/bindings";
-import { useNetzprofil } from "@/hooks/useNetzprofil";
+import { netzprofilJetzt, useNetzprofil } from "@/hooks/useNetzprofil";
 import { assetUrl } from "@/lib/library/books";
 import { Dialog } from "../ui/Dialog";
 import { Button } from "../ui/Button";
@@ -88,6 +88,9 @@ export const CoverDialog: React.FC<{
   const hinweis = useRef<HTMLParagraphElement>(null);
 
   const search = async (id: string, netz: boolean) => {
+    // Regelwerk vor dem Versand merken; gesperrt oder unbekannt: nichts senden.
+    const vorher = netz ? netzprofilJetzt() : undefined;
+    if (netz && (vorher === undefined || vorher === "local_only")) return;
     const mine = ++ticket.current;
     setState("loading");
     setError(null);
@@ -95,6 +98,9 @@ export const CoverDialog: React.FC<{
     if (netz) setBegonnen(true);
     const r = await commands.libraryCoverCandidates(id, netz);
     if (mine !== ticket.current) return;
+    // Hat der Wechsel des Regelwerks inzwischen begonnen (auch vor dem nächsten
+    // Zeichnen), gilt die Antwort nicht mehr; der Effekt auf `profil` räumt auf.
+    if (netz && netzprofilJetzt() !== vorher) return;
     if (r.status === "ok") {
       setCandidates(r.data);
       setState("done");

@@ -4162,6 +4162,59 @@ test("Cover ändern: der Hinweis nennt genau, was der Kern sendet (ISBN normalis
   await expect(hint).not.toContainText("ISBN 978");
 });
 
+test("Cover ändern: Antwort genau zwischen Beginn des Profilwechsels und dem nächsten Zeichnen wird verworfen", async ({
+  page,
+}) => {
+  await addBooks(page, [richDad()]);
+  await withCandidates(page);
+  await serveCovers(page);
+  await page.goto("/");
+  await page.getByTestId("library-more-book_rd").click();
+  await page.getByTestId("library-cover-book_rd").click();
+  const dialog = page.getByTestId("library-cover-dialog");
+  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(2);
+  const m = "/src/stores/complianceStore.ts";
+  await page.evaluate(async (pfad) => {
+    const w = window as unknown as { __coverHalten: boolean; __profilHalten: boolean };
+    w.__coverHalten = true;
+    w.__profilHalten = true;
+    await import(pfad);
+  }, m);
+  await page.getByTestId("library-cover-online").click();
+  await expect
+    .poll(async () => (await calls(page, "library_cover_candidates")).map((a) => a.online))
+    .toEqual([false, true]);
+  // Im selben Takt: Wechsel beginnt, Antwort trifft ein; React hat noch nicht
+  // gezeichnet. Die Antwort darf nicht übernommen werden.
+  const uebernommen = await page.evaluate(async (pfad) => {
+    const w = window as unknown as { __coverLos: () => void };
+    const store = (await import(pfad)).useComplianceStore;
+    // Jede auch nur kurz gezeichnete Netzkachel zählt.
+    let gesehen = 0;
+    const beob = new MutationObserver((liste) => {
+      for (const m of liste)
+        for (const n of Array.from(m.addedNodes))
+          if (
+            n instanceof Element &&
+            (n.matches('[data-testid="library-cover-placeholder"]') ||
+              n.querySelector('[data-testid="library-cover-placeholder"]'))
+          )
+            gesehen++;
+    });
+    beob.observe(document.body, { childList: true, subtree: true });
+    void store.getState().setProfile("none");
+    w.__coverLos();
+    await new Promise((r) => setTimeout(r, 300));
+    beob.disconnect();
+    return gesehen;
+  }, m);
+  expect(uebernommen).toBe(0);
+  await page.waitForTimeout(300);
+  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(2);
+  await expect(dialog.getByTestId("library-cover-placeholder")).toHaveCount(0);
+  await expect(page.getByTestId("library-cover-online")).toBeDisabled();
+});
+
 test("Cover ändern: Profilwechsel sperrt ab Beginn, verwirft die laufende Netzsuche, der Hinweis bleibt wahr", async ({
   page,
 }) => {
