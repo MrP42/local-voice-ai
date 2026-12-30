@@ -676,11 +676,14 @@ export class VoiceCallEngine {
   private erkennungen = new Set<{
     lauf: Promise<string>;
     gilt: () => boolean;
+    aufgeben: () => void;
   }>();
   /** Das Gespräch wird abgeschlossen (`abschliessen`): kein neuer Ton, keine neue Antwort. */
   private schliesst = false;
   /** Zählt Abschlüsse: ein zurückgenommener darf nichts mehr beenden. */
   private abschluss = 0;
+  /** `abschliessen` hat die Wiedergabe angehalten. */
+  private abschlussPause = false;
   private sentenceHandlers = new Map<string, (e: VoiceCallEvent) => void>();
   private muted = false;
   /** Laufende Text-Anfrage (Textmodus ohne Anruf). */
@@ -1111,10 +1114,14 @@ export class VoiceCallEngine {
    * `onAufnahmeOffen`, eine überholte hinterlässt nichts.
    */
   private erkenne(a: Aufnahme, gilt: () => boolean): Promise<string> {
-    const lauf = invoke<string>("voice_call_transcribe", {
-      pcm16B64: floatToPcm16Base64(a.samples),
+    let aufgeben!: () => void;
+    const lauf = new Promise<string>((liefern, scheitern) => {
+      aufgeben = () => scheitern(new Error("stt.aufgegeben"));
+      invoke<string>("voice_call_transcribe", {
+        pcm16B64: floatToPcm16Base64(a.samples),
+      }).then(liefern, scheitern);
     });
-    const eintrag = { lauf, gilt };
+    const eintrag = { lauf, gilt, aufgeben };
     this.erkennungen.add(eintrag);
     lauf.then(
       () => void this.erkennungen.delete(eintrag),
@@ -1146,6 +1153,12 @@ export class VoiceCallEngine {
     return this.gueltigeErkennungen().length > 0;
   }
 
+  /** Wartet nicht länger auf gültige Erkennungen: sie gelten als gescheitert, spätere Antworten zählen nicht. */
+  async erkennungenAufgeben(): Promise<void> {
+    for (const e of [...this.erkennungen]) if (e.gilt()) e.aufgeben();
+    await new Promise((r) => setTimeout(r));
+  }
+
   /**
    * Schließt das Gespräch ab, ohne aufzulegen (lva#1367): ab sofort kein neuer Ton und keine neue Antwort. Eine
    * begonnene Äußerung wird noch erkannt, die laufende Antwort endet, soweit gehört. Danach ist alles Gesagte
@@ -1154,6 +1167,8 @@ export class VoiceCallEngine {
   async abschliessen(): Promise<void> {
     const nr = ++this.abschluss;
     this.schliesst = true;
+    // Zu hören ist ab sofort nichts mehr, auch wenn auf eine Erkennung noch gewartet wird.
+    if (this.player?.pause()) this.abschlussPause = true;
     this.aeusserungAbschliessen();
     while (this.erkennungOffen) {
       await Promise.allSettled(this.gueltigeErkennungen());
@@ -1172,7 +1187,13 @@ export class VoiceCallEngine {
     this.abschluss++;
     if (!this.schliesst) return;
     this.schliesst = false;
+    const pause = this.abschlussPause;
+    this.abschlussPause = false;
     if (!this.inCall) return;
+    if (pause && !this.held) {
+      this.player?.resume();
+      if (this.turn?.audible && !this.player?.active) this.playerLeer();
+    }
     this.zurueckInsGespraech();
     this.pruefeNachreichen();
   }
@@ -1406,6 +1427,7 @@ export class VoiceCallEngine {
     this.updateCallId = null;
     this.stopped = true;
     this.schliesst = false;
+    this.abschlussPause = false;
     this.abschluss++;
     this.vadFeed.stop();
     this.verwerfeAuftrag();
@@ -1706,7 +1728,9 @@ export class VoiceCallEngine {
     this.holdRun++;
     this.holdBusy = false;
     this.zaehleHaltezeit(turn);
-    this.player?.resume();
+    // Während des Abschließens bleibt es still.
+    if (this.schliesst) this.abschlussPause = true;
+    else this.player?.resume();
     // Setzt die Wiedergabe leer fort (nichts mehr zu spielen), gilt das wie ein Leerlauf des Players: der fertige
     // Schritt endet, sonst läuft die Wartezeit auf das nächste Stück von neuem. In der Pause war sie ausgesetzt, und
     // das Fortsetzen meldet nicht in jedem Fall einen Leerlauf (`resume` ohne `onIdle`).

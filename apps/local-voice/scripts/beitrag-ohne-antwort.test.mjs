@@ -76,6 +76,7 @@ async function gespraech() {
   g.id = `k${++lauf}`;
   // Die Sperre eines früheren gelungenen Sicherns: im Betrieb endet die App.
   store.getState().entsperren();
+  await globalThis.window.__voiceCallEngine?.erkennungenAufgeben();
   store.getState().aufnahmenVerwerfen();
   await store.getState().openConversation(g.id);
   g.engine = globalThis.window.__voiceCallEngine;
@@ -270,6 +271,8 @@ const WEGE_ANRUF = {
     tun: async (g) => {
       await g.anfang(FRAGE);
       await g.sprich(ablehnen("stt.fehler"));
+      // Sonst fragt der Wechsel des Gesprächs danach.
+      S().aufnahmenVerwerfen();
     },
   },
   "weitergesprochen, neue Erkennung ist leer": {
@@ -1144,6 +1147,10 @@ for (const [name, weg] of Object.entries(ERKENNUNGSWEGE)) {
 test("Nicht erkannt, dann gewechselt: erneut erkannt steht der Beitrag im alten Gespräch", async () => {
   const g = await imAnruf();
   await g.sprich(ablehnen("stt"));
+  // Mit der Seite endet der Anruf in jedem Fall, gefragt wird danach.
+  await S().leave();
+  assert.equal(S().state, "idle");
+  assert.equal(S().aufnahmenFrage.anzahl, 1);
   await S().openConversation(`anderes${++lauf}`);
   assert.equal(await gespraechSichern(), false);
   tauri.handlers.voice_call_transcribe = () => "Aus dem alten";
@@ -1203,10 +1210,11 @@ test("Während des Sicherns ist alles gesperrt, danach geht alles wieder, das Mi
   assert.equal(ende.ergebnis, undefined);
   S().entsperren();
   await settle();
+  await stt[0].liefern("Spät");
   assert.equal(verlassen, true, "das Verlassen wird nachgeholt");
+  assert.deepEqual(g.gespeichert(), ["Spät"]);
   assert.equal(S().muted, true);
   S().setMuted(false);
-  await stt[0].liefern("Spät");
   assert.equal(ende.ergebnis, false, "ein zurückgenommenes Sichern gilt nicht");
   await S().startCall();
   assert.notEqual(S().state, "idle");
@@ -1335,6 +1343,188 @@ for (const [notizen, gespraechStand, hinweis] of [
     assert.equal(await sichernVorEnde(), null);
     assert.deepEqual(g.gespeichert(), ["Eins"]);
   });
+
+/** Jeder Weg, auf dem ein Anruf ohne das Ende der App endet (lva#1376); `bleibt`: das Gespräch wechselt nicht. */
+const ABGAENGE = {
+  Auflegen: { tun: () => S().stopCall(), bleibt: true },
+  "anderes Gespräch": { tun: () => S().openConversation(`anderes${++lauf}`) },
+  "neues Gespräch": { tun: () => S().newConversation() },
+  "neues Projektgespräch": {
+    tun: () => S().newProjectConversation("p1", null),
+  },
+  "Tastenkürzel ins Hauptgespräch": { tun: () => S().toggleMainCall() },
+  Archivieren: { tun: () => S().archive(S().conversationId) },
+};
+for (const [name, { tun, bleibt }] of Object.entries(ABGAENGE)) {
+  const mittenImSatz = async () => {
+    const g = await imAnruf();
+    const stt = erkennungen();
+    g.ton(700, 0.1, 0.9);
+    const lauf = { fertig: false };
+    void tun().then(() => (lauf.fertig = true));
+    assert.equal(stt.length, 1, "erkannt wird sofort");
+    await settle();
+    assert.equal(lauf.fertig, false);
+    assert.equal(S().conversationId, g.id, "noch im alten Gespräch");
+    return { g, stt, lauf };
+  };
+  const gewechselt = async (g, lauf) => {
+    await settle();
+    assert.equal(lauf.fertig, true);
+    assert.equal(S().sichert, false);
+    assert.equal(S().conversationId === g.id, !!bleibt);
+    assert.deepEqual(g.zeilen(), bleibt ? g.gespeichert() : []);
+    assert.equal(g.anfragen.length, 0, "keine neue Antwort");
+    await S().stopCall();
+    assert.equal(S().state, "idle");
+  };
+  test(`${name} mitten im Satz: der Beitrag steht genau einmal im alten Gespräch, ohne Antwort`, async () => {
+    const { g, stt, lauf } = await mittenImSatz();
+    await stt[0].liefern("Noch schnell");
+    assert.deepEqual(g.gespeichert(), ["Noch schnell"]);
+    await gewechselt(g, lauf);
+  });
+  test(`${name}, die Erkennung scheitert: „Zurück“ lässt den Anruf laufen, Verwerfen führt zu Ende`, async () => {
+    const { g, stt, lauf } = await mittenImSatz();
+    await stt[0].scheitern();
+    assert.deepEqual(S().aufnahmenFrage, { anzahl: 1, laeuft: false });
+    assert.equal(lauf.fertig, false);
+    S().aufnahmenZurueck();
+    await settle();
+    assert.equal(lauf.fertig, true);
+    assert.equal(S().conversationId, g.id);
+    assert.equal(S().state, "listening");
+    assert.equal(S().switching, false);
+    assert.equal(S().sichert, false);
+    assert.equal(S().aufnahmenFrage, null);
+    // Das Mikrofon ist wieder offen.
+    g.ton(2000, 0, 0.01);
+    g.ton(700, 0.1, 0.9);
+    assert.equal(S().state, "hearing");
+    const zweiter = { fertig: false };
+    void tun().then(() => (zweiter.fertig = true));
+    await settle();
+    await stt.at(-1).liefern("Danach");
+    assert.equal(S().aufnahmenFrage.anzahl, 1);
+    S().aufnahmenVerwerfen();
+    assert.deepEqual(g.gespeichert(), ["Danach"]);
+    await gewechselt(g, zweiter);
+  });
+  test(`${name}, die Erkennung antwortet nicht: nach der Frist fragt die App, erneut erkannt steht der Beitrag einmal da`, async () => {
+    const uhr = beendenFristen();
+    try {
+      const { g, stt, lauf } = await mittenImSatz();
+      await uhr.ablauf(7000);
+      assert.deepEqual(S().aufnahmenFrage, { anzahl: 1, laeuft: false });
+      await stt[0].liefern("Zu spät");
+      assert.deepEqual(g.gespeichert(), []);
+      void S().aufnahmenErkennen();
+      await stt[1].liefern("Doch noch");
+      assert.deepEqual(g.gespeichert(), ["Doch noch"]);
+      await gewechselt(g, lauf);
+    } finally {
+      uhr.zurueck();
+    }
+  });
+}
+
+test("Auflegen, die Datenbank ist gestört: aufgelegt wird trotzdem, der Beitrag kommt nach", async () => {
+  const g = await imAnruf();
+  const db = gestoert("conversation_append_entry");
+  const stt = erkennungen();
+  g.ton(700, 0.1, 0.9);
+  void S().stopCall();
+  await stt[0].liefern("Eins");
+  assert.equal(S().state, "idle");
+  assert.equal(S().aufnahmenFrage, null);
+  assert.ok(S().saveError);
+  db.heil();
+  assert.equal(await gespraechSichern(), true);
+  assert.deepEqual(g.gespeichert(), ["Eins"]);
+});
+
+for (const [name, laeuftWieder] of [
+  ["angehaltene Antwort", false],
+  ["Antwort, die nach der Haltefrist weiterläuft", true],
+])
+  test(`Auflegen beim Unterbrechen (${name}): es ist sofort still und bleibt es, solange die Erkennung läuft`, async () => {
+    const frist = TUNING.holdSttMaxMs;
+    try {
+      if (laeuftWieder) TUNING.holdSttMaxMs = 5;
+      const g = await imAnruf();
+      antwortet(g);
+      await g.sprich("Frage");
+      const stt = erkennungen();
+      g.ton(700, 0.1, 0.9);
+      g.ton(2500, 0, 0.01);
+      await settle();
+      const { player } = g.engine;
+      assert.equal(player.active, true);
+      assert.equal(player.paused, !laeuftWieder);
+      let weiter = 0;
+      player.resume = () => void weiter++;
+      void S().stopCall();
+      assert.equal(player.paused, true);
+      await stt[0].liefern("mhm");
+      assert.equal(weiter, 0, "auch ein Rückmeldelaut setzt nichts fort");
+      assert.equal(S().state, "idle");
+      assert.equal(player.active, false);
+    } finally {
+      TUNING.holdSttMaxMs = frist;
+    }
+  });
+
+test("Verlassen der Seite, die Erkennung antwortet nicht: aufgelegt wird, gefragt wird danach", async () => {
+  const uhr = beendenFristen();
+  try {
+    const g = await imAnruf();
+    erkennungen();
+    g.ton(700, 0.1, 0.9);
+    void S().leave();
+    await settle();
+    await uhr.ablauf(7000);
+    assert.equal(S().state, "idle");
+    assert.equal(S().active, false);
+    assert.deepEqual(S().aufnahmenFrage, { anzahl: 1, laeuft: false });
+  } finally {
+    uhr.zurueck();
+  }
+});
+
+test("Löschen des offenen Gesprächs fragt nicht nach seinem Ton, erst wenn das Löschen scheitert", async () => {
+  for (const scheitert of [false, true]) {
+    const g = await imAnruf();
+    await g.sprich(ablehnen("stt"));
+    tauri.handlers.conversation_delete = scheitert
+      ? ablehnen("db")
+      : () => null;
+    await S().remove(g.id);
+    assert.equal(S().state, "idle");
+    assert.notEqual(S().conversationId, g.id);
+    assert.equal(S().aufnahmenFrage?.anzahl, scheitert ? 1 : undefined);
+    assert.equal(await gespraechSichern(), !scheitert);
+  }
+});
+
+test("App-Ende, während beim Auflegen gefragt wird: das App-Ende übernimmt, der Anruf läuft weiter", async () => {
+  const g = await imAnruf();
+  await g.sprich(ablehnen("stt"));
+  let fertig = false;
+  void S()
+    .stopCall()
+    .then(() => (fertig = true));
+  await settle();
+  assert.equal(S().aufnahmenFrage.anzahl, 1);
+  assert.equal(await gespraechSichern(), false);
+  await settle();
+  assert.equal(fertig, true);
+  assert.equal(S().state, "listening");
+  assert.equal(S().sichert, false);
+  assert.equal(S().aufnahmenFrage.anzahl, 1, "gefragt wird weiter");
+  S().aufnahmenVerwerfen();
+  await S().stopCall();
+  assert.equal(S().state, "idle");
+});
 
 // Die Meldungen (sonner) schließen mit dem nächsten Bild.
 globalThis.requestAnimationFrame ??= (fn) => setTimeout(fn);
