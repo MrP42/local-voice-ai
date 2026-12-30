@@ -1471,7 +1471,6 @@ async fn localhost_ipv4_unvollstaendig_kein_ausweichen() {
         Reply::stream(
             vec![br#"{"details":{}}"#.to_vec()],
             Duration::ZERO,
-            "application/json",
             StreamEnd::Abort,
         ),
     ] {
