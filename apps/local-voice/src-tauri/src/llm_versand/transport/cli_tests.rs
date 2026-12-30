@@ -1015,3 +1015,34 @@ fn ein_cli_fehler_der_fassade_traegt_keinen_stderr_text_und_das_log_auch_nicht()
         "Fremdtext im Log: {zeilen:?}"
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fremde_buchzuordnung_sperrt_cli_vor_prozessstart() {
+    use crate::projekte::tests_p4::{freie_seite_neben_personal_buch, seite_extern_ersetzen};
+
+    let (_e, meta, schutz) = freie_seite_neben_personal_buch().await;
+    seite_extern_ersetzen(&meta);
+    let (fehler, gestartet) = tokio::task::spawn_blocking(move || {
+        let fake = claude_fake(GOOD_CLAUDE);
+        let fehler = call_mit_schutz(
+            Cli::Claude,
+            &fake.bin,
+            "sonnet",
+            Some("Systemtext"),
+            "Nutzdaten",
+            Duration::from_secs(30),
+            &CallOptions::default(),
+            Some(schutz),
+        )
+        .unwrap_err();
+        (fehler, fake.started())
+    })
+    .await
+    .unwrap();
+    assert!(!gestartet);
+    assert_eq!(
+        super::super::cli_chat::klassifiziere(Cli::Claude, &fehler),
+        crate::llm_versand::VersandFehler::gesperrt(crate::llm_versand::fehler::grund::NUR_LOKAL)
+    );
+}

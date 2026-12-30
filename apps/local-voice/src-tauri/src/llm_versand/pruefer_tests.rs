@@ -65,6 +65,34 @@ fn gesperrt_mit(ergebnis: Result<Geprueft, VersandFehler>) -> VersandFehler {
 
 fn ist_send_sync<T: Send + Sync>() {}
 
+/// Die Freigabe stammt noch aus „EU“. Vor der Übergabe gilt „Nur lokal“.
+#[tokio::test]
+async fn wechsel_auf_nur_lokal_vor_der_uebergabe_sperrt_nur_die_cloud() {
+    let data = tempfile::tempdir().unwrap();
+    let pfad = data.path().join("profil.json");
+    let profil = |wert: &str| {
+        let roh = serde_json::json!({"settings":{"compliance_profile":wert}});
+        std::fs::write(&pfad, roh.to_string()).unwrap();
+    };
+    profil("eu");
+    crate::projekte::versandschutz::testprofil(&pfad);
+    for ziel in [cloud(), cli()] {
+        let quellen = Quellen::keine();
+        profil("eu");
+        let frei = Versandfreigabe::ausstellen(&ziel, &quellen);
+        assert!(frei.uebergabe(&ziel, &quellen).await.is_ok());
+        let frei = Versandfreigabe::ausstellen(&ziel, &quellen);
+        profil("local_only");
+        assert_eq!(
+            frei.uebergabe(&ziel, &quellen).await.err(),
+            Some(gesperrt(grund::NUR_LOKAL))
+        );
+    }
+    let quellen = Quellen::keine();
+    let frei = Versandfreigabe::ausstellen(&lokal(), &quellen);
+    assert!(frei.uebergabe(&lokal(), &quellen).await.is_ok());
+}
+
 // ---------------------------------------------------------------------------
 // Vier Grundfälle
 // ---------------------------------------------------------------------------

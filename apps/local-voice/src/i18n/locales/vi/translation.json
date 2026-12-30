@@ -1,6 +1,20 @@
 {
   "voiceCall": {
+    "aufnahmen": {
+      "titel": "Không nhận dạng được giọng nói",
+      "text": "Không thể nhận dạng lời nói này. Bản ghi vẫn còn trong bộ nhớ.",
+      "erneut": "Nhận dạng lại",
+      "zurueck": "Quay lại",
+      "verwerfen": "Bỏ"
+    },
+    "speichern": {
+      "titel": "Tin nhắn chưa được lưu",
+      "text": "Không thể lưu toàn bộ cuộc trò chuyện. Tin nhắn vẫn còn trong bộ nhớ.",
+      "erneut": "Thử lại",
+      "trotzdem": "Kết thúc cuộc gọi mà không lưu"
+    },
     "fehler": {
+      "beenden_offen": "Không thể lưu toàn bộ cuộc trò chuyện. Local Voice vẫn mở.",
       "titel": "No answer",
       "cli_missing": "CLI is missing.",
       "cli_login": "CLI is not signed in.",

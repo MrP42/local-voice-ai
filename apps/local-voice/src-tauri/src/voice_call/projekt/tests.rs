@@ -12,7 +12,8 @@ use super::*;
 use crate::conversations::store::{ConversationStore, ProjectBinding};
 use crate::projekte::kontext::KontextForm;
 use crate::projekte::tests_p4c::{
-    buch, env, env_echt, env_mit, freigeschaltet, projekt, seite, ziel, Env, GEHEIM,
+    buch, buch_auf_platte, env, env_echt, env_mit, freigeschaltet, leerer_raum, projekt, seite,
+    suite_projekt, szene_mit, ziel, Env, GEHEIM, P,
 };
 use crate::projekte::tor::{CODE_KLASSE, ENTZOGEN_ANTWORT_PROJEKT};
 use crate::projekte::tor_herkunft::{self, Register};
@@ -440,6 +441,15 @@ fn verlauf_aus_der_oberflaeche_gilt_nur_ueber_das_register_auch_umetikettiert() 
             )
             .await
             .unwrap();
+            // Für die Prüfung der Antwortmarken muss der Text auch als Frage bekannt sein.
+            durch(
+                &e,
+                &weg,
+                &FakeBote::default(),
+                anfrage(&p, &g, art, &format!("pt-u0-{art:?}"), verlauf(&r1)),
+            )
+            .await
+            .unwrap();
             seite(&e, "s2", BELEG);
             e.dienst.seite_zuordnen(&p, "s2").await.unwrap();
             ausschalten(&e, &p, "s1").await;
@@ -463,7 +473,7 @@ fn verlauf_aus_der_oberflaeche_gilt_nur_ueber_das_register_auch_umetikettiert() 
             )
             .await
             .unwrap();
-            let prompt = weg.prompt(1);
+            let prompt = weg.prompt(2);
             assert_eq!(
                 prompt.matches(GEHEIM).count(),
                 0,
@@ -508,7 +518,7 @@ fn unbekannter_zwischenstand_des_denkers_wird_verworfen() {
 // ---------------------------------------------------------------- Versandrennen und Abbruch
 
 #[test]
-fn widerruf_mitten_im_strom_zeigt_nichts_und_registriert_nichts() {
+fn widerruf_mitten_im_strom_zeigt_nichts_und_registriert_nur_die_frage() {
     lauf(async {
         for art in ARTEN {
             let e = env().await;
@@ -530,7 +540,8 @@ fn widerruf_mitten_im_strom_zeigt_nichts_und_registriert_nichts() {
                 "{art:?}: die Oberfläche nimmt den Text weg"
             );
             assert!(!bote.geliefert(), "{art:?}: nichts gezeigt oder gesprochen");
-            assert_eq!(register_anzahl(&e), 0, "{art:?}: nichts registriert");
+            assert_eq!(register_anzahl(&e), 1, "{art:?}: nur die Frage");
+            assert!(im_register(&e, "g1", FRAGE));
             assert_eq!(weg.aufrufe(), 1);
             assert_eq!(e.tor.offene_laeufe(), 0);
             assert!(!laeuft(&id) && !markiert(&id), "{art:?}: aufgeräumt");
@@ -560,7 +571,8 @@ fn widerruf_nach_dem_strom_und_vor_dem_abschluss_verwirft_die_antwort() {
             assert_eq!(r, Ok(String::new()), "{art:?}");
             assert!(bote.gab("revoked"), "{art:?}");
             assert!(!bote.geliefert(), "{art:?}: verspätet heißt nichts zeigen");
-            assert_eq!(register_anzahl(&e), 0, "{art:?}");
+            assert_eq!(register_anzahl(&e), 1, "{art:?}");
+            assert!(im_register(&e, "g1", FRAGE));
             assert_eq!(e.tor.offene_laeufe(), 0);
         }
     });
@@ -611,7 +623,8 @@ fn widerruf_durch_den_dienst_trifft_den_laufenden_projektlauf() {
         assert!(bote.gab("revoked"));
         assert!(!bote.geliefert());
         assert!(e.widerrufe.lock().unwrap().contains(&p));
-        assert_eq!(register_anzahl(&e), 0);
+        assert_eq!(register_anzahl(&e), 1);
+        assert!(im_register(&e, "g1", FRAGE));
         assert_eq!(e.tor.offene_laeufe(), 0);
         assert!(!laeuft(&id) && !markiert(&id));
     });
@@ -655,7 +668,7 @@ fn widerruf_trifft_nur_die_genannten_anfragen() {
 }
 
 #[test]
-fn abbruch_der_oberflaeche_sendet_nichts_und_registriert_nichts() {
+fn abbruch_der_oberflaeche_registriert_nur_die_frage() {
     lauf(async {
         for art in ARTEN {
             let e = env().await;
@@ -677,7 +690,8 @@ fn abbruch_der_oberflaeche_sendet_nichts_und_registriert_nichts() {
                 !bote.gab("revoked"),
                 "{art:?}: der Abbruch kam von der Oberfläche selbst"
             );
-            assert_eq!(register_anzahl(&e), 0);
+            assert_eq!(register_anzahl(&e), 1);
+            assert!(im_register(&e, "g1", FRAGE));
             assert_eq!(e.tor.offene_laeufe(), 0);
             assert!(!laeuft(&id));
         }
@@ -739,7 +753,7 @@ fn langsames_modell_sendet_inhaltsfreie_lebenszeichen_und_nichts_vor_dem_urteil(
 }
 
 #[test]
-fn abbruch_waehrend_des_urteils_des_tors_registriert_und_meldet_nichts() {
+fn abbruch_waehrend_des_urteils_des_tors_registriert_nur_die_frage() {
     lauf(async {
         for art in ARTEN {
             let e = env().await;
@@ -753,7 +767,8 @@ fn abbruch_waehrend_des_urteils_des_tors_registriert_und_meldet_nichts() {
             assert_eq!(weg.aufrufe(), 1, "{art:?}: der Versand lief");
             assert!(!bote.geliefert(), "{art:?}: nichts gezeigt");
             assert!(!bote.gab("revoked") && !bote.gab("failed"), "{art:?}");
-            assert_eq!(register_anzahl(&e), 0, "{art:?}: nichts registriert");
+            assert_eq!(register_anzahl(&e), 1, "{art:?}: nur die Frage");
+            assert!(im_register(&e, "g1", FRAGE));
             assert!(!im_register(&e, "g1", FREIGEGEBEN), "{art:?}");
             assert_eq!(e.tor.offene_laeufe(), 0);
             assert!(!laeuft(&id) && !markiert(&id), "{art:?}");
@@ -922,7 +937,12 @@ fn gleichzeitige_laeufe_im_selben_gespraech_verlieren_keinen_registereintrag() {
         );
         let (r1, r2) = (r1.unwrap(), r2.unwrap());
         assert_ne!(r1, r2);
-        assert_eq!(register_anzahl(&e), 2, "beide Antworten sind eingetragen");
+        assert_eq!(
+            register_anzahl(&e),
+            4,
+            "beide Fragen und Antworten sind eingetragen"
+        );
+        assert!(im_register(&e, "g1", FRAGE) && im_register(&e, "g1", FRAGE2));
         assert!(im_register(&e, "g1", &r1) && im_register(&e, "g1", &r2));
         assert_eq!(e.tor.offene_laeufe(), 0);
     });
@@ -950,7 +970,8 @@ fn fehler_des_modells_gibt_failed_und_nichts_sonst() {
                 !bote.geliefert(),
                 "{art:?}: bruchstückhafter Text wird nie gezeigt"
             );
-            assert_eq!(register_anzahl(&e), 0);
+            assert_eq!(register_anzahl(&e), 1);
+            assert!(im_register(&e, "g1", FRAGE));
             assert_eq!(e.tor.offene_laeufe(), 0);
             assert!(!laeuft(&id) && !markiert(&id));
         }
@@ -998,6 +1019,7 @@ fn registerfehler_beim_abschluss_zeigt_nichts() {
             // scheitern, ohne dass die Datei als „fehlt“ gilt.
             let pfad = e.ordner.join(tor_herkunft::DATEI);
             weg.haken(move |_| {
+                std::fs::rename(&pfad, pfad.with_extension("vorher")).unwrap();
                 std::fs::create_dir(&pfad).unwrap();
                 false
             });
@@ -1143,6 +1165,138 @@ fn gesetzte_sperre_der_projekt_ki_sendet_nichts_und_meldet_es() {
 // ---------------------------------------------------------------- Ziel, Stufe, Adresse
 
 #[test]
+fn herabstufung_nach_neustart_setzt_nur_an_der_cloud_zurueck() {
+    lauf(async {
+        for art in ARTEN {
+            let s = leerer_raum("PERSONAL", false, ziel(true));
+            s.kontext
+                .setzen(&[("s1", Klasse::Internal, BELEG)], &[], "st1");
+            let weg = FakeWeg::mit(&[ANTWORT]);
+            let r1 = durchlauf(
+                &s.tor,
+                weg.as_ref(),
+                &FakeBote::default(),
+                anfrage(P, "g1", art, "pt-h1", verlauf(GEHEIM)),
+            )
+            .await
+            .unwrap();
+            let neu = szene_mit(
+                suite_projekt("INTERNAL"),
+                ziel(true),
+                Some(s.dir.path().to_path_buf()),
+            );
+            neu.kontext
+                .setzen(&[("s1", Klasse::Internal, BELEG)], &[], "st2");
+            let nachrichten = vec![
+                nm("system", SYSTEM),
+                nm("user", GEHEIM),
+                nm("assistant", &r1),
+                nm("user", FRAGE2),
+            ];
+            let lokal = FakeBote::default();
+            durchlauf(
+                &neu.tor,
+                weg.as_ref(),
+                &lokal,
+                anfrage(P, "g1", art, "pt-h2", nachrichten.clone()),
+            )
+            .await
+            .unwrap();
+            assert!(weg.prompt(1).contains(GEHEIM));
+            assert!(weg.prompt(1).contains(&r1));
+            assert!(lokal.hinweis("projekt.zurueckgesetzt").is_none());
+            neu.ziele.setzen(ziel(false));
+            let cloud = FakeBote::default();
+            durchlauf(
+                &neu.tor,
+                weg.as_ref(),
+                &cloud,
+                anfrage(P, "g1", art, "pt-h3", nachrichten),
+            )
+            .await
+            .unwrap();
+            assert_eq!(weg.gesehen(2).nachrichten.len(), 2);
+            assert!(!weg.prompt(2).contains(GEHEIM));
+            assert!(!weg.prompt(2).contains(&r1));
+            assert!(weg.prompt(2).contains(FRAGE2));
+            assert_eq!(
+                cloud.hinweis("projekt.zurueckgesetzt").unwrap()["zurueckgesetzt"],
+                true
+            );
+        }
+    });
+}
+
+#[test]
+fn interne_cloud_folgefragen_behalten_den_verlauf() {
+    lauf(async {
+        for art in ARTEN {
+            let e = env().await;
+            let p = projekt_mit(&e, Klasse::Internal, &[("s1", BELEG)]).await;
+            let weg = FakeWeg::mit(&[ANTWORT]);
+            let mut nachrichten = vec![nm("system", SYSTEM)];
+            for (i, frage) in [FRAGE, FRAGE2, "Wann endet die Frist genau?"]
+                .iter()
+                .enumerate()
+            {
+                nachrichten.push(nm("user", frage));
+                let bote = FakeBote::default();
+                let a = anfrage(&p, "g1", art, &format!("pt-folge-{i}"), nachrichten.clone());
+                let antwort = durch(&e, &weg, &bote, a).await.unwrap();
+                assert!(!weg.gesehen(i).lokal);
+                assert_eq!(weg.gesehen(i).nachrichten.len(), nachrichten.len());
+                for n in nachrichten.iter().skip(1) {
+                    assert!(weg.prompt(i).contains(&n.content));
+                }
+                assert!(bote.hinweis("projekt.zurueckgesetzt").is_none());
+                nachrichten.push(nm("assistant", &antwort));
+            }
+        }
+    });
+}
+
+#[test]
+fn cloud_ersetzt_persoenliche_antwort_nach_ausschalten_ohne_lokale_adresse() {
+    lauf(async {
+        for art in ARTEN {
+            let s = leerer_raum("INTERNAL", false, ziel(true));
+            s.kontext
+                .setzen(&[("s1", Klasse::Personal, &geheimer_beleg())], &[], "st1");
+            let weg = FakeWeg::mit(&[&geheime_antwort()]);
+            let r1 = durchlauf(
+                &s.tor,
+                weg.as_ref(),
+                &FakeBote::default(),
+                anfrage(P, "g1", art, "pt-p1", verlauf(FRAGE)),
+            )
+            .await
+            .unwrap();
+            assert!(r1.contains(GEHEIM));
+            s.kontext
+                .setzen(&[("s2", Klasse::Internal, BELEG)], &[], "st2");
+            s.ziele.setzen(ziel(false));
+            weg.setze(&[ANTWORT]);
+            let bote = FakeBote::default();
+            let nachrichten = vec![
+                nm("system", SYSTEM),
+                nm("assistant", &r1),
+                nm("user", FRAGE2),
+            ];
+            let a = anfrage(P, "g1", art, "pt-p2", nachrichten);
+            assert_eq!(
+                durchlauf(&s.tor, weg.as_ref(), &bote, a).await.unwrap(),
+                FREIGEGEBEN
+            );
+            assert!(!weg.gesehen(1).lokal);
+            assert_eq!(weg.gesehen(1).adresse, Ok(None));
+            assert!(weg.prompt(1).contains(ENTZOGEN_ANTWORT_PROJEKT));
+            assert!(!weg.prompt(1).contains(GEHEIM));
+            assert!(bote.hinweis("projekt.entzogen").is_some());
+        }
+    });
+}
+
+#[test]
 fn zielwechsel_von_lokal_zu_cloud_mit_personal_herkunft() {
     lauf(async {
         for art in ARTEN {
@@ -1190,26 +1344,37 @@ fn zielwechsel_von_lokal_zu_cloud_mit_personal_herkunft() {
             assert!(bote2.hinweis(CODE_KLASSE).is_some());
             assert_eq!(weg.aufrufe(), 1, "{art:?}: nichts ging an die Cloud");
 
-            // Der Eintrag wird ausgeschaltet: Die Antwort mit persönlicher Herkunft wird ersetzt.
+            // Auch ohne den Eintrag bleibt der Raum PERSONAL: Die Raumklasse sperrt die Cloud weiter
+            // (lva#1242 X3).
             ausschalten(&e, &p, "s1").await;
             weg.setze(&["Welche Frist meinst du genau?"]);
+            let fehler = durch(
+                &e,
+                &weg,
+                &FakeBote::default(),
+                anfrage(&p, &g, art, &format!("pt-t3-{art:?}"), nachrichten.clone()),
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                fehler.starts_with(&format!("{CODE_KLASSE}:")),
+                "{art:?}: {fehler}"
+            );
+            assert_eq!(weg.aufrufe(), 1, "{art:?}: nichts ging an die Cloud");
+
+            // Zurück zum lokalen Ziel: Die Antwort mit ausgeschalteter Herkunft wird ersetzt.
+            e.ziele.setzen(ziel(true));
             let bote3 = FakeBote::default();
             durch(
                 &e,
                 &weg,
                 &bote3,
-                anfrage(&p, &g, art, &format!("pt-t3-{art:?}"), nachrichten),
+                anfrage(&p, &g, art, &format!("pt-t4-{art:?}"), nachrichten),
             )
             .await
             .unwrap();
             assert_eq!(weg.aufrufe(), 2);
-            let g1 = weg.gesehen(1);
-            assert!(!g1.lokal);
-            assert_eq!(
-                g1.adresse,
-                Ok(None),
-                "eine Cloud-Adresse kommt nicht aus pinned_local"
-            );
+            assert!(weg.gesehen(1).lokal);
             assert_eq!(weg.prompt(1).matches(GEHEIM).count(), 0, "{art:?}");
             assert!(weg.prompt(1).contains(ENTZOGEN_ANTWORT_PROJEKT));
             assert_eq!(bote3.hinweis("projekt.entzogen").unwrap()["entzogen"], 1);
@@ -1682,6 +1847,600 @@ fn projekt_id_bleibt_nach_aenderungen_am_gespraech_unveraendert() {
     );
 }
 
+// ---------------------------------------------------------------- Netzstimme
+
+fn stimmpruefung(
+    store: &Arc<ConversationStore>,
+    tor: &Arc<ProjektTor>,
+    g: Option<&str>,
+    id: Option<&str>,
+    text: &str,
+    satz: bool,
+) -> StimmPruefung {
+    let art = if satz {
+        StimmText::Satz(Some(0))
+    } else {
+        StimmText::Zeile
+    };
+    let mut p = StimmPruefung::zuordnen(Some(store.clone()), g, id, text, art, false);
+    p.tor = Some(tor.clone());
+    p
+}
+
+async fn beide_stimmen(text: &str, satz: &StimmPruefung, zeile: &StimmPruefung, erlaubt: bool) {
+    use crate::managers::tts::attrappe::Gespraech;
+    let direkt = Gespraech::neu();
+    let vorlesen = Gespraech::neu();
+    direkt.netzstimme();
+    vorlesen.netzstimme();
+    let wav = direkt.haeppchen(text, satz).await;
+    let gelesen = vorlesen.vorlesen(text, zeile).await;
+    // Die Attrappe erhält den Text nach der Tag- und Datumsaufbereitung.
+    let gesprochen = crate::managers::tts::protocol::strip_tag_spans(text);
+    let gesprochen = crate::managers::tts::abbreviations::expand_if_german(&gesprochen);
+    if erlaubt {
+        wav.unwrap();
+        gelesen.unwrap();
+        assert_eq!(direkt.auftraege(), [gesprochen.clone()]);
+        assert_eq!(vorlesen.auftraege(), [gesprochen]);
+    } else {
+        assert!(wav.unwrap_err().starts_with(CODE_KLASSE));
+        assert!(gelesen.unwrap_err().starts_with(CODE_KLASSE));
+        assert!(direkt.auftraege().is_empty());
+        assert!(vorlesen.auftraege().is_empty());
+        let lokal = Gespraech::neu();
+        lokal.haeppchen(text, satz).await.unwrap();
+        lokal.vorlesen(text, zeile).await.unwrap();
+        assert_eq!(lokal.auftraege(), [gesprochen]);
+    }
+}
+
+async fn netzhaeppchen(text: &str, p: &StimmPruefung, erlaubt: bool) {
+    let stimme = crate::managers::tts::attrappe::Gespraech::neu();
+    stimme.netzstimme();
+    let wav = stimme.haeppchen(text, p).await;
+    if erlaubt {
+        wav.unwrap();
+        assert_eq!(stimme.auftraege().len(), 1);
+    } else {
+        assert!(wav.unwrap_err().starts_with(CODE_KLASSE));
+        assert!(stimme.auftraege().is_empty());
+    }
+}
+
+#[test]
+fn buchstimme_klasse_und_zuordnung_im_lauf() {
+    lauf(async {
+        use wai_projekte::Klasse;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(ConversationStore::open(&dir.path().join("gespraeche.db")).unwrap());
+        let text = "Ein Satz aus dem Buch.";
+        for klasse in [Klasse::Public, Klasse::Internal, Klasse::Personal] {
+            let (seite, aktuell) = Seitenbindung::test(klasse);
+            let id = format!("pt-buch-{klasse:?}");
+            buchstimme(&id, text, &seite);
+            let p = StimmPruefung::zuordnen(
+                Some(store.clone()),
+                None,
+                Some(&id),
+                text,
+                StimmText::Satz(None),
+                false,
+            );
+            netzhaeppchen(text, &p, klasse <= Klasse::Internal).await;
+            aktuell.store(
+                Klasse::Personal.zahl(),
+                std::sync::atomic::Ordering::Release,
+            );
+            netzhaeppchen(text, &p, false).await;
+        }
+    });
+}
+
+#[test]
+fn vorlesen_ohne_kennung_und_sofort_mit_steuermarke() {
+    lauf(async {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(ConversationStore::open(&dir.path().join("gespraeche.db")).unwrap());
+        let g = store.create(None).unwrap().id;
+        let id = "pt-sofort-kennung";
+        let lauf = freie_stimme_aus_speicher(&store, id, Some(&g)).unwrap();
+        let roh = "**ANTWORT:**  Guten\n Morgen! WEITER: später";
+        crate::voice_call::turn::sofort_freigeben(&lauf, roh);
+        let text = "Guten Morgen!";
+        for art in [StimmText::Satz(None), StimmText::Zeile] {
+            let p =
+                StimmPruefung::zuordnen(Some(store.clone()), Some(&g), Some(id), text, art, false);
+            netzhaeppchen(text, &p, true).await;
+        }
+        let roh_pruefung = StimmPruefung::zuordnen(
+            Some(store.clone()),
+            Some(&g),
+            Some(id),
+            roh,
+            StimmText::Satz(None),
+            false,
+        );
+        netzhaeppchen(roh, &roh_pruefung, false).await;
+        let mut ohne =
+            StimmPruefung::zuordnen(Some(store), None, None, &text, StimmText::Zeile, false);
+        ohne.vorlese_kennung();
+        netzhaeppchen(&text, &ohne, false).await;
+    });
+}
+
+#[test]
+fn netzstimme_seiten_und_feste_ansagen_vor_dem_modelllauf() {
+    lauf(async {
+        let store = Arc::new(ConversationStore::open_in_memory().unwrap());
+        let frei = store.create(None).unwrap().id;
+        let g = store.create_in_project(None, P).unwrap().id;
+        let id = "pt-buchstimme";
+        let text = "Die nächste Seite beginnt hier.";
+        let s = leerer_raum("INTERNAL", false, ziel(true));
+        let p = |g: Option<&str>, id: &str, text: &str| {
+            StimmPruefung::zuordnen(
+                Some(store.clone()),
+                g,
+                Some(id),
+                text,
+                StimmText::Satz(None),
+                false,
+            )
+        };
+        let zeile = stimmpruefung(&store, &s.tor, Some(&frei), Some(id), text, false);
+        netzhaeppchen("Lauter.", &p(Some(&frei), id, "Lauter."), false).await;
+        freie_stimme_aus_speicher(&store, "pt-ansage", Some(&frei)).unwrap();
+        netzhaeppchen("Lauter.", &p(Some(&frei), "pt-ansage", "Lauter."), true).await;
+        beide_stimmen(text, &p(Some(&frei), id, text), &zeile, false).await;
+        netzhaeppchen(text, &p(None, id, text), false).await;
+        netzhaeppchen("Lauter.", &p(None, id, "Lauter."), false).await;
+        // Ein Buchbefehl wird erst nach der Prüfung der Seite und des Wortlauts gemerkt.
+        let befehl = "Auch spätere Kapitel einbeziehen? Sag Ja.";
+        assert!(feste_ansage(befehl));
+        let (seite, _) = Seitenbindung::test(wai_projekte::Klasse::Public);
+        buchstimme("pt-buchbefehl", befehl, &seite);
+        netzhaeppchen(befehl, &p(None, "pt-buchbefehl", befehl), true).await;
+        buchstimme(id, text, &seite);
+        let buch = p(None, id, text);
+        buchstimme(id, "Eine weitere Seite.", &seite);
+        netzhaeppchen(text, &buch, true).await;
+        netzhaeppchen(FREMD, &p(None, id, FREMD), false).await;
+        for (klasse, art9, erlaubt) in [
+            ("INTERNAL", false, true),
+            ("PERSONAL", false, false),
+            ("INTERNAL", true, false),
+        ] {
+            let s = leerer_raum(klasse, art9, ziel(true));
+            let pruefe = |id: &str, text: &str| {
+                let mut pruefung = p(Some(&g), id, text);
+                pruefung.tor = Some(s.tor.clone());
+                pruefung
+            };
+            netzhaeppchen(text, &pruefe(id, text), erlaubt).await;
+            for fest in ["Ich wiederhole.", "Lauter.", "Ich denke kurz nach."] {
+                netzhaeppchen(fest, &pruefe("pt-vorlage", fest), erlaubt).await;
+            }
+            for fremd in [
+                FREMD,
+                "Ich wiederhole. Geheim.",
+                "Dazu finde ich keinen Beleg in Akte X.",
+            ] {
+                netzhaeppchen(fremd, &pruefe("pt-vorlage", fremd), false).await;
+            }
+        }
+    });
+}
+
+#[test]
+fn netzstimme_abbruch_verdraengung_und_spaetere_bindung() {
+    lauf(async {
+        let dir = tempfile::tempdir().unwrap();
+        let pfad = dir.path().join("gespraeche.db");
+        let store = Arc::new(ConversationStore::open(&pfad).unwrap());
+        let g = store.create(None).unwrap().id;
+        let s = leerer_raum("INTERNAL", false, ziel(true));
+        let id = "pt-stimme-abbruch";
+        let text = "Der hörbare Teil.";
+        let p = |satz| stimmpruefung(&store, &s.tor, Some(&g), Some(id), text, satz);
+        let anmelden = || {
+            let lauf = freie_stimme_aus_speicher(&store, id, Some(&g)).unwrap();
+            lauf.text_freigeben(text, StimmText::Satz(Some(0)));
+            lauf.text_freigeben(text, StimmText::Zeile);
+        };
+        anmelden();
+        beide_stimmen(text, &p(true), &p(false), true).await;
+        voice_call_cancel(id.into());
+        beide_stimmen(text, &p(true), &p(false), false).await;
+        anmelden();
+        let vorher = p(false);
+        assert!(vorher.netz_erlaubt().await);
+        for i in 0..256 {
+            freie_stimme_aus_speicher(&store, &format!("pt-stimme-frei-{i}"), Some(&g)).unwrap();
+        }
+        assert!(!stimmen().iter().any(|l| l.id == id));
+        beide_stimmen(text, &p(true), &vorher, false).await;
+        anmelden();
+        beide_stimmen(text, &p(true), &p(false), true).await;
+        let conn = rusqlite::Connection::open(&pfad).unwrap();
+        conn.execute(
+            "UPDATE conversations SET scope = ?1 WHERE id = ?2",
+            rusqlite::params![serde_json::json!({"project_id": P}).to_string(), &g],
+        )
+        .unwrap();
+        beide_stimmen(text, &p(true), &p(false), false).await;
+        assert!(!vorher.netz_erlaubt().await);
+    });
+}
+
+#[test]
+fn netzstimme_kein_projekttext_unter_freier_kennung_auch_nach_abbruch() {
+    lauf(async {
+        let store = Arc::new(ConversationStore::open_in_memory().unwrap());
+        let frei = store.create(None).unwrap().id;
+        let g = store.create_in_project(None, P).unwrap().id;
+        let s = leerer_raum("PERSONAL", false, ziel(true));
+        s.kontext
+            .setzen(&[("s1", Klasse::Internal, BELEG)], &[], "st1");
+        let id = "pt-stimme-vertauscht";
+        let bote = FakeBote::default();
+        durchlauf(
+            &s.tor,
+            FakeWeg::mit(&[ANTWORT]).as_ref(),
+            &bote,
+            anfrage(P, &g, Art::Chat, id, verlauf(FRAGE)),
+        )
+        .await
+        .unwrap();
+        let text = bote.ausgabe();
+        assert_eq!(text, FREIGEGEBEN);
+        let p = |id: &str, text: &str, satz| {
+            stimmpruefung(&store, &s.tor, Some(&frei), Some(id), text, satz)
+        };
+        for abbruch in [false, true] {
+            if abbruch {
+                voice_call_cancel(id.into());
+            }
+            beide_stimmen(&text, &p(id, &text, true), &p(id, &text, false), false).await;
+            netzhaeppchen(BELEG, &p("pt-fremde-kennung", BELEG, true), false).await;
+            netzhaeppchen(FREMD, &p(id, FREMD, true), false).await;
+        }
+    });
+}
+
+#[test]
+fn netzstimme_beide_wege_alle_raumklassen_und_art9() {
+    lauf(async {
+        use crate::projekte::tests_p4c::RAUM_FAELLE;
+        let store = Arc::new(ConversationStore::open_in_memory().unwrap());
+        for (i, (klasse, art9, erlaubt, _)) in RAUM_FAELLE.into_iter().enumerate() {
+            let s = leerer_raum(klasse, art9, ziel(true));
+            s.kontext
+                .setzen(&[("s1", Klasse::Internal, BELEG)], &[], "st1");
+            let g = store.create_in_project(None, P).unwrap().id;
+            let id = format!("pt-stimme-{i}");
+            let bote = FakeBote::default();
+            durchlauf(
+                &s.tor,
+                FakeWeg::mit(&[ANTWORT]).as_ref(),
+                &bote,
+                anfrage(P, &g, Art::Chat, &id, verlauf(FRAGE)),
+            )
+            .await
+            .unwrap();
+            let text = bote.ausgabe();
+            assert!(!text.is_empty());
+            let pruefe = |satz| stimmpruefung(&store, &s.tor, Some(&g), Some(&id), &text, satz);
+            beide_stimmen(&text, &pruefe(true), &pruefe(false), erlaubt).await;
+            let satz = stimmpruefung(&store, &s.tor, Some(&g), Some(&id), BELEG, true);
+            netzhaeppchen(BELEG, &satz, erlaubt).await;
+            // Auch ein scheinbar passender Satz mit eingesetztem Stück ist
+            // kein Beweis für den ursprünglichen Wortlaut.
+            let teile = [crate::managers::tts::aussprache::AusspracheTeil {
+                text: BELEG.into(),
+                ersetzt: true,
+            }];
+            let schutz = crate::voice_call::schutz_fuer(BELEG, Some(&teile)).unwrap();
+            let mut ersetzt = StimmPruefung::zuordnen(
+                Some(store.clone()),
+                Some(&g),
+                Some(&id),
+                BELEG,
+                StimmText::Satz(Some(0)),
+                !schutz.ist_leer(),
+            );
+            ersetzt.tor = Some(s.tor.clone());
+            let stimme = crate::managers::tts::attrappe::Gespraech::neu();
+            stimme.netzstimme();
+            let wav = stimme.haeppchen_mit_schutz(BELEG, &schutz, &ersetzt).await;
+            assert!(wav.unwrap_err().starts_with(CODE_KLASSE));
+            assert!(stimme.auftraege().is_empty());
+        }
+    });
+}
+
+#[test]
+fn netzstimme_kennung_satzfolge_quellen_und_herabstufung() {
+    lauf(async {
+        let store = Arc::new(ConversationStore::open_in_memory().unwrap());
+        let g = store.create_in_project(None, P).unwrap().id;
+        let anderes = store.create_in_project(None, P).unwrap().id;
+        let s = leerer_raum("INTERNAL", false, ziel(true));
+        s.kontext
+            .setzen(&[("s1", Klasse::Internal, BELEG)], &[], "st1");
+        let id = "pt-stimme-quelle";
+        let bote = FakeBote::default();
+        durchlauf(
+            &s.tor,
+            FakeWeg::mit(&[ANTWORT]).as_ref(),
+            &bote,
+            anfrage(P, &g, Art::Chat, id, verlauf(FRAGE)),
+        )
+        .await
+        .unwrap();
+        let text = bote.ausgabe();
+        let pruefe = |gespraech, anfrage, text, satz| {
+            stimmpruefung(&store, &s.tor, gespraech, anfrage, text, satz)
+        };
+        let satz = pruefe(Some(&g), Some(id), &text, true);
+        let zeile = pruefe(Some(&g), Some(id), &text, false);
+        beide_stimmen(&text, &satz, &zeile, true).await;
+        for (gespraech, anfrage, wortlaut) in [
+            (Some(anderes.as_str()), Some(id), text.as_str()),
+            (Some(g.as_str()), Some("pt-stimme-fremd"), text.as_str()),
+            (None, Some(id), text.as_str()),
+            (Some(g.as_str()), None, text.as_str()),
+            (Some(g.as_str()), Some(id), FREMD),
+        ] {
+            beide_stimmen(
+                wortlaut,
+                &pruefe(gespraech, anfrage, wortlaut, true),
+                &pruefe(gespraech, anfrage, wortlaut, false),
+                false,
+            )
+            .await;
+        }
+        let mut ersetzt = StimmPruefung::zuordnen(
+            Some(store.clone()),
+            Some(&g),
+            Some(id),
+            &text,
+            StimmText::Satz(Some(0)),
+            true,
+        );
+        ersetzt.tor = Some(s.tor.clone());
+        assert!(!ersetzt.netz_erlaubt().await);
+        let mut falscher_satz = StimmPruefung::zuordnen(
+            Some(store.clone()),
+            Some(&g),
+            Some(id),
+            &text,
+            StimmText::Satz(Some(9)),
+            false,
+        );
+        falscher_satz.tor = Some(s.tor.clone());
+        assert!(!falscher_satz.netz_erlaubt().await);
+        let mut art9 = suite_projekt("INTERNAL");
+        art9.special_category = true;
+        let neu = szene_mit(art9, ziel(true), Some(s.dir.path().into()));
+        neu.kontext
+            .setzen(&[("s1", Klasse::Internal, BELEG)], &[], "st1");
+        let nachher = |satz| stimmpruefung(&store, &neu.tor, Some(&g), Some(id), &text, satz);
+        beide_stimmen(&text, &nachher(true), &nachher(false), false).await;
+        s.kontext.setzen(&[], &[], "st2");
+        beide_stimmen(&text, &satz, &zeile, false).await;
+
+        let hoch = leerer_raum("PERSONAL", false, ziel(true));
+        hoch.kontext
+            .setzen(&[("s1", Klasse::Internal, BELEG)], &[], "st1");
+        let id = "pt-stimme-herab";
+        let bote = FakeBote::default();
+        durchlauf(
+            &hoch.tor,
+            FakeWeg::mit(&[ANTWORT]).as_ref(),
+            &bote,
+            anfrage(P, &g, Art::Chat, id, verlauf(FRAGE)),
+        )
+        .await
+        .unwrap();
+        let neu = szene_mit(
+            suite_projekt("INTERNAL"),
+            ziel(true),
+            Some(hoch.dir.path().into()),
+        );
+        neu.kontext
+            .setzen(&[("s1", Klasse::Internal, BELEG)], &[], "st1");
+        let text = bote.ausgabe();
+        let nachher = |satz| stimmpruefung(&store, &neu.tor, Some(&g), Some(id), &text, satz);
+        beide_stimmen(&text, &nachher(true), &nachher(false), false).await;
+        let neu = szene_mit(
+            suite_projekt("INTERNAL"),
+            ziel(true),
+            Some(s.dir.path().into()),
+        );
+        neu.kontext
+            .setzen(&[("s1", Klasse::Internal, BELEG)], &[], "st1");
+        let id = "pt-stimme-quelle";
+        let text = FREIGEGEBEN;
+        let p = |satz| stimmpruefung(&store, &neu.tor, Some(&g), Some(id), text, satz);
+        beide_stimmen(text, &p(true), &p(false), true).await;
+        Register::neu(s.dir.path())
+            .eintragen(tor_herkunft::Neu {
+                gespraech: g.clone(),
+                antwort: text.into(),
+                projekt: P.into(),
+                stand: "st1".into(),
+                inhalte: Vec::new(),
+                ablage: Vec::new(),
+                klasse_projekt: Klasse::Personal,
+                klasse_ablage: None,
+            })
+            .unwrap();
+        beide_stimmen(text, &p(true), &p(false), false).await;
+    });
+}
+
+#[test]
+fn netzstimme_nach_neustart_ohne_nachweis_bleibt_lokal() {
+    lauf(async {
+        let store = Arc::new(ConversationStore::open_in_memory().unwrap());
+        let frei = store.create(None).unwrap().id;
+        let g = store.create_in_project(None, P).unwrap().id;
+        let s = leerer_raum("PERSONAL", false, ziel(true));
+        s.kontext
+            .setzen(&[("s1", Klasse::Internal, BELEG)], &[], "st1");
+        let bote = FakeBote::default();
+        durchlauf(
+            &s.tor,
+            FakeWeg::mit(&[ANTWORT]).as_ref(),
+            &bote,
+            anfrage(P, &g, Art::Chat, "pt-neustart", verlauf(FRAGE)),
+        )
+        .await
+        .unwrap();
+        let text = bote.ausgabe();
+        assert_eq!(text, FREIGEGEBEN);
+        stimmen().clear();
+        for id in [None, Some(""), Some("pt-neustart"), Some("pt-unbekannt")] {
+            let p = |satz| stimmpruefung(&store, &s.tor, Some(&frei), id, &text, satz);
+            beide_stimmen(&text, &p(true), &p(false), false).await;
+        }
+    });
+}
+
+#[test]
+fn netzstimme_gleicher_satz_im_projekt_und_im_freien_lauf() {
+    lauf(async {
+        let store = Arc::new(ConversationStore::open_in_memory().unwrap());
+        let frei = store.create(None).unwrap().id;
+        let g = store.create_in_project(None, P).unwrap().id;
+        let s = leerer_raum("PERSONAL", false, ziel(true));
+        let text = "Ja, gerne.";
+        s.kontext
+            .setzen(&[("s1", Klasse::Internal, text)], &[], "st1");
+        let bote = FakeBote::default();
+        durchlauf(
+            &s.tor,
+            FakeWeg::mit(&["Ja, gerne. [Q:1]"]).as_ref(),
+            &bote,
+            anfrage(P, &g, Art::Chat, "pt-kurz-projekt", verlauf(FRAGE)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sprechfassung(&bote.ausgabe()), text);
+        let projekt = stimmpruefung(
+            &store,
+            &s.tor,
+            Some(&g),
+            Some("pt-kurz-projekt"),
+            text,
+            true,
+        );
+        netzhaeppchen(text, &projekt, false).await;
+        let id = "pt-kurz-frei";
+        let lauf = freie_stimme_aus_speicher(&store, id, Some(&frei)).unwrap();
+        lauf.text_freigeben(text, StimmText::Satz(Some(0)));
+        lauf.text_freigeben(text, StimmText::Zeile);
+        let p = |satz| stimmpruefung(&store, &s.tor, Some(&frei), Some(id), text, satz);
+        beide_stimmen(text, &p(true), &p(false), true).await;
+        let fremd = |satz| stimmpruefung(&store, &s.tor, Some(&g), Some(id), text, satz);
+        beide_stimmen(text, &fremd(true), &fremd(false), false).await;
+    });
+}
+
+#[test]
+fn netzstimme_freier_lauf_und_alte_zeile_nur_mit_nachweis() {
+    lauf(async {
+        let dir = tempfile::tempdir().unwrap();
+        let pfad = dir.path().join("gespraeche.db");
+        let store = Arc::new(ConversationStore::open(&pfad).unwrap());
+        let g = store.create(None).unwrap().id;
+        let s = leerer_raum("INTERNAL", false, ziel(true));
+        let text = "Eine Antwort.";
+        let teile = [crate::managers::tts::aussprache::AusspracheTeil {
+            text: text.into(),
+            ersetzt: true,
+        }];
+        let schutz = crate::voice_call::schutz_fuer(text, Some(&teile)).unwrap();
+        let p = StimmPruefung::zuordnen(
+            Some(store.clone()),
+            Some(&g),
+            Some("pt-aussprache"),
+            text,
+            StimmText::Satz(None),
+            !schutz.ist_leer(),
+        );
+        let stimme = crate::managers::tts::attrappe::Gespraech::neu();
+        stimme.netzstimme();
+        assert!(stimme
+            .haeppchen_mit_schutz(text, &schutz, &p)
+            .await
+            .unwrap_err()
+            .starts_with(CODE_KLASSE));
+        assert!(stimme.auftraege().is_empty());
+        for (id, gespraech) in [("pt-frei", Some(g.as_str())), ("pt-ohne", None)] {
+            let lauf = freie_stimme_aus_speicher(&store, id, gespraech).unwrap();
+            let p = |satz| stimmpruefung(&store, &s.tor, gespraech, Some(id), text, satz);
+            beide_stimmen(text, &p(true), &p(false), false).await;
+            lauf.text_freigeben(text, StimmText::Satz(Some(0)));
+            assert!(!p(false).netz_erlaubt().await);
+            let teil = "Wenn die erste Frage geklärt ist,";
+            lauf.text_freigeben(teil, StimmText::Satz(None));
+            let pruefe = |wortlaut: &str| {
+                StimmPruefung::zuordnen(
+                    Some(store.clone()),
+                    gespraech,
+                    Some(id),
+                    wortlaut,
+                    StimmText::Satz(None),
+                    false,
+                )
+            };
+            netzhaeppchen(teil, &pruefe(teil), true).await;
+            netzhaeppchen(
+                "Wenn die erste Frage",
+                &pruefe("Wenn die erste Frage"),
+                false,
+            )
+            .await;
+            lauf.text_freigeben(text, StimmText::Zeile);
+            beide_stimmen(text, &p(true), &p(false), true).await;
+            let fremd = |satz| stimmpruefung(&store, &s.tor, gespraech, Some(id), FREMD, satz);
+            beide_stimmen(FREMD, &fremd(true), &fremd(false), false).await;
+        }
+        let eintrag = store
+            .append_entry(
+                &g,
+                serde_json::from_value(serde_json::json!({
+                    "role": "assistant", "mode": "typed", "text": text, "status": "complete"
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let id = format!("entry-{}", eintrag.id);
+        stimmen().clear();
+        drop(store);
+        let store = Arc::new(ConversationStore::open(&pfad).unwrap());
+        let alt = |text| stimmpruefung(&store, &s.tor, Some(&g), Some(&id), text, false);
+        let stimme = crate::managers::tts::attrappe::Gespraech::neu();
+        stimme.netzstimme();
+        stimme.vorlesen(text, &alt(text)).await.unwrap();
+        assert!(
+            !stimmpruefung(&store, &s.tor, Some(&g), Some(&id), text, true)
+                .netz_erlaubt()
+                .await
+        );
+        assert!(stimme
+            .vorlesen(FREMD, &alt(FREMD))
+            .await
+            .unwrap_err()
+            .starts_with(CODE_KLASSE));
+        assert_eq!(stimme.auftraege(), [text.to_string()]);
+        store.delete(&g).unwrap();
+        assert!(!alt(text).netz_erlaubt().await);
+    });
+}
+
 // ---------------------------------------------------------------- Abnahme Spec §9 „Kontext“ (P4c-4)
 //
 // Kontrolltext in einem ausgeschalteten Eintrag, auch nach dem Ausschalten mitten im Gespräch, steht in
@@ -1708,8 +2467,9 @@ fn kurzbuch_ohne_rohtext_lauf(echt: bool) {
         for art in ARTEN {
             let e = abnahme_env(echt).await;
             let p = projekt_mit(&e, Klasse::Internal, &[("s1", BELEG)]).await;
-            buch(&e, "b1", None, ROHTEXT);
-            e.dienst.buch_zuordnen(&p, "b1").await.unwrap();
+            buch(&e, "book_1", None, ROHTEXT);
+            buch_auf_platte(&e, "book_1");
+            e.dienst.buch_zuordnen(&p, "book_1").await.unwrap();
             let g = format!("g-kb-{art:?}");
             let (weg, bote) = (FakeWeg::mit(&[ANTWORT]), FakeBote::default());
             durch(
@@ -1728,7 +2488,7 @@ fn kurzbuch_ohne_rohtext_lauf(echt: bool) {
             );
             // Gegenprobe: Auf ausdrückliche Wahl des Volltexts steht der Rohtext im Prompt, der Test
             // könnte ihn also sehen.
-            let eintrag = eintrag_zu_link(&e, &p, "wai://lva/buch/b1").await;
+            let eintrag = eintrag_zu_link(&e, &p, "wai://lva/buch/book_1").await;
             e.dienst
                 .kontext_schalten(&p, &eintrag, true, Some(KontextForm::Volltext), None)
                 .await

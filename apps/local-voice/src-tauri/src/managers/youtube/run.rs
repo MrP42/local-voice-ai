@@ -47,6 +47,7 @@ pub enum RunEnd {
         stdout: Vec<u8>,
         stderr_tail: String,
     },
+    LocalOnly,
     TimedOut,
     Cancelled,
 }
@@ -91,15 +92,30 @@ pub fn run(exe: &Path, args: &[String], opts: &RunOpts<'_>) -> Result<RunEnd, St
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        cmd.creation_flags(0x0800_0000 | crate::process_guard::CREATE_SUSPENDED);
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    // Profiländerungen und den Start mit der vorhandenen Einstellungssperre
+    // ordnen. Weder beim Warten auf das Kind noch beim Aufräumen halten.
+    let sperre = crate::app_context::berechtigung::global().sperren_wenn_noetig();
+    let Some(stand) = super::profilstand() else {
+        return Ok(RunEnd::LocalOnly);
+    };
     let mut child = cmd.spawn().map_err(|e| e.kind().to_string())?;
     #[cfg(windows)]
-    let job =
-        crate::process_guard::ProcessGuard::attach(&child, Some(MEMORY_CAP_MB), CPU_CAP_PERCENT);
+    let job = crate::process_guard::ProcessGuard::attach_suspended(
+        &mut child,
+        Some(MEMORY_CAP_MB),
+        CPU_CAP_PERCENT,
+    )?;
     #[cfg(not(windows))]
     let job: Option<crate::process_guard::ProcessGuard> = None;
 
+    drop(sperre);
     let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>();
     if let Some(stdout) = child.stdout.take() {
         let keep = opts.max_stdout;
@@ -120,14 +136,21 @@ pub fn run(exe: &Path, args: &[String], opts: &RunOpts<'_>) -> Result<RunEnd, St
 
     let deadline = Instant::now() + opts.timeout;
     let stop_child = |child: &mut std::process::Child, job: Option<_>| {
-        // Beenden ueber dieses Handle, danach das Job-Objekt schliessen: auch
-        // Kinder des Programms (Skript, Entpacker) gehen mit.
-        let _ = child.kill();
-        let _ = child.wait();
-        drop(job);
+        #[cfg(unix)]
+        crate::ablage::textlauf::gruppe_beenden(child.id());
+        crate::process_guard::kill_tree(child, job);
     };
+    let mut next_check = Instant::now();
     let status = loop {
-        match child.try_wait() {
+        if Instant::now() >= next_check {
+            if super::profilstand() != Some(stand) {
+                stop_child(&mut child, job);
+                return Ok(RunEnd::LocalOnly);
+            }
+            next_check = Instant::now() + Duration::from_millis(100);
+        }
+        // Unix: Die Gruppe beenden, solange der Leiter die Kennung noch hält.
+        match crate::ablage::textlauf::kind_pruefen(&mut child) {
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if opts.cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
@@ -146,19 +169,66 @@ pub fn run(exe: &Path, args: &[String], opts: &RunOpts<'_>) -> Result<RunEnd, St
             }
         }
     };
-    // Haelt ein Kind die Leitung offen, wird es nach kurzer Frist mit dem
-    // Job-Objekt beendet.
-    let stdout = match out_rx.recv_timeout(DRAIN_GRACE) {
-        Ok(bytes) => bytes,
-        Err(_) => {
+    // Der Job bleibt bis zum Ende der Ausgabe unter Profilkontrolle.
+    let mut stdout = None;
+    let mut stderr = None;
+    let drain_deadline = Instant::now() + DRAIN_GRACE;
+    while stdout.is_none() || stderr.is_none() {
+        if super::profilstand() != Some(stand) {
             drop(job);
-            out_rx.recv_timeout(DRAIN_GRACE).unwrap_or_default()
+            return Ok(RunEnd::LocalOnly);
         }
-    };
-    let stderr = err_rx.recv_timeout(DRAIN_GRACE).unwrap_or_default();
+        if Instant::now() >= drain_deadline {
+            break;
+        }
+        if stdout.is_none() {
+            stdout = out_rx.try_recv().ok();
+        }
+        if stderr.is_none() {
+            stderr = err_rx.try_recv().ok();
+        }
+        if stdout.is_none() || stderr.is_none() {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+    drop(job);
+    if super::profilstand() != Some(stand) {
+        return Ok(RunEnd::LocalOnly);
+    }
+    let stdout = stdout.unwrap_or_else(|| out_rx.recv_timeout(DRAIN_GRACE).unwrap_or_default());
+    let stderr = stderr.unwrap_or_else(|| err_rx.recv_timeout(DRAIN_GRACE).unwrap_or_default());
+    if super::profilstand() != Some(stand) {
+        return Ok(RunEnd::LocalOnly);
+    }
     Ok(RunEnd::Finished {
         code: status.code().unwrap_or(-1),
         stdout,
         stderr_tail: String::from_utf8_lossy(&stderr).into_owned(),
     })
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn yt_dlp_beendet_enkel_mit_geerbter_ausgabe() {
+    let dir = tempfile::tempdir().unwrap();
+    let profil = dir.path().join("profil.json");
+    std::fs::write(&profil, r#"{"settings":{"compliance_profile":"eu"}}"#).unwrap();
+    crate::projekte::versandschutz::testprofil(&profil);
+    let opts = RunOpts {
+        timeout: Duration::from_secs(30),
+        max_stdout: 100,
+        cancel: None,
+        cwd: Some(dir.path()),
+    };
+    // Der Leser liefert den Marker erst bei EOF, also nach dem Ende des Enkels.
+    let args = ["-c".into(), "sleep 30 & printf bereit; exit 0".into()];
+    let result = run(Path::new("/bin/sh"), &args, &opts).unwrap();
+    assert_eq!(
+        result,
+        RunEnd::Finished {
+            code: 0,
+            stdout: b"bereit".to_vec(),
+            stderr_tail: String::new(),
+        }
+    );
 }

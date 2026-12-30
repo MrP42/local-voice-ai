@@ -12,7 +12,7 @@ Everything you dictated ends up here: text, recording and time.
 
 ## What lives elsewhere
 
-Meetings and imported files are under Recordings. Read-aloud texts are pages on the Read aloud page.
+Meetings and imported files are under Conversations. Read-aloud texts are pages on the Read aloud page.
 
 ## If something is missing
 

@@ -343,7 +343,7 @@ impl Baum {
 /// `SIGKILL` an die Prozessgruppe des Kindes. Nur aufrufen, solange der Anführer nicht geerntet ist
 /// (lebend oder Zombie): dann ist die Gruppenkennung nicht neu vergeben.
 #[cfg(unix)]
-fn gruppe_beenden(pid: u32) {
+pub(crate) fn gruppe_beenden(pid: u32) {
     // SAFETY: kill mit negativer PID adressiert nur die eigene Gruppe des Kindes.
     unsafe {
         libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
@@ -378,7 +378,7 @@ fn beendet_ungeerntet(pid: u32) -> std::io::Result<bool> {
 /// `SIGKILL` an die Gruppe. `waitid` mit `WNOWAIT` erntet nicht (die Gruppenkennung bleibt gehalten);
 /// meldet es „beendet“, geht das Signal an die ganze Gruppe (Enkel mit geerbtem stdout sterben), erst
 /// danach `try_wait`. Ein Kind, das zwischen zwei Prüfungen endet, wird so nie ohne Gruppen-Kill geerntet.
-fn kind_pruefen(
+pub(crate) fn kind_pruefen(
     child: &mut std::process::Child,
 ) -> std::io::Result<Option<std::process::ExitStatus>> {
     #[cfg(unix)]

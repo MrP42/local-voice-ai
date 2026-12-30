@@ -31,8 +31,6 @@ export interface TurnConfig {
   bargeInMs: number;
   /** Unterbrechen überhaupt erlauben. */
   bargeIn: boolean;
-  /** Inhaltsfreie Ereignisdiagnose auf der Debug-Konsole einschalten. */
-  debug?: boolean;
 }
 
 export const DEFAULT_TURN_CONFIG: TurnConfig = {
@@ -104,6 +102,11 @@ export class TurnTaker {
 
   get isSpeaking(): boolean {
     return this.speaking;
+  }
+
+  /** Bisher gemessene Sprache der laufenden Äußerung (ms). */
+  get sprachdauer(): number {
+    return this.speechMs;
   }
 
   reset(): void {
@@ -192,30 +195,6 @@ export class TurnTaker {
     return aiSpeaking ? limited * this.config.duringAiFactor : limited;
   }
 
-  /** Nur Ereignisse protokollieren, niemals Audiodaten oder erkannten Text. */
-  private diagnose(
-    events: TurnEvent[],
-    at: number,
-    level: number,
-    threshold: number,
-  ): TurnEvent[] {
-    if (this.config.debug) {
-      for (const event of events) {
-        console.debug("[voice-call:turn]", {
-          kind: event.kind,
-          at: event.at,
-          frameAt: at,
-          lastSpeechAt: this.lastSpeechAt,
-          rms: level,
-          threshold,
-          noise: this.noise,
-          speechLevel: this.speechLevel,
-        });
-      }
-    }
-    return events;
-  }
-
   /** Ein Frame. `at` in ms (monoton), `level` = RMS 0..1. */
   frame(at: number, level: number, aiSpeaking: boolean): TurnEvent[] {
     const dt =
@@ -271,7 +250,7 @@ export class TurnTaker {
         at - this.quietSince >= this.config.minUtteranceMs;
       const vadBarge = silero && aiSpeaking && this.config.bargeIn && voiced;
       if (!rested && !vadBarge && at - this.forcedEndAt < maxUtteranceMs) {
-        return this.diagnose(events, at, level, threshold);
+        return events;
       }
       this.forcedEndAt = null;
       this.quietSince = null;
@@ -301,7 +280,7 @@ export class TurnTaker {
       // Eine neue Äußerung darf keine Sprachdauer vor dem Zwangsende übernehmen.
       this.vadStartSince = null;
       this.vadStrongSince = null;
-      return this.diagnose(events, at, level, threshold);
+      return events;
     }
 
     // Unterbrechen: nur solange die KI spricht, nur bei ununterbrochener Sprache.
@@ -341,7 +320,7 @@ export class TurnTaker {
         }
         const resumeMs = aiSpeaking ? this.config.bargeInMs : this.config.minSpeechMs;
         if (evidenceAt - this.resumeSince < resumeMs) {
-          return this.diagnose(events, at, level, threshold);
+          return events;
         }
         this.resumeSince = null;
         this.resuming = true;
@@ -376,7 +355,7 @@ export class TurnTaker {
           events.push({ kind: "speech_start", at: this.speechStart });
         }
       }
-      return this.diagnose(events, at, level, threshold);
+      return events;
     }
 
     // Stille
@@ -384,7 +363,7 @@ export class TurnTaker {
     this.resumeSince = null;
     if (!this.speaking) {
       this.candidateSince = null;
-      return this.diagnose(events, at, level, threshold);
+      return events;
     }
     // Silero-Nachlauf beginnt am ersten stillen 30-ms-Frame, nicht an der IPC-Antwort.
     const silence = at - (silero ? this.vadQuietSince ?? this.lastSpeechAt : this.lastSpeechAt);
@@ -410,6 +389,6 @@ export class TurnTaker {
       this.earlyFired = false;
       this.resuming = false;
     }
-    return this.diagnose(events, at, level, threshold);
+    return events;
   }
 }

@@ -516,6 +516,7 @@ async fn ask_llm_for_tags(
             Ok(_) => {
                 log::warn!("Ollama (nativ) ohne verwertbaren Inhalt fürs Auto-Tagging — versuche den üblichen Weg")
             }
+            Err(e) if crate::llm_versand::ist_gesperrt_text(&e) => return Err(e),
             Err(e) => {
                 log::warn!("Ollama (nativ) nicht erreichbar ({e}) — versuche den üblichen Weg")
             }
@@ -544,6 +545,7 @@ async fn ask_llm_for_tags(
             }
         }
         Ok(None) => Err("Auto-Tagging-Antwort ohne Inhalt".into()),
+        Err(e) if crate::llm_versand::ist_gesperrt_text(&e) => Err(e),
         Err(e) => Err(format!("Auto-Tagging fehlgeschlagen: {e}")),
     }
 }

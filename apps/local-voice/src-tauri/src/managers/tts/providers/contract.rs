@@ -312,6 +312,16 @@ impl TtsError {
         }
     }
 
+    pub(crate) fn netzstimme_gesperrt() -> Self {
+        Self::new(
+            TtsErrorKind::PrivacyBlocked,
+            format!(
+                "{}: Netzstimme gesperrt.",
+                crate::projekte::tor::CODE_KLASSE
+            ),
+        )
+    }
+
     /// Wiederholbarkeit überschreiben. Bei Klassen, die nie wiederholbar sein
     /// dürfen, bleibt `false` bestehen.
     pub fn with_retryable(mut self, retryable: bool) -> Self {

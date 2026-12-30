@@ -234,6 +234,8 @@ test.describe("Herkunft per Rechtsklick", () => {
     page,
   }) => {
     await setup(page);
+    // Seit #1024 sind die KI-Notizen ein Unterreiter von „Protokoll“.
+    await tab(page, "Protokoll").click();
     await tab(page, "KI-Notizen").click();
     const dialog = await openOrigin(page, "prov-area-ai");
     await expect(dialog.getByTestId("prov-model")).toContainText("Gemma 4 E4B");
@@ -381,6 +383,30 @@ test.describe("Untertitel und Transkription", () => {
       "yt-dlp ist veraltet – bitte aktualisieren",
     );
   });
+
+  test("Nur lokal: Untertitel und eigene Transkription melden die Sperre verständlich (lva#1384)", async ({
+    page,
+  }) => {
+    await setup(page);
+    await page.evaluate(() => {
+      const w = window as any;
+      const inner = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
+        if (cmd === "youtube_subtitle_tracks" || cmd === "youtube_own_transcription")
+          throw "youtube_blocked_local_only";
+        return inner(cmd, args);
+      };
+    });
+    await page.getByTestId("yt-subtitles").click();
+    await expect(page.getByTestId("yt-message")).toHaveText(
+      "YouTube ist gesperrt, weil das Regelwerk auf „Nur lokal“ steht: Es geht keine Anfrage an YouTube. Ändern lässt sich das in den Einstellungen unter „KI-Modelle & Anbieter“.",
+    );
+    await page.getByTestId("yt-own-transcription").click();
+    await expect(page.getByTestId("yt-message")).toHaveText(
+      "YouTube ist gesperrt, weil das Regelwerk auf „Nur lokal“ steht: Es geht keine Anfrage an YouTube. Ändern lässt sich das in den Einstellungen unter „KI-Modelle & Anbieter“.",
+    );
+    expect(await calls(page, "youtube_subtitles_fetch")).toHaveLength(0);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -448,6 +474,8 @@ test.describe("axe", () => {
 
   test("der Herkunft-Dialog ohne schwere Befunde", async ({ page }) => {
     await setup(page);
+    // Seit #1024 sind die KI-Notizen ein Unterreiter von „Protokoll“.
+    await tab(page, "Protokoll").click();
     await tab(page, "KI-Notizen").click();
     await openOrigin(page, "prov-area-ai");
     expect(await axeSevere(page), "Herkunft").toEqual([]);

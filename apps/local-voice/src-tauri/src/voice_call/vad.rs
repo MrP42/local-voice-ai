@@ -1,11 +1,17 @@
 use crate::audio_toolkit::vad::{SileroVad, VoiceActivityDetector};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::{AppHandle, Manager};
 
 const FRAME: usize = 480;
 const MAX_SAMPLES: usize = 16000;
+/// Unter diesem Wert gilt ein Frame als Ruhe (wie die Haltegrenze in `turnTaking.ts`).
+const RUHE_PROB: f32 = 0.35;
+/// So viele Ruhe-Frames in Folge (rund 1 s), dann wird der Modellzustand aufgefrischt.
+const RUHE_FRAMES: usize = 33;
+/// So viele der letzten Frames schwingen den frischen Zustand ein (300 ms).
+const VORLAUF_FRAMES: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, specta::Type)]
 pub enum VadFehler {
@@ -36,12 +42,16 @@ impl ProbEngine for SileroEngine {
 pub struct VadSession {
     engine: Box<dyn ProbEngine + Send>,
     rest: Vec<f32>,
+    ruhe: usize,
+    vorlauf: VecDeque<Vec<f32>>,
 }
 impl VadSession {
     pub fn new(engine: Box<dyn ProbEngine + Send>) -> Self {
         Self {
             engine,
             rest: Vec::new(),
+            ruhe: 0,
+            vorlauf: VecDeque::with_capacity(VORLAUF_FRAMES),
         }
     }
     pub fn push(&mut self, samples: &[f32]) -> Result<Vec<f32>, VadFehler> {
@@ -57,22 +67,60 @@ impl VadSession {
         }
         self.rest.extend_from_slice(samples);
         let voll = self.rest.len() / FRAME * FRAME;
+        let frames: Vec<f32> = self.rest.drain(..voll).collect();
         let mut probs = Vec::with_capacity(voll / FRAME);
-        for frame in self.rest[..voll].chunks_exact(FRAME) {
-            match self.engine.prob(frame) {
-                Ok(prob) if (0.0..=1.0).contains(&prob) => probs.push(prob),
-                _ => {
+        for frame in frames.chunks_exact(FRAME) {
+            match self.verarbeiten(frame) {
+                Ok(prob) => probs.push(prob),
+                Err(fehler) => {
                     // Nach Teilverarbeitung darf kein alter Frame erneut in das Modell gelangen.
                     self.reset();
-                    return Err(VadFehler::Verarbeitung);
+                    return Err(fehler);
                 }
             }
         }
-        self.rest.drain(..voll);
         Ok(probs)
+    }
+    fn prob(&mut self, frame: &[f32]) -> Result<f32, VadFehler> {
+        match self.engine.prob(frame) {
+            Ok(prob) if (0.0..=1.0).contains(&prob) => Ok(prob),
+            _ => Err(VadFehler::Verarbeitung),
+        }
+    }
+    fn verarbeiten(&mut self, frame: &[f32]) -> Result<f32, VadFehler> {
+        let prob = self.prob(frame)?;
+        let mut platz = if self.vorlauf.len() == VORLAUF_FRAMES {
+            self.vorlauf.pop_front().unwrap_or_default()
+        } else {
+            Vec::with_capacity(FRAME)
+        };
+        platz.clear();
+        platz.extend_from_slice(frame);
+        self.vorlauf.push_back(platz);
+        self.ruhe = if prob < RUHE_PROB { self.ruhe + 1 } else { 0 };
+        if self.ruhe >= RUHE_FRAMES {
+            self.auffrischen()?;
+        }
+        Ok(prob)
+    }
+    /// Der LSTM-Zustand von Silero läuft über längere Ruhe weg; kurze Wörter danach
+    /// bleiben dann unter der Schwelle. Deshalb beginnt er in Ruhe regelmäßig neu und
+    /// schwingt mit den letzten Frames ein, damit er nie erst am Wortanfang frisch ist.
+    /// Die Werte des Vorlaufs sind schon gemeldet und werden verworfen.
+    fn auffrischen(&mut self) -> Result<(), VadFehler> {
+        self.ruhe = 0;
+        self.engine.reset();
+        let vorlauf = std::mem::take(&mut self.vorlauf);
+        for frame in &vorlauf {
+            self.prob(frame)?;
+        }
+        self.vorlauf = vorlauf;
+        Ok(())
     }
     pub fn reset(&mut self) {
         self.rest.clear();
+        self.ruhe = 0;
+        self.vorlauf.clear();
         self.engine.reset();
     }
 }
@@ -325,5 +373,134 @@ mod tests {
             pcm16_b64_to_f32(&"A".repeat(42672)),
             Err(VadFehler::ZuGross)
         );
+    }
+    /// Wie das echte Modell: Der Zustand läuft über Ruhe weg und beginnt erst nach
+    /// einem Zurücksetzen frisch. Direkt danach braucht er einige Frames zum Einschwingen.
+    #[derive(Default)]
+    struct Driftend {
+        frames: usize,
+        protokoll: Arc<Mutex<Vec<f32>>>,
+    }
+    impl ProbEngine for Driftend {
+        fn prob(&mut self, frame: &[f32]) -> anyhow::Result<f32> {
+            self.frames += 1;
+            sperren(&self.protokoll).push(frame[0]);
+            let hoert = (5..=60).contains(&self.frames);
+            Ok(if frame[0] >= 0.5 && hoert { 0.9 } else { 0.1 })
+        }
+        fn reset(&mut self) {
+            self.frames = 0;
+            sperren(&self.protokoll).push(-1.0);
+        }
+    }
+    #[test]
+    fn kurzes_wort_nach_langer_ruhe_wird_erkannt() {
+        // Das Wort beginnt an jeder Stelle des Ruhezyklus, auch direkt nach dem Auffrischen.
+        for ruhe in 300..340 {
+            let mut vad = VadSession::new(Box::new(Driftend::default()));
+            for _ in 0..ruhe {
+                assert_eq!(vad.push(&[0.0; FRAME]).unwrap(), vec![0.1]);
+            }
+            for _ in 0..10 {
+                assert_eq!(vad.push(&[0.6; FRAME]).unwrap(), vec![0.9], "Ruhe {ruhe}");
+            }
+        }
+    }
+    #[test]
+    fn auffrischen_nur_in_ruhe_und_mit_genau_einem_wert_je_frame() {
+        let protokoll = Arc::default();
+        let mut vad = VadSession::new(Box::new(Driftend {
+            frames: 0,
+            protokoll: Arc::clone(&protokoll),
+        }));
+        // 50 ruhige Frames in Blöcken zu 1000 Samples: Zeitachse und Rest bleiben unberührt.
+        let ruhe: Vec<f32> = (0..50 * FRAME)
+            .map(|i| (i / FRAME) as f32 / 1000.0)
+            .collect();
+        let werte: usize = ruhe
+            .chunks(1000)
+            .map(|block| vad.push(block).unwrap().len())
+            .sum();
+        assert_eq!(werte, 50);
+        assert!(vad.rest.is_empty());
+        let mut erwartet: Vec<f32> = (0..33).map(|i| i as f32 / 1000.0).collect();
+        erwartet.push(-1.0);
+        erwartet.extend((23..50).map(|i| i as f32 / 1000.0));
+        assert_eq!(*sperren(&protokoll), erwartet);
+        // Während der Sprache wird nie zurückgesetzt.
+        for _ in 0..30 {
+            vad.push(&[0.6; FRAME]).unwrap();
+        }
+        assert_eq!(sperren(&protokoll).iter().filter(|w| **w < 0.0).count(), 1);
+    }
+    /// Längster Sprachabschnitt nach den Regeln des Gesprächs (`turnTaking.ts`):
+    /// Beginn ab 120 ms mit mindestens 0,5, Halten bis unter 0,35.
+    fn laengste_sprache_ms(werte: &[f32]) -> usize {
+        let mut laengste = 0;
+        let mut i = 0;
+        while i + 4 <= werte.len() {
+            if werte[i..i + 4].iter().all(|w| *w >= 0.5) {
+                let ende = werte[i..]
+                    .iter()
+                    .position(|w| *w < 0.35)
+                    .map_or(werte.len(), |n| i + n);
+                laengste = laengste.max(ende - i);
+                i = ende;
+            } else {
+                i += 1;
+            }
+        }
+        laengste * 30
+    }
+    /// Echtes Silero-Modell: viermal dasselbe kurze „Hallo“ (synthetisch, espeak-ng)
+    /// mit je 12 s Ruhe dazwischen, wie im Gespräch, solange die KI antwortet.
+    #[test]
+    fn echtes_modell_hoert_auch_das_spaetere_hallo() {
+        let wurzel = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let wort: Vec<f32> =
+            std::fs::read(wurzel.join("tests/fixtures/voice_call/hallo_kurz_16k.i16"))
+                .unwrap()
+                .chunks_exact(2)
+                .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0)
+                .collect();
+        let mut zufall = 1u32;
+        let mut rauschen = |anzahl: usize| -> Vec<f32> {
+            (0..anzahl)
+                .map(|_| {
+                    zufall = zufall.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    ((zufall >> 16) as f32 / 32768.0 - 1.0) * 0.001
+                })
+                .collect()
+        };
+        let mut audio = rauschen(16000);
+        let mut beginne = Vec::new();
+        for _ in 0..4 {
+            beginne.push(audio.len());
+            let grund = rauschen(wort.len());
+            audio.extend(wort.iter().zip(grund).map(|(a, b)| a + b));
+            audio.extend(rauschen(12 * 16000));
+        }
+        let modell =
+            SileroVad::new(wurzel.join("resources/models/silero_vad_v4.onnx"), 0.5).unwrap();
+        let mut vad = VadSession::new(Box::new(SileroEngine(modell)));
+        let werte: Vec<f32> = audio
+            .chunks(1600)
+            .flat_map(|block| vad.push(block).unwrap())
+            .collect();
+        assert_eq!(werte.len(), audio.len() / FRAME);
+        let gehoert: Vec<usize> = beginne
+            .iter()
+            .map(|b| laengste_sprache_ms(&werte[b / FRAME..(b + wort.len()) / FRAME + 14]))
+            .collect();
+        // Unter 300 ms verwirft das Gespräch die Äußerung ohne Meldung.
+        assert!(
+            gehoert.iter().all(|ms| *ms >= 300),
+            "Sprache in ms: {gehoert:?}"
+        );
+        // Und in der Ruhe dazwischen beginnt nichts von selbst.
+        for b in &beginne {
+            let ab = (b + wort.len()) / FRAME + 34;
+            assert_eq!(laengste_sprache_ms(&werte[ab..ab + 360]), 0);
+        }
     }
 }

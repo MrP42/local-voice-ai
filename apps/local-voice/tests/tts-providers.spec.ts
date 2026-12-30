@@ -1608,18 +1608,32 @@ test("Phonon-Maske: Reinhoeren spielt die fertige Hoerprobe, eine entstehende is
     const w = window as unknown as { __played: string[] };
     w.__played = [];
     HTMLMediaElement.prototype.play = function () {
-      w.__played.push(this.getAttribute("src") ?? this.src);
+      w.__played.push(this.dataset.probe ?? this.src);
       return Promise.resolve();
     };
-    // Die Probe "laeuft", bis der Test sie stoppt: ohne preload=none laedt
-    // Chromium die Attrappen-Adresse sofort, scheitert und feuert "error" --
-    // der Spieler beendet die Probe dann, bevor die Pruefung greift (Mac:
-    // 2 von 3 Laeufen rot). Mit preload=none wird nichts geladen.
+    // Die Probe "laeuft", bis der Test sie stoppt. "C:/proben/..." ist fuer
+    // Chromium eine Adresse mit dem Schema "c:": Die Sicherheitspruefung weist
+    // sie auch mit preload=none nach wenigen Millisekunden ab und feuert
+    // "error", der Spieler beendet die Probe, und die Pruefung unten sieht den
+    // Stoppknopf nur mit Glueck. Darum merkt sich die Attrappe den Pfad, auch
+    // bei jeder spaeteren Zuweisung an `src`, und das Element bekommt eine
+    // zulaessige Adresse, die mit preload=none nie geladen wird.
+    const src = Object.getOwnPropertyDescriptor(
+      HTMLMediaElement.prototype,
+      "src",
+    )!;
     const NativeAudio = window.Audio;
-    window.Audio = function (src?: string) {
+    window.Audio = function (start?: string) {
       const audio = new NativeAudio();
       audio.preload = "none";
-      if (src !== undefined) audio.src = src;
+      Object.defineProperty(audio, "src", {
+        get: () => audio.dataset.probe ?? "",
+        set: (value: string) => {
+          audio.dataset.probe = value;
+          src.set!.call(audio, "/hoerprobe-attrappe.wav");
+        },
+      });
+      if (start !== undefined) audio.src = start;
       return audio;
     } as unknown as typeof Audio;
   });
