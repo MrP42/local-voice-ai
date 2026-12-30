@@ -341,10 +341,11 @@ export interface CallCallbacks {
    * Eine Erkennung überdauert `abschliessen`: ihr Satz gehört ab jetzt fest zu dem Gespräch, das gerade offen ist.
    * Die Rückgabe wird genau einmal gerufen: mit dem Text, wenn er ohne Antwort zu übernehmen ist, mit `""`, wenn er
    * seinen gewöhnlichen Weg genommen hat oder nichts gesagt wurde, mit `null`, wenn die Erkennung scheiterte.
+   * `ueberholen` nimmt ihm den gewöhnlichen Weg: der Satz ist schon anders erledigt.
    */
   onSatzOffen?(
     aufnahme: Aufnahme,
-    gilt: () => boolean,
+    ueberholen: () => void,
   ): (text: string | null) => void;
 }
 
@@ -1169,6 +1170,15 @@ export class VoiceCallEngine {
     return prefix ? fuegeZusammen(prefix, text) : text;
   }
 
+  /** Eine noch gültige Erkennung zählt nicht mehr, ohne dass etwas Neues beginnt. */
+  private ueberhole(e: Erkennung): void {
+    if (!e.gilt()) return;
+    this.lage++;
+    this.ausserungRun++;
+    if (this.turn?.abgeschlossen && !this.turn.userText) this.cancelTurn(false);
+    if (this.inCall) this.zurueckInsGespraech();
+  }
+
   /** Noch ein Versuch mit dem Ton einer gescheiterten Erkennung; leer heißt Rauschen. */
   async erkenneErneut(a: Aufnahme): Promise<string> {
     const text = (
@@ -1212,7 +1222,9 @@ export class VoiceCallEngine {
     this.player?.stop();
     for (const e of this.erkennungen) {
       const ende =
-        !e.satz && e.gilt() && this.cb.onSatzOffen?.(e.aufnahme, e.gilt);
+        !e.satz &&
+        e.gilt() &&
+        this.cb.onSatzOffen?.(e.aufnahme, () => this.ueberhole(e));
       if (ende) e.satz = { deute: e.deutung(), ende };
     }
     if (this.turn) this.turn.abgeschlossen = true;
