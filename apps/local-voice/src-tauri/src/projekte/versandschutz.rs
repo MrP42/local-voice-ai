@@ -16,6 +16,60 @@ static SPERRE: RwLock<()> = RwLock::const_new(());
 static FASSUNG: AtomicU64 = AtomicU64::new(0);
 static APP: OnceLock<Option<AppHandle>> = OnceLock::new();
 
+// Auch die Kommandozeile braucht das Profil, bevor die Projektverwaltung startet.
+static PROFIL: OnceLock<(AppHandle, PathBuf)> = OnceLock::new();
+static PROFILSTAND: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn profil_installieren(app: &AppHandle) {
+    if let Ok(pfad) = crate::portable::resolve_app_data(app, crate::settings::SETTINGS_STORE_PATH) {
+        let _ = PROFIL.set((app.clone(), pfad));
+    }
+}
+
+pub(crate) fn profil_gewechselt() {
+    PROFILSTAND.fetch_add(1, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TESTPROFIL: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Streng von der Platte lesen. Der Store kann eine Änderung schon vor dem
+/// verzögerten Speichern enthalten. Beide Stände müssen den Versand erlauben.
+pub(crate) fn profilstand() -> Option<u64> {
+    use tauri_plugin_store::StoreExt;
+    let stand = PROFILSTAND.load(Ordering::SeqCst);
+    #[cfg(test)]
+    if let Some(pfad) = TESTPROFIL.with(|p| p.borrow().clone()) {
+        return (!crate::mcp::read_ki_sperre(&pfad).ganz_gesperrt()).then_some(0);
+    }
+    let Some((app, pfad)) = PROFIL.get() else {
+        #[cfg(test)]
+        return Some(0);
+        #[cfg(not(test))]
+        return None;
+    };
+    if crate::mcp::read_ki_sperre(pfad).ganz_gesperrt() {
+        return None;
+    }
+    let store = app
+        .store(crate::portable::store_path(
+            crate::settings::SETTINGS_STORE_PATH,
+        ))
+        .ok()?;
+    let roh = store.get("settings")?;
+    let profil = crate::settings::kundenprofil_streng(roh.as_object()?.get("compliance_profile"));
+    (profil != crate::managers::compliance::ComplianceProfile::LocalOnly
+        && stand == PROFILSTAND.load(Ordering::SeqCst))
+    .then_some(stand)
+}
+
+#[cfg(test)]
+pub(crate) fn testprofil(pfad: &Path) {
+    TESTPROFIL.with(|p| *p.borrow_mut() = Some(pfad.to_owned()));
+}
+
 pub(crate) fn installieren(app: &AppHandle) {
     let _ = APP.set(Some(app.clone()));
 }
@@ -67,6 +121,7 @@ pub(super) struct Buchindex {
 
 pub(crate) struct Klassen {
     links: HashMap<String, Klasse>,
+    buchprojekte: BTreeMap<String, Klasse>,
     projekte: HashMap<String, Klasse>,
     befuellt: BTreeSet<String>,
     gespraeche: HashMap<String, (Option<String>, Klasse)>,
@@ -205,6 +260,7 @@ impl ProjektDienst {
             .ok()?;
         let mut k = Klassen {
             links: HashMap::new(),
+            buchprojekte: BTreeMap::new(),
             projekte: HashMap::new(),
             befuellt: BTreeSet::new(),
             gespraeche: HashMap::new(),
@@ -259,8 +315,12 @@ impl ProjektDienst {
                 hat_buch = true;
             }
         }
-        if hat_buch {
-            let index = self.buchindex(data).await?;
+        let index = if hat_buch {
+            Some(self.buchindex(data).await?)
+        } else {
+            None
+        };
+        if let Some(index) = &index {
             let direkt = k.links.clone();
             for (id, seiten) in &index.buecher {
                 let link = buch_link(id);
@@ -320,6 +380,20 @@ impl ProjektDienst {
             }
             k.befuellt
                 .extend(dateien.lebend.into_iter().map(|(p, _)| p));
+        }
+        if let Some(id) = buch {
+            let seiten = index.as_ref()?.buecher.get(id)?;
+            let mut links: BTreeSet<_> = seiten.iter().map(|s| seite_link(s)).collect();
+            links.insert(buch_link(id));
+            for (projekt, link, ..) in &zuordnungen {
+                if links.contains(link) {
+                    let klasse = k.projekt(projekt)?;
+                    k.buchprojekte
+                        .entry(id.to_owned())
+                        .and_modify(|alt| *alt = (*alt).max(klasse))
+                        .or_insert(klasse);
+                }
+            }
         }
         Some(k)
     }
@@ -412,6 +486,7 @@ pub(crate) struct Nachweis(Herkunft);
 enum Herkunft {
     Geschuetzt,
     Ohne,
+    Buch(String),
     Seite(Seitenbindung),
     Leseseite(Seitenbindung, Option<[u8; 32]>),
     Recherche(String, [u8; 32]),
@@ -429,6 +504,14 @@ tokio::task_local! {
 impl Nachweis {
     pub(crate) fn ohne() -> Self {
         Self(Herkunft::Ohne)
+    }
+
+    pub(crate) fn buch(id: &str) -> Self {
+        if crate::library_layout::gueltiges_buch(id) {
+            Self(Herkunft::Buch(id.to_owned()))
+        } else {
+            Self::geschuetzt()
+        }
     }
 
     pub(crate) fn geschuetzt() -> Self {
@@ -639,6 +722,7 @@ impl Nachweis {
             teil => (teil, false),
         };
         let buch = match &herkunft {
+            Herkunft::Buch(id) => Some(id.as_str()),
             Herkunft::Seite(s) | Herkunft::Leseseite(s, _)
                 if crate::library_layout::gueltiges_buch(s.id()) =>
             {
@@ -664,6 +748,12 @@ impl Nachweis {
         let frei = match herkunft {
             Herkunft::Geschuetzt | Herkunft::Gemischt(_) => false,
             Herkunft::Ohne => freitext_frei(),
+            Herkunft::Buch(id) => {
+                k.buchklasse(&id) <= Klasse::Internal
+                    && k.buchprojekte
+                        .get(&id)
+                        .map_or_else(freitext_frei, |klasse| *klasse <= Klasse::Internal)
+            }
             Herkunft::Seite(s) => k.seite_frei(&s, dienst, ist_buch),
             Herkunft::Leseseite(s, text) => {
                 k.seite_frei(&s, dienst, ist_buch)

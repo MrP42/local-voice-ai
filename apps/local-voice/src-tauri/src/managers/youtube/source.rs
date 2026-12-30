@@ -459,6 +459,7 @@ pub async fn add_youtube_source_for(
     origin: &Origin,
 ) -> Result<AddedSource, YoutubeError> {
     let video = normalize_link(raw_url)?;
+    super::profilstand().ok_or(YoutubeError::LocalOnly)?;
     let _flight = acquire(store, &video.video_id)?;
     let now_ms = chrono::Utc::now().timestamp_millis();
     let (integration_id, audit_id) = prepare(store, &video, project_id, target, now_ms, origin)?;

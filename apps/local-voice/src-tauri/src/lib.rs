@@ -2906,6 +2906,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             library::library_cover_clear,
             library::library_cover_candidates,
             library::library_cover_from_audio,
+            library::library_cover_preview,
             library::library_cover_preview_clear,
             library::library_audio_import,
             library::library_audio_import_tracks,
@@ -3308,6 +3309,7 @@ pub fn run(cli_args: CliArgs) {
             // thread and exit. Deliberately skips the window, tray, overlay, audio
             // recorder (so it never opens the mic, even with always_on_microphone),
             // signal handlers, and autostart that initialize_core_logic sets up.
+            projekte::versandschutz::profil_installieren(app.handle());
             if headless_mode {
                 projekte::versandschutz::headless();
                 // TTS-Selbsttest: braucht weder Modelle noch Mikrofon — nur den

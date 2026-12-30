@@ -3041,6 +3041,12 @@ pub(crate) fn schreiben_in(
             return Err(e);
         }
     }
+    if art == Schreibart::Richtlinie
+        && kundenprofil_streng(alt.as_ref().and_then(|v| v.get(KEY_COMPLIANCE_PROFILE)))
+            != settings.compliance_profile
+    {
+        crate::projekte::versandschutz::profil_gewechselt();
+    }
     // Erst speichern, dann die Version veroeffentlichen (Sperre haelt der Aufrufer; Reihenfolge der
     // Sperren: `app_context::berechtigung`).
     zaehler.schreiben_mit(

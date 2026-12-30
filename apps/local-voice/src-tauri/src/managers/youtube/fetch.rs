@@ -45,6 +45,9 @@ pub struct ToolRun<'a> {
 
 /// Darf der Weg benutzt werden, und mit welchem Programm?
 pub fn resolve(private: bool, status: &ToolStatus) -> Result<PathBuf, YoutubeError> {
+    if status.error.as_deref() == Some(super::BLOCKED) || super::profilstand().is_none() {
+        return Err(YoutubeError::LocalOnly);
+    }
     if !private {
         return Err(YoutubeError::PrivateOff);
     }
@@ -124,6 +127,7 @@ pub fn sweep_stale(root: &Path, older_than: Duration) -> usize {
 /// dem Aufrufer; kommt er doch hier an, heisst das ein Fehler ohne Code.
 pub fn classify(end: RunEnd) -> YoutubeError {
     match end {
+        RunEnd::LocalOnly => YoutubeError::LocalOnly,
         RunEnd::TimedOut => YoutubeError::Timeout,
         RunEnd::Cancelled => YoutubeError::Cancelled,
         RunEnd::Finished {
@@ -281,6 +285,7 @@ pub fn download_audio(
     video_id: &str,
     cancel: &AtomicBool,
 ) -> Result<DownloadedAudio, YoutubeError> {
+    super::profilstand().ok_or(YoutubeError::LocalOnly)?;
     let tmp = TempDir::create(tool.temp_base)?;
     let end = run::run(
         tool.exe,

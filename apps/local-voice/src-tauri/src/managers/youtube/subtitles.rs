@@ -323,6 +323,7 @@ pub fn list_tracks(
     video_id: &str,
     cancel: Option<&AtomicBool>,
 ) -> Result<Vec<SubtitleTrack>, YoutubeError> {
+    super::profilstand().ok_or(YoutubeError::LocalOnly)?;
     let tmp = TempDir::create(tool.temp_base)?;
     let end = run::run(
         tool.exe,
@@ -353,6 +354,7 @@ pub fn fetch_track(
     if !valid_language(&track.language) {
         return Err(YoutubeError::BadResponse("Sprachcode".to_string()));
     }
+    super::profilstand().ok_or(YoutubeError::LocalOnly)?;
     let tmp = TempDir::create(tool.temp_base)?;
     let end = run::run(
         tool.exe,

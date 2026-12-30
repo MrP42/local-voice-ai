@@ -299,3 +299,44 @@ fn the_endpoint_can_only_be_redirected_inside_a_sandbox() {
         );
     }
 }
+
+#[tokio::test]
+async fn oembed_zaehlt_nur_freigaben_und_bricht_laufenden_abruf_ab() {
+    use crate::managers::youtube::test_support::delayed;
+    use crate::projekte::versandschutz::testprofil;
+    let dir = tempfile::tempdir().unwrap();
+    let profil = dir.path().join("profil.json");
+    testprofil(&profil);
+    let (base, seen) = serve(vec![
+        delayed(0, json_ok(GOOD)),
+        delayed(4000, json_ok(GOOD)),
+    ])
+    .await;
+    for roh in [r#"{"settings":{"compliance_profile":"local_only"}}"#, "{"] {
+        std::fs::write(&profil, roh).unwrap();
+        let err = fetch(&base, &video(), &opts()).await.unwrap_err();
+        assert_eq!(err.code(), "youtube_blocked_local_only");
+        assert!(seen.lock().unwrap().is_empty());
+    }
+    std::fs::write(&profil, r#"{"settings":{"compliance_profile":"eu"}}"#).unwrap();
+    fetch(&base, &video(), &opts()).await.unwrap();
+    let video = video();
+    let opts = opts();
+    let wechsel = async {
+        while seen.lock().unwrap().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        std::fs::write(
+            &profil,
+            r#"{"settings":{"compliance_profile":"local_only"}}"#,
+        )
+        .unwrap();
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(fetch(&base, &video, &opts), wechsel)
+    })
+    .await
+    .unwrap();
+    assert_eq!(result.unwrap_err(), YoutubeError::LocalOnly);
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
