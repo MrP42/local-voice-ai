@@ -4987,6 +4987,13 @@ async voiceCallTurn(requestId: string, messages: VoiceCallMessage[], modelId: st
 }
 },
 /**
+ * Anbieterart, an die diese Anfrage wirklich ging (`claude_cli`, `codex_cli`, …), für die Nutzung im
+ * Fehlerhinweis. `null`, wenn sie vor dem Versand endete oder zu lange her ist.
+ */
+async voiceCallVersandziel(requestId: string) : Promise<string | null> {
+    return await TAURI_INVOKE("voice_call_versandziel", { requestId });
+},
+/**
  * Bricht eine laufende Antwort ab (Unterbrechen durch den Sprecher).
  * 
  * Ohne laufenden Durchgang (`CANCELS`) und ohne laufende Synthese wird der Abbruch vorgemerkt: er
