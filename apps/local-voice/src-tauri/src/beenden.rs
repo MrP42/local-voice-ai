@@ -835,7 +835,7 @@ mod tests {
         a.antwort(1, true);
         a.frist(1);
         assert_eq!(seither(&a), ["zeigen"]);
-        a.umgebung.tor.lock().unwrap().abort();
+        a.umgebung.tor.lock().unwrap().aufgeben(1).unwrap();
         a.anfordern();
         a.antwort(1, true);
         assert_eq!(seither(&a), ["frage 1", "uhr 1", "ende"]);

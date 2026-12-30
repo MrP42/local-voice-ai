@@ -11,10 +11,10 @@ fn installationswechsel_melden_unter_sperre_auch_identische_folgezustaende() {
     };
     let mut gate = mutex.lock().unwrap();
     gate.aendern(|g| g.begin("1.2.3".into(), None, jetzt), &mut melden).unwrap();
-    gate.aendern(|g| g.install("1.2.3", jetzt), &mut melden).unwrap();
+    gate.aendern(|g| g.install(1, "1.2.3", jetzt), &mut melden).unwrap();
     // Commit darf auch nach der Frist nicht freigeben.
     gate.aendern(|g| g.expire(jetzt + FRIST), &mut melden);
-    gate.aendern(Gate::abort, &mut melden);
+    gate.aendern(|g| g.beendet(1), &mut melden);
     gate.aendern(|g| g.begin("1.2.4".into(), None, jetzt), &mut melden).unwrap();
     gate.aendern(|g| g.expire(jetzt + FRIST - Duration::from_nanos(1)), &mut melden);
     gate.aendern(|g| g.expire(jetzt + FRIST), &mut melden);
@@ -54,8 +54,8 @@ fn installation_blockiert_alle_startpfade_bis_abort_oder_frist() {
     gate.installation = None;
     gate.begin("1.2.3".into(), None, jetzt).unwrap_err();
     gate.starts.clear();
-    gate.begin("1.2.3".into(), None, jetzt).unwrap();
-    gate.abort();
+    let versuch = gate.begin("1.2.3".into(), None, jetzt).unwrap();
+    gate.aufgeben(versuch).unwrap();
     assert!(gate.start(Grund::Vorlesen, jetzt).is_ok());
 }
 
@@ -88,14 +88,14 @@ fn bestaetigte_version_und_installationsbeginn_schuetzen_die_sperre() {
     let jetzt = Instant::now();
     let mut gate = Gate::default();
     gate.begin("1.2.3".into(), None, jetzt).unwrap();
-    assert!(gate.install("1.2.4", jetzt).is_err());
-    gate.install("1.2.3", jetzt).unwrap();
+    assert!(gate.install(1, "1.2.4", jetzt).is_err());
+    gate.install(1, "1.2.3", jetzt).unwrap();
     assert_eq!(gate.start(Grund::Anruf, jetzt + FRIST), Err("update_laeuft"));
-    gate.abort();
+    gate.beendet(1);
     assert!(gate.start(Grund::Anruf, jetzt + FRIST).is_ok());
     gate.starts.clear();
-    gate.begin("1.2.3".into(), None, jetzt).unwrap();
-    assert!(gate.install("1.2.3", jetzt + FRIST).is_err());
+    let versuch = gate.begin("1.2.3".into(), None, jetzt).unwrap();
+    assert!(gate.install(versuch, "1.2.3", jetzt + FRIST).is_err());
 }
 
 #[test]
@@ -133,12 +133,12 @@ fn beenden_und_installation_schliessen_sich_aus() {
     assert!(!gate.beenden_beginnen(jetzt), "schon vor dem Commit");
     // Unbestaetigt verfaellt sie, bestaetigt nie: der Installer kann noch laufen.
     assert!(gate.beenden_beginnen(jetzt + FRIST));
-    assert!(gate.install("1.2.3", jetzt + FRIST).is_err());
+    assert!(gate.install(1, "1.2.3", jetzt + FRIST).is_err());
     gate.beenden_abbrechen();
     gate.begin("1.2.3".into(), None, jetzt).unwrap();
-    gate.install("1.2.3", jetzt).unwrap();
+    gate.install(2, "1.2.3", jetzt).unwrap();
     assert!(!gate.beenden_beginnen(jetzt + 100 * FRIST));
-    gate.abort();
+    gate.beendet(2);
     assert!(gate.beenden_beginnen(jetzt));
 }
 
@@ -152,47 +152,110 @@ fn freigabe_loest_auch_eine_vergiftete_sperre() {
         panic!("synthetisch");
     });
     assert!(gate.lock().is_err());
-    gesundet(&gate).aufgeben().unwrap();
+    gesundet(&gate).aufgeben(1).unwrap();
     assert!(gate.lock().unwrap().start(Grund::Diktat, jetzt).is_ok());
 }
 
 #[test]
-fn die_oberflaeche_gibt_nur_reservierungen_auf() {
+fn nur_die_eigene_kennung_gibt_auf_oder_installiert() {
     let jetzt = Instant::now();
     let mut gate = Gate::default();
-    gate.begin("1.2.3".into(), None, jetzt).unwrap();
-    gate.aufgeben().unwrap();
-    gate.begin("1.2.3".into(), None, jetzt).unwrap();
-    gate.install("1.2.3", jetzt).unwrap();
-    assert_eq!(gate.aufgeben(), Err(UpdateGateFehler::UpdateLaeuft));
-    assert!(!gate.beenden_beginnen(jetzt), "der Installer laeuft weiter");
+    assert_eq!(gate.begin("1.2.3".into(), None, jetzt), Ok(1));
+    assert_eq!(gate.status(None).reserviert, Some(1));
+    // Fenster A: abgelaufen. Fenster B reserviert dieselbe Version.
+    assert_eq!(gate.begin("1.2.3".into(), None, jetzt + FRIST), Ok(2));
+    assert_eq!(gate.aufgeben(1), Err(UpdateGateFehler::AndererVersuch));
+    assert_eq!(gate.install(1, "1.2.3", jetzt), Err(UpdateGateFehler::AndererVersuch));
+    gate.beendet(1);
+    assert_eq!(gate.status(None).reserviert, Some(2), "die alte Kennung ändert nichts");
+    gate.install(2, "1.2.3", jetzt + FRIST).unwrap();
+    assert_eq!(gate.status(None).reserviert, None, "eine laufende Installation gibt niemand auf");
+    assert_eq!(gate.aufgeben(2), Err(UpdateGateFehler::UpdateLaeuft));
+    assert_eq!(gate.aufgeben(1), Err(UpdateGateFehler::AndererVersuch));
+    assert!(!gate.beenden_beginnen(jetzt + FRIST), "der Installer laeuft weiter");
+    gate.beendet(2);
+    assert_eq!(gate.aufgeben(2), Ok(()), "nichts mehr zu loesen");
+    assert_eq!(gate.begin("1.2.3".into(), None, jetzt), Ok(3));
+}
+
+/// `ausfuehren` mit Zaehler: was gemeldet und vermerkt wurde.
+fn ausgefuehrt(
+    gate: &Mutex<Gate>,
+    versuch: u32,
+    absturz_beim: &str,
+    installieren: impl FnOnce() -> Result<(), UpdateGateFehler>,
+) -> (Option<Result<(), UpdateGateFehler>>, Vec<bool>) {
+    let vermerke = std::cell::RefCell::new(Vec::new());
+    let ergebnis = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ausfuehren(
+            gate,
+            versuch,
+            "1.2.3",
+            |_| assert_ne!(absturz_beim, "melden", "synthetisch"),
+            |setzen| {
+                vermerke.borrow_mut().push(setzen);
+                assert_ne!(absturz_beim, "vermerken", "synthetisch");
+            },
+            installieren,
+        )
+    }));
+    (ergebnis.ok(), vermerke.into_inner())
 }
 
 #[test]
 fn das_ende_der_installation_gibt_in_jedem_fall_frei() {
     let jetzt = Instant::now();
-    for (ausgang, erwartet) in [("gelungen", true), ("fehler", false), ("absturz", false)] {
+    let abgelehnt = || Err(UpdateGateFehler::NichtVerfuegbar);
+    // Der Absturz trifft jede Stelle zwischen Bestaetigen und Ende.
+    for (stelle, vermerkt) in [
+        ("gelungen", vec![true]),
+        ("fehler", vec![true, false]),
+        ("installieren", vec![true, false]),
+        ("melden", vec![false]),
+        ("vermerken", vec![true, false]),
+    ] {
         let gate = Mutex::new(Gate::default());
         gate.lock().unwrap().begin("1.2.3".into(), None, jetzt).unwrap();
-        gate.lock().unwrap().install("1.2.3", jetzt).unwrap();
-        let mut freigaben = Vec::new();
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            mit_freigabe(
-                || {
-                    assert!(!gate.lock().unwrap().beenden_beginnen(jetzt + 100 * FRIST));
-                    match ausgang {
-                        "gelungen" => Ok(()),
-                        "fehler" => Err("synthetisch"),
-                        _ => panic!("synthetisch"),
-                    }
-                },
-                |gelungen| {
-                    gate.lock().unwrap().abort();
-                    freigaben.push(gelungen);
-                },
-            )
-        }));
-        assert_eq!(freigaben, [erwartet], "{ausgang}");
-        assert!(gate.lock().unwrap().beenden_beginnen(jetzt), "{ausgang}");
+        let mut installiert = false;
+        let (ergebnis, vermerke) = ausgefuehrt(&gate, 1, stelle, || {
+            installiert = true;
+            assert!(!gate.lock().unwrap().beenden_beginnen(jetzt + 100 * FRIST));
+            assert_ne!(stelle, "installieren", "synthetisch");
+            if stelle == "fehler" { abgelehnt() } else { Ok(()) }
+        });
+        let erwartet = match stelle {
+            "gelungen" => Some(Ok(())),
+            "fehler" => Some(abgelehnt()),
+            _ => None,
+        };
+        assert_eq!((ergebnis, vermerke), (erwartet, vermerkt), "{stelle}");
+        assert_eq!(installiert, !["melden", "vermerken"].contains(&stelle), "{stelle}");
+        let mut gate = gate.lock().expect("die Sperre ist wieder benutzbar");
+        assert!(gate.beenden_beginnen(jetzt), "{stelle}");
     }
+}
+
+#[test]
+fn hoechstens_eine_installation_je_reservierung() {
+    let jetzt = Instant::now();
+    let gate = Mutex::new(Gate::default());
+    gate.lock().unwrap().begin("1.2.3".into(), None, jetzt).unwrap();
+    let nie = || -> Result<(), UpdateGateFehler> { panic!("zweiter Installer") };
+    let (erste, _) = ausgefuehrt(&gate, 1, "", || {
+        // Waehrend der ersten: dieselbe Version, dieselbe und eine fremde Kennung.
+        let (zweite, vermerke) = ausgefuehrt(&gate, 1, "", nie);
+        assert_eq!((zweite, vermerke), (Some(Err(UpdateGateFehler::UpdateLaeuft)), vec![]));
+        let (fremde, _) = ausgefuehrt(&gate, 2, "", nie);
+        assert_eq!(fremde, Some(Err(UpdateGateFehler::AndererVersuch)));
+        // Die Abgewiesenen haben das Tor der ersten nicht freigegeben.
+        let mut gate = gate.lock().unwrap();
+        assert!(!gate.beenden_beginnen(jetzt));
+        assert_eq!(gate.start(Grund::Diktat, jetzt), Err("update_laeuft"));
+        Ok(())
+    });
+    assert_eq!(erste, Some(Ok(())));
+    assert!(gate.lock().unwrap().start(Grund::Diktat, jetzt).is_ok());
+    // Ohne neue Reservierung beginnt keine weitere.
+    let (danach, _) = ausgefuehrt(&gate, 1, "", nie);
+    assert_eq!(danach, Some(Err(UpdateGateFehler::NichtVerfuegbar)));
 }

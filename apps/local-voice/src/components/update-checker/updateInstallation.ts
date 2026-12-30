@@ -21,15 +21,19 @@ export async function downloadUpdate(
   }
 }
 
-/** Listener zuerst, dann atomar versuchen: auch ein fruehes Frei-Event geht nicht verloren. */
+/** Ergebnis ist die Kennung der Reservierung. Listener zuerst, dann atomar versuchen: auch ein fruehes Frei-Event geht nicht verloren. */
 export async function beginUpdateInstallation(
   version: string,
   signal: AbortSignal,
-): Promise<void> {
-  return waitForUpdateGate(
+): Promise<number> {
+  let versuch = 0;
+  await waitForUpdateGate(
     async () => {
       const result = await commands.updateInstallBegin(version);
-      if (result.status === "ok") return "ok";
+      if (result.status === "ok") {
+        versuch = result.data;
+        return "ok";
+      }
       if (result.error.code !== "belegt") throw new Error(result.error.code);
       return "belegt";
     },
@@ -39,4 +43,5 @@ export async function beginUpdateInstallation(
       }),
     signal,
   );
+  return versuch;
 }
