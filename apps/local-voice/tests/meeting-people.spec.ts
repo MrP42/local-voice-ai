@@ -1288,6 +1288,35 @@ test.describe("Personen", () => {
     expect(await gesendet("app-quit-discard")).toEqual([]);
   });
 
+  test("Ein spätes Ergebnis nach der Rücknahme überschreibt den neueren Versuch nicht", async ({
+    page,
+  }) => {
+    const { entry, gesendet, kern, versuch, knopf } =
+      await beendenOhneSichern(page);
+    // Versuch 1 hängt im Speichern, der Kern nimmt ihn zurück.
+    await page.evaluate(() => ((window as any).__updateHold = true));
+    await kern("app-quit-requested", 1);
+    await expect
+      .poll(() => page.evaluate(() => !!(window as any).__releaseUpdate))
+      .toBe(true);
+    await kern("app-quit-released", 1);
+    await kern("app-quit-requested", 2);
+    await page.evaluate(() => {
+      (window as any).__updateHold = false;
+      (window as any).__releaseUpdate();
+    });
+    await expect
+      .poll(() => gesendet("app-quit-ready"))
+      .toEqual([{ nummer: 2, gesichert: false }]);
+    await kern("app-quit-held", 2);
+    await expect(knopf).toBeVisible();
+    await entry.click();
+    await entry.locator("textarea").fill("Preis zu hoch (neu)");
+    await expect(knopf).toHaveCount(0);
+    expect(await gesendet("app-quit-invalidated")).toEqual([{ nummer: 2 }]);
+    await versuch(3);
+  });
+
   test("Beenden wartet auch auf das Sichern einer eben geschlossenen Besprechung", async ({
     page,
   }) => {

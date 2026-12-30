@@ -5,6 +5,9 @@ struct Texte {
     text: &'static str,
     weiter: &'static str,
     ohne_sichern: &'static str,
+    /// Nur außerhalb von Windows, wirkt wie `weiter`.
+    #[cfg(not(windows))]
+    abbrechen: &'static str,
 }
 
 fn texte(sprache: &str) -> Texte {
@@ -14,6 +17,8 @@ fn texte(sprache: &str) -> Texte {
             text: "Das Fenster antwortet nicht. Beendest du jetzt, können ungesicherte Eingaben verloren gehen.",
             weiter: "Weiter warten",
             ohne_sichern: "Ohne Sichern beenden",
+            #[cfg(not(windows))]
+            abbrechen: "Abbrechen",
         }
     } else {
         Texte {
@@ -21,6 +26,8 @@ fn texte(sprache: &str) -> Texte {
             text: "The window is not responding. If you quit now, unsaved input may be lost.",
             weiter: "Keep waiting",
             ohne_sichern: "Quit without saving",
+            #[cfg(not(windows))]
+            abbrechen: "Cancel",
         }
     }
 }
@@ -38,46 +45,48 @@ pub fn sitzung_endet() -> bool {
     false
 }
 
-/// Öffnet den Dialog und kehrt sofort zurück. `fertig(true)` nur bei „Ohne
-/// Sichern beenden“; Esc, Schließen, Sitzungsende und Fehler ergeben `false`.
+/// Öffnet den Dialog und wartet auf die Wahl, also nur aus einem eigenen Thread. `true`
+/// nur bei „Ohne Sichern beenden“; Esc, Schließen, Sitzungsende und Fehler: `false`.
 #[cfg(windows)]
-pub fn fragen(_app: &tauri::AppHandle, sprache: &str, fertig: impl FnOnce(bool) + Send + 'static) {
-    let texte = texte(sprache);
-    // Eigener Thread mit eigener Nachrichtenschleife: der Hauptthread bleibt frei.
-    std::thread::spawn(move || {
-        let ohne_sichern = windows_dialog::zeigen(&texte).unwrap_or_else(|e| {
-            log::error!("Quit dialog failed, staying open: {}", e);
-            false
-        });
-        fertig(ohne_sichern);
-    });
+pub fn fragen(_app: &tauri::AppHandle, sprache: &str) -> bool {
+    windows_dialog::zeigen(&texte(sprache)).unwrap_or_else(|e| {
+        log::error!("Quit dialog failed, staying open: {}", e);
+        false
+    })
 }
 
 #[cfg(not(windows))]
-pub fn fragen(app: &tauri::AppHandle, sprache: &str, fertig: impl FnOnce(bool) + Send + 'static) {
+pub fn fragen(app: &tauri::AppHandle, sprache: &str) -> bool {
     use tauri_plugin_dialog::{
         DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
     };
     let t = texte(sprache);
+    let (tx, rx) = std::sync::mpsc::channel();
     app.dialog()
         .message(t.text)
         .title(t.kopf)
         .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
+        // Schließen, Esc und Fehler melden sich als der Text des letzten Knopfs. Der
+        // Verzicht braucht deshalb einen eigenen, und der erste ist Standard.
+        .buttons(MessageDialogButtons::YesNoCancelCustom(
             t.weiter.into(),
             t.ohne_sichern.into(),
+            t.abbrechen.into(),
         ))
         .show_with_result(move |ergebnis| {
-            fertig(
+            let _ = tx.send(
                 matches!(ergebnis, MessageDialogResult::Custom(knopf) if knopf == t.ohne_sichern),
             );
         });
+    // Kam der Dialog nicht zustande, ist der Sender fort.
+    rx.recv().unwrap_or(false)
 }
 
 #[cfg(windows)]
 mod windows_dialog {
-    use windows::core::{s, w, Error, HRESULT, HSTRING, PCWSTR};
-    use windows::Win32::Foundation::{HWND, LPARAM, S_OK, WPARAM};
+    use std::sync::OnceLock;
+    use windows::core::{s, w, HRESULT, HSTRING, PCWSTR};
+    use windows::Win32::Foundation::{E_NOINTERFACE, HWND, LPARAM, S_OK, WPARAM};
     use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
     use windows::Win32::UI::Controls::{
         TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TASKDIALOG_BUTTON, TASKDIALOG_NOTIFICATIONS,
@@ -98,6 +107,21 @@ mod windows_dialog {
         *mut i32,
         *mut windows::core::BOOL,
     ) -> HRESULT;
+
+    /// Zur Laufzeit geladen, einmal je Prozess: Testprogramme haben kein Manifest für
+    /// comctl32 v6 und starteten mit einem festen Import nicht.
+    fn dialog() -> windows::core::Result<TaskDialogIndirect> {
+        static DIALOG: OnceLock<Option<TaskDialogIndirect>> = OnceLock::new();
+        DIALOG
+            // SAFETY: Signatur nach commctrl.h; das Modul bleibt geladen.
+            .get_or_init(|| unsafe {
+                let modul = LoadLibraryW(w!("comctl32.dll")).ok()?;
+                let adresse = GetProcAddress(modul, s!("TaskDialogIndirect"))?;
+                let dialog: TaskDialogIndirect = std::mem::transmute(adresse);
+                Some(dialog)
+            })
+            .ok_or_else(|| E_NOINTERFACE.into())
+    }
 
     /// `true` nur bei „Ohne Sichern beenden“.
     pub fn zeigen(texte: &super::Texte) -> windows::core::Result<bool> {
@@ -131,15 +155,10 @@ mod windows_dialog {
             ..Default::default()
         };
         let mut gewaehlt = 0;
-        // Zur Laufzeit geladen: Testprogramme haben kein Manifest für comctl32 v6
-        // und starteten mit einem festen Import nicht.
-        // SAFETY: Signatur nach commctrl.h; alle Texte und Knöpfe leben bis zum
-        // Ende des Aufrufs, der erst mit der Entscheidung zurückkehrt.
+        let dialog = dialog()?;
+        // SAFETY: alle Texte und Knöpfe leben bis zum Ende des Aufrufs, der erst mit
+        // der Entscheidung zurückkehrt.
         unsafe {
-            let modul = LoadLibraryW(w!("comctl32.dll"))?;
-            let adresse =
-                GetProcAddress(modul, s!("TaskDialogIndirect")).ok_or_else(Error::from_win32)?;
-            let dialog: TaskDialogIndirect = std::mem::transmute(adresse);
             dialog(
                 &config,
                 &mut gewaehlt,

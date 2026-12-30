@@ -8,19 +8,22 @@
 //! |---|---|
 //! | gesichert | App endet |
 //! | nicht gesichert | App bleibt offen, `HAELT` zeigt für `VERZICHTSFRIST` die Meldung mit „Ohne Sichern beenden“ |
-//! | keine Antwort | Systemdialog; nur „Ohne Sichern beenden“ beendet |
+//! | keine Antwort bis `FRIST`, Webview abgestürzt oder neu geladen | Systemdialog; nur „Ohne Sichern beenden“ beendet |
 //! | „Weiter warten“, Sitzungsende, Verzicht verfallen | `FREIGABE` an die Oberfläche |
 //!
 //! Ein Klick während des Sicherns oder bei offenem Dialog ändert nichts. Was eine
 //! ältere Nummer trägt, zählt nicht mehr. Solange gesichert wird oder der Dialog
 //! offen steht, gehört dem Beenden das Tor in `update_gate`: Dann beginnt keine
-//! Installation, und während einer Installation beginnt kein Beenden.
+//! Installation, und während einer Installation beginnt kein Beenden. Geht eine
+//! `FREIGABE` verloren, sagt `quit_attempt`, ob der Versuch noch läuft.
 
 mod systemdialog;
 
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Listener};
 
 /// Frage an die Oberfläche, Nutzlast ist die Nummer. `src/lib/quitGuard.ts`
@@ -45,34 +48,51 @@ const VERZICHTSFRIST: Duration = Duration::from_secs(30);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stand {
     Ruhe,
-    /// Die Oberfläche sichert.
-    Fragt(u64),
+    /// Die Oberfläche sichert und muss bis dahin antworten.
+    Fragt(u32, Instant),
     /// Der Systemdialog steht offen.
-    Dialog(u64),
+    Dialog(u32),
     /// Nicht gesichert: bis dahin darf die Meldung der Oberfläche noch beenden.
-    Haelt(u64, Instant),
-    Ende,
+    Haelt(u32, Instant),
+    Ende(u32),
 }
 
 impl Stand {
     /// Gehört dem Beenden in diesem Stand das Tor?
     fn besitzt(self) -> bool {
-        matches!(self, Stand::Fragt(_) | Stand::Dialog(_) | Stand::Ende)
+        self.laufend().is_some()
+    }
+
+    /// Der Versuch, für den die Oberfläche noch gesperrt bleibt.
+    fn laufend(self) -> Option<u32> {
+        match self {
+            Stand::Fragt(n, _) | Stand::Dialog(n) | Stand::Ende(n) => Some(n),
+            Stand::Ruhe | Stand::Haelt(..) => None,
+        }
+    }
+
+    fn fragt(self, nummer: u32) -> bool {
+        matches!(self, Stand::Fragt(n, _) if n == nummer)
+    }
+
+    fn haelt(self, nummer: u32) -> bool {
+        matches!(self, Stand::Haelt(n, _) if n == nummer)
     }
 }
 
 /// Was der Ablauf außerhalb seiner selbst braucht; im Test gezählt.
 trait Umgebung: Send + Sync + 'static {
     /// `false`: die Frage hat die Oberfläche nicht erreicht.
-    fn fragen(&self, nummer: u64) -> bool;
-    /// Nach `FRIST` `Ablauf::frist` aufrufen.
-    fn frist_starten(&self, nummer: u64);
-    /// Dialog öffnen, ohne zu warten; danach `Ablauf::entschieden` aufrufen.
-    fn dialog_oeffnen(&self, nummer: u64);
-    fn haelt(&self, nummer: u64);
-    fn ruecknahme(&self, nummer: u64);
+    fn fragen(&self, nummer: u32) -> bool;
+    /// Nach `FRIST` `Ablauf::frist` aufrufen. `false`: das geht nicht.
+    fn frist_starten(&self, nummer: u32) -> bool;
+    /// Dialog öffnen, ohne zu warten; danach in jedem Fall `Ablauf::entschieden`
+    /// aufrufen. `false`: das geht nicht.
+    fn dialog_oeffnen(&self, nummer: u32) -> bool;
+    fn haelt(&self, nummer: u32);
+    fn ruecknahme(&self, nummer: u32);
     /// Nach `VERZICHTSFRIST` `Ablauf::verfallen` aufrufen.
-    fn verfall_starten(&self, nummer: u64);
+    fn verfall_starten(&self, nummer: u32);
     fn jetzt(&self) -> Instant;
     fn zeigen(&self);
     fn beenden(&self);
@@ -85,7 +105,7 @@ trait Umgebung: Send + Sync + 'static {
 
 struct Ablauf<U: Umgebung> {
     umgebung: U,
-    stand: Mutex<(Stand, u64)>,
+    stand: Mutex<(Stand, u32)>,
 }
 
 impl<U: Umgebung> Ablauf<U> {
@@ -96,16 +116,17 @@ impl<U: Umgebung> Ablauf<U> {
         }
     }
 
-    fn stand(&self) -> MutexGuard<'_, (Stand, u64)> {
+    fn stand(&self) -> MutexGuard<'_, (Stand, u32)> {
         self.stand.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Von genau `von` nach `nach`. `false`: überholt, es gilt nicht mehr. Das Tor
-    /// wechselt unter derselben Sperre den Besitzer, sonst träfe die Freigabe
-    /// einen schon begonnenen nächsten Versuch.
-    fn wechseln(&self, von: Stand, nach: Stand) -> bool {
+    /// Nach `nach`, wenn der Stand `gilt`. `false`: überholt. Das Tor wechselt unter
+    /// derselben Sperre den Besitzer, sonst träfe die Freigabe einen schon
+    /// begonnenen nächsten Versuch.
+    fn wechseln(&self, gilt: impl FnOnce(Stand) -> bool, nach: Stand) -> bool {
         let mut stand = self.stand();
-        if stand.0 != von {
+        let von = stand.0;
+        if !gilt(von) {
             return false;
         }
         stand.0 = nach;
@@ -113,6 +134,11 @@ impl<U: Umgebung> Ablauf<U> {
             self.umgebung.tor_freigeben();
         }
         true
+    }
+
+    /// Nummer des Versuchs, der noch läuft.
+    fn laufend(&self) -> Option<u32> {
+        self.stand().0.laufend()
     }
 
     /// Klick auf „Beenden“.
@@ -124,7 +150,7 @@ impl<U: Umgebung> Ablauf<U> {
             }
             if self.umgebung.tor_nehmen() {
                 stand.1 += 1;
-                stand.0 = Stand::Fragt(stand.1);
+                stand.0 = Stand::Fragt(stand.1, self.umgebung.jetzt() + FRIST);
                 Some(stand.1)
             } else {
                 None
@@ -135,21 +161,26 @@ impl<U: Umgebung> Ablauf<U> {
             self.umgebung.zeigen();
             return;
         };
-        if self.umgebung.fragen(nummer) {
-            self.umgebung.frist_starten(nummer);
-        } else {
+        if !self.umgebung.fragen(nummer) || !self.umgebung.frist_starten(nummer) {
             self.frist(nummer);
         }
     }
 
-    /// Antwort der Oberfläche.
-    fn antwort(&self, nummer: u64, gesichert: bool) {
-        if gesichert {
-            self.beenden_aus(Stand::Fragt(nummer));
-            return;
-        }
-        let bis = self.umgebung.jetzt() + VERZICHTSFRIST;
-        if self.wechseln(Stand::Fragt(nummer), Stand::Haelt(nummer, bis)) {
+    /// Antwort der Oberfläche. Nach der Frist zählt sie nicht mehr, auch wenn sich
+    /// die Uhr noch nicht gemeldet hat.
+    fn antwort(&self, nummer: u32, gesichert: bool) {
+        let jetzt = self.umgebung.jetzt();
+        let nach = if gesichert {
+            Stand::Ende(nummer)
+        } else {
+            Stand::Haelt(nummer, jetzt + VERZICHTSFRIST)
+        };
+        let rechtzeitig = |s| matches!(s, Stand::Fragt(n, bis) if n == nummer && jetzt < bis);
+        if !self.wechseln(rechtzeitig, nach) {
+            self.frist(nummer);
+        } else if gesichert {
+            self.umgebung.beenden();
+        } else {
             log::info!("Quit held back: a draft could not be saved.");
             self.umgebung.zeigen();
             self.umgebung.haelt(nummer);
@@ -158,28 +189,40 @@ impl<U: Umgebung> Ablauf<U> {
     }
 
     /// Keine Antwort: weiter entscheidet der Nutzer, eine späte zählt nicht mehr.
-    fn frist(&self, nummer: u64) {
+    fn frist(&self, nummer: u32) {
         if self.umgebung.sitzung_endet() {
-            self.zuruecknehmen(Stand::Fragt(nummer), nummer);
-        } else if self.wechseln(Stand::Fragt(nummer), Stand::Dialog(nummer)) {
+            self.zuruecknehmen(|s| s.fragt(nummer), nummer);
+        } else if self.wechseln(|s| s.fragt(nummer), Stand::Dialog(nummer)) {
             log::warn!("Quit: the window did not answer, asking the user.");
-            self.umgebung.dialog_oeffnen(nummer);
+            if !self.umgebung.dialog_oeffnen(nummer) {
+                self.entschieden(nummer, false);
+            }
+        }
+    }
+
+    /// Die Oberfläche ist abgestürzt oder lädt neu: auf ihre Antwort wartet
+    /// niemand mehr.
+    fn kanal_verloren(&self) {
+        let stand = self.stand().0;
+        if let Stand::Fragt(nummer, _) = stand {
+            self.frist(nummer);
         }
     }
 
     /// Ergebnis des Dialogs. Alles außer der ausdrücklichen Wahl hält die App offen.
-    fn entschieden(&self, nummer: u64, ohne_sichern: bool) {
+    fn entschieden(&self, nummer: u32, ohne_sichern: bool) {
+        let gilt = |s| s == Stand::Dialog(nummer);
         if ohne_sichern {
-            self.beenden_aus(Stand::Dialog(nummer));
-        } else if self.zuruecknehmen(Stand::Dialog(nummer), nummer)
-            && !self.umgebung.sitzung_endet()
-        {
+            if self.wechseln(gilt, Stand::Ende(nummer)) {
+                self.umgebung.beenden();
+            }
+        } else if self.zuruecknehmen(gilt, nummer) && !self.umgebung.sitzung_endet() {
             self.umgebung.zeigen();
         }
     }
 
     /// „Ohne Sichern beenden“ aus der Meldung zu Frage `nummer`.
-    fn verzicht(&self, nummer: u64) {
+    fn verzicht(&self, nummer: u32) {
         let gilt = {
             let mut stand = self.stand();
             let Stand::Haelt(aktuell, bis) = stand.0 else {
@@ -189,7 +232,11 @@ impl<U: Umgebung> Ablauf<U> {
                 return;
             }
             let gilt = self.umgebung.jetzt() < bis && self.umgebung.tor_nehmen();
-            stand.0 = if gilt { Stand::Ende } else { Stand::Ruhe };
+            stand.0 = if gilt {
+                Stand::Ende(nummer)
+            } else {
+                Stand::Ruhe
+            };
             gilt
         };
         if gilt {
@@ -201,25 +248,16 @@ impl<U: Umgebung> Ablauf<U> {
     }
 
     /// Die Meldung zu Frage `nummer` ist abgelaufen oder überholt.
-    fn verfallen(&self, nummer: u64) {
-        let von = self.stand().0;
-        if matches!(von, Stand::Haelt(n, _) if n == nummer) {
-            self.zuruecknehmen(von, nummer);
-        }
+    fn verfallen(&self, nummer: u32) {
+        self.zuruecknehmen(|s| s.haelt(nummer), nummer);
     }
 
-    fn zuruecknehmen(&self, von: Stand, nummer: u64) -> bool {
-        let gilt = self.wechseln(von, Stand::Ruhe);
+    fn zuruecknehmen(&self, gilt: impl FnOnce(Stand) -> bool, nummer: u32) -> bool {
+        let gilt = self.wechseln(gilt, Stand::Ruhe);
         if gilt {
             self.umgebung.ruecknahme(nummer);
         }
         gilt
-    }
-
-    fn beenden_aus(&self, von: Stand) {
-        if self.wechseln(von, Stand::Ende) {
-            self.umgebung.beenden();
-        }
     }
 }
 
@@ -228,7 +266,9 @@ struct App {
     zeigen: fn(&AppHandle),
 }
 
-static ABLAUF: OnceLock<Arc<Ablauf<App>>> = OnceLock::new();
+static ABLAUF: OnceLock<Ablauf<App>> = OnceLock::new();
+/// Der Prozess der Oberfläche ist ausgefallen und sie hat noch nicht neu geladen.
+static KANAL_TOT: AtomicBool = AtomicBool::new(false);
 
 /// Für Rückrufe aus Threads und Ereignissen.
 fn mit_ablauf(f: impl FnOnce(&Ablauf<App>)) {
@@ -237,42 +277,61 @@ fn mit_ablauf(f: impl FnOnce(&Ablauf<App>)) {
     }
 }
 
+/// `false`, wenn Windows keinen Thread mehr hergibt.
+fn im_thread(f: impl FnOnce() + Send + 'static) -> bool {
+    std::thread::Builder::new()
+        .spawn(f)
+        .inspect_err(|e| log::error!("Quit: no thread available: {}", e))
+        .is_ok()
+}
+
 impl Umgebung for App {
-    fn fragen(&self, nummer: u64) -> bool {
+    fn fragen(&self, nummer: u32) -> bool {
+        if KANAL_TOT.load(Ordering::SeqCst) {
+            return false;
+        }
         self.app
             .emit(FRAGE, nummer)
             .inspect_err(|e| log::warn!("Quit request did not reach the window: {}", e))
             .is_ok()
     }
 
-    fn frist_starten(&self, nummer: u64) {
-        std::thread::spawn(move || {
+    fn frist_starten(&self, nummer: u32) -> bool {
+        im_thread(move || {
             std::thread::sleep(FRIST);
             mit_ablauf(|a| a.frist(nummer));
-        });
+        })
     }
 
-    fn dialog_oeffnen(&self, nummer: u64) {
-        let sprache = crate::settings::get_settings(&self.app).app_language;
-        systemdialog::fragen(&self.app, &sprache, move |ohne_sichern| {
+    fn dialog_oeffnen(&self, nummer: u32) -> bool {
+        let app = self.app.clone();
+        im_thread(move || {
+            // Auch ein Absturz (etwa beim Lesen der Einstellungen) muss den Versuch
+            // beenden, sonst bliebe das Tor zu.
+            let ohne_sichern = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let sprache = crate::settings::get_settings(&app).app_language;
+                systemdialog::fragen(&app, &sprache)
+            }))
+            .unwrap_or(false);
             mit_ablauf(|a| a.entschieden(nummer, ohne_sichern));
-        });
+        })
     }
 
-    fn haelt(&self, nummer: u64) {
+    fn haelt(&self, nummer: u32) {
         if let Err(e) = self.app.emit(HAELT, nummer) {
             log::warn!("Quit notice did not reach the window: {}", e);
         }
     }
 
-    fn ruecknahme(&self, nummer: u64) {
+    fn ruecknahme(&self, nummer: u32) {
         if let Err(e) = self.app.emit(FREIGABE, nummer) {
             log::warn!("Quit release did not reach the window: {}", e);
         }
     }
 
-    fn verfall_starten(&self, nummer: u64) {
-        std::thread::spawn(move || {
+    fn verfall_starten(&self, nummer: u32) {
+        // Ohne Thread verfällt der Verzicht trotzdem: `verzicht` prüft die Zeit.
+        im_thread(move || {
             std::thread::sleep(VERZICHTSFRIST);
             mit_ablauf(|a| a.verfallen(nummer));
         });
@@ -303,16 +362,16 @@ impl Umgebung for App {
     }
 }
 
-fn nummer_aus(wert: &serde_json::Value) -> Option<u64> {
-    wert.get("nummer")?.as_u64()
+fn nummer_aus(wert: &serde_json::Value) -> Option<u32> {
+    wert.get("nummer")?.as_u64()?.try_into().ok()
 }
 
-fn antwort_aus(nutzlast: &str) -> Option<(u64, bool)> {
+fn antwort_aus(nutzlast: &str) -> Option<(u32, bool)> {
     let wert: serde_json::Value = serde_json::from_str(nutzlast).ok()?;
     Some((nummer_aus(&wert)?, wert.get("gesichert")?.as_bool()?))
 }
 
-fn versuch_aus(nutzlast: &str) -> Option<u64> {
+fn versuch_aus(nutzlast: &str) -> Option<u32> {
     nummer_aus(&serde_json::from_str(nutzlast).ok()?)
 }
 
@@ -336,19 +395,77 @@ pub fn anfordern(app: &AppHandle, zeigen: fn(&AppHandle)) {
                     mit_ablauf(|a| a.verfallen(nummer));
                 }
             });
-            Arc::new(Ablauf::neu(App {
+            Ablauf::neu(App {
                 app: app.clone(),
                 zeigen,
-            }))
+            })
         })
         .anfordern();
+}
+
+/// Nummer des Versuchs, der noch läuft, sonst `null`: Dann bleibt die App offen und
+/// die Oberfläche löst ihre Sperren, auch wenn `app-quit-released` verloren ging.
+#[tauri::command]
+#[specta::specta]
+pub fn quit_attempt() -> Option<u32> {
+    ABLAUF.get().and_then(Ablauf::laufend)
+}
+
+/// Die Seite des Hauptfensters lädt (neu). Wer vorher gefragt wurde, antwortet nicht
+/// mehr. macOS lädt nach einem Absturz des Webinhalts von selbst neu.
+pub fn seite_laedt(fenster: &str, ereignis: PageLoadEvent) {
+    if fenster == "main" && ereignis == PageLoadEvent::Started {
+        KANAL_TOT.store(false, Ordering::SeqCst);
+        mit_ablauf(Ablauf::kanal_verloren);
+    }
+}
+
+/// Meldet einen Absturz der Oberfläche sofort; WebView2 lädt danach nicht neu.
+#[cfg(windows)]
+pub fn kanal_beobachten(fenster: &tauri::WebviewWindow) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+    };
+    use webview2_com::ProcessFailedEventHandler;
+    let ergebnis = fenster.with_webview(|webview| {
+        let handler = ProcessFailedEventHandler::create(Box::new(|_, args| {
+            let mut art = Default::default();
+            if let Some(args) = args {
+                // SAFETY: Ausgabe-Zeiger auf lokale Variable.
+                unsafe { args.ProcessFailedKind(&mut art)? };
+            }
+            if art == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+                || art == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+            {
+                log::error!("The window process failed (kind {}).", art.0);
+                KANAL_TOT.store(true, Ordering::SeqCst);
+                mit_ablauf(Ablauf::kanal_verloren);
+            }
+            Ok(())
+        }));
+        let mut token = 0i64;
+        // SAFETY: gültiger Rückruf, Token-Zeiger auf lokale Variable.
+        let eingerichtet = unsafe {
+            webview
+                .controller()
+                .CoreWebView2()
+                .and_then(|w| w.add_ProcessFailed(&handler, &mut token))
+        };
+        if let Err(e) = eingerichtet {
+            log::warn!("Window process is not being watched: {}", e);
+        }
+    });
+    if let Err(e) = ergebnis {
+        log::warn!("Window process is not being watched: {}", e);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::update_gate::Gate;
-    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::atomic::Ordering::SeqCst;
 
     /// Zeichnet jeden Aufruf auf. Die Uhr ist der Test: er ruft `frist` und
     /// `verfallen` selbst und stellt `jetzt`. Das Tor ist das echte `Gate`.
@@ -357,6 +474,7 @@ mod tests {
         tor: Mutex<Gate>,
         aufrufe: Mutex<Vec<String>>,
         unerreichbar: AtomicBool,
+        ohne_thread: AtomicBool,
         sitzung_endet: AtomicBool,
     }
 
@@ -379,23 +497,25 @@ mod tests {
     }
 
     impl Umgebung for Probe {
-        fn fragen(&self, nummer: u64) -> bool {
+        fn fragen(&self, nummer: u32) -> bool {
             self.notiere(format!("frage {nummer}"));
             !self.unerreichbar.load(SeqCst)
         }
-        fn frist_starten(&self, nummer: u64) {
+        fn frist_starten(&self, nummer: u32) -> bool {
             self.notiere(format!("uhr {nummer}"));
+            !self.ohne_thread.load(SeqCst)
         }
-        fn dialog_oeffnen(&self, nummer: u64) {
+        fn dialog_oeffnen(&self, nummer: u32) -> bool {
             self.notiere(format!("dialog {nummer}"));
+            !self.ohne_thread.load(SeqCst)
         }
-        fn haelt(&self, nummer: u64) {
+        fn haelt(&self, nummer: u32) {
             self.notiere(format!("haelt {nummer}"));
         }
-        fn ruecknahme(&self, nummer: u64) {
+        fn ruecknahme(&self, nummer: u32) {
             self.notiere(format!("zurueck {nummer}"));
         }
-        fn verfall_starten(&self, nummer: u64) {
+        fn verfall_starten(&self, nummer: u32) {
             self.notiere(format!("verfall {nummer}"));
         }
         fn jetzt(&self) -> Instant {
@@ -425,6 +545,7 @@ mod tests {
             tor: Mutex::default(),
             aufrufe: Mutex::default(),
             unerreichbar: AtomicBool::default(),
+            ohne_thread: AtomicBool::default(),
             sitzung_endet: AtomicBool::default(),
         })
     }
@@ -546,6 +667,72 @@ mod tests {
         a.umgebung.unerreichbar.store(true, SeqCst);
         a.anfordern();
         assert_eq!(seither(&a), ["frage 1", "dialog 1"]);
+    }
+
+    #[test]
+    fn die_frist_gilt_auch_wenn_die_uhr_sich_verspaetet() {
+        for gesichert in [true, false] {
+            let a = ablauf();
+            a.anfordern();
+            a.umgebung.vergeht(FRIST);
+            a.antwort(1, gesichert);
+            a.frist(1);
+            assert_eq!(seither(&a), ["frage 1", "uhr 1", "dialog 1"]);
+            a.entschieden(1, false);
+            a.anfordern();
+            seither(&a);
+            a.umgebung.vergeht(FRIST - Duration::from_nanos(1));
+            a.antwort(2, true);
+            assert_eq!(seither(&a), ["ende"]);
+        }
+    }
+
+    #[test]
+    fn ein_abgestuerztes_fenster_fuehrt_sofort_zum_dialog() {
+        let a = ablauf();
+        a.kanal_verloren();
+        assert!(seither(&a).is_empty(), "ohne Versuch");
+        a.anfordern();
+        a.kanal_verloren();
+        a.kanal_verloren();
+        assert_eq!(seither(&a), ["frage 1", "uhr 1", "dialog 1"]);
+        a.entschieden(1, false);
+        a.anfordern();
+        a.antwort(2, false);
+        seither(&a);
+        a.kanal_verloren();
+        assert!(seither(&a).is_empty(), "nach der Antwort");
+    }
+
+    #[test]
+    fn ohne_thread_bleibt_die_app_offen_und_das_tor_frei() {
+        let a = ablauf();
+        a.umgebung.ohne_thread.store(true, SeqCst);
+        a.anfordern();
+        assert_eq!(
+            seither(&a),
+            ["frage 1", "uhr 1", "dialog 1", "zurueck 1", "zeigen"]
+        );
+        assert_eq!(a.laufend(), None);
+        assert!(a.umgebung.update_beginnt());
+    }
+
+    #[test]
+    fn der_laufende_versuch_ist_abfragbar() {
+        let a = ablauf();
+        assert_eq!(a.laufend(), None);
+        a.anfordern();
+        assert_eq!(a.laufend(), Some(1));
+        a.frist(1);
+        assert_eq!(a.laufend(), Some(1), "bei offenem Dialog");
+        a.entschieden(1, false);
+        assert_eq!(a.laufend(), None);
+        a.anfordern();
+        a.antwort(2, false);
+        assert_eq!(a.laufend(), None, "zurückgehalten");
+        a.anfordern();
+        a.antwort(3, true);
+        assert_eq!(a.laufend(), Some(3), "bis die App endet");
     }
 
     #[test]

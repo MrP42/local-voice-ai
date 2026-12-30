@@ -131,10 +131,13 @@ fn beenden_und_installation_schliessen_sich_aus() {
     assert!(!gate.status(None).belegt);
     gate.begin("1.2.3".into(), None, jetzt).unwrap();
     assert!(!gate.beenden_beginnen(jetzt), "schon vor dem Commit");
-    // Der Commit setzt die Zeit neu, das Beenden wartet ab hier hoechstens FRIST.
-    let commit = jetzt + FRIST - Duration::from_secs(1);
-    gate.install("1.2.3", commit).unwrap();
-    assert!(!gate.beenden_beginnen(commit + FRIST - Duration::from_nanos(1)));
-    assert!(gate.beenden_beginnen(commit + FRIST), "haengende Installation");
-    assert!(gate.install("1.2.3", commit + FRIST).is_err());
+    // Unbestaetigt verfaellt sie, bestaetigt nie: der Installer kann noch laufen.
+    assert!(gate.beenden_beginnen(jetzt + FRIST));
+    assert!(gate.install("1.2.3", jetzt + FRIST).is_err());
+    gate.beenden_abbrechen();
+    gate.begin("1.2.3".into(), None, jetzt).unwrap();
+    gate.install("1.2.3", jetzt).unwrap();
+    assert!(!gate.beenden_beginnen(jetzt + 100 * FRIST));
+    gate.abort();
+    assert!(gate.beenden_beginnen(jetzt));
 }

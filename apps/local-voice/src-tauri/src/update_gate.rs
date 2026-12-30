@@ -52,13 +52,11 @@ impl Gate {
     fn belegt_durch(&self, zustand: Option<Grund>) -> Option<Grund> {
         self.starts.values().next().copied().or(zustand).or(self.beenden.then_some(Grund::Beenden))
     }
-    /// `true`: das Tor gehoert dem Beenden. Eine begonnene Installation hat Vorrang,
-    /// hoechstens aber `FRIST`: danach laeuft kein Installer mehr, der die App beendet.
+    /// `true`: das Tor gehoert dem Beenden. Eine Installation hat Vorrang; nur eine
+    /// unbestaetigte verfaellt nach `FRIST`.
     pub(crate) fn beenden_beginnen(&mut self, jetzt: Instant) -> bool {
         self.expire(jetzt);
-        let installiert = self.installation.as_ref()
-            .is_some_and(|(_, seit, _)| jetzt.saturating_duration_since(*seit) < FRIST);
-        self.beenden = self.beenden || !installiert;
+        self.beenden = self.beenden || self.installation.is_none();
         self.beenden
     }
     pub(crate) fn beenden_abbrechen(&mut self) {
@@ -118,8 +116,7 @@ impl Gate {
     fn install(&mut self, version: &str, jetzt: Instant) -> Result<(), UpdateGateFehler> {
         self.expire(jetzt);
         match self.installation.as_mut() {
-            Some((bestaetigt, seit, installiert)) if bestaetigt == version && !self.beenden => {
-                *seit = jetzt;
+            Some((bestaetigt, _, installiert)) if bestaetigt == version => {
                 *installiert = true;
                 Ok(())
             }
