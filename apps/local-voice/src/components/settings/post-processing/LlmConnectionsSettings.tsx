@@ -123,7 +123,7 @@ const CliNurLokal: React.FC = () => {
 /// Jeder Weg zur CLI haengt am Regelwerk; nach dem Rueckwechsel fragt die neu eingehaengte Ansicht frisch.
 const CliSignIn: React.FC<CliSignInProps> = (props) => {
   const profil = useNetzprofil();
-  if (erlaubtNetz(profil)) return <CliAnmeldung {...props} />;
+  if (erlaubtNetz(profil)) return <CliAnmeldung key={props.kind} {...props} />;
   return profil === "local_only" ? <CliNurLokal /> : null;
 };
 

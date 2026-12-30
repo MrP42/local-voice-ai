@@ -41,7 +41,7 @@ export function useAboNutzung(
     .filter((c) => c.enabled !== false && istAbo(c))
     // Claude vor ChatGPT, wie in der Modellliste.
     .sort((a, b) => a.kind.localeCompare(b.kind));
-  const schluessel = JSON.stringify(abos.map((c) => [c.id, c.label]));
+  const schluessel = JSON.stringify(abos.map((c) => [c.id, c.label, c.kind]));
   const passt = fragen && geholt.fuer === schluessel;
   const staende = passt ? geholt.liste : KEINE;
 

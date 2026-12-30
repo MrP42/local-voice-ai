@@ -107,23 +107,197 @@ fn profilwechsel_zwischen_pruefung_und_start_sperrt() {
     assert_eq!(start, Err("gesperrt"));
 }
 
+#[cfg(windows)]
+#[test]
+fn cli_testkind() {
+    let Some(pfad) = std::env::var_os("LVA_CLI_TESTKIND") else {
+        return;
+    };
+    if std::env::var_os("LVA_CLI_LIEST_NICHT").is_some() {
+        std::fs::write(pfad, b"aktiv").unwrap();
+        std::thread::sleep(Duration::from_secs(30));
+    } else {
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::stdin(), &mut bytes).unwrap();
+        std::fs::write(pfad, bytes).unwrap();
+    }
+}
+
+#[cfg(windows)]
+fn testkind(pfad: &Path) -> Command {
+    let mut cmd = Command::new(std::env::current_exe().unwrap());
+    cmd.env_clear()
+        .env("LVA_CLI_TESTKIND", pfad)
+        .current_dir(pfad.parent().unwrap())
+        .args([
+            "--exact",
+            "managers::llm::cli::nur_lokal_tests::cli_testkind",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    cmd
+}
+
+#[cfg(windows)]
+#[test]
+fn wechsel_zwischen_anhalten_und_freigabe() {
+    use crate::app_context::berechtigung::global;
+    let profil = Profil::neu();
+    profil.setzen("eu");
+    let marke = profil.ordner.path().join("marke");
+    let pfad = profil.ordner.path().join("profil.json");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (wechsel, fertig) = std::sync::mpsc::channel();
+    let schreiber = std::thread::spawn(move || {
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        wechsel.send(()).unwrap();
+        let _sperre = global().sperren();
+        std::fs::write(pfad, r#"{"settings":{"compliance_profile":"local_only"}}"#).unwrap();
+    });
+    let pruefmarke = marke.clone();
+    crate::process_guard::VOR_FREIGABE.with(|h| {
+        h.set(Some(Box::new(move || {
+            assert!(!pruefmarke.exists());
+            tx.send(()).unwrap();
+            fertig.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(global().von_mir_gehalten());
+        })))
+    });
+    let out = start_und_warten(testkind(&marke), Duration::from_secs(10)).unwrap();
+    schreiber.join().unwrap();
+    assert!(out.status.success());
+    assert!(marke.exists());
+    assert_eq!(nur_lokal_pruefen(), Err(NUR_LOKAL.to_string()));
+}
+
+#[cfg(windows)]
+fn versandkind(marke: &Path, liest: bool) -> std::process::Child {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = testkind(marke);
+    if !liest {
+        cmd.env("LVA_CLI_LIEST_NICHT", "1");
+    }
+    cmd.stdin(Stdio::piped())
+        .creation_flags(0x0800_0000 | crate::process_guard::CREATE_SUSPENDED)
+        .spawn()
+        .unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn wechsel_zwischen_freigabe_und_uebergabe() {
+    use crate::projekte::versandschutz::{profil_gewechselt, Nachweis, ONLINE_TESTS};
+    let _test = ONLINE_TESTS.blocking_lock();
+    let profil = Profil::neu();
+    profil.setzen("eu");
+    let marke = profil.ordner.path().join("eingabe");
+    let schutz = tauri::async_runtime::block_on(Nachweis::ohne().cloud()).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (weiter, warten) = std::sync::mpsc::channel();
+    VOR_UEBERGABE.with(|h| {
+        h.set(Some(Box::new(move || {
+            tx.send(()).unwrap();
+            warten.recv_timeout(Duration::from_secs(3)).unwrap();
+        })))
+    });
+    let schreiber = std::thread::spawn(move || {
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        tauri::async_runtime::block_on(async {
+            let wechsel = profil_gewechselt();
+            tokio::pin!(wechsel);
+            assert!(futures_util::poll!(&mut wechsel).is_pending());
+            weiter.send(()).unwrap();
+            let _guard = wechsel.await.unwrap();
+            profil.setzen("local_only");
+        });
+    });
+    let out = run_mit_schutz(
+        versandkind(&marke, true),
+        Some(b"Text".to_vec()),
+        Duration::from_secs(10),
+        None,
+        false,
+        None,
+        Some(schutz),
+    )
+    .unwrap();
+    schreiber.join().unwrap();
+    assert!(out.status.success());
+    assert_eq!(std::fs::read(marke).unwrap(), b"Text");
+}
+
+#[cfg(windows)]
+#[test]
+fn nichtlesendes_kind_blockiert_profilwechsel_nicht() {
+    use crate::projekte::versandschutz::{profil_gewechselt, Nachweis, ONLINE_TESTS};
+    let _test = ONLINE_TESTS.blocking_lock();
+    let profil = Profil::neu();
+    profil.setzen("eu");
+    let marke = profil.ordner.path().join("aktiv");
+    let schutz = tauri::async_runtime::block_on(Nachweis::ohne().cloud()).unwrap();
+    let kind = versandkind(&marke, false);
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let abbruch = cancel.clone();
+    let lauf = std::thread::spawn(move || {
+        run_mit_schutz(
+            kind,
+            Some(vec![b'x'; 8 << 20]),
+            Duration::from_secs(15),
+            Some(&abbruch),
+            false,
+            None,
+            Some(schutz),
+        )
+    });
+    let frist = std::time::Instant::now() + Duration::from_secs(5);
+    while !marke.exists() && std::time::Instant::now() < frist {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(marke.exists());
+    tauri::async_runtime::block_on(async {
+        let _guard = tokio::time::timeout(Duration::from_secs(3), profil_gewechselt())
+            .await
+            .unwrap()
+            .unwrap();
+        profil.setzen("local_only");
+    });
+    assert!(!lauf.is_finished());
+    cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(lauf
+        .join()
+        .unwrap()
+        .unwrap_err()
+        .starts_with("cli_cancelled"));
+}
+
 /// Ein neuer Start ohne Sperre faellt hier auf, auch wenn er keinen eigenen Test hat.
 #[test]
 fn jeder_start_im_quelltext_laeuft_ueber_die_sperre() {
     for (datei, quelltext, erwartet) in [
-        ("cli.rs", include_str!("cli.rs"), 5),
-        ("preview.rs", include_str!("preview.rs"), 1),
+        ("cli.rs", include_str!("cli.rs"), 3),
+        ("preview.rs", include_str!("preview.rs"), 0),
     ] {
         let quelltext = quelltext.replace("\r\n", "\n");
         // Testmodule stehen am Dateiende.
         let ende = quelltext.rfind("mod tests {").unwrap();
         let programm = &quelltext[..ende];
+        let pruefungen = if datei == "cli.rs" { 3 } else { 1 };
+        assert_eq!(
+            programm.matches("start_und_warten(cmd,").count(),
+            pruefungen
+        );
         let stellen: Vec<usize> = programm.match_indices(".spawn()").map(|(i, _)| i).collect();
         assert_eq!(stellen.len(), erwartet, "{datei}");
         for stelle in stellen {
             let davor: String = programm[..stelle].chars().rev().take(160).collect::<Vec<_>>()
                 .into_iter().rev().collect();
             assert!(davor.contains("start_wenn_erlaubt("), "{datei}: {davor}");
+            if davor.contains("let mut child") {
+                let danach = &programm[stelle..];
+                let freigabe = danach.find("::attach_suspended(").unwrap();
+                assert!(freigabe < danach.find("})?;").unwrap());
+            }
         }
     }
 }

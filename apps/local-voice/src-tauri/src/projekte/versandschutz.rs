@@ -73,6 +73,22 @@ impl Drop for OnlineLeser {
     }
 }
 
+/// Auch Bibliotheksschreiber wecken die Netzwache. Nur ein Profilwechsel
+/// entwertet den Stand eines laufenden CLI-Downloads.
+pub(crate) async fn profil_abbruch(stand: u64) {
+    loop {
+        let abbruch = ONLINE_ABBRUCH.notified();
+        if PROFILSTAND.load(Ordering::SeqCst) != stand {
+            return;
+        }
+        abbruch.await;
+    }
+}
+
+// Bibliotheks- und CLI-Tests teilen die prozessweite Versandsperre.
+#[cfg(test)]
+pub(crate) static ONLINE_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub(crate) fn online_leser() -> (OnlineLeser, impl std::future::Future<Output = ()>) {
     let abbruch = ONLINE_ABBRUCH.notified();
     ONLINE_LESER.fetch_add(1, Ordering::SeqCst);
@@ -553,6 +569,8 @@ pub(crate) struct Versandschutz {
     stand: Option<Dateistand>,
 }
 
+pub(crate) const UEBERGABEFRIST: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl Versandschutz {
     pub(super) async fn aktuell(&self, dauer: std::time::Duration) -> bool {
         let Some(stand) = &self.stand else {
@@ -568,7 +586,7 @@ impl Versandschutz {
     /// Beide CLI-Pfade laufen auf einem blockierenden Thread. Der Leser
     /// bleibt auch zwischen Prozessstart und Übergabe an stdin gehalten.
     pub(crate) fn vor_prozess(&self, rest: std::time::Duration) -> Result<(), String> {
-        let dauer = rest.min(std::time::Duration::from_secs(5));
+        let dauer = rest.min(UEBERGABEFRIST);
         if tauri::async_runtime::block_on(self.aktuell(dauer)) {
             Ok(())
         } else {
@@ -631,7 +649,7 @@ pub(crate) async fn senden<E>(
     let Some(Versandschutz { guard, stand }) = netzschutz else {
         return client.execute(anfrage).await.map_err(fehler);
     };
-    let dauer = std::time::Duration::from_secs(5);
+    let dauer = UEBERGABEFRIST;
     #[cfg(test)]
     let dauer = TESTFRIST.try_with(|d| *d).unwrap_or(dauer);
     let frist = tokio::time::Instant::now() + dauer;

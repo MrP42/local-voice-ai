@@ -160,6 +160,156 @@ async fn junction_nach_veroeffentlichung_bewahrt_unabhaengige_fremddatei() {
     assert!(endpruefung(&moved.join("claude.exe"), &sha(b"MZneu")).is_ok());
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Wechsel {
+    Version,
+    Umleitung,
+    Datei,
+}
+
+fn lokal(pfad: &Path) {
+    std::fs::write(pfad, r#"{"settings":{"compliance_profile":"local_only"}}"#).unwrap();
+}
+
+struct Testserver {
+    adresse: std::net::SocketAddr,
+    profil: PathBuf,
+    wechsel: Wechsel,
+    abrufe: Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl Quelle for Testserver {
+    async fn get(&self, url: &str) -> Result<Antwort, InstallFehler> {
+        let stand = profilstand().ok_or(InstallFehler::Richtlinie)?;
+        let mut antwort = http_get(Cli::Claude, url, stand, |ziel| async move {
+            self.abrufe.lock().unwrap().push(ziel.path().to_owned());
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+            let response = client
+                .get(format!("http://{}{}", self.adresse, ziel.path()))
+                .send()
+                .await
+                .unwrap();
+            if self.wechsel == Wechsel::Umleitung && response.status().is_redirection() {
+                lokal(&self.profil);
+            }
+            Ok(response)
+        })
+        .await?;
+        if self.wechsel == Wechsel::Version && url.ends_with("/latest") {
+            let pfad = self.profil.clone();
+            antwort.chunks = Box::pin(antwort.chunks.chain(stream::iter(std::iter::from_fn(
+                move || {
+                    lokal(&pfad);
+                    None
+                },
+            ))));
+        }
+        Ok(antwort)
+    }
+}
+
+async fn wechsel_beim_download(wechsel: Wechsel) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _test = crate::projekte::versandschutz::ONLINE_TESTS.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("claude.exe");
+    std::fs::write(&target, b"MZalt").unwrap();
+    let profil = dir.path().join("profil.json");
+    std::fs::write(&profil, r#"{"settings":{"compliance_profile":"eu"}}"#).unwrap();
+    crate::projekte::versandschutz::testprofil(&profil);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = Testserver {
+        adresse: listener.local_addr().unwrap(),
+        profil: profil.clone(),
+        wechsel,
+        abrufe: Mutex::new(Vec::new()),
+    };
+    let antworten = claude_data(b"MZneu", &sha(b"MZneu"));
+    let dienst = tokio::spawn(async move {
+        for (i, body) in antworten.into_iter().enumerate() {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut anfrage = Vec::new();
+            while !anfrage.ends_with(b"\r\n\r\n") {
+                assert_ne!(socket.read_buf(&mut anfrage).await.unwrap(), 0);
+            }
+            if i == 0 && wechsel == Wechsel::Umleitung {
+                socket.write_all(b"HTTP/1.1 302 Found\r\nLocation: /weiter\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                continue;
+            }
+            let kopf = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(kopf.as_bytes()).await.unwrap();
+            if i == 2 {
+                socket.write_all(&body[..2]).await.unwrap();
+                std::future::pending::<()>().await;
+            }
+            socket.write_all(&body).await.unwrap();
+        }
+    });
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let teil = Mutex::new(Some(tx));
+    let progress = |_: &str, n: u64, _: Option<u64>| {
+        if n > 0 {
+            if let Some(tx) = teil.lock().unwrap().take() {
+                tx.send(()).unwrap();
+            }
+        }
+    };
+    let cancel = Abbruch::default();
+    let download = download_mit_profil(
+        Cli::Claude,
+        "x86_64",
+        &target,
+        &server,
+        &cancel,
+        &|| false,
+        &progress,
+    );
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        if wechsel != Wechsel::Datei {
+            return download.await;
+        }
+        let wechsel = async {
+            rx.await.unwrap();
+            let _guard = crate::projekte::versandschutz::profil_gewechselt()
+                .await
+                .unwrap();
+            lokal(&profil);
+        };
+        tokio::join!(download, wechsel).0
+    })
+    .await;
+    dienst.abort();
+    assert_eq!(result.unwrap().err(), Some(InstallFehler::Richtlinie));
+    let abrufe = server.abrufe.lock().unwrap();
+    assert_eq!(abrufe.len(), if wechsel == Wechsel::Datei { 3 } else { 1 });
+    assert!(abrufe[0].ends_with("/latest"));
+    assert_eq!(std::fs::read(&target).unwrap(), b"MZalt");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[tokio::test]
+async fn wechsel_vor_manifest() {
+    wechsel_beim_download(Wechsel::Version).await;
+}
+
+#[tokio::test]
+async fn wechsel_vor_weiterleitung() {
+    wechsel_beim_download(Wechsel::Umleitung).await;
+}
+
+#[tokio::test]
+async fn wechsel_waehrend_programmdatei() {
+    wechsel_beim_download(Wechsel::Datei).await;
+}
+
 struct Fake(std::sync::Mutex<VecDeque<Vec<u8>>>);
 
 #[async_trait::async_trait]
@@ -263,6 +413,7 @@ async fn abbruch_mitten_im_laden_entfernt_reste() {
 
 #[tokio::test]
 async fn fremde_umleitung_wird_vor_weiterer_anfrage_abgewiesen() {
+    let _test = crate::projekte::versandschutz::ONLINE_TESTS.lock().await;
     for host in ["fremd.invalid", "release-assets.githubusercontent.com"] {
         let mut requests = Vec::new();
         let mut responses = VecDeque::from([
@@ -272,10 +423,17 @@ async fn fremde_umleitung_wird_vor_weiterer_anfrage_abgewiesen() {
             reqwest::Response::from(http::Response::builder().status(200)
                 .body(reqwest::Body::from(b"synthetisch".to_vec())).unwrap()),
         ]);
-        let result = http_get(Cli::Codex, "https://github.com/openai/codex/asset", |url| {
-            requests.push(url.host_str().unwrap().to_string());
-            std::future::ready(Ok(responses.pop_front().unwrap()))
-        }).await;
+        let stand = profilstand().unwrap();
+        let result = http_get(
+            Cli::Codex,
+            "https://github.com/openai/codex/asset",
+            stand,
+            |url| {
+                requests.push(url.host_str().unwrap().to_string());
+                std::future::ready(Ok(responses.pop_front().unwrap()))
+            },
+        )
+        .await;
         if host == "fremd.invalid" {
             assert!(matches!(result, Err(InstallFehler::NetzGesperrt { ziel }) if ziel == host));
             assert_eq!(requests, vec!["github.com"]);

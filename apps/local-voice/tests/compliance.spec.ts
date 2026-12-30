@@ -420,6 +420,39 @@ test("Nur lokal: die Abo-Verbindung fragt keinen Status ab, nach dem Wechsel ohn
   expect(await aboStarts(page)).toEqual(vorher);
 });
 
+test("Anbieterwechsel entfernt den alten Anmeldestatus vor der neuen Antwort", async ({
+  page,
+}) => {
+  await mitAboProtokoll(page, "eu");
+  await oeffneAboVerbindung(page);
+  const status = page.locator("[data-cli-status]");
+  await expect(status).toHaveAttribute("data-cli-status", "logged-in");
+  await page.evaluate(async () => {
+    const w = window as any;
+    const echt = w.__TAURI_INTERNALS__.invoke;
+    w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any, o: unknown) => {
+      if (cmd === "llm_cli_status" && args.kind === "codex_cli") {
+        await new Promise((resolve) => (w.__statusLos = resolve));
+        return { installed: true, logged_in: false };
+      }
+      return echt(cmd, args, o);
+    };
+    const pfad = "/src/stores/settingsStore.ts";
+    const { useSettingsStore } = await import(pfad);
+    const store = useSettingsStore.getState();
+    store.setSettings({
+      ...store.settings,
+      llm_connections: store.settings.llm_connections.map((c: any) =>
+        c.id === "claude" ? { ...c, kind: "codex_cli" } : c,
+      ),
+    });
+  });
+  await expect.poll(() => page.evaluate(() => !!(window as any).__statusLos)).toBe(true);
+  await expect(status).toHaveCount(0);
+  await page.evaluate(() => (window as any).__statusLos());
+  await expect(status).toHaveAttribute("data-cli-status", "logged-out");
+});
+
 test("Lehnt der Kern den Status mit nur_lokal ab, steht weder „nicht angemeldet“ noch ein Installationsfehler da", async ({
   page,
 }) => {

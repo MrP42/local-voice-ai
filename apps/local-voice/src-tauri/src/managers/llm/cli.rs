@@ -637,18 +637,13 @@ fn status_von(cli: Cli, binary: &Path) -> Result<(CliStatus, AuthKind), String> 
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000 | crate::process_guard::CREATE_SUSPENDED);
-    }
-    let child = match check_cli_program(cmd.get_program()) {
-        // Aussen die Sperre, innen der Start: nur ein echter Startfehler wird zu `None`.
-        Ok(()) => start_wenn_erlaubt(NUR_LOKAL.to_string(), || Ok(cmd.spawn().ok()))?,
+    let out = match check_cli_program(cmd.get_program()) {
+        Ok(()) => match start_und_warten(cmd, STATUS_TIMEOUT) {
+            Err(e) if e == NUR_LOKAL => return Err(e),
+            result => result.ok(),
+        },
         Err(_) => None,
-    };
-    let out = child
-        .and_then(|child| run_with_timeout(child, None, STATUS_TIMEOUT).ok())
+    }
         .map(|out| {
             (
                 String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -1272,18 +1267,13 @@ fn relay_schalter(cli: Cli, binary: &Path) -> Result<bool, String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000 | crate::process_guard::CREATE_SUSPENDED);
-    }
     if check_cli_program(cmd.get_program()).is_err() {
         return Ok(false);
     }
-    let Some(out) = start_wenn_erlaubt(NUR_LOKAL.to_string(), || Ok(cmd.spawn().ok()))?
-        .and_then(|child| run_with_timeout(child, None, STATUS_TIMEOUT).ok())
-    else {
-        return Ok(false);
+    let out = match start_und_warten(cmd, STATUS_TIMEOUT) {
+        Err(e) if e == NUR_LOKAL => return Err(e),
+        Err(_) => return Ok(false),
+        Ok(out) => out,
     };
     let help = format!(
         "{}\n{}",
@@ -1534,6 +1524,28 @@ pub(crate) fn find_node() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Die Profilsperre umfasst auch die Job-Zuordnung und ResumeThread.
+/// Auf die Ausgabe warten wir erst nach ihrer Freigabe.
+pub(super) fn start_und_warten(
+    cmd: Command,
+    timeout: Duration,
+) -> Result<std::process::Output, String> {
+    #[cfg(windows)]
+    let cmd = {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = cmd;
+        cmd.creation_flags(0x0800_0000 | crate::process_guard::CREATE_SUSPENDED);
+        cmd
+    };
+    let (child, job) = start_wenn_erlaubt(NUR_LOKAL.to_string(), || {
+        let mut child = cmd.spawn().map_err(|e| format!("cli_missing: {e}"))?;
+        let job = crate::process_guard::ProcessGuard::attach_suspended(&mut child, None, 100)?;
+        Ok((child, job))
+    })?;
+    run_attached(child, job, None, timeout, None, false, None, None)
+}
+
+#[cfg(test)]
 pub(crate) fn wait_with_timeout(
     child: std::process::Child,
     timeout: Duration,
@@ -1549,6 +1561,7 @@ pub(crate) fn wait_with_timeout(
 /// Zuordnung vor dem Fortsetzen des angehalten gestarteten Kindes). Ausserhalb
 /// von Windows nur das Kind selbst. Ein unvollstaendig geschriebener Prompt
 /// ist ein Fehler, nie ein Erfolg.
+#[cfg(test)]
 pub(crate) fn run_with_timeout(
     child: std::process::Child,
     input: Option<Vec<u8>>,
@@ -1559,6 +1572,7 @@ pub(crate) fn run_with_timeout(
 
 /// Wie [`run_with_timeout`]; wird `cancel` gesetzt, wird der Prozessbaum
 /// beendet und der Aufruf endet mit `cli_cancelled`.
+#[cfg(test)]
 pub(crate) fn run_cancellable(
     child: std::process::Child,
     input: Option<Vec<u8>>,
@@ -1638,6 +1652,7 @@ fn wait_rx<T>(
 
 /// Wie [`run_cancellable`]; mit `group` wurde das Kind in einer eigenen Unix-
 /// Prozessgruppe gestartet und wird samt Gruppe beendet.
+#[cfg(test)]
 pub(crate) fn run_cancellable_in(
     child: std::process::Child,
     input: Option<Vec<u8>>,
@@ -1650,6 +1665,7 @@ pub(crate) fn run_cancellable_in(
 
 /// Wie [`run_cancellable_in`]; mit `abgriff` geht jede vollstaendige stdout-Zeile schon waehrend
 /// des Laufs an den Abgriff (die gesammelte Ausgabe bleibt gleich).
+#[cfg(test)]
 pub(crate) fn run_mit_abgriff(
     child: std::process::Child,
     input: Option<Vec<u8>>,
@@ -1670,6 +1686,25 @@ pub(crate) fn run_mit_schutz(
     abgriff: Option<&Zeilenabgriff>,
     schutz: Option<crate::projekte::versandschutz::Versandschutz>,
 ) -> Result<std::process::Output, String> {
+    let job = crate::process_guard::ProcessGuard::attach_suspended(&mut child, None, 100)?;
+    run_attached(child, job, input, timeout, cancel, group, abgriff, schutz)
+}
+
+#[cfg(test)]
+thread_local! {
+    static VOR_UEBERGABE: std::cell::Cell<Option<Box<dyn FnOnce() + Send>>> = const { std::cell::Cell::new(None) };
+}
+
+fn run_attached(
+    mut child: std::process::Child,
+    job: Option<crate::process_guard::ProcessGuard>,
+    input: Option<Vec<u8>>,
+    timeout: Duration,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    group: bool,
+    abgriff: Option<&Zeilenabgriff>,
+    schutz: Option<crate::projekte::versandschutz::Versandschutz>,
+) -> Result<std::process::Output, String> {
     #[cfg(not(unix))]
     let _ = group;
     use std::io::Read;
@@ -1678,9 +1713,6 @@ pub(crate) fn run_mit_schutz(
     use std::time::Instant;
 
     let deadline = Instant::now() + timeout;
-    // Alle produktiven Aufrufer starten unter Windows mit CREATE_SUSPENDED.
-    // Anmeldefenster gehen absichtlich nicht durch diesen Weg.
-    let job = crate::process_guard::ProcessGuard::attach_suspended(&mut child, None, 100)?;
     let kill_tree = |child: &mut std::process::Child,
                      job: Option<crate::process_guard::ProcessGuard>| {
         #[cfg(unix)]
@@ -1723,20 +1755,40 @@ pub(crate) fn run_mit_schutz(
     // Schreiben vor der Zeitueberwachung.
     let writer = match (input, stdin, schutz) {
         (Some(data), Some(mut stdin), Some(schutz)) => {
-            // Der Schreibthread prüft erst nach dem Prozessstart. Der Leser
-            // bleibt bis zur Übergabe erhalten, auch bei verzögertem Threadstart.
+            // Nur das erste Byte braucht den Leser. Die volle Pipe darf
+            // danach weder die Profilaenderung noch die Zeitpruefung aufhalten.
+            let frist =
+                deadline.min(Instant::now() + crate::projekte::versandschutz::UEBERGABEFRIST);
             let (bereit, empfang) = mpsc::channel();
+            #[cfg(test)]
+            let hook = VOR_UEBERGABE.with(|h| h.take());
             let writer = spawn_into(move || {
-                let rest = deadline.saturating_duration_since(Instant::now());
-                let pruefung = schutz.vor_prozess(rest);
+                let anfang = data.len().min(1);
+                let rest = frist.saturating_duration_since(Instant::now());
+                let pruefung = schutz.vor_prozess(rest).and_then(|()| {
+                    #[cfg(test)]
+                    if let Some(hook) = hook {
+                        hook();
+                    }
+                    if Instant::now() >= frist {
+                        return Err(
+                            "cli_timeout: Die CLI hat nicht rechtzeitig geantwortet".to_string()
+                        );
+                    }
+                    stdin.write_all(&data[..anfang]).map_err(|e| {
+                        format!(
+                            "cli_failed: Die Eingabe kam nicht vollstaendig bei der CLI an ({e})"
+                        )
+                    })
+                });
                 let frei = pruefung.is_ok();
+                drop(schutz);
                 if bereit.send(pruefung).is_err() || !frei {
                     return Ok(());
                 }
-                drop(schutz);
-                stdin.write_all(&data)
+                stdin.write_all(&data[anfang..])
             });
-            match wait_rx(&empfang, deadline, cancel) {
+            match wait_rx(&empfang, frist, cancel) {
                 Waited::Got(Ok(())) => {}
                 Waited::Got(Err(e)) => {
                     kill_tree(&mut child, job);
@@ -1880,15 +1932,7 @@ pub(crate) fn codex_isolation_args(
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000 | crate::process_guard::CREATE_SUSPENDED);
-        }
-        let child = start_wenn_erlaubt(NUR_LOKAL.to_string(), || {
-            cmd.spawn().map_err(|e| format!("cli_missing: {e}"))
-        })?;
-        let out = wait_with_timeout(child, Duration::from_secs(30))?;
+        let out = start_und_warten(cmd, Duration::from_secs(30))?;
         if !out.status.success() {
             return Err(format!("cli_failed: codex {} scheiterte", args.join(" ")));
         }

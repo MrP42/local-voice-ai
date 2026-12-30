@@ -728,6 +728,11 @@ pub const CREATE_SUSPENDED: u32 = 0x0000_0004;
 /// fort (bei diesem Start genau der Hauptthread). `std::process::Child`
 /// gibt das Thread-Handle nicht heraus, darum über eine Thread-Momentaufnahme.
 /// Fehler, wenn kein Thread fortgesetzt werden konnte.
+#[cfg(all(test, windows))]
+thread_local! {
+    pub(crate) static VOR_FREIGABE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
 #[cfg(windows)]
 pub fn resume_suspended(child: &std::process::Child) -> Result<(), String> {
     use windows::Win32::Foundation::CloseHandle;
@@ -751,6 +756,12 @@ pub fn resume_suspended(child: &std::process::Child) -> Result<(), String> {
         while ok {
             if entry.th32OwnerProcessID == pid {
                 if let Ok(thread) = OpenThread(THREAD_SUSPEND_RESUME, false, entry.th32ThreadID) {
+                    #[cfg(test)]
+                    VOR_FREIGABE.with(|hook| {
+                        if let Some(hook) = hook.take() {
+                            hook();
+                        }
+                    });
                     let previous = ResumeThread(thread);
                     let _ = CloseHandle(thread);
                     // Schutzsoftware kann zwischen Start und Fortsetzen eigene,

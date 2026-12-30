@@ -6708,6 +6708,41 @@ test.describe("Modellmenü, Schnellmodus und Abo-Nutzung (lva#1345)", () => {
     expect(await calls(page, "llm_abo_nutzung")).toHaveLength(0);
   });
 
+  test("Anbieterwechsel bei gleicher Kennung und gleichem Namen verwirft die Nutzung", async ({
+    page,
+  }) => {
+    await install(page, "light", { settings: VIELE_MODELLE });
+    await page.addInitScript((n) => ((window as any).__nutzung = n), NUTZUNG(63));
+    await openPage(page);
+    await page.getByTestId("model-picker").click();
+    const abo = menue(page).locator('[data-abo="cli"]');
+    await expect(abo).toContainText("63 % genutzt");
+    await page.evaluate(async () => {
+      const w = window as any;
+      const echt = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any, o: unknown) => {
+        if (cmd === "llm_abo_nutzung" && args.connectionId === "cli") {
+          await new Promise((resolve) => (w.__nutzungLos = resolve));
+          return w.__nutzung.codex;
+        }
+        return echt(cmd, args, o);
+      };
+      const pfad = "/src/stores/settingsStore.ts";
+      const { useSettingsStore } = await import(pfad);
+      const store = useSettingsStore.getState();
+      store.setSettings({
+        ...store.settings,
+        llm_connections: store.settings.llm_connections.map((c: any) =>
+          c.id === "cli" ? { ...c, kind: "codex_cli" } : c,
+        ),
+      });
+    });
+    await expect.poll(() => page.evaluate(() => !!(window as any).__nutzungLos)).toBe(true);
+    await expect(abo).toHaveCount(0);
+    await page.evaluate(() => (window as any).__nutzungLos());
+    await expect(abo).toContainText("12 % genutzt");
+  });
+
   test("Nutzung: läuft ein Fenster bei offenem Menü ab, verschwindet es und der Kern wird neu gefragt", async ({
     page,
   }) => {
