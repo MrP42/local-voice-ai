@@ -415,6 +415,8 @@ interface VoiceCallStore {
   aufnahmenFrage: { anzahl: number; laeuft: boolean } | null;
   /** Frage beim Auflegen, weil ein Beitrag nicht gespeichert ist (lva#1376); `aufgelegt`: der Anruf ist schon zu Ende. */
   speichernFrage: { laeuft: boolean; aufgelegt: boolean } | null;
+  /** Kennung der offenen Frage. Jede Antwort nennt sie: nach dem Ende ihrer Frage zählt sie nicht mehr. */
+  frageNr: number;
   /** Letzter Fehler beim Speichern im Verlauf (getrennt von Gesprächsfehlern). */
   saveError: string | null;
   /**
@@ -514,17 +516,17 @@ interface VoiceCallStore {
   /** Die App bleibt offen: Sperre aufheben, der Anruf geht weiter. Fragt nach nicht erkannten Aufnahmen. */
   entsperren: () => void;
   /** Nicht erkannte Aufnahmen noch einmal erkennen; was gelingt, steht danach im Gespräch, aus dem es stammt. */
-  aufnahmenErkennen: () => Promise<void>;
+  aufnahmenErkennen: (frageNr: number) => Promise<void>;
   /** Nicht erkannte Aufnahmen ausdrücklich verwerfen. */
-  aufnahmenVerwerfen: () => void;
+  aufnahmenVerwerfen: (frageNr: number) => void;
   /** Die Frage schließen, die Aufnahmen bleiben. */
-  aufnahmenZurueck: () => void;
+  aufnahmenZurueck: (frageNr: number) => void;
   /** Nicht Gespeichertes noch einmal speichern; gelingt es, geht das Auflegen weiter. */
-  speichernErneut: () => Promise<void>;
+  speichernErneut: (frageNr: number) => Promise<void>;
   /** Ausdrücklich ohne Sichern auflegen. Der Beitrag bleibt vorgemerkt, solange die App läuft. */
-  speichernTrotzdem: () => void;
+  speichernTrotzdem: (frageNr: number) => void;
   /** Die Frage schließen, der Anruf läuft weiter. */
-  speichernZurueck: () => void;
+  speichernZurueck: (frageNr: number) => void;
   /**
    * Tastenkürzel bzw. Telefon in der Fußleiste: läuft ein Anruf im Hauptgespräch, endet er;
    * sonst wechselt es ins Hauptgespräch (ein anderer Anruf endet vorher) und startet dort.
@@ -1319,16 +1321,37 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
     return (await mitFrist(alles())) === true;
   };
 
+  /** Keine Frage ist mehr offen; wer jetzt noch auf die alte antwortet, ändert nichts. */
+  const frageWeg = (): void => {
+    frageZiel = undefined;
+    set((s) => ({
+      aufnahmenFrage: null,
+      speichernFrage: null,
+      frageNr: s.frageNr + 1,
+    }));
+  };
+
   /** Fragt nach nicht erkannten Aufnahmen (mit `t` nur dieses Gesprächs), falls es welche gibt. */
   const nachAufnahmenFragen = (t?: Target): void => {
-    frageZiel = t;
     const anzahl = aufnahmenVon(t).length;
-    set({ aufnahmenFrage: anzahl > 0 ? { anzahl, laeuft: false } : null });
+    const dieselbe = get().aufnahmenFrage !== null && frageZiel === t;
+    frageZiel = t;
+    set((s) => ({
+      aufnahmenFrage: anzahl > 0 ? { anzahl, laeuft: false } : null,
+      frageNr: dieselbe ? s.frageNr : s.frageNr + 1,
+    }));
   };
+
+  /** Fragt, was mit nicht Gespeichertem geschehen soll. */
+  const nachSpeichernFragen = (aufgelegt: boolean): void =>
+    set((s) => ({
+      speichernFrage: { laeuft: false, aufgelegt },
+      frageNr: s.frageNr + 1,
+    }));
+
   /** Die offene Frage ist beantwortet oder überholt. */
   const frageSchliessen = (antwort: Antwort): void => {
-    frageZiel = undefined;
-    set({ aufnahmenFrage: null, speichernFrage: null });
+    frageWeg();
     const weiter = nachFrage;
     nachFrage = null;
     weiter?.(antwort);
@@ -1344,7 +1367,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       const antwort = await new Promise<Antwort>((r) => {
         nachFrage = r;
         if (aufnahmenVon(t).length > 0) nachAufnahmenFragen(t);
-        else set({ speichernFrage: { laeuft: false, aufgelegt: false } });
+        else nachSpeichernFragen(false);
       });
       if (antwort !== "geklaert") return antwort === "trotzdem";
       // Erneut Erkanntes wird gerade gespeichert.
@@ -1366,7 +1389,8 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
     const startet = get().state === "starting";
     const nr = ++sicherung;
     const t = target;
-    set({ sichert: true, aufnahmenFrage: null, speichernFrage: null });
+    set({ sichert: true });
+    frageWeg();
     const gesichert = abschluss(nr, t);
     if (startet) {
       abgaenge++;
@@ -1525,6 +1549,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
     angenommen: 0,
     aufnahmenFrage: null,
     speichernFrage: null,
+    frageNr: 0,
     saveError: null,
     mainConversationId: loadMainConversationId(),
     mainCall: false,
@@ -1874,7 +1899,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
         // Übernimmt das Ende der App, bleibt das Gespräch mit allem, was offen ist.
         if (!(await endCall(true))) return;
         // Das Gespräch soll weg: nach nicht Erkanntem darin fragt die App nur, wenn das Löschen scheitert.
-        set({ aufnahmenFrage: null });
+        frageWeg();
         await get().newConversation();
         if (id === target.id) return;
       }
@@ -1950,7 +1975,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
         return;
       }
       if (lief && !get().aufnahmenFrage && !allesGesichert(t))
-        set({ speichernFrage: { laeuft: false, aufgelegt: true } });
+        nachSpeichernFragen(true);
       flushLines();
       if (visit !== left) return;
       await engine?.dispose();
@@ -1983,9 +2008,9 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       nachAufnahmenFragen();
     },
 
-    aufnahmenErkennen: async () => {
+    aufnahmenErkennen: async (nr) => {
       const frage = get().aufnahmenFrage;
-      if (!frage || frage.laeuft) return;
+      if (!frage || nr !== get().frageNr || frage.laeuft) return;
       set({ aufnahmenFrage: { ...frage, laeuft: true } });
       for (const a of aufnahmenVon(frageZiel)) {
         if (!aufnahmen.includes(a)) continue;
@@ -1997,18 +2022,23 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
         aufnahmeErledigt(a);
         if (text) aufnahmeUebernehmen(a, text);
       }
-      if (!get().aufnahmenFrage) return;
+      // Inzwischen beantwortet oder überholt; eine neue Frage kann dieselben Aufnahmen meinen.
+      if (nr !== get().frageNr) return frageNachfuehren();
       if (aufnahmenVon(frageZiel).length === 0) frageSchliessen("geklaert");
       else nachAufnahmenFragen(frageZiel);
     },
-    aufnahmenVerwerfen: () => {
+    aufnahmenVerwerfen: (nr) => {
+      if (!get().aufnahmenFrage || nr !== get().frageNr) return;
       aufnahmenVon(frageZiel).forEach(aufnahmeErledigt);
       frageSchliessen("geklaert");
     },
-    aufnahmenZurueck: () => frageSchliessen("zurueck"),
-    speichernErneut: async () => {
+    aufnahmenZurueck: (nr) => {
+      if (get().aufnahmenFrage && nr === get().frageNr)
+        frageSchliessen("zurueck");
+    },
+    speichernErneut: async (nr) => {
       const alt = get().speichernFrage;
-      if (!alt || alt.laeuft) return;
+      if (!alt || nr !== get().frageNr || alt.laeuft) return;
       const frage = { ...alt, laeuft: true };
       set({ speichernFrage: frage });
       const t = target;
@@ -2024,8 +2054,14 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       if (allesGesichert(t)) frageSchliessen("geklaert");
       else set({ speichernFrage: alt });
     },
-    speichernTrotzdem: () => frageSchliessen("trotzdem"),
-    speichernZurueck: () => frageSchliessen("zurueck"),
+    speichernTrotzdem: (nr) => {
+      if (get().speichernFrage && nr === get().frageNr)
+        frageSchliessen("trotzdem");
+    },
+    speichernZurueck: (nr) => {
+      if (get().speichernFrage && nr === get().frageNr)
+        frageSchliessen("zurueck");
+    },
 
     toggleMainCall: async () => {
       // Ein Druck während eines laufenden Umschaltens: läuft gerade der Start, bricht er

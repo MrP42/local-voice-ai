@@ -18,6 +18,7 @@ export const AufnahmenFrage: React.FC = () => (
 const NichtGespeichert: React.FC = () => {
   const { t } = useTranslation();
   const frage = useVoiceCallStore((s) => s.speichernFrage);
+  const nr = useVoiceCallStore((s) => s.frageNr);
   const { speichernErneut, speichernTrotzdem, speichernZurueck } =
     useVoiceCallStore.getState();
   return (
@@ -30,22 +31,22 @@ const NichtGespeichert: React.FC = () => {
       closeLabel={t("voiceCall.aufnahmen.zurueck")}
       showCloseButton={false}
       contentFades={false}
-      onOpenChange={speichernZurueck}
+      onOpenChange={() => speichernZurueck(nr)}
       footer={
         <>
           <Button
             variant="primary"
             disabled={frage?.laeuft}
-            onClick={() => void speichernErneut()}
+            onClick={() => void speichernErneut(nr)}
           >
             {t("voiceCall.speichern.erneut")}
           </Button>
           {!frage?.aufgelegt && (
-            <Button variant="secondary" onClick={speichernTrotzdem}>
+            <Button variant="secondary" onClick={() => speichernTrotzdem(nr)}>
               {t("voiceCall.speichern.trotzdem")}
             </Button>
           )}
-          <Button variant="secondary" onClick={speichernZurueck}>
+          <Button variant="secondary" onClick={() => speichernZurueck(nr)}>
             {t("voiceCall.aufnahmen.zurueck")}
           </Button>
         </>
@@ -63,6 +64,7 @@ const NichtGespeichert: React.FC = () => {
 const NichtErkannt: React.FC = () => {
   const { t } = useTranslation();
   const frage = useVoiceCallStore((s) => s.aufnahmenFrage);
+  const nr = useVoiceCallStore((s) => s.frageNr);
   const { aufnahmenErkennen, aufnahmenVerwerfen, aufnahmenZurueck } =
     useVoiceCallStore.getState();
   const anzahl = frage?.anzahl ?? 0;
@@ -76,20 +78,20 @@ const NichtErkannt: React.FC = () => {
       closeLabel={t("voiceCall.aufnahmen.zurueck")}
       showCloseButton={false}
       contentFades={false}
-      onOpenChange={aufnahmenZurueck}
+      onOpenChange={() => aufnahmenZurueck(nr)}
       footer={
         <>
           <Button
             variant="primary"
             disabled={frage?.laeuft}
-            onClick={() => void aufnahmenErkennen()}
+            onClick={() => void aufnahmenErkennen(nr)}
           >
             {t("voiceCall.aufnahmen.erneut")}
           </Button>
-          <Button variant="secondary" onClick={aufnahmenVerwerfen}>
+          <Button variant="secondary" onClick={() => aufnahmenVerwerfen(nr)}>
             {t("voiceCall.aufnahmen.verwerfen")}
           </Button>
-          <Button variant="secondary" onClick={aufnahmenZurueck}>
+          <Button variant="secondary" onClick={() => aufnahmenZurueck(nr)}>
             {t("voiceCall.aufnahmen.zurueck")}
           </Button>
         </>

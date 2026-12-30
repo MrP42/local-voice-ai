@@ -33,6 +33,18 @@ const ablehnen = (code) => () => {
 };
 const ereignis = (payload) => tauri.listeners.forEach((fn) => fn({ payload }));
 
+/** Antwortet auf die Frage, die gerade offen ist, oder (mit `nr`) noch auf eine frühere. */
+const klick = (antwort, nr = store.getState().frageNr) =>
+  store.getState()[antwort](nr);
+/** Räumt alle offenen Aufnahmen weg, auch wenn gerade niemand danach fragt. */
+const allesVerwerfen = () => {
+  klick("aufnahmenVerwerfen");
+  klick("speichernTrotzdem");
+  store.setState({ sichert: true });
+  store.getState().entsperren();
+  klick("aufnahmenVerwerfen");
+};
+
 let lauf = 0;
 /** Echter Speicher mit echter Engine; `erkannt` und `antwort` steuern Spracherkennung und Modell. */
 async function gespraech() {
@@ -77,8 +89,7 @@ async function gespraech() {
   // Die Sperre eines früheren gelungenen Sicherns: im Betrieb endet die App.
   store.getState().entsperren();
   await globalThis.window.__voiceCallEngine?.erkennungenAufgeben();
-  store.getState().aufnahmenVerwerfen();
-  store.getState().speichernTrotzdem();
+  allesVerwerfen();
   await store.getState().openConversation(g.id);
   g.engine = globalThis.window.__voiceCallEngine;
   delete g.engine.sofortStarten;
@@ -273,7 +284,7 @@ const WEGE_ANRUF = {
       await g.anfang(FRAGE);
       await g.sprich(ablehnen("stt.fehler"));
       // Sonst fragt der Wechsel des Gesprächs danach.
-      S().aufnahmenVerwerfen();
+      allesVerwerfen();
     },
   },
   "weitergesprochen, neue Erkennung ist leer": {
@@ -574,7 +585,7 @@ function gestoert(befehl) {
 async function trotzdem(weg) {
   await settle();
   assert.deepEqual(S().speichernFrage, { laeuft: false, aufgelegt: false });
-  S().speichernTrotzdem();
+  klick("speichernTrotzdem");
   await weg;
 }
 
@@ -1147,12 +1158,12 @@ for (const [name, weg] of Object.entries(ERKENNUNGSWEGE)) {
       .map((l) => l.text);
   test(`App-Ende, die Erkennung scheitert (${name}): erneut erkannt steht der Beitrag im Gespräch`, async () => {
     const { g, stt } = await vorbereitet();
-    let lauf2 = S().aufnahmenErkennen();
+    let lauf2 = klick("aufnahmenErkennen");
     assert.equal(S().aufnahmenFrage.laeuft, true);
     await stt[1].scheitern();
     await lauf2;
     assert.deepEqual(S().aufnahmenFrage, { anzahl: 1, laeuft: false });
-    lauf2 = S().aufnahmenErkennen();
+    lauf2 = klick("aufnahmenErkennen");
     await stt[2].liefern("Doch erkannt");
     await lauf2;
     assert.equal(S().aufnahmenFrage, null);
@@ -1163,11 +1174,11 @@ for (const [name, weg] of Object.entries(ERKENNUNGSWEGE)) {
   });
   test(`App-Ende, die Erkennung scheitert (${name}): „Zurück“ behält die Aufnahme, erst Verwerfen gibt sie frei`, async () => {
     await vorbereitet();
-    S().aufnahmenZurueck();
+    klick("aufnahmenZurueck");
     assert.equal(S().aufnahmenFrage, null);
     assert.equal(await gespraechSichern(), false);
     assert.equal(S().aufnahmenFrage.anzahl, 1);
-    S().aufnahmenVerwerfen();
+    klick("aufnahmenVerwerfen");
     assert.equal(await gespraechSichern(), true);
     assert.deepEqual(nutzer(), weg.davor ?? []);
   });
@@ -1183,7 +1194,7 @@ test("Nicht erkannt, dann gewechselt: erneut erkannt steht der Beitrag im alten 
   await S().openConversation(`anderes${++lauf}`);
   assert.equal(await gespraechSichern(), false);
   tauri.handlers.voice_call_transcribe = () => "Aus dem alten";
-  await S().aufnahmenErkennen();
+  await klick("aufnahmenErkennen");
   await settle();
   assert.deepEqual(g.zeilen(), []);
   assert.deepEqual(g.gespeichert(), ["Aus dem alten"]);
@@ -1197,7 +1208,7 @@ test("Weitergesprochen, die neue Erkennung scheitert: erneut erkannt ersetzt sie
   assert.deepEqual(g.zeilen(), ["Eins"]);
   assert.equal(await gespraechSichern(), false);
   tauri.handlers.voice_call_transcribe = () => "Eins Zwei";
-  await S().aufnahmenErkennen();
+  await klick("aufnahmenErkennen");
   await settle();
   assert.deepEqual(g.zeilen(), ["Eins Zwei"]);
   assert.deepEqual(g.gespeichert(), ["Eins Zwei"]);
@@ -1474,7 +1485,7 @@ for (const [name, weg] of Object.entries(ERKENNUNGSWEGE))
         if (!legtAuf) assert.equal(await gespraechSichern(), false);
         assert.deepEqual(S().aufnahmenFrage, { anzahl: 1, laeuft: false });
         tauri.handlers.voice_call_transcribe = () => "Doch erkannt";
-        await S().aufnahmenErkennen();
+        await klick("aufnahmenErkennen");
         await settle();
         assert.deepEqual(nutzerBeitraege(g), [
           ...vorher,
@@ -1482,7 +1493,7 @@ for (const [name, weg] of Object.entries(ERKENNUNGSWEGE))
           ...danach,
         ]);
       } finally {
-        S().aufnahmenVerwerfen();
+        allesVerwerfen();
         await S().stopCall();
       }
     });
@@ -1556,7 +1567,7 @@ for (const [name, weg] of Object.entries(ERKENNUNGSWEGE))
     });
     test(`${fall}, dann kommt der Satz während der Wiederholung: nur er zählt`, async () => {
       const { stt, steht } = await vorbereitet();
-      const erneut = S().aufnahmenErkennen();
+      const erneut = klick("aufnahmenErkennen");
       assert.equal(stt.length, 2);
       await stt[0].liefern("Morgen regnet es.");
       await steht("Morgen regnet es.");
@@ -1567,7 +1578,7 @@ for (const [name, weg] of Object.entries(ERKENNUNGSWEGE))
     });
     test(`${fall}, dann ist die Wiederholung schneller: nur sie zählt, nichts stört danach`, async () => {
       const { g, stt, steht } = await vorbereitet();
-      const erneut = S().aufnahmenErkennen();
+      const erneut = klick("aufnahmenErkennen");
       await stt[1].liefern("Wiederholt");
       await erneut;
       await steht("Wiederholt");
@@ -1581,11 +1592,11 @@ for (const [name, weg] of Object.entries(ERKENNUNGSWEGE))
     });
     test(`${fall}, die Wiederholung scheitert: der Satz kommt trotzdem noch an`, async () => {
       const { stt, steht } = await vorbereitet();
-      const erneut = S().aufnahmenErkennen();
+      const erneut = klick("aufnahmenErkennen");
       await stt[1].scheitern();
       await erneut;
       assert.deepEqual(S().aufnahmenFrage, FRAGE_OFFEN);
-      S().aufnahmenZurueck();
+      klick("aufnahmenZurueck");
       await stt[0].liefern("Morgen regnet es.");
       await steht("Morgen regnet es.");
       assert.equal(await gespraechSichern(), true);
@@ -1594,7 +1605,7 @@ for (const [name, weg] of Object.entries(ERKENNUNGSWEGE))
       const { stt, steht } = await vorbereitet();
       await stt[0].scheitern();
       assert.deepEqual(S().aufnahmenFrage, FRAGE_OFFEN);
-      const erneut = S().aufnahmenErkennen();
+      const erneut = klick("aufnahmenErkennen");
       await stt[1].liefern("Wiederholt");
       await erneut;
       await steht("Wiederholt");
@@ -1602,7 +1613,7 @@ for (const [name, weg] of Object.entries(ERKENNUNGSWEGE))
     });
     test(`${fall}, verworfen: ein spätes Ergebnis zählt nicht mehr und nichts hält das Ende auf`, async () => {
       const { stt, steht } = await vorbereitet();
-      S().aufnahmenVerwerfen();
+      klick("aufnahmenVerwerfen");
       assert.equal(S().state, "listening");
       await stt[0].liefern("Morgen regnet es.");
       await steht();
@@ -1626,7 +1637,7 @@ test("Offener Satz, Text gesendet, dann aufgelegt, die Erkennung hängt: das Auf
   assert.deepEqual(S().aufnahmenFrage, { anzahl: 1, laeuft: false });
   assert.equal(S().speichernFrage, null);
   tauri.handlers.voice_call_transcribe = () => "Doch erkannt";
-  await S().aufnahmenErkennen();
+  await klick("aufnahmenErkennen");
   await settle();
   assert.equal(S().state, "idle");
   await stt[0].liefern("Zu spät");
@@ -1898,7 +1909,7 @@ for (const [name, { tun, bleibt }] of Object.entries(ABGAENGE)) {
     await stt[0].scheitern();
     assert.deepEqual(S().aufnahmenFrage, { anzahl: 1, laeuft: false });
     assert.equal(lauf.fertig, false);
-    S().aufnahmenZurueck();
+    klick("aufnahmenZurueck");
     await settle();
     assert.equal(lauf.fertig, true);
     assert.equal(S().conversationId, g.id);
@@ -1915,7 +1926,7 @@ for (const [name, { tun, bleibt }] of Object.entries(ABGAENGE)) {
     await settle();
     await stt.at(-1).liefern("Danach");
     assert.equal(S().aufnahmenFrage.anzahl, 1);
-    S().aufnahmenVerwerfen();
+    klick("aufnahmenVerwerfen");
     assert.deepEqual(g.gespeichert(), ["Danach"]);
     await gewechselt(g, zweiter);
   });
@@ -1927,7 +1938,7 @@ for (const [name, { tun, bleibt }] of Object.entries(ABGAENGE)) {
       assert.deepEqual(S().aufnahmenFrage, { anzahl: 1, laeuft: false });
       await stt[0].liefern("Zu spät");
       assert.deepEqual(g.gespeichert(), []);
-      void S().aufnahmenErkennen();
+      void klick("aufnahmenErkennen");
       await stt[1].liefern("Doch noch");
       assert.deepEqual(g.gespeichert(), ["Doch noch"]);
       await gewechselt(g, lauf);
@@ -1965,7 +1976,7 @@ for (const [name, { tun, bleibt }] of Object.entries(ABGAENGE)) {
   };
   test(`${name}, die Datenbank ist gestört: „Zurück“ lässt den Anruf laufen, der erneute Versuch führt zu Ende`, async () => {
     const { g, db, weg, los } = await ungespeichert();
-    S().speichernZurueck();
+    klick("speichernZurueck");
     await settle();
     assert.equal(weg.fertig, true);
     assert.equal(S().conversationId, g.id);
@@ -1975,16 +1986,16 @@ for (const [name, { tun, bleibt }] of Object.entries(ABGAENGE)) {
     assert.equal(S().speichernFrage, null);
     los();
     await settle();
-    await S().speichernErneut();
+    await klick("speichernErneut");
     assert.deepEqual(S().speichernFrage, { laeuft: false, aufgelegt: false });
     db.heil();
-    await S().speichernErneut();
+    await klick("speichernErneut");
     assert.deepEqual(g.gespeichert(), ["Eins"]);
     await beendet(g, weg);
   });
   test(`${name}, die Datenbank ist gestört: ausdrücklich ohne Sichern endet der Anruf, der Beitrag bleibt vorgemerkt`, async () => {
     const { g, db, weg } = await ungespeichert();
-    S().speichernTrotzdem();
+    klick("speichernTrotzdem");
     await beendet(g, weg);
     db.heil();
     assert.equal(await gespraechSichern(), true);
@@ -2015,7 +2026,7 @@ test("Verlassen der Seite, die Datenbank ist gestört: aufgelegt wird, der neue 
   assert.equal(S().state, "idle");
   assert.deepEqual(S().speichernFrage, { laeuft: false, aufgelegt: true });
   db.heil();
-  await S().speichernErneut();
+  await klick("speichernErneut");
   assert.equal(S().speichernFrage, null);
   assert.deepEqual(g.gespeichert(), ["Eins"]);
 });
@@ -2088,7 +2099,7 @@ test("Auflegen, der Assistent lädt zu lange: die App fragt, auch nach dem Aufle
   wartenderText(async (geladen, uhr) => {
     await uhr.ablauf(7000);
     assert.deepEqual(S().speichernFrage, { laeuft: false, aufgelegt: false });
-    S().speichernTrotzdem();
+    klick("speichernTrotzdem");
     await settle();
     geladen();
     await settle();
@@ -2124,7 +2135,7 @@ test("Löschen, das Ende der App übernimmt: das Gespräch bleibt mit allem, was
     [],
   );
   store.setState({ mainConversationId: null });
-  S().aufnahmenVerwerfen();
+  klick("aufnahmenVerwerfen");
   await S().stopCall();
 });
 
@@ -2248,7 +2259,7 @@ async function offenInAnderem() {
   await a.sprich(ablehnen("stt"));
   void S().leave();
   await settle();
-  S().aufnahmenZurueck();
+  klick("aufnahmenZurueck");
   const b = `b${++lauf}`;
   await S().openConversation(b);
   await S().startCall();
@@ -2266,15 +2277,15 @@ test("Auflegen, nur in einem anderen Gespräch ist eine Aufnahme offen: keine Fr
   assert.equal(await gespraechSichern(), false);
   assert.deepEqual(S().aufnahmenFrage, { anzahl: 1, laeuft: false });
   tauri.handlers.voice_call_transcribe = () => "Aus dem ersten Gespräch";
-  await S().aufnahmenErkennen();
+  await klick("aufnahmenErkennen");
   await settle();
   assert.deepEqual(a.gespeichert(), ["Aus dem ersten Gespräch"]);
   assert.equal(await gespraechSichern(), true);
 });
 
 for (const [name, tun] of [
-  ["Verwerfen", () => S().aufnahmenVerwerfen()],
-  ["Erneut erkennen", () => S().aufnahmenErkennen()],
+  ["Verwerfen", () => klick("aufnahmenVerwerfen")],
+  ["Erneut erkennen", () => klick("aufnahmenErkennen")],
 ])
   test(`Auflegen, in zwei Gesprächen sind Aufnahmen offen: „${name}“ betrifft nur das eigene`, async () => {
     const { a } = await offenInAnderem();
@@ -2290,6 +2301,115 @@ for (const [name, tun] of [
     assert.deepEqual(a.gespeichert(), []);
     assert.equal(await gespraechSichern(), false);
     assert.equal(S().aufnahmenFrage.anzahl, 1);
+  });
+
+/** Aus A ist eine Aufnahme offen, beim Auflegen von B fragt die App nach dem letzten Satz; `nr` ist diese Frage. */
+async function frageNachB(tun) {
+  const uhr = beendenFristen();
+  try {
+    const { a, b } = await offenInAnderem();
+    const stt = erkennungen();
+    a.ton(700, 0.1, 0.9);
+    // Ein App-Ende lief ab, danach Esc: der Satz aus B ist überholt, seine Erkennung läuft weiter.
+    const ende = S().sichern();
+    await uhr.ablauf(7000);
+    assert.equal(await ende, false);
+    S().entsperren();
+    assert.equal(S().aufnahmenFrage.anzahl, 2);
+    klick("aufnahmenZurueck");
+    a.engine.interrupt();
+    void S().stopCall();
+    await settle();
+    await uhr.ablauf(7000);
+    assert.deepEqual(S().aufnahmenFrage, FRAGE_OFFEN);
+    await tun({ a, b, stt, nr: S().frageNr });
+  } finally {
+    uhr.zurueck();
+    allesVerwerfen();
+  }
+}
+/** Die Aufnahme aus A steht beim App-Ende noch zur Klärung und kommt danach genau einmal an. */
+async function aNochOffen(a) {
+  assert.equal(await gespraechSichern(), false);
+  assert.deepEqual(S().aufnahmenFrage, FRAGE_OFFEN);
+  tauri.handlers.voice_call_transcribe = () => "Aus dem ersten Gespräch";
+  await klick("aufnahmenErkennen");
+  await settle();
+  assert.deepEqual(a.gespeichert(), ["Aus dem ersten Gespräch"]);
+  assert.equal(await gespraechSichern(), true);
+}
+for (const antwort of [
+  "aufnahmenVerwerfen",
+  "aufnahmenErkennen",
+  "aufnahmenZurueck",
+]) {
+  test(`Auflegen, der letzte Satz kommt an, dann erst der Klick (${antwort}): er zählt nicht mehr, das andere Gespräch bleibt offen`, () =>
+    frageNachB(async ({ a, b, stt, nr }) => {
+      await stt[0].liefern("Letzter Satz");
+      assert.equal(S().aufnahmenFrage, null);
+      await klick(antwort, nr);
+      await settle();
+      assert.equal(S().state, "idle");
+      assert.equal(stt.length, 1);
+      assert.deepEqual(a.gespeichert(b), ["Letzter Satz"]);
+      await aNochOffen(a);
+    }));
+  test(`Der Klick auf eine frühere Frage (${antwort}) beantwortet die neue nicht`, () =>
+    frageNachB(async ({ a, stt, nr }) => {
+      await stt[0].liefern("Letzter Satz");
+      assert.equal(await gespraechSichern(), false);
+      assert.deepEqual(S().aufnahmenFrage, FRAGE_OFFEN);
+      await klick(antwort, nr);
+      assert.deepEqual(S().aufnahmenFrage, FRAGE_OFFEN);
+      assert.equal(stt.length, 1);
+      await aNochOffen(a);
+    }));
+}
+test("Auflegen, erst der Klick auf „Verwerfen“, dann kommt der letzte Satz: verworfen bleibt verworfen, das andere Gespräch bleibt offen", () =>
+  frageNachB(async ({ a, b, stt, nr }) => {
+    klick("aufnahmenVerwerfen", nr);
+    await stt[0].liefern("Letzter Satz");
+    assert.equal(S().state, "idle");
+    assert.deepEqual(a.gespeichert(b), []);
+    await aNochOffen(a);
+  }));
+test("„Erneut erkennen“ läuft, „Zurück“, die App fragt neu: kommt das Ergebnis, schließt sich auch die neue Frage", async () => {
+  const g = await imAnruf();
+  await g.sprich(ablehnen("stt"));
+  assert.equal(await gespraechSichern(), false);
+  const stt = erkennungen();
+  void klick("aufnahmenErkennen");
+  klick("aufnahmenZurueck");
+  assert.equal(await gespraechSichern(), false);
+  assert.deepEqual(S().aufnahmenFrage, FRAGE_OFFEN);
+  await stt[0].liefern("Doch noch");
+  assert.equal(S().aufnahmenFrage, null);
+  assert.deepEqual(g.gespeichert(), ["Doch noch"]);
+  await S().stopCall();
+});
+for (const antwort of ["speichernTrotzdem", "speichernZurueck"])
+  test(`Nicht gespeichert, der Klick auf eine frühere Frage (${antwort}) beantwortet die neue nicht`, async () => {
+    const g = await imAnruf();
+    const db = gestoert("conversation_append_entry");
+    await g.sprich("Eins");
+    void S().stopCall();
+    await settle();
+    const nr = S().frageNr;
+    klick("speichernZurueck");
+    await settle();
+    assert.equal(S().state, "listening");
+    void S().stopCall();
+    await settle();
+    const offen = { laeuft: false, aufgelegt: false };
+    assert.deepEqual(S().speichernFrage, offen);
+    klick(antwort, nr);
+    await settle();
+    assert.deepEqual(S().speichernFrage, offen);
+    db.heil();
+    await klick("speichernErneut");
+    await settle();
+    assert.equal(S().state, "idle");
+    assert.deepEqual(g.gespeichert(), ["Eins"]);
   });
 
 test("Verlassen der Seite, die Erkennung antwortet nicht: aufgelegt wird, gefragt wird danach", async () => {
@@ -2339,7 +2459,7 @@ test("App-Ende, während beim Auflegen gefragt wird: das App-Ende übernimmt, de
   assert.equal(S().state, "listening");
   assert.equal(S().sichert, false);
   assert.equal(S().aufnahmenFrage.anzahl, 1, "gefragt wird weiter");
-  S().aufnahmenVerwerfen();
+  klick("aufnahmenVerwerfen");
   await S().stopCall();
   assert.equal(S().state, "idle");
 });
