@@ -106,6 +106,14 @@ export const MetadataPicker: React.FC<{
 
   // Andere Bindung: laufende Antworten verwerfen, die Auswahl beim Aufrufer
   // zurücknehmen.
+  // Beim Aushängen (Reiter verlassen, Seite zu) gilt kein laufender Abruf mehr
+  // (lva#1392): weder Suche noch Klappentext übernehmen später etwas.
+  useEffect(
+    () => () => {
+      lauf.current++;
+    },
+    [],
+  );
   const erste = useRef(true);
   useEffect(() => {
     if (erste.current) {

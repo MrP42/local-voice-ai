@@ -4483,6 +4483,31 @@ test("Metadaten übernehmen: eine während des Klappentext-Abrufs verworfene Wah
   expect(await calls(page, "library_save")).toEqual([]);
 });
 
+test("Metadaten übernehmen: wer den Reiter verlässt, bevor der Klappentext da ist, bekommt später nichts gespeichert (lva#1392)", async ({
+  page,
+}) => {
+  await addBooks(page, [richDad()]);
+  await page.addInitScript((hits) => {
+    const w = window as unknown as { __metaHits: unknown[]; __beschrHalten: boolean };
+    w.__metaHits = hits;
+    w.__beschrHalten = true;
+  }, [META_HIT("A", null)]);
+  await page.goto("/");
+  await page.getByRole("button", { name: "„Rich Dad Poor Dad“: Details öffnen" }).click();
+  await page.getByRole("tab", { name: "Metadaten" }).click();
+  const detail = page.getByTestId("library-detail");
+  await detail.getByTestId("library-meta-search").click();
+  await page.getByTestId("library-candidate").first().click();
+  await detail.getByRole("button", { name: "Übernehmen", exact: true }).click();
+  await expect.poll(async () => (await calls(page, "library_description")).length).toBe(1);
+  // Reiter verlassen: die Suche hängt aus.
+  await page.getByRole("tab", { name: "Übersicht" }).click();
+  await expect(page.getByTestId("library-meta-search")).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as { __beschrLos: () => void }).__beschrLos());
+  await page.waitForTimeout(300);
+  expect(await calls(page, "library_save")).toEqual([]);
+});
+
 test("Cover ändern: Antwort genau zwischen Beginn des Profilwechsels und dem nächsten Zeichnen wird verworfen", async ({
   page,
 }) => {
