@@ -1068,6 +1068,7 @@ pub fn apply_book(
     synced_hash: Option<&str>,
     cache: &mut BTreeMap<String, FileStamp>,
 ) -> Result<Applied, ApplyError> {
+    let _schutz = crate::projekte::versandschutz::bibliothek()?;
     let host = AppHost {
         app,
         device_name: "",
@@ -1891,6 +1892,7 @@ pub fn finish_download(
     w: &Wanted,
     device_name: &str,
 ) -> Result<Option<PathBuf>, String> {
+    let _schutz = crate::projekte::versandschutz::bibliothek()?;
     finish_download_on(&mut AppHost { app, device_name }, w)
 }
 

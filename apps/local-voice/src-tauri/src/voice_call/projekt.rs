@@ -31,6 +31,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use once_cell::sync::Lazy;
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Notify;
 use wai_assistent::Sprache;
@@ -43,9 +44,10 @@ use crate::conversations::store::{ConversationStore, ProjectBinding};
 use crate::llm_client::StreamMessage;
 use crate::managers::usage::{self, Purpose};
 use crate::projekte::tor::{
-    Abbruch, Bindung, Nachricht, ProjektTor, PromptTeile, Rolle, Versandauftrag, Weg, Ziel,
+    Abbruch, Bindung, Nachricht, ProjektTor, PromptTeile, Rolle, Stimmbeleg, Versandauftrag, Weg,
+    Ziel,
 };
-use crate::projekte::zustand::ProjekteZustand;
+use crate::projekte::zustand::{ProjekteZustand, Seitenbindung};
 
 /// Code und Text, wenn ein Werkzeug in einem Projektgespräch gerufen wird.
 pub const WERKZEUGE_AUS: &str =
@@ -62,6 +64,535 @@ pub const HERZSCHLAG: Duration = Duration::from_secs(5);
 const MAX_GRABSTEINE: usize = 256;
 
 static GRABSTEINE_LISTE: Lazy<Mutex<VecDeque<String>>> = Lazy::new(Default::default);
+
+// Nur Merkmale der freigegebenen Sätze behalten. Die Freigabe endet mit dem Lauf.
+static STIMMEN: Lazy<Mutex<VecDeque<Arc<StimmLauf>>>> = Lazy::new(Default::default);
+static SALZ: Lazy<[u8; 32]> = Lazy::new(rand::random);
+
+pub(crate) fn merkmal(text: &str) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(*SALZ);
+    h.update(text.as_bytes());
+    h.finalize().into()
+}
+
+#[derive(Default)]
+struct FreieTexte {
+    saetze: Vec<[u8; 32]>,
+    zeilen: Vec<[u8; 32]>,
+}
+
+struct Buchbeleg {
+    seite: Seitenbindung,
+    saetze: Mutex<Vec<[u8; 32]>>,
+}
+
+pub(super) struct StimmLauf {
+    id: String,
+    gespraech: Option<String>,
+    projekt: Option<Stimmbeleg>,
+    saetze: Vec<[u8; 32]>,
+    gesprochen: Vec<[u8; 32]>,
+    antwort: [u8; 32],
+    buch: Option<Buchbeleg>,
+    frei: Option<Mutex<FreieTexte>>,
+}
+
+impl StimmLauf {
+    pub(super) fn text_freigeben(&self, text: &str, art: StimmText) {
+        let Some(frei) = &self.frei else { return };
+        let mut frei = frei.lock().unwrap_or_else(|e| e.into_inner());
+        let liste = match art {
+            StimmText::Satz(_) => &mut frei.saetze,
+            StimmText::Zeile => &mut frei.zeilen,
+        };
+        let gesprochen = sprechfassung(text);
+        for wortlaut in [text, gesprochen.as_str()] {
+            if !wortlaut.is_empty() {
+                let m = merkmal(wortlaut);
+                if !liste.contains(&m) {
+                    liste.push(m);
+                }
+            }
+        }
+    }
+
+    fn freier_text(&self, text: &[u8; 32], art: StimmText) -> bool {
+        let Some(frei) = &self.frei else { return false };
+        let frei = frei.lock().unwrap_or_else(|e| e.into_inner());
+        match art {
+            StimmText::Satz(_) => frei.saetze.contains(text),
+            StimmText::Zeile => frei.zeilen.contains(text),
+        }
+    }
+
+    fn buchtext(&self, text: &[u8; 32]) -> bool {
+        self.buch.as_ref().is_some_and(|buch| {
+            buch.saetze
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(text)
+        })
+    }
+}
+
+fn stimmen() -> std::sync::MutexGuard<'static, VecDeque<Arc<StimmLauf>>> {
+    STIMMEN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn stimme_merken(liste: &mut VecDeque<Arc<StimmLauf>>, lauf: StimmLauf) -> Arc<StimmLauf> {
+    liste.retain(|l| l.id != lauf.id);
+    let lauf = Arc::new(lauf);
+    liste.push_back(lauf.clone());
+    if liste.len() > 256 {
+        liste.pop_front();
+    }
+    lauf
+}
+
+pub(super) fn stimme_vergessen(id: &str) {
+    stimmen().retain(|l| l.id != id);
+}
+
+/// Der gewöhnliche Modellweg meldet auch Läufe ohne Gesprächskennung an.
+pub(super) fn freie_stimme(
+    app: &AppHandle,
+    id: &str,
+    gespraech: Option<&str>,
+) -> Option<Arc<StimmLauf>> {
+    let store = app.try_state::<Arc<ConversationStore>>()?;
+    freie_stimme_aus_speicher(&store, id, gespraech)
+}
+
+fn freie_stimme_aus_speicher(
+    store: &ConversationStore,
+    id: &str,
+    gespraech: Option<&str>,
+) -> Option<Arc<StimmLauf>> {
+    if id.is_empty()
+        || id.starts_with("entry-")
+        || gespraech.is_some_and(|g| !store.ausserhalb_projekt_lesbar(g) || ist_geloescht(g))
+    {
+        return None;
+    }
+    // Sprecher und Denker teilen die Kennung der Gesprächsanfrage.
+    let mut liste = stimmen();
+    if let Some(lauf) = liste.iter().find(|l| l.id == id) {
+        return (lauf.frei.is_some() && lauf.gespraech.as_deref() == gespraech)
+            .then(|| lauf.clone());
+    }
+    Some(stimme_merken(
+        &mut liste,
+        StimmLauf {
+            id: id.into(),
+            gespraech: gespraech.map(str::to_owned),
+            projekt: None,
+            saetze: Vec::new(),
+            gesprochen: Vec::new(),
+            antwort: [0; 32],
+            buch: None,
+            frei: Some(Mutex::new(FreieTexte::default())),
+        },
+    ))
+}
+
+/// Die Buch-Engine hat keinen Gesprächsspeicher. Nur der Kern kennt die
+/// tatsächlich ausgegebenen Sprechfassungen, auch vor der fertigen Antwort.
+pub(crate) fn buchstimme(id: &str, text: &str, seite: &Seitenbindung) {
+    let mut liste = stimmen();
+    if !seite.anfang_frei() {
+        liste.retain(|lauf| lauf.id != id);
+        return;
+    }
+    if let Some(lauf) = liste.iter().find(|l| l.id == id) {
+        if let Some(buch) = &lauf.buch {
+            if buch.seite.id() != seite.id() {
+                return;
+            }
+            let mut saetze = buch.saetze.lock().unwrap_or_else(|e| e.into_inner());
+            let m = merkmal(text);
+            if !saetze.contains(&m) {
+                saetze.push(m);
+            }
+        }
+        return;
+    }
+    stimme_merken(
+        &mut liste,
+        StimmLauf {
+            id: id.into(),
+            gespraech: None,
+            projekt: None,
+            saetze: Vec::new(),
+            gesprochen: Vec::new(),
+            antwort: [0; 32],
+            buch: Some(Buchbeleg {
+                seite: seite.clone(),
+                saetze: Mutex::new(vec![merkmal(text)]),
+            }),
+            frei: None,
+        },
+    );
+}
+
+// Nur vollständige feste Texte. Die Belegregel für Ansagen kennt auch
+// dynamische Ortsangaben und wäre allein für die Stimme zu weit.
+pub(super) fn feste_ansage(text: &str) -> bool {
+    matches!(
+        text,
+        "Ich wiederhole."
+            | "I'll repeat that."
+            | "Ich habe noch nichts gesagt, das ich wiederholen kann."
+            | "I haven't said anything yet that I could repeat."
+            | "Lauter."
+            | "Louder."
+            | "Leiser."
+            | "Quieter."
+            | "Schneller."
+            | "Faster."
+            | "Langsamer."
+            | "Slower."
+            | "Lauter geht es nicht."
+            | "I can't go any louder."
+            | "Leiser geht es nicht."
+            | "I can't go any quieter."
+            | "Schneller geht es nicht."
+            | "I can't go any faster."
+            | "Langsamer geht es nicht."
+            | "I can't go any slower."
+            | "Die Lautstärke kann ich hier nicht ändern."
+            | "I can't change the volume here."
+            | "Das Tempo kann ich hier nicht ändern."
+            | "I can't change the speed here."
+            | "Gut, jetzt allgemein über alle freigegebenen Inhalte."
+            | "Gut, wieder nur im Buch."
+            | "Okay, now across all your shared content."
+            | "Okay, back to the book only."
+            | "Auch spätere Kapitel einbeziehen? Sag Ja."
+            | "Include later chapters too? Say yes."
+            | "Es gibt noch keine Stelle."
+            | "There is no passage yet."
+            | "Ganzes Buch einbezogen."
+            | "Whole book included."
+            | "Nur bis zu deiner Position."
+            | "Only up to your position."
+            | "Ich denke kurz nach."
+            | "Let me think for a moment."
+    ) || (!text.is_empty()
+        && crate::assistent::tabelle()
+            .absichten
+            .iter()
+            .any(|a| text == a.ansage_vorlage.de || text == a.ansage_vorlage.en))
+}
+
+// Wie speakable in globalContext.ts. Nur auf die freigegebenen Stücke
+// anwenden, damit die Oberfläche keine zusätzlichen Zeichen einschleusen kann.
+fn sprechfassung(text: &str) -> String {
+    static MARKEN: Lazy<regex::Regex> =
+        Lazy::new(|| regex::Regex::new(r"\s*\[Q[0-9]+\]").expect("Belegmarken"));
+    MARKEN.replace_all(text, "").into_owned()
+}
+
+/// Die Prüfung reist mit dem Text, auch wenn zwischen zwei Sätzen die Stimme wechselt.
+#[derive(Clone)]
+pub struct StimmPruefung {
+    gesperrt: Arc<std::sync::atomic::AtomicBool>,
+    recherche: Option<String>,
+    seitenmerkmal: Option<[u8; 32]>,
+    seite: Option<Seitenbindung>,
+    store: Option<Arc<ConversationStore>>,
+    tor: Option<Arc<ProjektTor>>,
+    lauf: Option<Arc<StimmLauf>>,
+    gespraech: Option<String>,
+    id: Option<String>,
+    text: [u8; 32],
+    art: StimmText,
+    ersetzt: bool,
+    fest: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum StimmText {
+    Satz(Option<u32>),
+    Zeile,
+}
+
+impl StimmPruefung {
+    pub(crate) async fn neu(
+        app: &AppHandle,
+        gespraech: Option<&str>,
+        id: Option<&str>,
+        text: &str,
+        art: StimmText,
+        ersetzt: bool,
+    ) -> Self {
+        let store = app
+            .try_state::<Arc<ConversationStore>>()
+            .map(|s| s.inner().clone());
+        let mut pruefung = Self::zuordnen(store, gespraech, id, text, art, ersetzt);
+        if gespraech.is_some()
+            && (pruefung.fest
+                || pruefung
+                    .lauf
+                    .as_ref()
+                    .is_some_and(|l| l.projekt.is_some() || l.buch.is_some()))
+        {
+            pruefung.tor = tor_der_app(app).await.ok();
+        }
+        pruefung
+    }
+
+    pub(crate) fn zuordnen(
+        store: Option<Arc<ConversationStore>>,
+        gespraech: Option<&str>,
+        id: Option<&str>,
+        text: &str,
+        art: StimmText,
+        ersetzt: bool,
+    ) -> Self {
+        let id = id.filter(|s| !s.is_empty());
+        let lauf = id.and_then(|id| stimmen().iter().find(|l| l.id == id).cloned());
+        Self {
+            gesperrt: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            recherche: None,
+            seitenmerkmal: None,
+            seite: None,
+            store,
+            tor: None,
+            lauf,
+            gespraech: gespraech.map(str::to_owned),
+            id: id.map(str::to_owned),
+            text: merkmal(text),
+            art,
+            ersetzt,
+            fest: !ersetzt && matches!(art, StimmText::Satz(None)) && feste_ansage(text),
+        }
+    }
+
+    pub(crate) fn seite(seite: Seitenbindung) -> Self {
+        let mut pruefung = Self::zuordnen(None, None, None, "", StimmText::Zeile, false);
+        pruefung.seite = Some(seite);
+        pruefung
+    }
+
+    pub(crate) fn leseseite(seite: Seitenbindung, text: &str) -> Self {
+        let mut pruefung = Self::seite(seite);
+        pruefung.seitenmerkmal = Some(merkmal(text));
+        pruefung
+    }
+
+    pub(crate) fn recherche(id: String, text: &str) -> Self {
+        let mut pruefung = Self::zuordnen(None, None, None, text, StimmText::Zeile, false);
+        pruefung.recherche = Some(id);
+        pruefung
+    }
+
+    /// Eine Ablehnung gilt für den ganzen Lauf, auch bei einer Fortsetzung.
+    pub(crate) fn sperren(&self) -> bool {
+        !self
+            .gesperrt
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+    }
+
+    pub(crate) fn nachweis(&self) -> crate::projekte::versandschutz::Nachweis {
+        use crate::projekte::versandschutz::Nachweis;
+        if self.gesperrt.load(std::sync::atomic::Ordering::Acquire) {
+            return Nachweis::geschuetzt();
+        }
+        if let Some(id) = &self.recherche {
+            Nachweis::recherche(id.clone(), self.text)
+        } else if let Some(seite) = &self.seite {
+            Nachweis::leseseite(seite, self.seitenmerkmal)
+        } else {
+            Nachweis::stimme(self)
+        }
+    }
+
+    pub(crate) fn buch_id(&self) -> Option<&str> {
+        Some(self.lauf.as_ref()?.buch.as_ref()?.seite.id())
+    }
+
+    pub(crate) fn vorlese_kennung(&mut self) {
+        self.ersetzt |= self
+            .gespraech
+            .as_deref()
+            .is_none_or(|g| g.trim().is_empty())
+            || self.id.as_deref().is_none_or(|id| id.trim().is_empty());
+    }
+
+    pub(crate) fn buch_binden(&mut self, id: &str) {
+        self.ersetzt |= !self
+            .lauf
+            .as_ref()
+            .and_then(|lauf| lauf.buch.as_ref())
+            .is_some_and(|buch| buch.seite.id() == id);
+    }
+
+    fn aktueller_lauf(&self) -> Option<&StimmLauf> {
+        let lauf = self.lauf.as_ref()?;
+        stimmen()
+            .iter()
+            .any(|aktuell| Arc::ptr_eq(aktuell, lauf))
+            .then_some(lauf.as_ref())
+    }
+
+    fn frei_erlaubt(&self) -> bool {
+        let Some(lauf) = self.aktueller_lauf() else {
+            return false;
+        };
+        lauf.gespraech == self.gespraech
+            && lauf.frei.is_some()
+            && (self.fest || lauf.freier_text(&self.text, self.art))
+    }
+
+    pub(crate) async fn netz_erlaubt(&self) -> bool {
+        if let Some(seite) = &self.seite {
+            return seite.netz_erlaubt().await;
+        }
+        if self.recherche.is_some() {
+            return !self.gesperrt.load(std::sync::atomic::Ordering::Acquire);
+        }
+        self.netz_erlaubt_mit(None).await
+    }
+
+    pub(crate) async fn unter_sperre(
+        &self,
+        dienst: &crate::projekte::dienst::ProjektDienst,
+        klassen: &crate::projekte::versandschutz::Klassen,
+    ) -> bool {
+        self.netz_erlaubt_mit(Some((dienst, klassen))).await
+    }
+
+    async fn netz_erlaubt_mit(
+        &self,
+        gesperrt: Option<(
+            &crate::projekte::dienst::ProjektDienst,
+            &crate::projekte::versandschutz::Klassen,
+        )>,
+    ) -> bool {
+        let (Some(store), Some(id)) = (&self.store, &self.id) else {
+            return false;
+        };
+        if self.ersetzt {
+            return false;
+        }
+        if let Some(buch) = self.lauf.as_ref().and_then(|lauf| lauf.buch.as_ref()) {
+            let frei = match gesperrt {
+                Some((dienst, k)) => k.seite_frei(
+                    &buch.seite,
+                    dienst,
+                    crate::library_layout::gueltiges_buch(buch.seite.id()),
+                ),
+                None => buch.seite.netz_erlaubt().await,
+            };
+            if !matches!(self.art, StimmText::Satz(None)) || !frei {
+                return false;
+            }
+            if !self
+                .aktueller_lauf()
+                .is_some_and(|lauf| lauf.buchtext(&self.text))
+            {
+                return false;
+            }
+            if self.gespraech.is_none() {
+                return true;
+            }
+        }
+        let Some(g) = &self.gespraech else {
+            return self.frei_erlaubt() && gesperrt.is_none_or(|(_, k)| !k.geschuetzt());
+        };
+        if ist_geloescht(g) {
+            return false;
+        }
+        let (s, gespraech) = (store.clone(), g.clone());
+        let eintrag = id.strip_prefix("entry-").map(str::to_owned);
+        let text = self.text;
+        let zeile = matches!(self.art, StimmText::Zeile);
+        let Ok(Ok((bindung, gespeichert))) = tokio::task::spawn_blocking(move || {
+            let bindung = s.project_binding(&gespraech)?;
+            let gespeichert = zeile
+                && eintrag.as_ref().is_some_and(|e| {
+                    s.projektfreie_antwort(&gespraech, e)
+                        .is_some_and(|t| merkmal(&t) == text)
+                });
+            if matches!(bindung, ProjectBinding::None) && !s.ausserhalb_projekt_lesbar(&gespraech) {
+                return Ok((ProjectBinding::Missing, false));
+            }
+            Ok::<_, anyhow::Error>((bindung, gespeichert))
+        })
+        .await
+        else {
+            return false;
+        };
+        match bindung {
+            ProjectBinding::Missing => false,
+            ProjectBinding::None => {
+                if let Some((_, k)) = gesperrt {
+                    if gespeichert {
+                        return k.gespraech_frei(g, None);
+                    }
+                    if k.geschuetzt() && self.buch_id().is_none() {
+                        return false;
+                    }
+                }
+                gespeichert
+                    || self.frei_erlaubt()
+                    || self
+                        .aktueller_lauf()
+                        .is_some_and(|l| l.buchtext(&self.text))
+            }
+            ProjectBinding::Project(p) => {
+                if gesperrt.is_some_and(|(_, k)| !k.gespraech_frei(g, Some(&p))) {
+                    return false;
+                }
+                self.projekt_erlaubt(g, &p, gesperrt.map(|(dienst, _)| dienst))
+                    .await
+            }
+        }
+    }
+
+    async fn projekt_erlaubt(
+        &self,
+        g: &str,
+        p: &str,
+        gesperrt: Option<&crate::projekte::dienst::ProjektDienst>,
+    ) -> bool {
+        let Some(tor) = &self.tor else {
+            return false;
+        };
+        if self.fest {
+            if self
+                .lauf
+                .as_ref()
+                .is_some_and(|l| l.gespraech.is_some() && l.gespraech.as_deref() != Some(g))
+            {
+                return false;
+            }
+            return tor.netzstimme_raum(p).await;
+        }
+        let Some(l) = self.aktueller_lauf() else {
+            return false;
+        };
+        if matches!(self.art, StimmText::Satz(None)) && l.buchtext(&self.text) {
+            return tor.netzstimme_raum(p).await;
+        }
+        let Some(beleg) = &l.projekt else {
+            return false;
+        };
+        if l.gespraech.as_deref() != Some(g) || beleg.projekt != p {
+            return false;
+        }
+        let passt = match self.art {
+            StimmText::Satz(Some(i)) => {
+                l.saetze.get(i as usize) == Some(&self.text)
+                    || l.gesprochen.get(i as usize) == Some(&self.text)
+            }
+            StimmText::Satz(None) => false,
+            StimmText::Zeile => l.antwort == self.text,
+        };
+        passt && tor.netzstimme_erlaubt(g, beleg, gesperrt).await
+    }
+}
 
 fn grabsteine() -> std::sync::MutexGuard<'static, VecDeque<String>> {
     GRABSTEINE_LISTE.lock().unwrap_or_else(|e| e.into_inner())
@@ -524,6 +1055,7 @@ async fn durchlauf_kern(
     // Abbruch und Widerruf zuerst eintragen, dann prüfen: Was dazwischen kommt, trifft die Anfrage.
     // Keine Meldung bei einer doppelten Kennung: Sie gälte dem schon laufenden Aufruf.
     let (mut anmeldung, cancel) = Anmeldung::neu(&id).map_err(|ab| ab.to_string())?;
+    stimme_vergessen(&id);
 
     // Die Einstufung in Rust (ADR-0028 E4) gilt auch im Projekt: S0, ein Fehler, ein leerer oder zu
     // langer Text senden nichts.
@@ -617,7 +1149,9 @@ async fn durchlauf_kern(
     };
 
     let (ausgang, erfasst) = usage::with_capture(async {
-        let call = weg.senden(&ziel, strom_nachrichten, &on_delta);
+        let call = schein
+            .nachweis()
+            .mit(weg.senden(&ziel, strom_nachrichten, &on_delta));
         tokio::pin!(call);
         // Abbruch zuerst: Ein schon vorliegender Widerruf verhindert den Versand, statt mit ihm zu
         // wetteifern.
@@ -669,7 +1203,14 @@ async fn durchlauf_kern(
             let mut stuecke =
                 std::mem::take(&mut *stuecke.lock().unwrap_or_else(|e| e.into_inner()));
             stuecke.extend(rest.into_iter().filter(|s| !s.is_empty()));
-            match tor.abschliessen(schein, &text).await {
+            let beleg = schein.stimmbeleg();
+            let abschluss = tor.abschliessen(schein, &text).await;
+            let beleg = if abschluss.is_ok() {
+                tor.stimme_binden(beleg, &a.gespraech, &text).await
+            } else {
+                None
+            };
+            match abschluss {
                 Ok(()) if super::was_cancelled(&id) => {
                     // Der Abbruch kam, während das Tor urteilte (nur im `select!` wirkt er sonst): Der
                     // Eintrag im Register wird zurückgenommen, nichts wird gemerkt oder gemeldet.
@@ -677,6 +1218,26 @@ async fn durchlauf_kern(
                     Ok(String::new())
                 }
                 Ok(()) => {
+                    let saetze: Vec<_> = stuecke.iter().map(|s| merkmal(s)).collect();
+                    let gesprochen: Vec<_> =
+                        stuecke.iter().map(|s| merkmal(&sprechfassung(s))).collect();
+                    let zeile = stuecke.join(" ");
+                    let antwort = merkmal(&zeile);
+                    if let Some(beleg) = beleg {
+                        stimme_merken(
+                            &mut stimmen(),
+                            StimmLauf {
+                                id: id.clone(),
+                                gespraech: Some(a.gespraech.clone()),
+                                projekt: Some(beleg),
+                                saetze,
+                                gesprochen,
+                                antwort,
+                                buch: None,
+                                frei: None,
+                            },
+                        );
+                    }
                     anmeldung.markierung_behalten = true;
                     rueckfrage_merken(&a.gespraech, &text);
                     ausliefern(bote, &id, a.art, &stuecke, &erfasst);

@@ -67,6 +67,7 @@ use crate::managers::meetings::chat::context::{budget_chars, context_budget_toke
 use crate::managers::meetings::chat::controller::{map_llm_error, CancelFlag};
 use crate::managers::meetings::llm_call::resolve_provider_coded;
 use crate::managers::meetings::recorder::MeetingRecorderManager;
+use crate::projekte::zustand::Seitenbindung;
 pub use cite::BookTalkCitation;
 use cite::{Grounding, CHECK_VERSION};
 pub use commands::{BookTalkCommand, BookTalkCommandKind};
@@ -625,8 +626,13 @@ pub fn answer_allowed(enabled: bool, status: EvalStatus) -> bool {
 
 // ---------------------------------------------------- Anbieter-Anbindung --
 
+fn modellwaehlbar(seite: &Seitenbindung, lokal: bool) -> bool {
+    lokal || seite.anfang_frei()
+}
+
 /// Das Modell der Funktion `book_talk` über den LLM-Client.
 struct ProviderModel {
+    seite: Seitenbindung,
     provider: crate::settings::PostProcessProvider,
     api_key: String,
     model: String,
@@ -649,8 +655,10 @@ impl ProviderModel {
         context_tokens: u32,
         preview: Option<PreviewCheck>,
         switch: Option<PreviewSwitch>,
+        seite: Seitenbindung,
     ) -> Self {
         Self {
+            seite,
             provider,
             api_key,
             model,
@@ -707,6 +715,9 @@ impl TalkModel for ProviderModel {
                 crate::llm_client::StreamMessage::new("user", user),
             ];
             let limits = self.limits();
+            if !crate::managers::llm::is_local(&self.provider) && !self.seite.netz_erlaubt().await {
+                return Err(TalkError::new(CODE_NO_MODEL));
+            }
             let call = crate::llm_versand::uebergang::send_chat_completion_stream_limited(
                 crate::managers::usage::Purpose::Chat,
                 &self.provider,
@@ -716,6 +727,8 @@ impl TalkModel for ProviderModel {
                 on_delta,
                 &limits,
             );
+            // Jede Anfrage enthält die freie Frage und ggf. früheren Dialog.
+            let call = self.seite.nachweis().mit_freitext().mit(call);
             // Der CLI-Pfad gibt den Text erst nach der Prüfung an `on_delta`.
             if !self.switch_on() {
                 return Err(TalkError::new(CODE_CANCELLED));
@@ -1083,6 +1096,7 @@ pub async fn book_talk_ask(
     if cancel.is_cancelled() {
         return Err(fail(CODE_CANCELLED));
     }
+    let seite = Seitenbindung::neu(&app, &req.book_id).await;
     let dir = page_path(&app, &req.book_id).map_err(|_| fail(ERR_BOOK_NOT_FOUND))?;
     let text = crate::book_ai::page_text(&dir).map_err(|_| fail(ERR_BOOK_NOT_FOUND))?;
     let index = cached_index(&req.book_id, &book_title(&app, &req.book_id), &text);
@@ -1092,23 +1106,27 @@ pub async fn book_talk_ask(
     let entities = entities(&dir);
 
     // Modell, Freigaben und Pforten: jede Lücke ist eine Antwort `found_only`.
-    let resolved = resolve_provider_coded(&settings);
+    let resolved = resolve_provider_coded(&settings)
+        .ok()
+        .filter(|(provider, _, _)| {
+            modellwaehlbar(&seite, crate::managers::llm::is_local(provider))
+        });
     let (local, backend_cpu) = match &resolved {
-        Ok((provider, _, _)) => {
+        Some((provider, _, _)) => {
             let local = crate::managers::llm::is_local(provider);
             let cpu = local && crate::commands::meeting_chat::local_backend_is_cpu(&app).await;
             (local, cpu)
         }
-        Err(_) => (false, false),
+        None => (false, false),
     };
     // Abo-CLI nur als Vorschau: Schalter und gebundenes Tupel müssen gelten,
     // der Kontext muss belegt sein (sonst bleibt es beim Grund `budget`).
     let preview_check = match &resolved {
-        Ok((provider, model, _)) => match Cli::from_base_url(&provider.base_url) {
+        Some((provider, model, _)) => match Cli::from_base_url(&provider.base_url) {
             Some(cli) => preview_check_for(&app, &settings, cli, model).await,
             None => None,
         },
-        Err(_) => None,
+        None => None,
     };
     let ctx_tokens = match (&preview_check, local) {
         (Some(check), _) => check.context_tokens,
@@ -1123,7 +1141,7 @@ pub async fn book_talk_ask(
         let app = app.clone();
         PreviewSwitch::new(move || crate::settings::book_talk_preview_switch_on(&app))
     });
-    let provider_model = resolved.as_ref().ok().map(|(provider, model, key)| {
+    let provider_model = resolved.as_ref().map(|(provider, model, key)| {
         ProviderModel::new(
             provider.clone(),
             key.clone(),
@@ -1131,15 +1149,14 @@ pub async fn book_talk_ask(
             ctx_tokens,
             preview_check.clone(),
             switch.clone(),
+            seite.clone(),
         )
     });
     let profile = resolved
         .as_ref()
-        .ok()
         .and_then(|(_, model, _)| prompt::profile_for(family_of(model)));
     let eval = resolved
         .as_ref()
-        .ok()
         .map(|(provider, model, _)| {
             eval_status(
                 &eval_passes(&app),
@@ -1153,11 +1170,11 @@ pub async fn book_talk_ask(
         .unwrap_or(EvalStatus::Unchecked);
     let missing: Option<&'static str> = match &resolved {
         _ if !answer_allowed(enabled, eval) => Some(CODE_NO_MODEL),
-        Err(_) => Some(CODE_NO_MODEL),
-        Ok(_) if !local && !has_consent(&settings) => Some(CODE_CONSENT_REQUIRED),
-        Ok(_) if local && recorder.is_recording() && backend_cpu => Some(CODE_NO_MODEL),
-        Ok(_) if crate::commands::meeting_chat::enhance_running() => Some(CODE_LLM_FAILED),
-        Ok(_) => None,
+        None => Some(CODE_NO_MODEL),
+        Some(_) if !local && !has_consent(&settings) => Some(CODE_CONSENT_REQUIRED),
+        Some(_) if local && recorder.is_recording() && backend_cpu => Some(CODE_NO_MODEL),
+        Some(_) if crate::commands::meeting_chat::enhance_running() => Some(CODE_LLM_FAILED),
+        Some(_) => None,
     };
     let model = match (&provider_model, missing) {
         (_, Some(code)) => Model::Missing(code),
@@ -1179,7 +1196,18 @@ pub async fn book_talk_ask(
         preview: preview_check.is_some(),
     };
     let emit_app = app.clone();
+    let sprache = req.input == BookTalkInput::Voice;
+    let sprechseite = seite.clone();
     let emit = move |event: BookTalkEvent| {
+        if sprache {
+            if let BookTalkEvent::Sentence {
+                request_id,
+                sentence,
+            } = &event
+            {
+                crate::voice_call::projekt::buchstimme(request_id, &sentence.speech, &sprechseite);
+            }
+        }
         let _ = event.emit(&emit_app);
     };
     let answer = run(&index, &params, model, &cancel, &emit)
@@ -1191,6 +1219,24 @@ pub async fn book_talk_ask(
         return Err(fail(CODE_CANCELLED));
     }
     finish_turn(&dir, &req, &answer, &cancel).map_err(|e| fail(e.code))?;
+    if sprache {
+        // bookSide liefert fehlende Ereignisse und den Nachsatz aus der Rückgabe.
+        let mut saetze: Vec<_> = answer.sentences.iter().collect();
+        saetze.sort_by_key(|s| s.index);
+        for s in &saetze {
+            crate::voice_call::projekt::buchstimme(&req.request_id, &s.speech, &seite);
+        }
+        let gesprochen = saetze
+            .iter()
+            .map(|s| s.speech.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if let Some(rest) = answer.speech.strip_prefix(&gesprochen) {
+            if !rest.trim().is_empty() {
+                crate::voice_call::projekt::buchstimme(&req.request_id, rest.trim(), &seite);
+            }
+        }
+    }
     Ok(answer)
 }
 

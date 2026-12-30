@@ -144,9 +144,9 @@ pub mod ziel;
 #[cfg(lva_sonde)]
 mod sonden;
 #[cfg(test)]
-mod testhaken;
+pub(crate) mod testhaken;
 #[cfg(test)]
-mod testhilfe;
+pub(crate) mod testhilfe;
 #[cfg(test)]
 mod zusicherungen;
 

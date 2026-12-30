@@ -853,3 +853,72 @@ fn an_override_address_counts_only_inside_the_sandbox() {
     assert_eq!(feed_base_from(Some("ftp://x/y"), Some("C:/s")), FEED_URL);
     assert_eq!(feed_base_from(None, Some("C:/s")), FEED_URL);
 }
+
+#[tokio::test]
+async fn rss_zaehlt_nur_freigaben_und_stoppt_bei_profilwechsel() {
+    use crate::managers::youtube::test_support::delayed;
+    use crate::projekte::versandschutz::testprofil;
+    let dir = tempfile::tempdir().unwrap();
+    let profil = dir.path().join("profil.json");
+    testprofil(&profil);
+    let (base, seen) = serve(vec![delayed(4000, http_ok(FIXTURE))]).await;
+    let fetcher = fetcher_for(base, MAX_BODY_BYTES);
+    for roh in [r#"{"settings":{"compliance_profile":"local_only"}}"#, "{"] {
+        std::fs::write(&profil, roh).unwrap();
+        let err = fetcher.fetch_async(CHANNEL).await.unwrap_err();
+        assert_eq!(err.code(), "youtube_blocked_local_only");
+        assert!(seen.lock().unwrap().is_empty());
+    }
+    std::fs::write(&profil, r#"{"settings":{"compliance_profile":"eu"}}"#).unwrap();
+    let wechsel = async {
+        while seen.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        std::fs::write(&profil, "{").unwrap();
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(fetcher.fetch_async(CHANNEL), wechsel)
+    })
+    .await
+    .unwrap();
+    assert_eq!(result.unwrap_err(), FeedError::LocalOnly);
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn rss_pause_behaelt_ledger_und_fortsetzung() {
+    use crate::projekte::versandschutz::testprofil;
+    let dir = tempfile::tempdir().unwrap();
+    let profil = dir.path().join("profil.json");
+    testprofil(&profil);
+    let mut w = world();
+    w.fetcher.push(Ok(FIXTURE.to_owned()));
+    std::fs::write(&profil, r#"{"settings":{"compliance_profile":"eu"}}"#).unwrap();
+    w.tick();
+    let vorher = w.state.status();
+    let conn = w.fx.conn();
+    let key = ledger::channel_init_key(&w.wf, CHANNEL);
+    assert!(ledger::exists(&conn, &key).unwrap());
+    std::fs::write(
+        &profil,
+        r#"{"settings":{"compliance_profile":"local_only"}}"#,
+    )
+    .unwrap();
+    for _ in 0..5 {
+        let report = w.tick_after(60);
+        assert!(report.errors.is_empty() && report.started.is_empty());
+    }
+    assert_eq!(w.fetcher.calls(), 1);
+    assert_eq!(w.state.status(), vorher);
+    assert!(ledger::exists(&conn, &key).unwrap());
+    std::fs::write(&profil, r#"{"settings":{"compliance_profile":"eu"}}"#).unwrap();
+    w.fetcher.push(Err(FeedError::LocalOnly));
+    assert!(w.tick().errors.is_empty());
+    assert_eq!(w.state.status(), vorher);
+    w.fetcher.push(Ok(FIXTURE.to_owned()));
+    let report = w.tick();
+    assert_eq!(w.fetcher.calls(), 3);
+    assert!(report.started.is_empty() && report.errors.is_empty());
+    assert_eq!(report.duplicates, 0);
+    assert!(w.runs().is_empty());
+}

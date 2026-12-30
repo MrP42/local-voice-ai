@@ -34,8 +34,9 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::Notify;
 
-use super::{usage_payload, VoiceCallMessage, CANCELS, EARLY_CANCELS, EVENT};
 use super::diagnose::{self, Code};
+use super::projekt::StimmText;
+use super::{usage_payload, VoiceCallMessage, CANCELS, EARLY_CANCELS, EVENT};
 use crate::assistent::{schutz, tor};
 use crate::llm_client::{self, StreamMessage};
 use crate::managers::meetings::llm_call::ResolvedProvider;
@@ -118,6 +119,39 @@ fn resolve(
 /// Fehler, wenn der Sofort-Sprecher in einem Projekt- oder Notizbuchgespraech gefragt wird.
 pub const SOFORT_GESPERRT: &str = "sofort_gesperrt";
 
+/// Sprechfassung der Steuerzeile wie in liesSofort. Die Entscheidung, ob der
+/// Sprecher tatsächlich zum Zug kommt, bleibt bei der Gesprächssteuerung.
+fn sofort_sprechtext(roh: &str) -> Option<String> {
+    static MARKE: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+        regex::Regex::new(
+            r#"(?i)^[*_"„“'`]* *(ANTWORT|WEITER|SUCHE|ABBRUCH) *[*_"“”'`]* *[:：] *[*_"“”'`]* *"#,
+        )
+        .expect("MARKE")
+    });
+    static ZWEITE: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+        regex::Regex::new(r"(^|[.!?…] +)(?:ANTWORT|WEITER|SUCHE|ABBRUCH) *[:：]").expect("ZWEITE")
+    });
+    let zeile = roh
+        .split(|c: char| (c.is_whitespace() && c as u32 != 0x85) || c as u32 == 0xfeff)
+        .filter(|teil| !teil.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let text = &zeile[MARKE.find(&zeile)?.end()..];
+    let ende = ZWEITE
+        .captures(text)
+        .and_then(|treffer| treffer.get(1))
+        .map_or(text.len(), |grenze| grenze.end());
+    let text = text[..ende].trim_end_matches(' ');
+    (!text.is_empty() && text.encode_utf16().count() <= 280).then(|| text.to_owned())
+}
+
+pub(super) fn sofort_freigeben(lauf: &super::projekt::StimmLauf, ausgabe: &str) {
+    if let Some(text) = sofort_sprechtext(ausgabe) {
+        lauf.text_freigeben(&text, StimmText::Satz(None));
+        lauf.text_freigeben(&text, StimmText::Zeile);
+    }
+}
+
 /// Ein Durchgang eines Modells als roher Textstrom (Ereignisse `delta`, am Ende `usage`).
 #[tauri::command]
 #[specta::specta]
@@ -173,6 +207,11 @@ pub async fn voice_call_turn(
     }
     // Notizbuchdaten (Codex lva#414): Widerruf nachpruefen, entzogene Inhalte ersetzen, geschuetzte
     // Inhalte erkennen. Sind welche dabei, ist nur ein lokales Modell zulaessig, gleich welche Stufe.
+    let nachweis = crate::projekte::versandschutz::Nachweis::gespraech(
+        &app,
+        conversation_id.as_deref(),
+        &messages,
+    );
     let pruefung =
         crate::commands::voice_tools::schutz_pruefen(&app, messages, conversation_id.as_deref());
     if pruefung.gesperrt {
@@ -202,6 +241,10 @@ pub async fn voice_call_turn(
                 e
             }
         })?;
+    // Der Orchestrator hängt die Nummer des Modelldurchgangs an die Gesprächsanfrage.
+    let id = request_id.rsplit_once('~').map_or(request_id.as_str(), |(id, _)| id);
+    let id = id.strip_suffix(":sofort").unwrap_or(id);
+    let stimme = super::projekt::freie_stimme(&app, id, conversation_id.as_deref());
     if let Some(antwort) = tor::modellantwort(&messages, sprache, &model, &provider.label) {
         // Die Modellfrage beantwortet das eigentliche Gespraechsmodell, nicht der Sofort-Sprecher.
         if nur_sprecher {
@@ -210,6 +253,10 @@ pub async fn voice_call_turn(
         schutz::abgeleitet_merken(&pruefung, &antwort, conversation_id.as_deref())
             .map_err(|_| Code::SchutzGesperrt.fehler())?;
         tor::ausgabe_merken(conversation_id.as_deref(), &antwort);
+        if let Some(lauf) = &stimme {
+            lauf.text_freigeben(&antwort, StimmText::Satz(None));
+            lauf.text_freigeben(&antwort, StimmText::Zeile);
+        }
         super::direkte_antwort(&app, &request_id, &antwort, "delta");
         return Ok(antwort);
     }
@@ -244,11 +291,11 @@ pub async fn voice_call_turn(
         let request_id = request_id.clone();
         let tor_strom = tor_strom.clone();
         let puffer = puffer.clone();
+        let stimme = stimme.clone();
         move |delta: &str| {
-            let text = tor_strom
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .einspeisen(delta);
+            let mut strom = tor_strom.lock().unwrap_or_else(|e| e.into_inner());
+            let vorher = strom.prosa_stuecke().len();
+            let text = strom.einspeisen(delta);
             if text.is_empty() {
                 return;
             }
@@ -259,6 +306,11 @@ pub async fn voice_call_turn(
             else {
                 return;
             };
+            if let Some(lauf) = stimme.as_ref().filter(|_| !nur_sprecher) {
+                for satz in &strom.prosa_stuecke()[vorher..] {
+                    lauf.text_freigeben(satz, StimmText::Satz(None));
+                }
+            }
             let _ = app.emit(
                 EVENT,
                 serde_json::json!({"kind": "delta", "request_id": request_id, "text": text, "ohne_quelle": ohne_quelle}),
@@ -267,7 +319,7 @@ pub async fn voice_call_turn(
     };
     let (result, captured) = usage::with_capture(async {
         diagnose::versand(&provider);
-        let call = llm_client::mit_denksenke(
+        let call = nachweis.mit(llm_client::mit_denksenke(
             super::denksenke(&app, &request_id, pruefung.geschuetzt || nur_sprecher),
             crate::llm_versand::uebergang::send_chat_completion_stream(
                 Purpose::Chat,
@@ -277,7 +329,7 @@ pub async fn voice_call_turn(
                 messages,
                 &on_delta,
             ),
-        );
+        ));
         let result = tokio::select! {
             r = call => Some(r),
             _ = cancel.notified() => None,
@@ -324,6 +376,19 @@ pub async fn voice_call_turn(
                 .unwrap_or_else(|e| e.into_inner())
                 .abschliessen(gesichert, [rest])
                 .concat();
+            if gesichert {
+                if let Some(lauf) = &stimme {
+                    if nur_sprecher {
+                        sofort_freigeben(lauf, &ausgabe);
+                    } else {
+                        let strom = tor_strom.lock().unwrap_or_else(|e| e.into_inner());
+                        for satz in strom.prosa_stuecke() {
+                            lauf.text_freigeben(satz, StimmText::Satz(None));
+                        }
+                        lauf.text_freigeben(&prosa, StimmText::Zeile);
+                    }
+                }
+            }
             if !hinaus.is_empty() {
                 let _ = app.emit(
                     EVENT,

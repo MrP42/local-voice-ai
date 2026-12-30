@@ -311,7 +311,7 @@ impl LocalLlmServer {
             running: Mutex::new(None),
             phase: Mutex::new((LocalLlmPhase::Stopped, None)),
             stop_requested: AtomicBool::new(false),
-            http: reqwest::Client::builder()
+            http: crate::llm_client::lokaler_client()
                 .timeout(Duration::from_secs(5))
                 .build()
                 .expect("reqwest client"),

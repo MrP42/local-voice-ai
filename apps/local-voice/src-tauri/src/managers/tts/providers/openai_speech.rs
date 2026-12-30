@@ -154,6 +154,30 @@ struct Parsed {
     loopback: bool,
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    /// Der Testserver auf Loopback steht für einen Dienst im Netz.
+    pub(crate) static TESTSERVER_IM_NETZ: ();
+}
+
+/// Hält die Projektsperre bis zur Übergabe an den Transport. Ein Sprachserver
+/// auf diesem Rechner ist keine Netzstimme und bleibt frei.
+pub(super) async fn netzschutz(
+    basis_url: &str,
+) -> Result<Option<crate::projekte::versandschutz::Versandschutz>, TtsError> {
+    let lokal = is_loopback_url(basis_url);
+    #[cfg(test)]
+    let lokal = lokal && TESTSERVER_IM_NETZ.try_with(|_| ()).is_err();
+    if lokal {
+        return Ok(None);
+    }
+    crate::projekte::versandschutz::Nachweis::auftrag()
+        .pruefen()
+        .await
+        .map(Some)
+        .map_err(|_| TtsError::netzstimme_gesperrt())
+}
+
 /// Ist der Host der URL Loopback (`127.0.0.0/8`, `::1`, IPv4-gemapptes
 /// `::ffff:127.x`, genau `localhost`)? Unparsbare URLs: nein.
 pub fn is_loopback_url(url: &str) -> bool {
@@ -642,16 +666,13 @@ impl OpenAiSpeechProvider {
 
     fn build_setup(cfg: &OpenAiSpeechConfig, weg: &Weg) -> Result<Setup, TtsError> {
         let parsed = cfg.parse()?;
-        let mut builder = reqwest::Client::builder()
-            // Keine Umleitungen: der Text darf nur dorthin, wo die Konfiguration hinzeigt.
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(3));
-        if parsed.loopback {
-            // Lokale Server nie über einen Proxy ansprechen (der sähe den Text).
-            builder = builder.no_proxy();
+        let builder = if parsed.loopback {
+            crate::llm_client::lokaler_client()
         } else {
-            builder = anwenden(builder, weg);
+            let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+            anwenden(client, weg)
         }
+        .connect_timeout(Duration::from_secs(3));
         let client = builder
             .build()
             .map_err(|_| TtsError::backend("HTTP-Client nicht erstellbar"))?;
@@ -784,6 +805,21 @@ impl OpenAiSpeechProvider {
         Ok(req.header(AUTHORIZATION, value))
     }
 
+    async fn senden(
+        &self,
+        req: reqwest::RequestBuilder,
+        schutz: impl Into<crate::projekte::versandschutz::Uebergabe>,
+    ) -> Result<reqwest::Response, TtsError> {
+        crate::projekte::versandschutz::senden(
+            req,
+            schutz,
+            |e| self.send_error(e),
+            TtsError::network("Der Sprachserver antwortet nicht innerhalb der Frist"),
+            TtsError::netzstimme_gesperrt(),
+        )
+        .await
+    }
+
     fn send_error(&self, e: reqwest::Error) -> TtsError {
         if e.is_timeout() {
             TtsError::network("Der Sprachserver antwortet nicht innerhalb der Frist")
@@ -833,7 +869,8 @@ impl OpenAiSpeechProvider {
         if let Some(b) = body {
             req = req.json(b);
         }
-        let mut resp = req.send().await.map_err(|e| self.send_error(e))?;
+        let schutz = netzschutz(&self.setup()?.base).await?;
+        let mut resp = self.senden(req, schutz).await?;
         let status = resp.status().as_u16();
         let bytes = Self::read_limited(&mut resp, JSON_BODY_CAP).await?;
         Ok(HttpReply {
@@ -902,7 +939,19 @@ impl OpenAiSpeechProvider {
             body["voice"] = json!(v);
         }
         let req = self.with_auth(self.client().await?.post(&url).json(&body))?;
-        let resp = req.send().await.map_err(|e| self.send_error(e))?;
+        let basis = &self.setup()?.base;
+        let modell = self.cfg.model.trim();
+        let schutz = if let Some(schutz) = netzschutz(basis).await? {
+            Some(schutz).into()
+        } else {
+            let nachweis = crate::projekte::versandschutz::Nachweis::auftrag();
+            let ollama = self.cfg.id == super::ollama_speech::OLLAMA_ID || basis.contains(":11434");
+            nachweis
+                .ollama(basis, modell, ollama)
+                .await
+                .map_err(|_| TtsError::netzstimme_gesperrt())?
+        };
+        let resp = self.senden(req, schutz).await?;
         if !resp.status().is_success() {
             return Err(self.map_status(resp).await);
         }
@@ -1042,6 +1091,7 @@ impl OpenAiSpeechProvider {
             .http_json(Method::GET, &url, None, self.health_timeout)
             .await
         {
+            Err(e) if e.kind == TtsErrorKind::PrivacyBlocked => return Err(e),
             Ok(r) if (200..300).contains(&r.status) => parse_voices(&r.json, &lang),
             _ => Vec::new(),
         };
@@ -1385,6 +1435,61 @@ mod tests {
             _ => Reply::json(404, json!({"detail": "Not Found"})),
         })
         .await
+    }
+
+    #[tokio::test]
+    async fn openai_und_registry_sperren_clip_stream_und_stimmenliste() {
+        use crate::projekte::versandschutz::Nachweis;
+        let server = speech_server().await;
+        let fern = OpenAiSpeechConfig {
+            base_url: format!("{}/v1", server.root),
+            allow_remote: true,
+            ..cfg_for(&server)
+        };
+        let id = fern.id.clone();
+        let provider = OpenAiSpeechProvider::new(fern);
+        let registry = super::super::registry::ProviderRegistry::new();
+        registry.register(Arc::new(provider)).unwrap();
+        TESTSERVER_IM_NETZ
+            .scope(
+                (),
+                Nachweis::geschuetzt().mit(async {
+                    let err = registry
+                        .synthesize(&id, "clip", "Text", &opts())
+                        .await
+                        .unwrap_err();
+                    assert_eq!(err.kind, TtsErrorKind::PrivacyBlocked);
+                    assert!(!err.retryable);
+                    let (tx, _rx) = mpsc::channel(8);
+                    let err = registry
+                        .stream_synthesize(&id, "stream", "Text", &pcm_opts(), tx)
+                        .await
+                        .unwrap_err();
+                    assert_eq!(err.kind, TtsErrorKind::PrivacyBlocked);
+                    let p = registry.get(&id).unwrap();
+                    assert_eq!(
+                        p.list_voices(None).await.unwrap_err().kind,
+                        TtsErrorKind::PrivacyBlocked
+                    );
+                    assert!(!p.health_check().await.available);
+                    let err = p
+                        .synthesize("Text", &opts(), &CancelToken::detached())
+                        .await
+                        .unwrap_err();
+                    assert_eq!(err.kind, TtsErrorKind::PrivacyBlocked);
+                }),
+            )
+            .await;
+        assert!(server.requests().is_empty());
+        let lokal = super::super::registry::ProviderRegistry::new();
+        let provider = OpenAiSpeechProvider::new(cfg_for(&server));
+        lokal.register(Arc::new(provider)).unwrap();
+        let id = cfg_for(&server).id;
+        Nachweis::geschuetzt()
+            .mit(lokal.synthesize(&id, "frei", "Text", &opts()))
+            .await
+            .unwrap();
+        assert_eq!(server.count("/v1/audio/speech"), 1);
     }
 
     async fn collect(
