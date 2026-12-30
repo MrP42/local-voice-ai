@@ -33,9 +33,6 @@ pub(super) struct Cache {
     /// nicht unbemerkt erneut zu importieren.
     #[serde(default)]
     pub geloescht: BTreeSet<String>,
-    /// SHA-256 der Quellpfade geloeschter Gespraeche, deren Datei schon beurteilt ist.
-    #[serde(default)]
-    pub beurteilt: BTreeSet<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -46,10 +43,9 @@ pub(super) struct Hash {
     pub groesse: u64,
     pub zeit: i64,
     pub dauer_ms: Option<u64>,
-    /// Aus der Zeit vor dem Abgleich, und nicht belegt, dass die Datei seit dem Import dieselbe
-    /// ist: nur ein Verdacht.
+    /// Diese Datei hat die App selbst angelegt; nur dann darf sie sie wieder loeschen.
     #[serde(default)]
-    pub vermutet: bool,
+    pub eigen: bool,
 }
 
 /// Eine bekannte Datei: Groesse und Zeit, dazu ihre Kennung im Dateisystem.
@@ -212,7 +208,7 @@ pub fn entfernen(dir: &Path, id: &str) -> Result<()> {
 pub(super) fn cache(dir: &Path) -> Result<Cache> {
     let cache: Cache = lesen(&dir.join(HASHES))?;
     let sha = |s: &String| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit());
-    if !cache.geloescht.iter().chain(&cache.beurteilt).all(sha) {
+    if !cache.geloescht.iter().all(sha) {
         return Err("json_ungueltig".into());
     }
     if cache

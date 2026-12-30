@@ -1,4 +1,4 @@
-use super::storage::{self, Hash};
+use super::storage;
 use super::{
     loeschen, media, Aufnahme, Auftrag, MeetingStore, Quelle, Result, Zeitquelle, Zustand,
 };
@@ -6,7 +6,7 @@ use crate::ablage::eintrag::{self, OeffnenArt, OeffnenFehler, Ordner, Roh, Urtei
 use crate::managers::workflows::trigger::folder::{self, EntryState, HashGrenzen, Seen};
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::ops::ControlFlow;
 use std::path::{Component, Path};
@@ -274,13 +274,12 @@ struct Alt {
     pfad: String,
     dauer: Option<u64>,
     zustand: Zustand,
-    /// Anlage des Gespraechs in Sekunden.
-    angelegt: i64,
 }
 
 fn alt(store: &MeetingStore) -> Result<Vec<Alt>> {
     let conn = store.get_connection().map_err(|_| "datenbank")?;
-    let mut stmt = conn.prepare(
+    let fort = loeschen::fort_sql(&conn)?;
+    let mut stmt = conn.prepare(&format!(
         "WITH quellen AS (
              SELECT id AS meeting_id, source_path, duration_ms, -1 AS teil FROM meetings
              WHERE source_path IS NOT NULL
@@ -289,12 +288,12 @@ fn alt(store: &MeetingStore) -> Result<Vec<Alt>> {
              WHERE source_path IS NOT NULL
          )
          SELECT m.id, m.title, p.source_path, p.duration_ms,
-                m.deleted_at IS NOT NULL OR m.audio_state = 'revoked',
-                q.meeting_id IS NOT NULL, m.created_at
+                {fort},
+                q.meeting_id IS NOT NULL
          FROM quellen p JOIN meetings m ON p.meeting_id = m.id
          LEFT JOIN import_queue q ON q.meeting_id = m.id
          ORDER BY m.deleted_at IS NOT NULL, q.meeting_id IS NOT NULL, m.created_at, m.id, p.teil DESC"
-    ).map_err(|_| "datenbank")?;
+    )).map_err(|_| "datenbank")?;
     let rows = stmt
         .query_map([], |row| {
             Ok(Alt {
@@ -311,7 +310,6 @@ fn alt(store: &MeetingStore) -> Result<Vec<Alt>> {
                 } else {
                     Zustand::Vorhanden
                 },
-                angelegt: row.get(6)?,
             })
         })
         .map_err(|_| "datenbank")?;
@@ -349,20 +347,11 @@ fn identifizieren(a: &mut Aufnahme, alt: &Alt, zustand: Zustand) {
     a.titel = Some(alt.titel.clone());
 }
 
-/// Ist die Datei am Pfad eines frueheren Imports noch dieselbe? `Some(true)`: belegt, denn sie ist
-/// aelter als das Gespraech und gleich lang. `Some(false)`: aelter, aber die Laenge ist unbekannt
-/// oder anders (etwa ein zugeschnittenes Gespraech). `None`: seither geaendert oder ersetzt.
-fn beleg(alt: &[&Alt], zeit: i64, dauer: Option<u64>) -> Option<bool> {
-    alt.iter()
-        .filter(|a| zeit.div_euclid(1000) < a.angelegt)
-        .map(|a| matches!((a.dauer, dauer), (Some(x), Some(y)) if x.abs_diff(y) <= 1000))
-        .max()
-}
-
 struct Bekannt<'a> {
-    /// Je Inhalt das Gespraech und ob die Zuordnung belegt ist.
-    index: HashMap<&'a str, (&'a Alt, bool)>,
+    /// Je Inhalt, der beim Import gemessen wurde, sein Gespraech.
+    index: HashMap<&'a str, &'a Alt>,
     geloescht: &'a BTreeSet<String>,
+    /// Gespraeche ohne gemessenen Inhalt (aeltere Importe).
     ohne: Vec<&'a Alt>,
 }
 
@@ -370,22 +359,17 @@ fn beurteilen(a: &mut Aufnahme, bekannt: &Bekannt) {
     let Some(sha) = a.sha256.as_deref() else {
         return;
     };
-    let treffer = bekannt.index.get(sha);
-    if let Some((alt, true)) = treffer {
+    if let Some(alt) = bekannt.index.get(sha) {
         identifizieren(a, alt, alt.zustand);
     } else if bekannt.geloescht.contains(sha) {
         // Mehr als der Fingerabdruck ist von dem Gespraech nicht geblieben.
         a.zustand = Zustand::Papierkorb;
-    } else if let Some((alt, _)) = treffer {
+    } else if let Some(alt) = bekannt.ohne.iter().find(|alt| {
+        // Pfad, Name und Dauer belegen nichts. Der Nutzer sieht den Verdacht und entscheidet.
+        alt.pfad == a.pfad
+            || (a.dauer_ms.is_some() && alt.dauer == a.dauer_ms && name(&alt.pfad) == a.name)
+    }) {
         identifizieren(a, alt, Zustand::VermutlichVorhanden);
-    } else if a.dauer_ms.is_some() && !a.name.is_empty() {
-        if let Some(alt) = bekannt
-            .ohne
-            .iter()
-            .find(|alt| alt.dauer == a.dauer_ms && name(&alt.pfad) == a.name)
-        {
-            identifizieren(a, alt, Zustand::VermutlichVorhanden);
-        }
     }
 }
 
@@ -446,45 +430,6 @@ fn lesen(
     Ok(())
 }
 
-/// Was der Abgleich ueber eine Datei frueherer Importe gelernt hat.
-enum Fund {
-    Lebend(String, Hash),
-    /// Quelle eines geloeschten Gespraechs: Pfad und, wenn belegt, der Inhalt.
-    Geloescht(String, Option<String>),
-}
-
-fn fund(pfad: &str, alt: &[&Alt], r: Roh, sha256: String, dauer_ms: Option<u64>) -> Option<Fund> {
-    let sicher = beleg(alt, r.zeit, dauer_ms)?;
-    if alt.iter().all(|a| a.zustand == Zustand::Papierkorb) {
-        return Some(Fund::Geloescht(pfad.into(), sicher.then_some(sha256)));
-    }
-    Some(Fund::Lebend(
-        pfad.into(),
-        Hash {
-            sha256,
-            original: pfad.into(),
-            groesse: r.groesse,
-            zeit: r.zeit,
-            dauer_ms,
-            vermutet: !sicher,
-        },
-    ))
-}
-
-fn merken(c: &mut storage::Cache, funde: &[Fund]) {
-    for f in funde {
-        match f {
-            Fund::Lebend(pfad, h) => {
-                c.eintraege.insert(pfad.clone(), h.clone());
-            }
-            Fund::Geloescht(pfad, sha) => {
-                c.beurteilt.insert(fingerabdruck(pfad));
-                c.geloescht.extend(sha.clone());
-            }
-        }
-    }
-}
-
 /// SHA-256 eines Namens oder Pfads: wiedererkennbar, ohne ihn zu speichern.
 pub(super) fn fingerabdruck(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
@@ -497,40 +442,19 @@ pub(super) fn bestand(
 ) -> Result<Vec<Aufnahme>> {
     loeschen::aufraeumen(store)?;
     let dir = loeschen::ablage(store)?;
-    let mut cache = storage::cache(dir)?;
+    let cache = storage::cache(dir)?;
     let alt = alt(store)?;
-    let mut je_pfad: BTreeMap<&str, Vec<&Alt>> = BTreeMap::new();
-    for a in &alt {
-        je_pfad.entry(&a.pfad).or_default().push(a);
-    }
     let mut pfade = HashSet::new();
     let kandidaten: Vec<_> = kandidaten
         .into_iter()
         .filter(|(p, _)| pfade.insert(p.clone()))
         .collect();
-    // Nur Dateien, die aelter sind als ihr Gespraech, koennen noch seine Quelle sein.
-    let mut offen = BTreeMap::new();
-    let mut beobachtet = HashMap::new();
-    for (p, gespraeche) in &je_pfad {
-        job.pruefen()?;
-        if cache.eintraege.contains_key(*p) || cache.beurteilt.contains(&fingerabdruck(p)) {
-            continue;
-        }
-        let r = roh(Path::new(p));
-        if r.as_ref()
-            .is_ok_and(|r| beleg(gespraeche, r.zeit, None).is_some())
-        {
-            offen.insert(p.to_string(), gespraeche);
-            beobachtet.insert(p.to_string(), r);
-        }
-    }
-    let gesamt = kandidaten.len() + offen.len();
+    let gesamt = kandidaten.len();
     job.melden("bestand", 0, gesamt, 0);
+    let mut beobachtet = HashMap::new();
     for (p, _) in &kandidaten {
         job.pruefen()?;
-        if !beobachtet.contains_key(p) {
-            beobachtet.insert(p.clone(), roh(Path::new(p)));
-        }
+        beobachtet.insert(p.clone(), roh(Path::new(p)));
     }
     let seit = Instant::now();
     if beobachtet.values().any(|r| r.is_ok()) {
@@ -539,7 +463,6 @@ pub(super) fn bestand(
             std::thread::sleep(Duration::from_millis(40));
         }
     }
-    let mut funde = Vec::new();
     let mut ausgabe = Vec::new();
     let mut gesehen = HashSet::new();
     for (i, (pfad, quelle)) in kandidaten.into_iter().enumerate() {
@@ -551,53 +474,29 @@ pub(super) fn bestand(
                 a.zustand = Zustand::NurOnline;
             }
         }
-        if let (Some(alt), Ok(r), Some(sha)) = (offen.remove(&a.pfad), vor, &a.sha256) {
-            funde.extend(fund(&a.pfad, alt, *r, sha.clone(), a.dauer_ms));
-        }
         if a.sha256.as_ref().is_none_or(|s| gesehen.insert(s.clone())) {
             ausgabe.push(a);
         }
         job.melden("bestand", i + 1, gesamt, 0);
     }
-    for (pfad, alt) in offen {
-        job.pruefen()?;
-        let vor = &beobachtet[&pfad];
-        let mut a = neu(pfad, None);
-        // Nicht lesbar: der naechste Abgleich versucht es wieder.
-        let gelesen = lesen(&mut a, job, vor, seit.elapsed(), gesamt, gesamt).is_ok();
-        if let (true, Ok(r), Some(sha)) = (gelesen, vor, a.sha256) {
-            funde.extend(fund(&a.pfad, alt, *r, sha, a.dauer_ms));
-        }
-    }
     job.pruefen()?;
-    merken(&mut cache, &funde);
     let mut bekannt = Bekannt {
         index: HashMap::new(),
         geloescht: &cache.geloescht,
         ohne: Vec::new(),
     };
     for a in alt.iter().filter(|a| a.zustand != Zustand::Papierkorb) {
-        if let Some(h) = cache.eintraege.get(&a.pfad) {
-            let e = bekannt
-                .index
-                .entry(h.sha256.as_str())
-                .or_insert((a, !h.vermutet));
-            if !e.1 && !h.vermutet {
-                *e = (a, true);
+        match cache.eintraege.get(&a.pfad) {
+            Some(h) => {
+                bekannt.index.entry(h.sha256.as_str()).or_insert(a);
             }
-        } else {
-            bekannt.ohne.push(a);
+            None => bekannt.ohne.push(a),
         }
     }
     for a in &mut ausgabe {
         if a.zustand == Zustand::Neu {
             beurteilen(a, &bekannt);
         }
-    }
-    if !funde.is_empty() {
-        storage::cache_aendern(dir, |c| merken(c, &funde))?;
-        // Ein Gespraech, das waehrenddessen geloescht wurde, nimmt seinen Eintrag mit.
-        loeschen::vormerken();
     }
     Ok(ausgabe)
 }

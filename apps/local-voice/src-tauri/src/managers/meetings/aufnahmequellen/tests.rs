@@ -158,63 +158,59 @@ fn umbenannt_zweite_quelle_und_alle_neuen_zweimal() {
 #[test]
 fn papierkorb_und_geloeschte_quelle_mit_cache() {
     let t = Test::neu();
-    let p = t.pfad("alt.wav");
-    let kopie = t.pfad("anders.wav");
+    let (p, kopie) = (t.pfad("alt.wav"), t.pfad("anders.wav"));
     wav(&p, 2);
     fs::copy(&p, &kopie).unwrap();
-    aelter(&p);
-    let id = t.alt(&p);
-    t.store.set_audio_paths(&id, None, None, Some(100)).unwrap();
+    let ids = super::auswahl(&t.store, &t.job, t.wahl(&[&p]), None, false, true).unwrap();
+    t.store.queue_finish(&ids[0]).unwrap();
     assert_eq!(t.pruefen(&kopie).zustand, Zustand::Vorhanden);
     fs::remove_file(p).unwrap();
-    t.store.soft_delete_meeting(&id).unwrap();
+    t.store.soft_delete_meeting(&ids[0]).unwrap();
     assert!(nach_loeschen(&t.store));
     let a = t.pruefen(&kopie);
     assert_eq!(a.zustand, Zustand::Papierkorb);
     assert_eq!((a.meeting_id, a.titel), (None, None), "nur der Inhalt");
 }
 
-/// Codex 1: am Pfad eines frueheren Imports liegt inzwischen eine andere Aufnahme.
+/// Abnahme 1: am Pfad eines frueheren Imports liegt eine andere Aufnahme, gleich lang und mit
+/// aelterer Zeit. Nichts davon belegt sie, also ein Verdacht, der nicht sperrt.
 #[test]
-fn eine_ersetzte_quelle_ist_nicht_vorhanden() {
+fn eine_ersetzte_quelle_ist_nur_ein_verdacht() {
     let t = Test::neu();
     let p = t.pfad("rekorder.wav");
     let id = t.alt(&p);
     t.store.set_audio_paths(&id, None, None, Some(100)).unwrap();
-    // Neuer als das Gespraech, unter demselben Namen: nicht seine Quelle.
-    wav(&p, 7);
-    fs::File::options()
-        .write(true)
-        .open(&p)
-        .unwrap()
-        .set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
-        .unwrap();
-    let neu = t.pruefen(&p);
-    assert_ne!(neu.zustand, Zustand::Vorhanden);
-    let kopie = t.pfad("unter-anderem-namen.wav");
-    fs::copy(&p, &kopie).unwrap();
-    assert_eq!(t.pruefen(&kopie).zustand, Zustand::Neu);
-}
-
-/// Codex 1: aelter, aber andere Laenge. Das ist ein Verdacht, und der sperrt nicht.
-#[test]
-fn ein_verdacht_laesst_sich_ausdruecklich_laden() {
-    let t = Test::neu();
-    let p = t.pfad("rekorder.wav");
     wav(&p, 7);
     aelter(&p);
-    let id = t.alt(&p);
-    t.store
-        .set_audio_paths(&id, None, None, Some(60_000))
+    assert_eq!(t.pruefen(&p).zustand, Zustand::VermutlichVorhanden);
+    let kopie = t.pfad("unter-anderem-namen.wav");
+    fs::copy(&p, &kopie).unwrap();
+    assert_eq!(t.pruefen(&kopie).zustand, Zustand::Neu, "nichts gelernt");
+    let ids = super::auswahl(&t.store, &t.job, t.wahl(&[&p]), None, false, true).unwrap();
+    assert_eq!(ids.len(), 1, "ausdruecklich gewaehlt");
+    // Geloescht wird das alte Gespraech: sein unbelegter Inhalt sperrt nichts.
+    let andere = t.pfad("zweiter.wav");
+    let id = t.alt(&andere);
+    t.store.set_audio_paths(&id, None, None, Some(100)).unwrap();
+    wav(&andere, 8);
+    aelter(&andere);
+    assert_eq!(t.pruefen(&andere).zustand, Zustand::VermutlichVorhanden);
+    t.store.soft_delete_meeting(&id).unwrap();
+    assert!(nach_loeschen(&t.store));
+    assert_eq!(t.pruefen(&andere).zustand, Zustand::Neu);
+}
+
+/// Eine Datenbank ohne `audio_state` (vor der Tonloeschung) wird ebenso abgeglichen.
+#[test]
+fn abgleich_ohne_spalte_audio_state() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch("CREATE TABLE meetings (id TEXT, deleted_at INTEGER)")
         .unwrap();
-    let a = t.pruefen(&p);
-    assert_eq!(a.zustand, Zustand::VermutlichVorhanden);
-    let wahl = vec![Auswahl {
-        pfad: a.pfad,
-        sha256: a.sha256.unwrap(),
-    }];
-    let ids = super::auswahl(&t.store, &t.job, wahl, None, false, true).unwrap();
-    assert_eq!(ids.len(), 1);
+    let ohne = loeschen::fort_sql(&conn).unwrap();
+    assert!(!ohne.contains("audio_state"));
+    conn.execute_batch("ALTER TABLE meetings ADD COLUMN audio_state TEXT")
+        .unwrap();
+    assert!(loeschen::fort_sql(&conn).unwrap().contains("audio_state"));
 }
 
 impl Test {
@@ -230,13 +226,7 @@ impl Test {
     }
 
     fn kopien(&self) -> usize {
-        fs::read_dir(self.dir.path())
-            .unwrap()
-            .filter(|e| {
-                let name = e.as_ref().unwrap().file_name();
-                name.to_string_lossy().starts_with(loeschen::PRAEFIX)
-            })
-            .count()
+        fs::read_dir(self.pfad(loeschen::ORDNER)).map_or(0, |d| d.count())
     }
 
     fn zahl(&self, tabelle: &str) -> i64 {
@@ -326,16 +316,50 @@ fn loeschen_nimmt_kopie_und_namen_mit() {
     );
 }
 
-/// Codex 2 und 3: Kopien eines Imports, der vor der Uebergabe abstuerzte.
+/// Abnahme 4: nach einem Absturz vor der Uebergabe verschwindet die eingetragene Kopie. Eine
+/// Datei ohne Eintrag bleibt, auch mit frueherem Namensanfang und im privaten Ordner.
 #[test]
-fn verwaiste_kopien_verschwinden_beim_naechsten_abgleich() {
+fn nur_eingetragene_kopien_verschwinden() {
     let t = Test::neu();
-    let rest = t.pfad("meeting-import-rest.wav");
-    wav(&rest, 1);
-    let p = t.pfad("a.wav");
-    wav(&p, 2);
-    t.pruefen(&p);
-    assert!(!rest.exists() && p.exists());
+    let privat = t.pfad(loeschen::ORDNER);
+    fs::create_dir(&privat).unwrap();
+    let fremd = [
+        t.pfad("meeting-import-original.wav"),
+        privat.join("meeting-import-original.wav"),
+        privat.join(format!("{}.wav", Ulid::new())),
+    ];
+    let rest = privat.join(format!("{}.wav", Ulid::new()));
+    let ausserhalb = t.pfad("eingetragen-aber-ausserhalb.wav");
+    for p in fremd.iter().chain([&rest, &ausserhalb]) {
+        wav(p, 1);
+    }
+    storage::cache_aendern(t.dir.path(), |c| {
+        for p in [&rest, &ausserhalb] {
+            c.eintraege.insert(
+                p.to_str().unwrap().into(),
+                storage::Hash {
+                    sha256: "0".repeat(64),
+                    original: "x.wav".into(),
+                    groesse: 1,
+                    zeit: 1,
+                    dauer_ms: None,
+                    eigen: true,
+                },
+            );
+        }
+    })
+    .unwrap();
+    aufraeumen(&t.store).unwrap();
+    t.pruefen(&fremd[0]);
+    assert!(!rest.exists());
+    assert!(fremd.iter().chain([&ausserhalb]).all(|p| p.exists()));
+    assert!(storage::cache(t.dir.path()).unwrap().eintraege.is_empty());
+    // Dasselbe beim Loeschen: ein Gespraech, dessen Quelle zufaellig so heisst.
+    let id = t.alt(&fremd[0]);
+    assert_eq!(kopien_loeschen(&t.store, &id), (0, true));
+    t.store.soft_delete_meeting(&id).unwrap();
+    assert!(nach_loeschen(&t.store));
+    assert!(fremd[0].exists());
 }
 
 /// Codex 4: dieselbe Aufnahme aus zwei Ordnern, beide angekreuzt.
@@ -367,22 +391,6 @@ fn ordnervergleich_ruft_keine_netzpfade_auf() {
         std::os::unix::fs::symlink(&a, t.pfad("link")).unwrap();
         assert!(!gleicher_ordner(&a, &t.pfad("link")));
     }
-}
-
-#[test]
-fn teil_einer_zusammengelegten_besprechung() {
-    let t = Test::neu();
-    let ziel = t.alt(&t.pfad("erste.wav"));
-    let p = t.pfad("zweite.wav");
-    wav(&p, 3);
-    aelter(&p);
-    t.store.get_connection().unwrap().execute(
-        "INSERT INTO meeting_parts (meeting_id,part_index,title,source_path,offset_ms,duration_ms,created_at)
-         VALUES (?1,1,'Teil',?2,100,100,1)", rusqlite::params![ziel,p.to_str().unwrap()]
-    ).unwrap();
-    let a = t.pruefen(&p);
-    assert_eq!(a.zustand, Zustand::Vorhanden);
-    assert_eq!(a.meeting_id, Some(ziel));
 }
 
 #[test]
