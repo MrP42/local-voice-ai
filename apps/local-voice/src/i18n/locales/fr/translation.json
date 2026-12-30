@@ -7,6 +7,12 @@
       "zurueck": "Retour",
       "verwerfen": "Supprimer"
     },
+    "speichern": {
+      "titel": "Message non enregistré",
+      "text": "La conversation n’a pas pu être enregistrée entièrement. Le message est encore en mémoire.",
+      "erneut": "Réessayer",
+      "trotzdem": "Raccrocher sans enregistrer"
+    },
     "fehler": {
       "beenden_offen": "La conversation n’a pas pu être enregistrée entièrement. Local Voice reste ouvert.",
       "titel": "No answer",

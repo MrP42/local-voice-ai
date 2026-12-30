@@ -7,6 +7,12 @@
       "zurueck": "Terug",
       "verwerfen": "Verwijderen"
     },
+    "speichern": {
+      "titel": "Bericht niet opgeslagen",
+      "text": "Het gesprek kon niet volledig worden opgeslagen. Het bericht staat nog in het geheugen.",
+      "erneut": "Opnieuw proberen",
+      "trotzdem": "Ophangen zonder opslaan"
+    },
     "fehler": {
       "beenden_offen": "Het gesprek kon niet volledig worden opgeslagen. Local Voice blijft open.",
       "titel": "No answer",

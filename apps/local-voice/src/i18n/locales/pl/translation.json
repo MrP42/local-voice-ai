@@ -7,6 +7,12 @@
       "zurueck": "Wstecz",
       "verwerfen": "Odrzuć"
     },
+    "speichern": {
+      "titel": "Wypowiedź niezapisana",
+      "text": "Nie udało się w pełni zapisać rozmowy. Wypowiedź jest nadal w pamięci.",
+      "erneut": "Spróbuj ponownie",
+      "trotzdem": "Rozłącz bez zapisywania"
+    },
     "fehler": {
       "beenden_offen": "Nie udało się w pełni zapisać rozmowy. Local Voice pozostaje otwarty.",
       "titel": "No answer",

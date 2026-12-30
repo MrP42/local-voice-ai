@@ -1182,6 +1182,11 @@ export class VoiceCallEngine {
     if (this.inCall) this.setState("listening");
   }
 
+  /** Die Frist ist um: ein noch wartendes `abschliessen` ändert nichts mehr. Es folgt `weiterhoeren()`. */
+  abschlussBeenden(): void {
+    this.abschluss++;
+  }
+
   /** Nimmt `abschliessen` zurück: der Anruf geht weiter, das Mikrofon ist wieder so offen oder stumm wie zuvor. */
   weiterhoeren(): void {
     this.abschluss++;

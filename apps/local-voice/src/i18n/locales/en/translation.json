@@ -9207,6 +9207,12 @@
       "zurueck": "Back",
       "verwerfen": "Discard"
     },
+    "speichern": {
+      "titel": "Message not saved",
+      "text": "The conversation could not be saved completely. The message is still in memory.",
+      "erneut": "Try again",
+      "trotzdem": "Hang up without saving"
+    },
     "fehler": {
       "beenden_offen": "The conversation could not be saved completely. Local Voice stays open.",
       "titel": "No answer",

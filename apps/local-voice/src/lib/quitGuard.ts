@@ -98,10 +98,11 @@ const beitraege = (s: Gespraech): string =>
     s.lines.filter((l) => l.role === "user").map((l) => [l.id, l.text]),
   );
 
-/** Im Gespräch wird gesprochen oder es kommt ein Beitrag dazu: eine neue Eingabe. */
+/** Im Gespräch wird gesprochen, ein Text abgeschickt oder ein Beitrag kommt dazu: eine neue Eingabe. */
 function neueEingabe(jetzt: Gespraech, vorher: Gespraech): boolean {
   return (
     (jetzt.state === "hearing" && vorher.state !== "hearing") ||
+    jetzt.angenommen !== vorher.angenommen ||
     (jetzt.lines !== vorher.lines && beitraege(jetzt) !== beitraege(vorher))
   );
 }

@@ -7,6 +7,12 @@
       "zurueck": "뒤로",
       "verwerfen": "삭제"
     },
+    "speichern": {
+      "titel": "메시지가 저장되지 않음",
+      "text": "대화를 완전히 저장하지 못했습니다. 메시지는 아직 메모리에 있습니다.",
+      "erneut": "다시 시도",
+      "trotzdem": "저장하지 않고 끊기"
+    },
     "fehler": {
       "beenden_offen": "대화를 완전히 저장하지 못했습니다. Local Voice가 열린 상태로 유지됩니다.",
       "titel": "No answer",

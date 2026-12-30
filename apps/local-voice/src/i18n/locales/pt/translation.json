@@ -7,6 +7,12 @@
       "zurueck": "Voltar",
       "verwerfen": "Descartar"
     },
+    "speichern": {
+      "titel": "Mensagem não salva",
+      "text": "Não foi possível salvar a conversa por completo. A mensagem ainda está na memória.",
+      "erneut": "Tentar novamente",
+      "trotzdem": "Desligar sem salvar"
+    },
     "fehler": {
       "beenden_offen": "Não foi possível salvar a conversa por completo. O Local Voice continua aberto.",
       "titel": "No answer",

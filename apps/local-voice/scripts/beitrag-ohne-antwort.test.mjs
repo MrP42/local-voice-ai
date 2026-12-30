@@ -78,6 +78,7 @@ async function gespraech() {
   store.getState().entsperren();
   await globalThis.window.__voiceCallEngine?.erkennungenAufgeben();
   store.getState().aufnahmenVerwerfen();
+  store.getState().speichernTrotzdem();
   await store.getState().openConversation(g.id);
   g.engine = globalThis.window.__voiceCallEngine;
   delete g.engine.sofortStarten;
@@ -569,6 +570,14 @@ function gestoert(befehl) {
   };
 }
 
+/** Der Weg fragt nach nicht Gespeichertem; die Antwort ist „Ohne Sichern auflegen“. */
+async function trotzdem(weg) {
+  await settle();
+  assert.deepEqual(S().speichernFrage, { laeuft: false, aufgelegt: false });
+  S().speichernTrotzdem();
+  await weg;
+}
+
 for (const wie of ["mit dem nächsten Beitrag", "von selbst"])
   test(`Speichern der neuen Fassung scheitert: sie wird ${wie} nachgeholt`, async () => {
     const g = await gespraech();
@@ -682,7 +691,7 @@ test("gescheiterte Fassung, gewechselt, wieder geöffnet, neu korrigiert: die ne
   await g.anfang("Alt");
   const db = gestoert("conversation_update_entry");
   await g.sprich("Mittel");
-  await S().stopCall();
+  await trotzdem(S().stopCall());
   await S().openConversation(`anderes${++lauf}`);
   await S().openConversation(g.id);
   assert.deepEqual(g.zeilen(), ["Mittel"], "die offene Fassung ist zu sehen");
@@ -1011,6 +1020,26 @@ test("App-Ende, die Datenbank antwortet nie: nach der Frist gilt es als nicht ge
   }
 });
 
+test("App-Ende, der zu ändernde Beitrag ist gelöscht: die neue Fassung gilt nicht als gesichert", async () => {
+  const g = await gespraech();
+  await S().startCall();
+  g.ton(1000, 0, 0.01);
+  await g.anfang("Ich möchte");
+  const db = gestoert("conversation_update_entry");
+  tauri.handlers.conversation_update_entry = ablehnen(
+    "Den Beitrag gibt es nicht (mehr).",
+  );
+  await g.sprich("Ich möchte Kaffee");
+  assert.ok(S().saveError);
+  assert.equal(db.wartet(), false, "von selbst kein weiterer Versuch");
+  assert.equal(await gespraechSichern(), false);
+  assert.ok(S().saveError);
+  db.heil();
+  assert.equal(await gespraechSichern(), true);
+  assert.deepEqual(g.gespeichert(), ["Ich möchte Kaffee"]);
+  assert.equal(S().saveError, null);
+});
+
 /** Anruf mit gelerntem Grundrauschen; die Antwort lässt auf sich warten. */
 async function imAnruf() {
   const g = await gespraech();
@@ -1212,7 +1241,7 @@ test("Während des Sicherns ist alles gesperrt, danach geht alles wieder, das Mi
   await settle();
   await stt[0].liefern("Spät");
   assert.equal(verlassen, true, "das Verlassen wird nachgeholt");
-  assert.deepEqual(g.gespeichert(), ["Spät"]);
+  assert.deepEqual(g.gespeichert(), ["Zu spät", "Spät"]);
   assert.equal(S().muted, true);
   S().setMuted(false);
   assert.equal(ende.ergebnis, false, "ein zurückgenommenes Sichern gilt nicht");
@@ -1241,6 +1270,72 @@ test("App-Ende, während ein Text noch auf den Assistenten wartet: er wird gespe
     assert.equal(g.anfragen.length, 0);
   } finally {
     useAssistentStore.setState({ bereit: echt });
+  }
+});
+
+/** Eine hörbare Antwort wird unterbrochen; die Erkennung der Unterbrechung ist noch offen. */
+async function unterbrochen() {
+  const g = await imAnruf();
+  antwortet(g);
+  await g.sprich("Frage");
+  const stt = erkennungen();
+  g.ton(700, 0.1, 0.9);
+  g.ton(2500, 0, 0.01);
+  await settle();
+  const { player } = g.engine;
+  assert.equal(player.active, true);
+  return { g, stt, player };
+}
+for (const [name, laeuftWieder] of [
+  ["angehaltene Antwort", false],
+  ["Antwort, die nach der Haltefrist weiterläuft", true],
+])
+  test(`App-Ende beim Unterbrechen (${name}): es ist sofort still und bleibt es; nach der Frist läuft die Antwort weiter`, async () => {
+    const haltefrist = TUNING.holdSttMaxMs;
+    if (laeuftWieder) TUNING.holdSttMaxMs = 5;
+    const uhr = beendenFristen();
+    try {
+      const { g, stt, player } = await unterbrochen();
+      assert.equal(player.paused, !laeuftWieder);
+      // Die KI-Notizen hängen länger als das Gespräch: dazwischen darf nichts abbrechen.
+      const ergebnis = S().sichern();
+      assert.equal(player.paused, true);
+      await uhr.ablauf(7000);
+      assert.equal(await ergebnis, false);
+      await stt[0].liefern("mhm");
+      assert.equal(player.paused, true, "still, solange gesichert wird");
+      assert.ok(g.engine.turn, "die Antwort ist nicht abgebrochen");
+      S().entsperren();
+      assert.equal(player.paused, false);
+      assert.equal(player.active, true);
+      assert.equal(S().state, "speaking");
+    } finally {
+      uhr.zurueck();
+      TUNING.holdSttMaxMs = haltefrist;
+      await S().stopCall();
+    }
+  });
+
+test("App-Ende, die Frist läuft ab, erst danach ist der Text im Gespräch: die laufende Textantwort bricht nicht ab", async () => {
+  const g = await gespraech();
+  antwortet(g);
+  void S().sendText("Frage");
+  await settle();
+  assert.equal(S().textBusy, true);
+  const fertig = S().annehmen();
+  const uhr = beendenFristen();
+  try {
+    const ergebnis = S().sichern();
+    await uhr.ablauf(7000);
+    assert.equal(await ergebnis, false);
+    fertig();
+    await settle();
+    assert.equal(S().textBusy, true);
+  } finally {
+    uhr.zurueck();
+    S().entsperren();
+    S().stopText();
+    await settle();
   }
 });
 
@@ -1428,19 +1523,195 @@ for (const [name, { tun, bleibt }] of Object.entries(ABGAENGE)) {
   });
 }
 
-test("Auflegen, die Datenbank ist gestört: aufgelegt wird trotzdem, der Beitrag kommt nach", async () => {
-  const g = await imAnruf();
+for (const [name, { tun, bleibt }] of Object.entries(ABGAENGE)) {
+  /** Ein Beitrag im Anruf ist nicht gespeichert, dann der Abgang. */
+  const ungespeichert = async () => {
+    const g = await imAnruf();
+    const db = gestoert("conversation_append_entry");
+    await g.sprich("Eins");
+    g.anfragen.length = 0;
+    const weg = { fertig: false };
+    const los = () =>
+      void ((weg.fertig = false), tun().then(() => (weg.fertig = true)));
+    los();
+    await settle();
+    assert.deepEqual(S().speichernFrage, { laeuft: false, aufgelegt: false });
+    assert.equal(weg.fertig, false);
+    assert.notEqual(S().state, "idle");
+    return { g, db, weg, los };
+  };
+  const beendet = async (g, weg) => {
+    await settle();
+    assert.equal(weg.fertig, true);
+    assert.equal(S().speichernFrage, null);
+    assert.equal(S().sichert, false);
+    assert.equal(S().conversationId === g.id, !!bleibt);
+    assert.equal(g.anfragen.length, 0, "keine neue Antwort");
+    await S().stopCall();
+  };
+  test(`${name}, die Datenbank ist gestört: „Zurück“ lässt den Anruf laufen, der erneute Versuch führt zu Ende`, async () => {
+    const { g, db, weg, los } = await ungespeichert();
+    S().speichernZurueck();
+    await settle();
+    assert.equal(weg.fertig, true);
+    assert.equal(S().conversationId, g.id);
+    assert.equal(S().state, "listening");
+    assert.equal(S().sichert, false);
+    assert.equal(S().switching, false);
+    assert.equal(S().speichernFrage, null);
+    los();
+    await settle();
+    await S().speichernErneut();
+    assert.deepEqual(S().speichernFrage, { laeuft: false, aufgelegt: false });
+    db.heil();
+    await S().speichernErneut();
+    assert.deepEqual(g.gespeichert(), ["Eins"]);
+    await beendet(g, weg);
+  });
+  test(`${name}, die Datenbank ist gestört: ausdrücklich ohne Sichern endet der Anruf, der Beitrag bleibt vorgemerkt`, async () => {
+    const { g, db, weg } = await ungespeichert();
+    S().speichernTrotzdem();
+    await beendet(g, weg);
+    db.heil();
+    assert.equal(await gespraechSichern(), true);
+    assert.deepEqual(g.gespeichert(), ["Eins"]);
+  });
+}
+
+test("Auflegen, nur ein anderes Gespräch hat Offenes: dafür fragt die App nicht", async () => {
+  const g = await gespraech();
   const db = gestoert("conversation_append_entry");
-  const stt = erkennungen();
-  g.ton(700, 0.1, 0.9);
-  void S().stopCall();
-  await stt[0].liefern("Eins");
+  await S().sendText("Alt");
+  await settle();
+  await S().openConversation(`anderes${++lauf}`);
+  await S().startCall();
+  await S().stopCall();
   assert.equal(S().state, "idle");
-  assert.equal(S().aufnahmenFrage, null);
-  assert.ok(S().saveError);
+  assert.equal(S().speichernFrage, null);
   db.heil();
   assert.equal(await gespraechSichern(), true);
+  assert.deepEqual(g.gespeichert(), ["Alt"]);
+});
+
+test("Verlassen der Seite, die Datenbank ist gestört: aufgelegt wird, der neue Versuch steht danach offen", async () => {
+  const g = await imAnruf();
+  const db = gestoert("conversation_append_entry");
+  await g.sprich("Eins");
+  await S().leave();
+  assert.equal(S().state, "idle");
+  assert.deepEqual(S().speichernFrage, { laeuft: false, aufgelegt: true });
+  db.heil();
+  await S().speichernErneut();
+  assert.equal(S().speichernFrage, null);
   assert.deepEqual(g.gespeichert(), ["Eins"]);
+});
+
+/** Hält das Schließen der Tonausgabe an, bis `zu()`. */
+function abbauHaelt(g) {
+  let zu;
+  g.engine.ctx.close = () => new Promise((r) => (zu = r));
+  return async () => {
+    zu();
+    await settle();
+  };
+}
+for (const [name, { tun, bleibt }] of Object.entries(ABGAENGE))
+  test(`${name}, der Abbau des Anrufs dauert: bis dahin bleibt gesperrt, ein Text löst keine Antwort aus`, async () => {
+    const g = await imAnruf();
+    const zu = abbauHaelt(g);
+    let fertig = false;
+    void tun().then(() => (fertig = true));
+    await settle();
+    assert.equal(S().sichert, true);
+    assert.equal(fertig, false);
+    void S().sendText("Dazwischen");
+    await S().openConversation("überholt");
+    await settle();
+    assert.equal(S().conversationId, g.id);
+    await zu();
+    assert.equal(fertig, true);
+    assert.equal(S().sichert, false);
+    assert.equal(S().conversationId === g.id, !!bleibt);
+    assert.equal(g.anfragen.length, 0);
+    assert.deepEqual(g.gespeichert(), ["Dazwischen"]);
+    await S().stopCall();
+  });
+
+/** Ein Text ist abgeschickt, der Assistent lädt noch. */
+async function wartenderText(weiter) {
+  const g = await imAnruf();
+  let geladen;
+  const echt = useAssistentStore.getState().bereit;
+  useAssistentStore.setState({
+    bereit: () => new Promise((r) => (geladen = r)),
+  });
+  const uhr = beendenFristen();
+  try {
+    void S().sendText("Angenommen");
+    let fertig = false;
+    void S()
+      .stopCall()
+      .then(() => (fertig = true));
+    await settle();
+    assert.equal(fertig, false, "gewartet wird auch auf den Text");
+    await weiter(geladen, uhr);
+    assert.equal(fertig, true);
+    assert.equal(S().state, "idle");
+    assert.deepEqual(g.zeilen(), ["Angenommen"]);
+    assert.deepEqual(g.gespeichert(), ["Angenommen"]);
+    assert.equal(g.anfragen.length, 0, "keine neue Antwort");
+  } finally {
+    uhr.zurueck();
+    useAssistentStore.setState({ bereit: echt });
+  }
+}
+test("Auflegen, während ein Text noch auf den Assistenten wartet: er wird gespeichert, ohne Antwort", () =>
+  wartenderText(async (geladen) => {
+    geladen();
+    await settle();
+  }));
+test("Auflegen, der Assistent lädt zu lange: die App fragt, auch nach dem Auflegen löst der Text keine Antwort aus", () =>
+  wartenderText(async (geladen, uhr) => {
+    await uhr.ablauf(7000);
+    assert.deepEqual(S().speichernFrage, { laeuft: false, aufgelegt: false });
+    S().speichernTrotzdem();
+    await settle();
+    geladen();
+    await settle();
+  }));
+
+test("Frage im Projekt während eines Anrufs: das Auflegen wartet nicht auf die Frage, die es selbst auslöst", async () => {
+  await imAnruf();
+  const fertig = S().annehmen();
+  let neu;
+  void S()
+    .newProjectConversation("p1", null)
+    .then((r) => (neu = r));
+  await settle(60);
+  assert.ok(neu);
+  assert.equal(S().conversationId, neu.id);
+  fertig();
+});
+
+test("Löschen, das Ende der App übernimmt: das Gespräch bleibt mit allem, was offen ist", async () => {
+  const g = await imAnruf();
+  const stt = erkennungen();
+  store.setState({ mainConversationId: g.id });
+  g.ton(700, 0.1, 0.9);
+  void S().remove(g.id);
+  const ende = beenden();
+  await stt[0].scheitern();
+  assert.equal(ende.ergebnis, false);
+  assert.equal(S().conversationId, g.id);
+  assert.equal(S().mainConversationId, g.id);
+  assert.equal(S().aufnahmenFrage.anzahl, 1);
+  assert.deepEqual(
+    tauri.calls.filter((c) => c.cmd === "conversation_delete"),
+    [],
+  );
+  store.setState({ mainConversationId: null });
+  S().aufnahmenVerwerfen();
+  await S().stopCall();
 });
 
 for (const [name, laeuftWieder] of [
@@ -1606,6 +1877,30 @@ test("Der Kern hält: die Sperre ist weg, ein neuer Beitrag entwertet „Ohne Si
   await S().sendText("Zwei");
   await settle();
   assert.deepEqual(entwertet(), [{ nummer: 1 }]);
+});
+
+test("Der Kern hält: ein abgeschickter Text, der noch auf den Assistenten wartet, entwertet den Verzicht sofort", async (t) => {
+  await gespraech();
+  const { fragen, haelt, entwertet } = kern(t);
+  tauri.handlers.conversation_append_entry = ablehnen("db");
+  await S().sendText("Eins");
+  await settle();
+  fragen(1);
+  await settle();
+  haelt(1);
+  let geladen;
+  const echt = useAssistentStore.getState().bereit;
+  useAssistentStore.setState({
+    bereit: () => new Promise((r) => (geladen = r)),
+  });
+  try {
+    void S().sendText("Zwei");
+    assert.deepEqual(entwertet(), [{ nummer: 1 }]);
+  } finally {
+    useAssistentStore.setState({ bereit: echt });
+    geladen();
+    await settle();
+  }
 });
 
 test("Die Freigabe des Kerns geht verloren: die Nachfrage hebt die Sperre auf, vorher nicht", async (t) => {

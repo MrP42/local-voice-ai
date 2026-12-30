@@ -7,6 +7,12 @@
       "zurueck": "Zpět",
       "verwerfen": "Zahodit"
     },
+    "speichern": {
+      "titel": "Příspěvek není uložen",
+      "text": "Konverzaci se nepodařilo úplně uložit. Příspěvek je stále v paměti.",
+      "erneut": "Zkusit znovu",
+      "trotzdem": "Zavěsit bez uložení"
+    },
     "fehler": {
       "beenden_offen": "Konverzaci se nepodařilo úplně uložit. Local Voice zůstává otevřený.",
       "titel": "No answer",

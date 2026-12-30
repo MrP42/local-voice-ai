@@ -6469,6 +6469,65 @@ test.describe("Sichern vor dem Ende der App (lva#1367)", () => {
     });
   }
 
+  /** Stellt die Frage, wie `endCall` sie bei nicht gespeichertem Beitrag stellt (lva#1376). */
+  const speichernFrage = (page: Page, aufgelegt: boolean) =>
+    page.evaluate(async (aufgelegt) => {
+      const pfad = "/src/stores/voiceCallStore.ts";
+      const { useVoiceCallStore } = await import(/* @vite-ignore */ pfad);
+      const w = window as any;
+      w.__wahl = [];
+      const schliesst = (name: string) => () => {
+        w.__wahl.push(name);
+        useVoiceCallStore.setState({ speichernFrage: null });
+      };
+      useVoiceCallStore.setState({
+        speichernErneut: async () => schliesst("erneut")(),
+        speichernTrotzdem: schliesst("trotzdem"),
+        speichernZurueck: schliesst("zurueck"),
+        speichernFrage: { laeuft: false, aufgelegt },
+      });
+    }, aufgelegt);
+
+  for (const theme of ["light", "dark"] as const) {
+    test(`Nicht gespeicherter Beitrag: aufgelegt wird nur ausdrücklich, Escape führt zurück (${theme})`, async ({
+      page,
+    }) => {
+      await install(page, theme);
+      await page.goto("/");
+      const dialog = page.getByRole("alertdialog");
+      await expect(page.locator("#root")).not.toBeEmpty();
+      for (const [name, erwartet] of [
+        ["Erneut versuchen", "erneut"],
+        ["Ohne Sichern auflegen", "trotzdem"],
+        ["Zurück", "zurueck"],
+      ]) {
+        await speichernFrage(page, false);
+        await expect(dialog).toContainText("Beitrag nicht gespeichert");
+        await dialog.getByRole("button", { name, exact: true }).click();
+        await expect(dialog).toHaveCount(0);
+        expect(await wahl(page)).toEqual([erwartet]);
+      }
+      await speichernFrage(page, false);
+      const axe = await new AxeBuilder({ page })
+        .include("[role=alertdialog]")
+        .analyze();
+      expect(axe.violations.map((v) => v.id)).toEqual([]);
+      if (SHOTS)
+        await page.screenshot({
+          path: `${SHOTS}/speichern-frage-${theme}.png`,
+        });
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      expect(await wahl(page)).toEqual(["zurueck"]);
+      // Ist schon aufgelegt, gibt es nichts mehr aufzulegen.
+      await speichernFrage(page, true);
+      await expect(dialog.getByRole("button")).toHaveText([
+        "Erneut versuchen",
+        "Zurück",
+      ]);
+    });
+  }
+
   test("Sperre: nichts ist bedienbar, danach steht der Fokus, wo er war", async ({
     page,
   }) => {

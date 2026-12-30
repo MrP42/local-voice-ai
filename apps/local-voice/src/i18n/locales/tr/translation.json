@@ -7,6 +7,12 @@
       "zurueck": "Geri",
       "verwerfen": "Sil"
     },
+    "speichern": {
+      "titel": "Mesaj kaydedilmedi",
+      "text": "Görüşme tamamen kaydedilemedi. Mesaj hâlâ bellekte.",
+      "erneut": "Yeniden dene",
+      "trotzdem": "Kaydetmeden kapat"
+    },
     "fehler": {
       "beenden_offen": "Görüşme tamamen kaydedilemedi. Local Voice açık kalıyor.",
       "titel": "No answer",

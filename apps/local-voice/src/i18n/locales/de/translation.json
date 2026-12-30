@@ -9207,6 +9207,12 @@
       "zurueck": "Zurück",
       "verwerfen": "Verwerfen"
     },
+    "speichern": {
+      "titel": "Beitrag nicht gespeichert",
+      "text": "Das Gespräch ließ sich nicht vollständig speichern. Der Beitrag ist noch im Arbeitsspeicher.",
+      "erneut": "Erneut versuchen",
+      "trotzdem": "Ohne Sichern auflegen"
+    },
     "fehler": {
       "beenden_offen": "Das Gespräch ließ sich nicht vollständig speichern. Local Voice bleibt offen.",
       "titel": "Keine Antwort",

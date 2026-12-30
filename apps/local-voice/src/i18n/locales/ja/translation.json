@@ -7,6 +7,12 @@
       "zurueck": "戻る",
       "verwerfen": "破棄"
     },
+    "speichern": {
+      "titel": "発話が保存されていません",
+      "text": "会話を完全には保存できませんでした。発話はまだメモリに残っています。",
+      "erneut": "もう一度試す",
+      "trotzdem": "保存せずに通話を終了"
+    },
     "fehler": {
       "beenden_offen": "会話を完全には保存できませんでした。Local Voice は開いたままです。",
       "titel": "No answer",

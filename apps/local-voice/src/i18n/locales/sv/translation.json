@@ -7,6 +7,12 @@
       "zurueck": "Tillbaka",
       "verwerfen": "Ta bort"
     },
+    "speichern": {
+      "titel": "Meddelandet är inte sparat",
+      "text": "Samtalet kunde inte sparas helt. Meddelandet finns kvar i minnet.",
+      "erneut": "Försök igen",
+      "trotzdem": "Lägg på utan att spara"
+    },
     "fehler": {
       "beenden_offen": "Samtalet kunde inte sparas helt. Local Voice förblir öppet.",
       "titel": "No answer",

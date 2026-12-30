@@ -7,6 +7,12 @@
       "zurueck": "Volver",
       "verwerfen": "Descartar"
     },
+    "speichern": {
+      "titel": "Mensaje no guardado",
+      "text": "No se pudo guardar la conversación por completo. El mensaje sigue en la memoria.",
+      "erneut": "Intentar de nuevo",
+      "trotzdem": "Colgar sin guardar"
+    },
     "fehler": {
       "beenden_offen": "No se pudo guardar la conversación por completo. Local Voice sigue abierto.",
       "titel": "No answer",
