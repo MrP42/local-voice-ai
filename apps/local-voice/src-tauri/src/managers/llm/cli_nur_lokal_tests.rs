@@ -213,6 +213,8 @@ fn wechsel_zwischen_freigabe_und_uebergabe() {
             let _guard = wechsel.await.unwrap();
             profil.setzen("local_only");
         });
+        // Der Ordner muss bleiben, bis das Kind seine Datei geschrieben hat.
+        profil
     });
     let out = run_mit_schutz(
         versandkind(&marke, true),
@@ -224,7 +226,7 @@ fn wechsel_zwischen_freigabe_und_uebergabe() {
         Some(schutz),
     )
     .unwrap();
-    schreiber.join().unwrap();
+    let _profil = schreiber.join().unwrap();
     assert!(out.status.success());
     assert_eq!(std::fs::read(marke).unwrap(), b"Text");
 }
