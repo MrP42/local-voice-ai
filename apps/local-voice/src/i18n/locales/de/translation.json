@@ -10329,7 +10329,7 @@
         "sendTitleAuthors": "der Titel „{{title}}“ und die Autoren „{{authors}}“",
         "sendIsbnThen": "die ISBN {{isbn}} und in einer zweiten Anfrage {{rest}}",
         "blocked": {
-          "unknown": "Das Datenschutzprofil ist noch nicht geladen. Bis dahin ist die Suche bei Open Library gesperrt.",
+          "unknown": "Noch steht nicht fest, welches Datenschutzprofil gilt (es wird geladen oder gerade gewechselt). Bis dahin ist die Suche bei Open Library gesperrt.",
           "localOnly": "Die Suche bei Open Library ist gesperrt, weil das Profil „Nur lokal“ eingestellt ist. Titel und Autoren bleiben auf diesem Gerät. Ein eigenes Bild oder das Bild aus der Hördatei geht weiterhin.",
           "project": "Die Suche bei Open Library ist für diesen Eintrag gesperrt, weil er zu einem geschützten Projekt gehört. Titel und Autoren bleiben auf diesem Gerät. Ein eigenes Bild oder das Bild aus der Hördatei geht weiterhin."
         }

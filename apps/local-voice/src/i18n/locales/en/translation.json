@@ -10329,7 +10329,7 @@
         "sendTitleAuthors": "the title \"{{title}}\" and the authors \"{{authors}}\"",
         "sendIsbnThen": "the ISBN {{isbn}} and, in a second request, {{rest}}",
         "blocked": {
-          "unknown": "The privacy profile has not loaded yet. Until then, searching Open Library is blocked.",
+          "unknown": "It is not yet settled which privacy profile applies (it is loading or being changed). Until then the Open Library search is blocked.",
           "localOnly": "Searching Open Library is blocked because the \"Local only\" profile is set. Title and authors stay on this device. Your own image or the one from the audio file still works.",
           "project": "Searching Open Library is blocked for this entry because it belongs to a protected project. Title and authors stay on this device. Your own image or the one from the audio file still works."
         }

@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { open as openFile } from "@tauri-apps/plugin-dialog";
 import { Check, Globe, ImageIcon, RotateCcw } from "lucide-react";
 import { commands, type CoverCandidate, type LibraryBook } from "@/bindings";
-import { useSettings } from "@/hooks/useSettings";
+import { useNetzprofil } from "@/hooks/useNetzprofil";
 import { assetUrl } from "@/lib/library/books";
 import { Dialog } from "../ui/Dialog";
 import { Button } from "../ui/Button";
@@ -68,10 +68,8 @@ export const CoverDialog: React.FC<{
   onChanged(book: LibraryBook): Promise<void> | void;
 }> = ({ book, onClose, onChanged }) => {
   const { t } = useTranslation();
-  const { settings, isLoading } = useSettings();
-  // Unbekannt (lädt, Ladefehler, fehlt) zählt wie gesperrt.
-  const profil =
-    isLoading || !settings ? undefined : settings.compliance_profile;
+  // Unbekannt (lädt, wechselt, Lesefehler) zählt wie gesperrt.
+  const profil = useNetzprofil();
   const [candidates, setCandidates] = useState<CoverCandidate[]>([]);
   const [state, setState] = useState<"idle" | "loading" | "done" | "error">(
     "idle",
@@ -80,8 +78,10 @@ export const CoverDialog: React.FC<{
   const [broken, setBroken] = useState<Set<string>>(new Set());
   const [choice, setChoice] = useState<Choice>({ kind: "current" });
   const [busy, setBusy] = useState(false);
-  // Netzsuche: erst nach Klick; `gesperrt` meldet der Kern.
-  const [online, setOnline] = useState(false);
+  // Netzsuche: erst nach Klick; `gesperrt` meldet der Kern. `begonnen` merkt
+  // sich, dass schon etwas hinausging (für den Hinweis), unabhängig von den
+  // angezeigten Treffern; nur ein anderes Buch setzt es zurück.
+  const [begonnen, setBegonnen] = useState(false);
   const [gesperrt, setGesperrt] = useState<Sperre | null>(null);
   const ticket = useRef(0);
   const onlineKnopf = useRef<HTMLButtonElement>(null);
@@ -92,12 +92,12 @@ export const CoverDialog: React.FC<{
     setState("loading");
     setError(null);
     setBroken(new Set());
+    if (netz) setBegonnen(true);
     const r = await commands.libraryCoverCandidates(id, netz);
     if (mine !== ticket.current) return;
     if (r.status === "ok") {
       setCandidates(r.data);
       setState("done");
-      if (netz) setOnline(true);
       return;
     }
     const sperre = netz ? sperreAus(r.error) : null;
@@ -115,7 +115,7 @@ export const CoverDialog: React.FC<{
     setBroken(new Set());
     setChoice({ kind: "current" });
     setBusy(false);
-    setOnline(false);
+    setBegonnen(false);
     setGesperrt(null);
     if (!book) {
       ticket.current++;
@@ -140,7 +140,6 @@ export const CoverDialog: React.FC<{
       return;
     }
     ticket.current++;
-    setOnline(false);
     setCandidates((c) => c.filter((x) => x.source === "audio"));
     setChoice((ch) =>
       ch.kind === "candidate" && ch.candidate.source !== "audio"
@@ -313,9 +312,9 @@ export const CoverDialog: React.FC<{
             aria-describedby="library-cover-online-hint"
             data-testid="library-cover-online"
           >
-            {state === "loading" && online
+            {state === "loading" && begonnen
               ? t("library.searching")
-              : online
+              : begonnen
                 ? t("library.cover.online.again")
                 : t("library.cover.online.search")}
           </Button>
@@ -343,7 +342,7 @@ export const CoverDialog: React.FC<{
         >
           {sperre
             ? t(`library.cover.online.blocked.${sperre}`)
-            : online
+            : begonnen
               ? t("library.cover.online.done", { what: hinaus })
               : t("library.cover.online.hint", { what: hinaus })}
         </p>

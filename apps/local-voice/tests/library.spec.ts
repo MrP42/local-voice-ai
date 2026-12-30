@@ -154,8 +154,17 @@ test.beforeEach(async ({ page }) => {
         invoke: async (cmd: string, args?: Record<string, unknown>) => {
           (w.__calls as unknown[]).push([cmd, args]);
           const list = w.__books as Record<string, unknown>[];
+          if (cmd === "get_app_settings" && (w as { __settingsFehler?: boolean }).__settingsFehler)
+            throw "settings_unreadable";
           if (cmd === "get_app_settings" || cmd === "get_default_settings")
             return JSON.parse(JSON.stringify(settings));
+          // Profilwechsel: bis zur Freigabe durch den Test zurückhalten.
+          if (cmd === "compliance_set_profile") {
+            if ((w as { __profilHalten?: boolean }).__profilHalten)
+              await new Promise((r) => ((w as { __profilLos?: unknown }).__profilLos = r));
+            (settings as Record<string, unknown>).compliance_profile = args?.profile;
+            return null;
+          }
           if (cmd === "plugin:os|locale") return "de-DE";
           if (cmd === "plugin:app|version") return "0.23.0";
           if (cmd.includes("permission")) return true;
@@ -4074,7 +4083,7 @@ for (const fall of [
       delete (w.__settings as Record<string, unknown>).compliance_profile;
     },
     online: [false],
-    text: "Das Datenschutzprofil ist noch nicht geladen. Bis dahin ist die Suche bei Open Library gesperrt.",
+    text: "Noch steht nicht fest, welches Datenschutzprofil gilt (es wird geladen oder gerade gewechselt). Bis dahin ist die Suche bei Open Library gesperrt.",
   },
   {
     name: "geschütztes Projekt mit Zusatz im Code",
@@ -4151,6 +4160,94 @@ test("Cover ändern: der Hinweis nennt genau, was der Kern sendet (ISBN normalis
   await page.getByTestId("library-cover-book_x").click();
   await expect(hint).toContainText("sendet dabei der Titel „Ohne gültige ISBN“. Vorschaubilder");
   await expect(hint).not.toContainText("ISBN 978");
+});
+
+test("Cover ändern: Profilwechsel sperrt ab Beginn, verwirft die laufende Netzsuche, der Hinweis bleibt wahr", async ({
+  page,
+}) => {
+  await addBooks(page, [richDad()]);
+  await withCandidates(page);
+  await serveCovers(page);
+  await page.goto("/");
+  await page.getByTestId("library-more-book_rd").click();
+  await page.getByTestId("library-cover-book_rd").click();
+  const dialog = page.getByTestId("library-cover-dialog");
+  const knopf = page.getByTestId("library-cover-online");
+  const hint = page.getByTestId("library-cover-online-hint");
+  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(2);
+  await page.evaluate(() => {
+    const w = window as unknown as { __coverHalten: boolean; __profilHalten: boolean };
+    w.__coverHalten = true;
+    w.__profilHalten = true;
+  });
+  await knopf.click();
+  await expect
+    .poll(async () => (await calls(page, "library_cover_candidates")).map((a) => a.online))
+    .toEqual([false, true]);
+  // Wechsel eu → none beginnt; der Kern hat noch nicht geantwortet.
+  await page.evaluate(() => {
+    void import("/src/stores/complianceStore.ts").then((m) =>
+      m.useComplianceStore.getState().setProfile("none"),
+    );
+  });
+  await expect(knopf).toBeDisabled();
+  await expect(hint).toContainText("Noch steht nicht fest, welches Datenschutzprofil gilt");
+  // Die Netzantwort trifft während des Wechsels ein und wird verworfen.
+  await page.evaluate(() => (window as unknown as { __coverLos: () => void }).__coverLos());
+  await page.waitForTimeout(300);
+  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(2);
+  await expect(dialog.getByTestId("library-cover-placeholder")).toHaveCount(0);
+  // Wechsel fertig und neu gelesen: frei, und der Hinweis sagt, dass schon
+  // etwas hinausging (nicht „bisher nur lokal“).
+  await page.evaluate(() => (window as unknown as { __profilLos: () => void }).__profilLos());
+  await expect(knopf).toBeEnabled();
+  await expect(hint).toContainText("Bei Open Library gesucht");
+  await expect(hint).not.toContainText("Bisher wurde nur im Hörbuch selbst gesucht");
+  await expect(knopf).toHaveText("Erneut bei Open Library suchen");
+});
+
+test("Cover ändern: scheitert das Neulesen nach dem Profilwechsel, bleibt die Suche gesperrt", async ({
+  page,
+}) => {
+  await addBooks(page, [richDad()]);
+  await withCandidates(page);
+  await serveCovers(page);
+  await page.goto("/");
+  await page.getByTestId("library-more-book_rd").click();
+  await page.getByTestId("library-cover-book_rd").click();
+  const knopf = page.getByTestId("library-cover-online");
+  await expect(knopf).toBeEnabled();
+  await page.evaluate(async () => {
+    (window as unknown as { __settingsFehler: boolean }).__settingsFehler = true;
+    const m = await import("/src/stores/complianceStore.ts");
+    await m.useComplianceStore.getState().setProfile("none");
+  });
+  await expect(knopf).toBeDisabled();
+  await expect(page.getByTestId("library-cover-online-hint")).toContainText(
+    "Noch steht nicht fest, welches Datenschutzprofil gilt",
+  );
+  await expect
+    .poll(async () => (await calls(page, "library_cover_candidates")).map((a) => a.online))
+    .toEqual([false]);
+});
+
+test("Cover ändern: scheitert die Netzsuche nach dem Versand, sagt der Hinweis nicht „nur lokal“", async ({
+  page,
+}) => {
+  await addBooks(page, [richDad()]);
+  await withCandidates(page);
+  await serveCovers(page);
+  await page.addInitScript(() => {
+    (window as unknown as { __coverSperre: string }).__coverSperre = "network_error";
+  });
+  await page.goto("/");
+  await page.getByTestId("library-more-book_rd").click();
+  await page.getByTestId("library-cover-book_rd").click();
+  const hint = page.getByTestId("library-cover-online-hint");
+  await expect(hint).toContainText("Bisher wurde nur im Hörbuch selbst gesucht");
+  await page.getByTestId("library-cover-online").click();
+  await expect(hint).toContainText("Bei Open Library gesucht");
+  await expect(hint).not.toContainText("Bisher wurde nur im Hörbuch selbst gesucht");
 });
 
 test("Cover ändern: Wechsel auf „Nur lokal“ während der Netzsuche verwirft die späte Antwort, Fokus auf dem Hinweis", async ({
