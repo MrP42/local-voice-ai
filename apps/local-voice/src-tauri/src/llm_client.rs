@@ -236,154 +236,198 @@ pub(crate) fn ollama_cloud_auskunft(info: &Value) -> bool {
         || info["model_info"]["general.architecture"].as_str() == Some("cloud")
 }
 
-// Nur die fehlende Route kurz merken. Eine erfolgreiche Auskunft kann schon
-// beim nächsten Aufruf über denselben Alias ein anderes Modell beschreiben.
-#[derive(Default)]
-struct Modellauskunft {
-    ohne_route: Option<(String, String, std::time::Instant)>,
-    ollama: std::collections::HashSet<String>,
-}
-
-static AUSKUNFT: std::sync::LazyLock<std::sync::Mutex<Modellauskunft>> =
+// Nur positive Ollama-Indizien bleiben erhalten. Ein anderer Dienst
+// kann denselben Port schon beim nächsten Aufruf belegen.
+static AUSKUNFT: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
     std::sync::LazyLock::new(Default::default);
 
-pub(crate) async fn ollama_lokal(basis: &str, modell: &str, erwartet_ollama: bool) -> bool {
-    if cloud_modell(modell) || !is_loopback_url(basis) {
-        return false;
-    }
-    let Ok(url) = reqwest::Url::parse(basis.trim()) else {
-        return false;
-    };
-    let ursprung = url.origin().ascii_serialization();
-    if url.host_str() == Some("localhost") {
-        // Zwei verschiedene Dienste können denselben Port belegen. Die
-        // Auskunft des ersten darf den Rückfall auf den zweiten nicht erlauben.
-        let (v4, v6) = tokio::join!(
-            pruefe_modell(&ursprung, modell, erwartet_ollama, Some("127.0.0.1")),
-            pruefe_modell(&ursprung, modell, erwartet_ollama, Some("::1")),
-        );
-        return v4 && v6;
-    }
-    pruefe_modell(&ursprung, modell, erwartet_ollama, None).await
+// Nur die Reihenfolge der nächsten Prüfung, pro Ursprung.
+static LETZTE_IP: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, std::net::IpAddr>>,
+> = std::sync::LazyLock::new(Default::default);
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_IPS: std::cell::RefCell<Vec<std::net::IpAddr>>;
 }
 
+#[derive(Default)]
+pub(crate) struct Modellauskunft {
+    pub lokal: bool,
+    pub ip: Option<std::net::IpAddr>,
+}
+
+pub(crate) async fn ollama_lokal(
+    basis: &str,
+    modell: &str,
+    erwartet_ollama: bool,
+) -> Modellauskunft {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    if cloud_modell(modell) || !is_loopback_url(basis) {
+        return Modellauskunft::default();
+    }
+    let Ok(url) = reqwest::Url::parse(basis.trim()) else {
+        return Modellauskunft::default();
+    };
+    let ursprung = url.origin().ascii_serialization();
+    if url.host_str() != Some("localhost") {
+        return Modellauskunft {
+            lokal: pruefe_modell(&ursprung, modell, erwartet_ollama, None).await == Some(true),
+            ip: None,
+        };
+    }
+
+    // Mit TLS gehört der Name zur Prüfung des Zertifikats, der Versand ließe sich
+    // nicht an die geprüfte Adresse binden. Ohne Bindung keine lokale Freigabe.
+    if url.scheme() != "http" {
+        return Modellauskunft::default();
+    }
+
+    let mut adressen = [
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(Ipv6Addr::LOCALHOST),
+    ];
+    if LETZTE_IP
+        .lock()
+        .ok()
+        .is_some_and(|cache| cache.get(&ursprung) == Some(&adressen[1]))
+    {
+        adressen.swap(0, 1);
+    }
+    for ip in adressen {
+        #[cfg(test)]
+        let _ = TEST_IPS.try_with(|ips| ips.borrow_mut().push(ip));
+        if let Some(lokal) = pruefe_modell(&ursprung, modell, erwartet_ollama, Some(ip)).await {
+            return Modellauskunft {
+                lokal,
+                ip: Some(ip),
+            };
+        }
+    }
+    Modellauskunft::default()
+}
+
+fn ollama_kopf(kopf: &reqwest::header::HeaderMap) -> bool {
+    kopf.contains_key("x-ollama-version")
+        || kopf.get("server").is_some_and(|v| {
+            v.to_str()
+                .is_ok_and(|s| s.to_ascii_lowercase().contains("ollama"))
+        })
+}
+
+/// Nur ein abgelehnter oder abgelaufener Verbindungsaufbau erlaubt den
+/// nächsten Versuch. Ein schweigender Listener bleibt unklar.
 async fn pruefe_modell(
     ursprung: &str,
     modell: &str,
     erwartet_ollama: bool,
-    ip: Option<&str>,
-) -> bool {
-    use std::time::{Duration, Instant};
+    ip: Option<std::net::IpAddr>,
+) -> Option<bool> {
+    use std::time::Duration;
 
-    let schluessel = format!("{ursprung}|{}", ip.unwrap_or_default());
+    let schluessel = format!(
+        "{ursprung}|{}",
+        ip.map(|ip| ip.to_string()).unwrap_or_default()
+    );
     let bekannt = {
         let Ok(cache) = AUSKUNFT.lock() else {
-            return false;
+            return Some(false);
         };
-        let bekannt = erwartet_ollama || cache.ollama.contains(&schluessel);
-        if !bekannt
-            && cache.ohne_route.as_ref().is_some_and(|(ziel, name, zeit)| {
-                ziel == &schluessel && name == modell && zeit.elapsed() < Duration::from_millis(500)
-            })
-        {
-            return true;
-        }
-        bekannt
+        erwartet_ollama || cache.contains(&schluessel)
     };
-    let mut builder = lokaler_client().timeout(Duration::from_millis(500));
+    let frist = Duration::from_millis(if bekannt { 500 } else { 250 });
+    let mut builder = lokaler_client().timeout(frist);
     if let Some(ip) = ip {
-        let Ok(ip) = ip.parse::<std::net::IpAddr>() else {
-            return false;
-        };
-        builder = builder.resolve_to_addrs("localhost", &[std::net::SocketAddr::new(ip, 0)]);
+        // Der Gesamtzeitgeber darf den Verbindungsfehler nicht verdecken.
+        // Der Aufbau hat die bisherige Frist, die ganze Anfrage höchstens das Doppelte.
+        builder = builder
+            .resolve_to_addrs("localhost", &[std::net::SocketAddr::new(ip, 0)])
+            .connect_timeout(frist)
+            .timeout(2 * frist);
     }
     let Ok(client) = builder.build() else {
-        return false;
+        return Some(false);
     };
     let antwort = client
         .post(format!("{ursprung}/api/show"))
         .json(&serde_json::json!({"model": modell}))
         .send()
         .await;
-    // Ein reiner IPv6- oder IPv4-Dienst hat auf der anderen Adresse
-    // keinen Listener. Nur eine abgelehnte Verbindung zählt als abwesend.
     if ip.is_some()
         && antwort.as_ref().is_err_and(|e| {
             use std::error::Error;
+            if !e.is_connect() {
+                return false;
+            }
+            if e.is_timeout() {
+                return true;
+            }
             let mut quelle = e.source();
             while let Some(fehler) = quelle {
                 if let Some(io) = fehler.downcast_ref::<std::io::Error>() {
-                    return matches!(
-                        io.kind(),
-                        std::io::ErrorKind::ConnectionRefused
-                            | std::io::ErrorKind::AddrNotAvailable
-                    ) || matches!(io.raw_os_error(), Some(10047 | 97 | 47));
+                    return io.kind() == std::io::ErrorKind::ConnectionRefused;
                 }
                 quelle = fehler.source();
             }
             false
         })
     {
-        return true;
+        return None;
     }
-    let mut fehlt = false;
-    let mut ollama = bekannt;
+    let mut route_fehlt = false;
+    let mut ollama = false;
     let mut lokal = false;
     if let Ok(resp) = antwort {
+        if let Some(ip) = ip {
+            if let Ok(mut cache) = LETZTE_IP.lock() {
+                cache.insert(ursprung.to_owned(), ip);
+            }
+        }
         let status = resp.status();
-        fehlt = matches!(status.as_u16(), 404 | 405 | 501);
-        ollama |= resp.headers().contains_key("x-ollama-version")
-            || resp.headers().get("server").is_some_and(|v| {
-                v.to_str()
-                    .is_ok_and(|s| s.to_ascii_lowercase().contains("ollama"))
-            });
-        if let Ok(info) = resp.json::<Value>().await {
-            if ollama_cloud_auskunft(&info) {
-                ollama = true;
-            } else if info["details"].is_object() || info["model_info"].is_object() {
-                ollama = true;
-                lokal = status.is_success() && info.get("error").is_none();
+        ollama |= ollama_kopf(resp.headers());
+        if let Ok(bytes) = resp.bytes().await {
+            route_fehlt = matches!(status.as_u16(), 404 | 405);
+            if let Ok(info) = serde_json::from_slice::<Value>(&bytes) {
+                if ollama_cloud_auskunft(&info) {
+                    ollama = true;
+                } else if info["details"].is_object() || info["model_info"].is_object() {
+                    ollama = true;
+                    lokal = status.is_success() && info.get("error").is_none();
+                } else if status.is_success() && info["error"].is_string() {
+                    // LM Studio beantwortet unbekannte Pfade mit 200 und einer Fehlermeldung.
+                    route_fehlt = true;
+                }
             }
         }
     }
-    // Ein unbekannter Server kann /api/show ignorieren, verzögern oder
-    // HTML liefern. Nur bei Ollama-Indizien ist eine fehlende Auskunft
-    // gefährlich. Die Versionsroute identifiziert auch eigene Ports.
-    if !ollama {
+    // Ohne vollständige Antwort ist auch ein unbekannter Dienst unklar.
+    if !bekannt && !ollama {
+        let abruf = |url: String| async {
+            let resp = client.get(url).send().await.ok()?;
+            let kopf = ollama_kopf(resp.headers());
+            Some((resp.status().is_success(), kopf, resp.bytes().await.ok()?))
+        };
         let (version, startseite) = tokio::join!(
-            client.get(format!("{ursprung}/api/version")).send(),
-            client.get(ursprung).send(),
+            abruf(format!("{ursprung}/api/version")),
+            abruf(ursprung.to_owned()),
         );
-        ollama = match version {
-            Ok(resp) if resp.status().is_success() => resp
-                .json::<Value>()
-                .await
-                .is_ok_and(|v| v["version"].is_string()),
-            _ => false,
-        };
-        ollama |= match startseite {
-            Ok(resp) if resp.status().is_success() => resp
-                .text()
-                .await
-                .is_ok_and(|text| text.trim() == "Ollama is running"),
-            _ => false,
-        };
+        route_fehlt &= version.is_some() && startseite.is_some();
+        ollama = version.is_some_and(|(erfolg, kopf, bytes)| {
+            kopf || erfolg
+                && serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| v["version"].is_string())
+        }) || startseite.is_some_and(|(erfolg, kopf, bytes)| {
+            kopf || erfolg && String::from_utf8_lossy(&bytes).trim() == "Ollama is running"
+        });
     }
     let Ok(mut cache) = AUSKUNFT.lock() else {
-        return false;
+        return Some(false);
     };
     if ollama {
-        cache.ohne_route = None;
-        cache.ollama.insert(schluessel);
-        return lokal;
+        cache.insert(schluessel);
+        return Some(lokal);
     }
-    if cache.ollama.contains(&schluessel) {
-        return false;
-    }
-    if fehlt {
-        cache.ohne_route = Some((schluessel, modell.to_owned(), Instant::now()));
-    }
-    true
+    Some(!bekannt && route_fehlt && !cache.contains(&schluessel))
 }
 
 /// Zeigt die Adresse auf diesen Rechner (127.0.0.0/8, ::1, localhost)?

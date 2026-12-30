@@ -144,16 +144,18 @@ pub(crate) const KEINE_AUSKUNFT: &[u8] =
 /// Die Modellauskunft vor jedem lokalen Versand. Der Testserver ist kein Ollama und kennt die Wege
 /// nicht; sie zählen nicht als Treffer. Trägt der Körper mehr als den Modellnamen, zählt er doch: So
 /// fiele Inhalt auf diesem Weg in jedem Test auf.
-pub(crate) fn ist_modellauskunft(zeile: &str, body: &str) -> bool {
+pub(crate) fn ist_modellauskunft(zeile: &str, body: &str, modell: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Auskunft {
+        model: String,
+    }
+
     match zeile {
         "GET /api/version HTTP/1.1" | "GET / HTTP/1.1" => body.is_empty(),
-        "POST /api/show HTTP/1.1" => serde_json::from_str::<serde_json::Value>(body)
-            .ok()
-            .and_then(|v| {
-                v.as_object()
-                    .map(|o| o.len() == 1 && o.get("model").is_some_and(|m| m.is_string()))
-            })
-            .unwrap_or(false),
+        "POST /api/show HTTP/1.1" => {
+            serde_json::from_str::<Auskunft>(body).is_ok_and(|a| a.model == modell)
+        }
         _ => false,
     }
 }
@@ -161,6 +163,7 @@ pub(crate) fn ist_modellauskunft(zeile: &str, body: &str) -> bool {
 /// Startet den Testserver; `handler` bekommt jede Anfrage und liefert die Antwort. Ausgenommen ist
 /// die inhaltsfreie Modellauskunft ([`ist_modellauskunft`]).
 pub(super) async fn mock(
+    modell: &'static str,
     handler: impl Fn(&MockAnfrage) -> RohAntwort + Send + Sync + 'static,
 ) -> Mock {
     let handler = Arc::new(handler);
@@ -208,7 +211,7 @@ pub(super) async fn mock(
                         break (zeile, body);
                     }
                 };
-                if ist_modellauskunft(&zeile, &body) {
+                if ist_modellauskunft(&zeile, &body, modell) {
                     let _ = sock.write_all(KEINE_AUSKUNFT).await;
                     let _ = sock.shutdown().await;
                     return;
@@ -351,4 +354,13 @@ pub(crate) fn kind_ausfuehren(modulpfad: &str, name: &str) {
         text.contains("test result: ok. 1 passed"),
         "Kindprozess hat nicht genau einen Test ausgeführt.\n{text}"
     );
+}
+
+#[test]
+fn nur_exakter_modellname_ist_auskunft() {
+    let pruefen = |body: &str| ist_modellauskunft("POST /api/show HTTP/1.1", body, "Alias");
+    assert!(pruefen(r#"{"model":"Alias"}"#));
+    assert!(!pruefen(r#"{"model":"alias"}"#));
+    assert!(!pruefen(r#"{"model":"Alias","input":"Text"}"#));
+    assert!(!pruefen(r#"{"model":"Text","model":"Alias"}"#));
 }

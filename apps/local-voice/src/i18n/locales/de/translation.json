@@ -3152,6 +3152,7 @@
         },
         "noticeRequired": "Hinweis an Teilnehmende ist Pflicht vor der Aufnahme",
         "noticeRequiredDescription": "Die Aufnahme startet erst, wenn der Hinweis kopiert oder eingefügt wurde oder Sie „mündlich informiert“ bestätigt haben.",
+        "profileFailed": "Das Regelwerk „{{profile}}“ wurde nicht übernommen. Es gilt weiter die angezeigte Auswahl. Bitte versuch es noch einmal.",
         "noticeRequiredNeedsFeature": "Schalten Sie zuerst „Hinweis an Teilnehmende“ unter Eingabe › Besprechungen ein.",
         "disclaimer": "Die Einstufung beruht auf den dokumentierten Angaben der Anbieter (Stand 06.10.2026) und ist keine Rechtsberatung."
     },

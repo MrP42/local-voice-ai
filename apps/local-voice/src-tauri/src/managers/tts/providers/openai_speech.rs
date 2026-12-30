@@ -164,7 +164,7 @@ tokio::task_local! {
 /// auf diesem Rechner ist keine Netzstimme und bleibt frei.
 pub(super) async fn netzschutz(
     basis_url: &str,
-) -> Result<Option<tokio::sync::RwLockReadGuard<'static, ()>>, TtsError> {
+) -> Result<Option<crate::projekte::versandschutz::Versandschutz>, TtsError> {
     let lokal = is_loopback_url(basis_url);
     #[cfg(test)]
     let lokal = lokal && TESTSERVER_IM_NETZ.try_with(|_| ()).is_err();
@@ -808,13 +808,14 @@ impl OpenAiSpeechProvider {
     async fn senden(
         &self,
         req: reqwest::RequestBuilder,
-        schutz: Option<tokio::sync::RwLockReadGuard<'static, ()>>,
+        schutz: impl Into<crate::projekte::versandschutz::Uebergabe>,
     ) -> Result<reqwest::Response, TtsError> {
         crate::projekte::versandschutz::senden(
             req,
             schutz,
             |e| self.send_error(e),
             TtsError::network("Der Sprachserver antwortet nicht innerhalb der Frist"),
+            TtsError::netzstimme_gesperrt(),
         )
         .await
     }
@@ -940,15 +941,16 @@ impl OpenAiSpeechProvider {
         let req = self.with_auth(self.client().await?.post(&url).json(&body))?;
         let basis = &self.setup()?.base;
         let modell = self.cfg.model.trim();
-        let mut schutz = netzschutz(basis).await?;
-        if schutz.is_none() {
+        let schutz = if let Some(schutz) = netzschutz(basis).await? {
+            Some(schutz).into()
+        } else {
             let nachweis = crate::projekte::versandschutz::Nachweis::auftrag();
             let ollama = self.cfg.id == super::ollama_speech::OLLAMA_ID || basis.contains(":11434");
-            schutz = nachweis
+            nachweis
                 .ollama(basis, modell, ollama)
                 .await
-                .map_err(|_| TtsError::netzstimme_gesperrt())?;
-        }
+                .map_err(|_| TtsError::netzstimme_gesperrt())?
+        };
         let resp = self.senden(req, schutz).await?;
         if !resp.status().is_success() {
             return Err(self.map_status(resp).await);

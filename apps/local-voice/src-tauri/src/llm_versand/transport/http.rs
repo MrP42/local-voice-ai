@@ -125,13 +125,14 @@ pub(super) fn netzmeldung(fehler: reqwest::Error) -> String {
 
 pub(super) async fn senden(
     anfrage: reqwest::RequestBuilder,
-    schutz: Option<tokio::sync::RwLockReadGuard<'static, ()>>,
+    schutz: impl Into<crate::projekte::versandschutz::Uebergabe>,
 ) -> Result<reqwest::Response, VersandFehler> {
     crate::projekte::versandschutz::senden(
         anfrage,
         schutz,
         |e| sendefehler(&e),
         VersandFehler::Zeitueberschreitung,
+        VersandFehler::gesperrt(crate::llm_versand::fehler::grund::NUR_LOKAL),
     )
     .await
 }

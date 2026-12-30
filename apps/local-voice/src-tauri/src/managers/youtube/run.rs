@@ -137,10 +137,7 @@ pub fn run(exe: &Path, args: &[String], opts: &RunOpts<'_>) -> Result<RunEnd, St
     let deadline = Instant::now() + opts.timeout;
     let stop_child = |child: &mut std::process::Child, job: Option<_>| {
         #[cfg(unix)]
-        // SAFETY: eigene Prozessgruppe, deren Leiter noch nicht abgeholt wurde.
-        unsafe {
-            libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
-        }
+        crate::ablage::textlauf::gruppe_beenden(child.id());
         crate::process_guard::kill_tree(child, job);
     };
     let mut next_check = Instant::now();
@@ -152,7 +149,8 @@ pub fn run(exe: &Path, args: &[String], opts: &RunOpts<'_>) -> Result<RunEnd, St
             }
             next_check = Instant::now() + Duration::from_millis(100);
         }
-        match child.try_wait() {
+        // Unix: Die Gruppe beenden, solange der Leiter die Kennung noch hält.
+        match crate::ablage::textlauf::kind_pruefen(&mut child) {
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if opts.cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
@@ -207,4 +205,30 @@ pub fn run(exe: &Path, args: &[String], opts: &RunOpts<'_>) -> Result<RunEnd, St
         stdout,
         stderr_tail: String::from_utf8_lossy(&stderr).into_owned(),
     })
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn yt_dlp_beendet_enkel_mit_geerbter_ausgabe() {
+    let dir = tempfile::tempdir().unwrap();
+    let profil = dir.path().join("profil.json");
+    std::fs::write(&profil, r#"{"settings":{"compliance_profile":"eu"}}"#).unwrap();
+    crate::projekte::versandschutz::testprofil(&profil);
+    let opts = RunOpts {
+        timeout: Duration::from_secs(30),
+        max_stdout: 100,
+        cancel: None,
+        cwd: Some(dir.path()),
+    };
+    // Der Leser liefert den Marker erst bei EOF, also nach dem Ende des Enkels.
+    let args = ["-c".into(), "sleep 30 & printf bereit; exit 0".into()];
+    let result = run(Path::new("/bin/sh"), &args, &opts).unwrap();
+    assert_eq!(
+        result,
+        RunEnd::Finished {
+            code: 0,
+            stdout: b"bereit".to_vec(),
+            stderr_tail: String::new(),
+        }
+    );
 }

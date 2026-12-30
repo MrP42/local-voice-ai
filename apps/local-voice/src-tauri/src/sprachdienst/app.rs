@@ -20,6 +20,7 @@ use crate::managers::tts::providers::is_loopback_url;
 use crate::managers::tts::providers::policy::{
     process_env, resolve_provider_configs, ProviderOverrides,
 };
+#[cfg(not(test))]
 use crate::managers::tts::TtsManager;
 use crate::settings::{get_settings, AppSettings};
 
@@ -82,12 +83,15 @@ pub fn stimme_ist_lokal(s: &AppSettings) -> bool {
 }
 
 pub struct AppSprache {
+    #[cfg(not(test))]
     app: AppHandle,
+    #[cfg(test)]
+    pub(crate) app: crate::managers::tts::attrappe::Zugang,
 }
 
 impl AppSprache {
     pub fn neu(app: AppHandle) -> Self {
-        Self { app }
+        Self { app: app.into() }
     }
 
     fn erkennung(&self) -> Result<Arc<TranscriptionManager>, EngineFehler> {
@@ -97,6 +101,14 @@ impl AppSprache {
             .ok_or_else(|| EngineFehler::fehlt("Die Spracherkennung ist nicht bereit."))
     }
 
+    #[cfg(test)]
+    fn stimmen(&self) -> Result<crate::managers::tts::attrappe::Stimme, EngineFehler> {
+        self.app
+            .stimmen()
+            .ok_or_else(|| EngineFehler::fehlt("Die Sprachausgabe ist nicht bereit."))
+    }
+
+    #[cfg(not(test))]
     fn stimmen(&self) -> Result<Arc<TtsManager>, EngineFehler> {
         self.app
             .try_state::<Arc<TtsManager>>()

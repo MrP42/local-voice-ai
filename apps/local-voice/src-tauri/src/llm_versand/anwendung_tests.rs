@@ -10,7 +10,7 @@ use crate::settings::PostProcessProvider;
 
 #[tokio::test]
 async fn lokaler_einstieg_sendet_nur_loopback_ohne_cloud_rueckfall() {
-    let server = mock(|_| RohAntwort::json("SAP|Es-A-Pe", "stop", 3, 2)).await;
+    let server = mock("m", |_| RohAntwort::json("SAP|Es-A-Pe", "stop", 3, 2)).await;
     let _cloud = testen::cloud_einrichten(&server.adresse(), false, &[]);
     let inhalt = || ChatInhalt {
         nutzer: "SAP".into(), system: None, schema: None,
@@ -47,7 +47,7 @@ async fn fragen(provider: &PostProcessProvider, quellen: &Quellen) -> Result<Cha
 
 #[tokio::test]
 async fn cloud_ohne_freigabe_sendet_nicht() {
-    let server = mock(|_| RohAntwort::json("Antwort", "stop", 3, 2)).await;
+    let server = mock("m", |_| RohAntwort::json("Antwort", "stop", 3, 2)).await;
     let cloud = testen::cloud_einrichten(&server.adresse(), false, &[]);
     let fehler = fragen(&testen::cloud_anbieter(), &Quellen::besprechung("m1"))
         .await
@@ -60,7 +60,7 @@ async fn cloud_ohne_freigabe_sendet_nicht() {
 
 #[tokio::test]
 async fn cloud_mit_freigabe_sendet_genau_einmal() {
-    let server = mock(|_| RohAntwort::json("Antwort", "stop", 3, 2)).await;
+    let server = mock("m", |_| RohAntwort::json("Antwort", "stop", 3, 2)).await;
     let cloud = testen::cloud_einrichten(&server.adresse(), false, &["m1"]);
     let antwort = fragen(&testen::cloud_anbieter(), &Quellen::besprechung("m1"))
         .await
@@ -72,7 +72,7 @@ async fn cloud_mit_freigabe_sendet_genau_einmal() {
 
 #[tokio::test]
 async fn nur_lokal_hat_vorrang_vor_compliance_und_budget() {
-    let server = mock(|_| RohAntwort::json("Antwort", "stop", 3, 2)).await;
+    let server = mock("m", |_| RohAntwort::json("Antwort", "stop", 3, 2)).await;
     let _cloud = testen::cloud_einrichten(&server.adresse(), true, &["m1"]);
     testhaken::setze_regelwerk(|_, _, _| Err("Compliance verweigert".into()));
     let fehler = fragen(&testen::cloud_anbieter(), &Quellen::besprechung("m1"))
@@ -88,7 +88,7 @@ async fn nur_lokal_hat_vorrang_vor_compliance_und_budget() {
 
 #[tokio::test]
 async fn loopback_braucht_keine_cloud_freigabe() {
-    let server = mock(|_| RohAntwort::json("Antwort", "stop", 3, 2)).await;
+    let server = mock("m", |_| RohAntwort::json("Antwort", "stop", 3, 2)).await;
     let cloud = testen::cloud_einrichten(&server.adresse(), true, &[]);
     let provider = anbieter("custom", &server.basis());
     let antwort = fragen(&provider, &Quellen::besprechung("m1"))
@@ -101,7 +101,7 @@ async fn loopback_braucht_keine_cloud_freigabe() {
 
 #[tokio::test]
 async fn keine_quellen_ueberspringt_die_besprechungspruefung_auch_bei_nur_lokal() {
-    let server = mock(|_| RohAntwort::json("Antwort", "stop", 3, 2)).await;
+    let server = mock("m", |_| RohAntwort::json("Antwort", "stop", 3, 2)).await;
     let cloud = testen::cloud_einrichten(&server.adresse(), true, &[]);
     let antwort = fragen(&testen::cloud_anbieter(), &Quellen::keine())
         .await
@@ -113,7 +113,7 @@ async fn keine_quellen_ueberspringt_die_besprechungspruefung_auch_bei_nur_lokal(
 
 #[tokio::test]
 async fn unbestimmte_quellen_sperren_cloud_ohne_transport() {
-    let server = mock(|_| RohAntwort::json("Antwort", "stop", 3, 2)).await;
+    let server = mock("m", |_| RohAntwort::json("Antwort", "stop", 3, 2)).await;
     let _cloud = testen::cloud_einrichten(&server.adresse(), false, &["m1"]);
     let fehler = fragen(&testen::cloud_anbieter(), &Quellen::unbestimmt())
         .await
@@ -128,7 +128,7 @@ async fn unbestimmte_quellen_sperren_cloud_ohne_transport() {
 
 #[tokio::test]
 async fn ohne_installierte_app_quelle_bleibt_cloud_gesperrt() {
-    let server = mock(|_| RohAntwort::json("Antwort", "stop", 3, 2)).await;
+    let server = mock("m", |_| RohAntwort::json("Antwort", "stop", 3, 2)).await;
     let _wache = testhaken::wache();
     testhaken::setze_cloud_proxy(&server.adresse());
     testhaken::setze_regelwerk(|_, _, _| Ok(()));
@@ -145,7 +145,7 @@ async fn ohne_installierte_app_quelle_bleibt_cloud_gesperrt() {
 
 #[tokio::test]
 async fn widerruf_wird_beim_naechsten_aufruf_frisch_geprueft() {
-    let server = mock(|_| RohAntwort::json("Antwort", "stop", 3, 2)).await;
+    let server = mock("m", |_| RohAntwort::json("Antwort", "stop", 3, 2)).await;
     let cloud = testen::cloud_einrichten(&server.adresse(), false, &[]);
     let provider = testen::cloud_anbieter();
     let quellen = Quellen::besprechung("m1");

@@ -745,7 +745,7 @@ mod tests {
     async fn nach_bestandener_vorpruefung_wird_aufgeloest_und_je_versuch_erneut_geprueft() {
         let _wache = testhaken::wache();
         let geprueft = regelwerk(None);
-        let server = mock(|_| RohAntwort::json("Antwort", "stop", 3, 2)).await;
+        let server = mock("m", |_| RohAntwort::json("Antwort", "stop", 3, 2)).await;
         let anbieter = anbieter("custom", &server.basis());
 
         let antwort = send_chat_completion_checked(
