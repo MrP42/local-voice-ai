@@ -137,12 +137,15 @@ export const InfoLine: React.FC<InfoLineProps> = ({ leading, trailing }) => {
                         `${num(usage.promptTokens)} / ${num(usage.completionTokens)}`,
                       ],
                       [t("voiceCall.info.cost"), costText.detail],
-                      [
-                        t("voiceCall.info.modelUsed"),
-                        ready?.llm
-                          ? `${ready.llm}${ready.llm_local && !usage.anyCloud ? ` · ${t("voiceCall.local")}` : ""}`
-                          : "–",
-                      ],
+                      // Aus der Antwort selbst, nicht vom Gesprächsbeginn: nach einem Wechsel stünde sonst das alte da.
+                      ...(usage.model
+                        ? [
+                            [
+                              t("voiceCall.info.modelUsed"),
+                              `${usage.model}${usage.local ? ` · ${t("voiceCall.local")}` : ""}`,
+                            ],
+                          ]
+                        : []),
                       [
                         t("voiceCall.info.firstSound"),
                         last

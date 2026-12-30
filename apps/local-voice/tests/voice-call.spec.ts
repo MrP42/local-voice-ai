@@ -6745,7 +6745,7 @@ test.describe("Kopfzeile: eine Zeile in jeder Breite", () => {
     await expect.poll(form).toBe(true);
   });
 
-  test("Info-Menü nennt verwendetes Modell und Zeit bis zum ersten Ton", async ({
+  test("Info-Menü nennt das Modell der letzten Antwort, auch nach einem Wechsel", async ({
     page,
   }) => {
     await install(page, "light", NUR_LOKAL);
@@ -6754,7 +6754,8 @@ test.describe("Kopfzeile: eine Zeile in jeder Breite", () => {
     await openPage(page);
     const lang = "anbieter/ein-sehr-langer-modellname-mit-vielen-teilen-27b-it";
     await setze(page, {
-      ready: { llm: lang, llm_local: false, warnings: [], warmup_ms: 0 },
+      // Stand vom Gesprächsbeginn: darf im Menü nie als Antwortmodell stehen.
+      ready: { llm: "Modell A", llm_local: true, warnings: [], warmup_ms: 0 },
       metrics: [900, 1500, 1200].map((firstSoundMs, turnId) => ({
         turnId,
         firstSoundMs,
@@ -6764,15 +6765,41 @@ test.describe("Kopfzeile: eine Zeile in jeder Breite", () => {
       })),
     });
     expect(await wortSichtbar(page, "Nur lokal")).toBe("sichtbar");
-    await page
-      .getByRole("button", { name: "Informationen zum Chat" })
-      .click();
+    const info = page.getByRole("button", { name: "Informationen zum Chat" });
     const tabelle = page.getByRole("table", {
       name: "Verbrauch dieses Gesprächs",
     });
-    await expect(
-      tabelle.getByRole("row", { name: /Verwendetes Modell/ }),
-    ).toContainText(lang);
+    const zeile = tabelle.getByRole("row", { name: /Modell der letzten Antwort/ });
+    const antwort = (model: string | null, local: boolean) => ({
+      prompt_tokens: 10,
+      completion_tokens: 5,
+      usage_event_ids: [] as number[],
+      usage_event_id: null,
+      provider_id: local ? "local" : "claude_cli",
+      model,
+      local,
+    });
+    const nachsehen = async (pruefen: () => Promise<void>) => {
+      await info.click();
+      await expect(tabelle).toBeVisible();
+      await pruefen();
+      await page.keyboard.press("Escape");
+      await expect(tabelle).toHaveCount(0);
+    };
+    // Noch keine Antwort: lieber keine Angabe.
+    await nachsehen(() => expect(zeile).toHaveCount(0));
+    await exchange(page, "Eins", "Antwort eins.", antwort("Modell A", true));
+    await nachsehen(() => expect(zeile).toContainText("Modell A · lokal"));
+    await exchange(page, "Zwei", "Antwort zwei.", antwort(lang, false));
+    await nachsehen(async () => {
+      await expect(zeile).toContainText(lang);
+      await expect(zeile).not.toContainText("lokal");
+    });
+    // Eine Antwort ohne Angabe lässt nicht das vorige Modell stehen.
+    await exchange(page, "Drei", "Antwort drei.", antwort(null, false));
+    await nachsehen(() => expect(zeile).toHaveCount(0));
+    await exchange(page, "Vier", "Antwort vier.", antwort(lang, false));
+    await info.click();
     await expect(
       tabelle.getByRole("row", { name: /Zeit bis zum ersten Ton/ }),
     ).toContainText("1,2 s · Median 1,2 s");
