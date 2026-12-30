@@ -563,6 +563,15 @@ fn ohne_tor_kein_kontext_im_code() {
                 assert!(!eltern.contains("projekte::kontext"));
                 continue;
             }
+            // Ebenso der Sprachdienst, dessen Typ in seinem eigenen Modul steht.
+            if rel == "sprachdienst/app.rs"
+                && zeile == "use super::kontext::{Konfig, Kontext, Meldung};"
+            {
+                let eigenes = code_von(&dateien, "sprachdienst/kontext.rs");
+                assert!(eigenes.contains("pub struct Kontext {"));
+                assert!(!eigenes.contains("projekte::"));
+                continue;
+            }
             assert!(
                 [
                     "projekte/dienst.rs",
@@ -1198,7 +1207,7 @@ async fn sprachdienst_agentenbruecke_workflows_herkunftsmatrix() {
 
 #[tokio::test]
 async fn bestand_wird_bis_zum_schreiben_wiederverwendet() {
-    use super::versandschutz::{Nachweis, TESTBESTAND, TESTPAUSE};
+    use super::versandschutz::{testfassung, Nachweis, TESTBESTAND, TESTPAUSE};
     use tokio::sync::Barrier;
     let (dir, _mdir, d, p) = versandumgebung().await;
     let lesen = || {
@@ -1207,15 +1216,26 @@ async fn bestand_wird_bis_zum_schreiben_wiederverwendet() {
             Nachweis::ohne().pruefen(),
         )
     };
-    drop(lesen().await.unwrap());
-    let pause = Arc::new(Barrier::new(2));
-    let zweiter = TESTPAUSE.scope((1, pause.clone(), pause), lesen());
-    drop(
-        tokio::time::timeout(std::time::Duration::from_secs(1), zweiter)
-            .await
-            .unwrap()
-            .unwrap(),
-    );
+    // Schreibt ein anderer Test zwischen den beiden Lesungen, ist eine neue Lesung richtig: dann wiederholen.
+    let mut wiederverwendet = false;
+    for _ in 0..200 {
+        let vorher = testfassung();
+        drop(lesen().await.unwrap());
+        let (erreicht, weiter) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+        tokio::select! {
+            r = TESTPAUSE.scope((1, erreicht.clone(), weiter), lesen()) => {
+                drop(r.unwrap());
+                wiederverwendet = true;
+                break;
+            }
+            _ = erreicht.wait() => assert_ne!(
+                testfassung(),
+                vorher,
+                "neu gelesen, obwohl niemand geschrieben hat"
+            ),
+        }
+    }
+    assert!(wiederverwendet, "der Bestand wurde nie wiederverwendet");
     d.seite_zuordnen(&p, "page_test").await.unwrap();
     assert!(lesen().await.is_err());
 }
