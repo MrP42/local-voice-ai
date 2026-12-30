@@ -12,7 +12,7 @@ import {
 import { toast } from "sonner";
 import { IconButton } from "../../ui/IconButton";
 import { PageShell } from "../../ui/PageShell";
-import { hatOffeneEntwuerfe, saveBeforeLeave } from "./notes/leaveGuard";
+import { hatOffeneEntwuerfe, ohneSichern, saveBeforeLeave } from "./notes/leaveGuard";
 import { PrepSlotContext } from "./people/prepSlot";
 import { usePersistentState } from "../../../hooks/usePersistentState";
 import { useRecordingActive } from "../../../hooks/useRecordingActive";
@@ -191,7 +191,7 @@ export const MeetingsSettings: React.FC = () => {
         weiter();
         return;
       }
-      const gesichert = await saveBeforeLeave();
+      const gesichert = await saveBeforeLeave(true);
       if (wechselRef.current !== wechsel || selectedRef.current?.id !== von)
         return;
       if (gesichert) {
@@ -208,8 +208,10 @@ export const MeetingsSettings: React.FC = () => {
               if (
                 wechselRef.current === wechsel &&
                 selectedRef.current?.id === von
-              )
+              ) {
+                ohneSichern();
                 weiter();
+              }
             },
           },
         },

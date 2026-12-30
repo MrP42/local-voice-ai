@@ -13,7 +13,7 @@
     "store:default",
     "process:default",
     "window-state:default",
-    "updater:default",
+    "updater:allow-check",
     "dialog:default",
     "global-shortcut:allow-is-registered",
     "global-shortcut:allow-register",

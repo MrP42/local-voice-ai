@@ -4475,6 +4475,12 @@
       "description": "The new version could not be downloaded or installed. The running version is unchanged.",
       "retry": "Try again"
     },
+    "updateGeaendert": "The update has changed in the meantime. Please confirm it again.",
+    "releaseFailed": {
+      "title": "The update lock is still active",
+      "description": "Recording, read aloud and voice calls can start again once it is released, after ten minutes at the latest.",
+      "retry": "Release lock"
+    },
     "preparing": "Preparing...",
     "checkForUpdates": "Check for updates",
     "portableUpdateTitle": "Manual update required",
@@ -6174,6 +6180,8 @@
       "reloaded": "The AI notes were changed in the meantime (another window or a new run) and have been reloaded.",
       "leaveBlocked": "The AI notes could not be saved. The meeting stays open, please check your change.",
       "leaveAnyway": "Leave without saving",
+      "quitBlocked": "The AI notes could not be saved. Local Voice stays open, please check your change.",
+      "quitAnyway": "Quit without saving",
       "staleSources": "Sources outdated – regenerate. The transcript was rebuilt after these notes were created; the source references no longer match.",
       "audioGone": "The audio is no longer available. Clicking a source only jumps to the transcript.",
       "oldVersion": "Older version, view only. Pick the latest version to make changes.",
@@ -9203,7 +9211,21 @@
     }
   },
   "voiceCall": {
+    "aufnahmen": {
+      "titel": "Speech not recognized",
+      "text": "This spoken message could not be recognized. The recording is still in memory.",
+      "erneut": "Recognize again",
+      "zurueck": "Back",
+      "verwerfen": "Discard"
+    },
+    "speichern": {
+      "titel": "Message not saved",
+      "text": "The conversation could not be saved completely. The message is still in memory.",
+      "erneut": "Try again",
+      "trotzdem": "Hang up without saving"
+    },
     "fehler": {
+      "beenden_offen": "The conversation could not be saved completely. Local Voice stays open.",
       "titel": "No answer",
       "cli_missing": "The subscription program (Claude Code or Codex) isn't installed on this computer.",
       "cli_login": "The subscription program isn't signed in. Sign in once in your browser.",

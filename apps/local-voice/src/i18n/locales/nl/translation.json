@@ -1,6 +1,20 @@
 {
   "voiceCall": {
+    "aufnahmen": {
+      "titel": "Spraak niet herkend",
+      "text": "Dit gesproken bericht kon niet worden herkend. De opname staat nog in het geheugen.",
+      "erneut": "Opnieuw herkennen",
+      "zurueck": "Terug",
+      "verwerfen": "Verwijderen"
+    },
+    "speichern": {
+      "titel": "Bericht niet opgeslagen",
+      "text": "Het gesprek kon niet volledig worden opgeslagen. Het bericht staat nog in het geheugen.",
+      "erneut": "Opnieuw proberen",
+      "trotzdem": "Ophangen zonder opslaan"
+    },
     "fehler": {
+      "beenden_offen": "Het gesprek kon niet volledig worden opgeslagen. Local Voice blijft open.",
       "titel": "No answer",
       "cli_missing": "CLI is missing.",
       "cli_login": "CLI is not signed in.",
