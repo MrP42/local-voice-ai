@@ -283,8 +283,7 @@ export interface CallCallbacks {
   /** Der Schritt wurde durch eine Ergänzung ersetzt: seine Messung gilt nicht (lva#485). */
   onMetricsVerwerfen?(turnId: string): void;
   onError(message: string): void;
-  onCloud?(): void;
-  onUsage?(usage: CallUsageEvent, cloud: boolean, spaet: boolean): void;
+  onUsage?(usage: CallUsageEvent): void;
   /**
    * Werkzeug läuft / Hinweis des Orchestrators; `null` löscht die Werkzeugzeile. `auftrag`: das Werkzeug
    * gehört zum Denker eines offenen Auftrags im Hintergrund (nur ein Schritt seiner Anzeige).
@@ -675,9 +674,7 @@ interface Erkennung {
 
 export class VoiceCallEngine {
   private modellFehlerId: string | null = null;
-  /** Bis zur Verbrauchsmeldung, auch wenn der Textstrom schon abgemeldet ist. */
-  private readonly offeneAnfragen = new Map<string, boolean>();
-  /** Schritt → Ziel seiner letzten Anfrage (nur die jüngsten Schritte). */
+  /** Schritt → Ziel seiner am Limit gescheiterten Anfrage (nur die jüngsten Schritte). */
   private readonly versandziele = new Map<
     string,
     { anfrage: string; ziel: Promise<string | null> }
@@ -817,11 +814,7 @@ export class VoiceCallEngine {
           this.sentenceHandlers.delete(id);
         };
       },
-      onVersand: (id, local) => {
-        this.offeneAnfragen.set(id, !local);
-        if (!local) this.cb.onCloud?.();
-      },
-      onUsage: (u, id) => this.verbrauch(id, u),
+      onUsage: (u) => this.cb.onUsage?.(u),
       onStatus: (s) => this.statusWeiter(s),
       onFehler: (e, id, anfrage) => {
         const h = hinweisAusFehler(e);
@@ -1079,8 +1072,10 @@ export class VoiceCallEngine {
   }
 
   /**
-   * Das Ziel gehört zur Anfrage. Die Auswahl kann sich seit dem Absenden
-   * geändert haben. Kostenanzeige und Limit-Hinweis teilen sich die Abfrage.
+   * Wohin die gescheiterte Anfrage eines Schritts wirklich ging. Das weiß nur der Kern: Die Auswahl kann seit
+   * dem Absenden gewechselt haben. Gefragt wird einmal je Anfrage, je Schritt gilt
+   * die zuletzt gescheiterte; ohne Antwort `null` (keine Nutzung statt
+   * einer falschen).
    */
   private versandziel(id: string, anfrage: string): Promise<string | null> {
     const bekannt = this.versandziele.get(id);
@@ -1096,48 +1091,6 @@ export class VoiceCallEngine {
     const [aeltestes] = this.versandziele.keys();
     if (this.versandziele.size > 8) this.versandziele.delete(aeltestes);
     return ziel;
-  }
-
-  private verbrauch(id: string, usage: CallUsageEvent): void {
-    const cloud = this.offeneAnfragen.get(id);
-    if (cloud === undefined) return;
-    this.offeneAnfragen.delete(id);
-    this.cb.onUsage?.(usage, cloud, !this.sentenceHandlers.has(id));
-  }
-
-  private chatMitVersand(args: { requestId: string } & Record<string, unknown>) {
-    const id = args.requestId;
-    this.offeneAnfragen.set(id, false);
-    const chat = invoke<string>("voice_call_chat", args);
-    void this.pruefeVersand(id, chat);
-    return chat;
-  }
-
-  private async pruefeVersand(id: string, chat: Promise<string>): Promise<void> {
-    // Der Kern kann beim ersten Nachfragen noch Kontext vorbereiten. Nach
-    // dem Ende genügt eine letzte Abfrage, auch bei Fehler oder Abbruch.
-    let beendet = false;
-    const ende = chat.catch(() => "").then(() => {
-      beendet = true;
-    });
-    while (this.offeneAnfragen.has(id)) {
-      const letzte = beendet;
-      const ziel = await this.versandziel(id, id);
-      if (!this.offeneAnfragen.has(id)) return;
-      if (ziel !== null) {
-        if (ziel !== "local") {
-          this.offeneAnfragen.set(id, true);
-          this.cb.onCloud?.();
-        }
-        return;
-      }
-      if (letzte) return;
-      this.versandziele.delete(id);
-      await Promise.race([
-        ende,
-        new Promise<void>((resolve) => setTimeout(resolve, 250)),
-      ]);
-    }
   }
 
   /** Kontext für einen Schritt; `null`, wenn er nicht gilt (siehe `globalContext`). */
@@ -1377,7 +1330,6 @@ export class VoiceCallEngine {
   /** Neues Gespräch: der Verlauf, den die KI kennt, beginnt von vorn. */
   resetHistory(): void {
     this.generation++;
-    this.offeneAnfragen.clear();
     this.verwerfeAuftrag();
     this.session.invalidate();
     // Ein neues Gespräch beginnt mit der Auswahl, die inzwischen gilt (Rolle und Begrenzung gehören zum Beginn).
@@ -1467,15 +1419,7 @@ export class VoiceCallEngine {
         this.onContextRevoked();
         return;
       }
-      const { request_id: id, kind, usage } = e.payload;
-      const handler = this.sentenceHandlers.get(id);
-      if (
-        !handler &&
-        usage &&
-        (kind === "done" || kind === "failed" || kind === "usage")
-      )
-        this.verbrauch(id, usage);
-      handler?.(e.payload);
+      this.sentenceHandlers.get(e.payload.request_id)?.(e.payload);
     });
     await this.listening;
   }
@@ -2987,7 +2931,7 @@ export class VoiceCallEngine {
               return;
             }
             if (e.kind === "done" || e.kind === "failed") {
-              if (e.usage) this.verbrauch(id, e.usage);
+              if (e.usage) this.cb.onUsage?.(e.usage);
               finish();
             }
             if (e.kind !== "sentence") return;
@@ -3005,7 +2949,7 @@ export class VoiceCallEngine {
           run.conversationId = conversationId;
           this.ausgabeKey = { id: conversationId };
           let abgelehnt = false;
-          const chat = this.chatMitVersand({
+          const chat = invoke<string>("voice_call_chat", {
             requestId: id,
             messages,
             context,
@@ -3537,7 +3481,7 @@ export class VoiceCallEngine {
             return;
           }
           if ((e.kind === "done" || e.kind === "failed") && e.usage)
-            this.verbrauch(turn.id, e.usage);
+            this.cb.onUsage?.(e.usage);
           if (e.kind === "failed") turn.denkerFehler = true;
           if (e.kind === "done" || e.kind === "failed") finishStream();
           if (e.kind !== "sentence" || denkerTot()) return;
@@ -3547,7 +3491,7 @@ export class VoiceCallEngine {
         if (denkerTot()) return;
         this.schluesselDesLaufs(turn, { id: conversationId });
         let abgelehnt = false;
-        const chat = this.chatMitVersand({
+        const chat = invoke<string>("voice_call_chat", {
           requestId: turn.id,
           messages,
           context,

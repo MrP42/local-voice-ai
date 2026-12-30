@@ -37,11 +37,6 @@ function useCostTexts(cost: CallCost) {
         chip: t("voiceCall.cost.subscription"),
         detail: t("voiceCall.cost.subscriptionDetail"),
       };
-    case "local":
-      return {
-        chip: t("voiceCall.cost.local"),
-        detail: t("voiceCall.cost.localDetail"),
-      };
     case "usd": {
       const v = formatUsd(cost.usd, i18n.language);
       return { chip: `≈ ${v}`, detail: v };
@@ -52,7 +47,7 @@ function useCostTexts(cost: CallCost) {
         detail: t("voiceCall.cost.unknownDetail"),
       };
     default:
-      return { chip: null, detail: t("voiceCall.cost.none") };
+      return { chip: null, detail: null };
   }
 }
 
@@ -80,7 +75,7 @@ export const InfoLine: React.FC<InfoLineProps> = ({ leading, trailing }) => {
   const usage = useVoiceCallStore((s) => s.usage);
   const llm = useActiveLlm();
   const stt = useSttModelName();
-  const cost = useCallCost(usage, llm);
+  const cost = useCallCost(usage);
   const costText = useCostTexts(cost);
   const phase = useServerPhase();
   const { options, voiceValue } = useVoiceChoice(phase);
@@ -160,12 +155,14 @@ export const InfoLine: React.FC<InfoLineProps> = ({ leading, trailing }) => {
                         t("voiceCall.info.recognitionVoice"),
                         `${stt ?? "–"} · ${voiceLabel}`,
                       ],
-                    ].map(([k, v]) => (
-                      <tr key={k} className="border-t border-mid-gray/20">
-                        <td className="py-1 pe-3">{k}</td>
-                        <td className="py-1 text-end text-text/85">{v}</td>
-                      </tr>
-                    ))}
+                    ]
+                      .filter(([, v]) => v !== null)
+                      .map(([k, v]) => (
+                        <tr key={k} className="border-t border-mid-gray/20">
+                          <td className="py-1 pe-3">{k}</td>
+                          <td className="py-1 text-end text-text/85">{v}</td>
+                        </tr>
+                      ))}
                   </tbody>
                 </table>
               </div>
@@ -193,9 +190,6 @@ export const InfoLine: React.FC<InfoLineProps> = ({ leading, trailing }) => {
                 <span className="w-px h-3.5 bg-mid-gray/30 shrink-0" />
                 <span className="truncate" title={t("voiceCall.info.model")}>
                   {model}
-                  {ready?.llm_local && !usage.anyCloud
-                    ? ` · ${t("voiceCall.local")}`
-                    : ""}
                 </span>
               </span>
             )}

@@ -569,6 +569,8 @@ async function install(
               return null;
             }
             case "conversation_append_entry": {
+              if (w.__appendWarten)
+                await new Promise<void>((resolve) => (w.__appendWeiter = resolve));
               if (w.__failAppend) throw "Datenbank gesperrt.";
               const c = find(args.conversationId);
               const stored = {
@@ -1603,10 +1605,17 @@ const send = async (page: Page, text: string) => {
 
 test.describe("Gesprächskosten", () => {
   const modell = (page: Page) => page.getByTitle("Antwortmodell");
-  const lokal = (page: Page) => page.getByText("lokal · kostenlos");
-  const unbekannt = (page: Page) => page.getByText("Kosten nicht erfasst");
+  const abo = (page: Page) => page.getByText("Abo · keine API-Kosten");
+  const ohneKosten = async (page: Page) => {
+    await expect(modell(page)).not.toContainText("· lokal");
+    await expect(page.getByText("lokal · kostenlos")).toHaveCount(0);
+    await expect(page.getByText("Kosten nicht erfasst")).toHaveCount(0);
+    await expect(abo(page)).toHaveCount(0);
+    await expect(page.getByTestId("chat-kopfzeile")).not.toContainText("$");
+  };
 
   test.beforeEach(async ({ page }) => {
+    await fakeMicrophone(page);
     await install(page, "light", { settings: LOCAL_SPEAKER });
     await openPage(page);
     await page.evaluate(async () => {
@@ -1624,22 +1633,27 @@ test.describe("Gesprächskosten", () => {
       provider_id: "local",
       local: true,
     });
-    await expect(lokal(page)).toBeVisible();
-    await expect(modell(page)).toHaveText("Gemma · lokal");
+    await expect(page.getByText("150 Token")).toBeVisible();
+    await expect(modell(page)).toHaveText("Gemma");
+    await ohneKosten(page);
   });
 
-  async function cloud(page: Page) {
+  async function cloudWaehlen(page: Page) {
     await page.getByTestId("model-picker").click();
     await page.getByRole("menuitemradio", { name: /Sonnet/ }).click();
     await expect(page.getByTestId("model-picker")).toContainText("Sonnet");
+  }
+
+  async function cloud(page: Page) {
+    await cloudWaehlen(page);
     await page.evaluate(() => ((window as any).__chat = null));
     await send(page, "Zweite Frage");
     await expect.poll(() => page.evaluate(() => !!(window as any).__chat)).toBe(true);
-    await expect(unbekannt(page)).toBeVisible();
-    await expect(modell(page)).toHaveText("Gemma");
+    await ohneKosten(page);
+    expect(await calls(page, "voice_call_versandziel")).toHaveLength(0);
   }
 
-  test("Lokal, dann Cloud mit Abbruch nach dem ersten Textstück", async ({ page }) => {
+  async function abbruch(page: Page) {
     await cloud(page);
     await page.evaluate(() => {
       const w = window as any;
@@ -1653,23 +1667,40 @@ test.describe("Gesprächskosten", () => {
     await expect(page.getByRole("log").getByText("Teilantwort.")).toBeVisible();
     await page.getByRole("button", { name: "Antwort stoppen" }).click();
     await expect(page.getByRole("log").getByText("Teilantwort.")).toBeVisible();
-    await expect(lokal(page)).toHaveCount(0);
-    await expect(modell(page)).toHaveText("Gemma");
+    await ohneKosten(page);
+    await expect.poll(async () => (await calls(page, "conversation_append_entry")).length).toBe(4);
+    const { entry } = (await calls(page, "conversation_append_entry"))[3].args;
+    expect(entry.status).toBe("interrupted");
+    expect(entry.ext).toBeUndefined();
+  }
+
+  test("Lokal, dann Cloud mit Abbruch nach dem ersten Textstück", async ({ page }) => {
+    await abbruch(page);
     await page.getByRole("button", { name: "Informationen zum Chat" }).click();
-    await expect(page.getByRole("row", { name: /Kosten/ })).toContainText("nicht erfasst");
+    await expect(page.getByText("Token Eingabe / Ausgabe")).toBeVisible();
+    await expect(page.getByRole("row", { name: /Kosten/ })).toHaveCount(0);
+  });
+
+  test("Wiederöffnen nach Abbruch ohne Verbrauch", async ({ page }) => {
+    await abbruch(page);
+    await newChat(page).click();
+    await expect(emptyTitle(page)).toBeVisible();
+    await historyItem(page, "Erste Frage").click();
+    await expect(page.getByRole("log").getByText("Teilantwort.")).toBeVisible();
+    await expect(page.getByText("150 Token")).toBeVisible();
+    await ohneKosten(page);
   });
 
   test("Cloud mit Fehler ohne Verbrauch", async ({ page }) => {
     await cloud(page);
     await page.evaluate(() => (window as any).__chat.reject("voiceCall.fehler.netz"));
     await expect(page.getByTestId("projekt-hinweis")).toBeVisible();
-    await expect(unbekannt(page)).toBeVisible();
-    await expect(modell(page)).toHaveText("Gemma");
+    await ohneKosten(page);
   });
 
-  test("Nur lokal bleibt kostenlos", async ({ page }) => {
-    await expect(unbekannt(page)).toHaveCount(0);
+  test("Nur lokal zeigt Token ohne Kostenangabe", async ({ page }) => {
     await expect(page.getByText("150 Token")).toBeVisible();
+    await ohneKosten(page);
   });
 
   test("Neues Gespräch beginnt ohne Cloud-Verbrauch", async ({ page }) => {
@@ -1684,12 +1715,65 @@ test.describe("Gesprächskosten", () => {
         usage: { prompt_tokens: 50, completion_tokens: 5, local: false },
       });
     });
-    await expect(unbekannt(page)).toHaveCount(0);
     await expect(page.getByText(/\d+ Token/)).toHaveCount(0);
-    await expect(page.getByText("Abo · keine API-Kosten")).toBeVisible();
+    await ohneKosten(page);
   });
 
-  test("Später Verbrauch nach Abbruch zählt einmal", async ({ page }) => {
+  test("Gesprächswechsel während der Versand auf die Kennung wartet", async ({ page }) => {
+    await newChat(page).click();
+    await expect(emptyTitle(page)).toBeVisible();
+    await cloudWaehlen(page);
+    await page.evaluate(() => ((window as any).__appendWarten = true));
+    await send(page, "Noch eine Frage");
+    await page.waitForFunction(() => !!(window as any).__appendWeiter);
+    await expect(page.getByRole("button", { name: "Antwort stoppen" })).toBeVisible();
+    await newChat(page).click();
+    await expect(emptyTitle(page)).toBeVisible();
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__appendWarten = false;
+      w.__appendWeiter();
+    });
+    await exchange(page, "Neues Thema", "Neue Antwort.");
+    expect(await calls(page, "voice_call_chat")).toHaveLength(2);
+    await expect(page.getByText("150 Token")).toBeVisible();
+    await expect(abo(page)).toBeVisible();
+    expect(await calls(page, "voice_call_versandziel")).toHaveLength(0);
+  });
+
+  test("Verspäteter Verbrauch im laufenden Textstrom zählt einmal", async ({ page }) => {
+    await cloud(page);
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__chat.resolve("Cloud-Antwort.");
+    });
+    await expect(page.getByRole("button", { name: "Antwort stoppen" })).toBeVisible();
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__emit("voice-call", {
+        kind: "done",
+        request_id: w.__chat.args.requestId,
+        usage: {
+          prompt_tokens: 50,
+          completion_tokens: 5,
+          provider_id: "claude_cli",
+          local: false,
+        },
+      });
+    });
+    await expect(page.getByText("205 Token")).toBeVisible();
+    await expect(abo(page)).toBeVisible();
+    await expect(modell(page)).toHaveText("Gemma");
+    await expect(page.getByRole("log").getByText("Cloud-Antwort.")).toBeVisible();
+    await expect.poll(async () => (await calls(page, "conversation_append_entry")).length).toBe(4);
+    await newChat(page).click();
+    await expect(emptyTitle(page)).toBeVisible();
+    await historyItem(page, "Erste Frage").click();
+    await expect(page.getByText("205 Token")).toBeVisible();
+    await expect(abo(page)).toBeVisible();
+  });
+
+  test("Später Verbrauch nach Abbruch bleibt ohne Textstrom ungezählt", async ({ page }) => {
     await cloud(page);
     await page.getByRole("button", { name: "Antwort stoppen" }).click();
     await page.evaluate(() => {
@@ -1707,8 +1791,36 @@ test.describe("Gesprächskosten", () => {
       w.__emit("voice-call", event);
       w.__emit("voice-call", event);
     });
-    await expect(page.getByText("205 Token")).toBeVisible();
-    await expect(unbekannt(page)).toHaveCount(0);
+    await expect(page.getByText("150 Token")).toBeVisible();
+    await ohneKosten(page);
+  });
+
+  test("Neustart des Hauptgesprächs während einer Textantwort", async ({ page }) => {
+    const phone = page.locator(".workspace-status [data-call-button]");
+    await page.evaluate(async () => {
+      const pfad = "/src/stores/voiceCallStore.ts";
+      const { useVoiceCallStore: store } = await import(/* @vite-ignore */ pfad);
+      store.setState({ mainConversationId: store.getState().conversationId });
+      await store.getState().toggleMainCall();
+    });
+    await expect(phone).toHaveAttribute("data-state", "active");
+    await phone.click();
+    await expect(phone).toHaveAttribute("data-state", "idle");
+    await cloud(page);
+    await phone.click();
+    await expect(phone).toHaveAttribute("data-state", "active");
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__emit("voice-call", {
+        kind: "done",
+        request_id: w.__chat.args.requestId,
+        usage: { prompt_tokens: 50, completion_tokens: 5, local: false },
+      });
+      w.__chat.resolve("Alte Antwort.");
+    });
+    await expect(page.getByText("150 Token")).toBeVisible();
+    await expect(page.getByText("Alte Antwort.")).toHaveCount(0);
+    await ohneKosten(page);
   });
 });
 

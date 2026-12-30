@@ -213,10 +213,6 @@ export interface CallUsage {
   calls: { subscription: number; local: number; api: number };
   providerId: string | null;
   local: boolean;
-  /** Mindestens ein Aufruf lief nicht lokal (Cloud oder Abo): „lokal“ zeigt die Infozeile dann nicht. */
-  anyCloud: boolean;
-  /** Cloud-Anfragen, deren Verbrauch noch fehlt. */
-  offeneCloudAnfragen: number;
 }
 
 const EMPTY_USAGE: CallUsage = {
@@ -227,19 +223,13 @@ const EMPTY_USAGE: CallUsage = {
   calls: { subscription: 0, local: 0, api: 0 },
   providerId: null,
   local: false,
-  anyCloud: false,
-  offeneCloudAnfragen: 0,
 };
 
 /** Mikrofon offen (Anruf läuft oder startet gerade)? */
 const callRunning = (state: CallState): boolean => state !== "idle";
 
 /** Verbrauch einer weiteren Antwort zum Gesprächsverbrauch addieren. */
-function addUsage(
-  usage: CallUsage,
-  u: CallUsageEvent,
-  cloud = false,
-): CallUsage {
+function addUsage(usage: CallUsage, u: CallUsageEvent): CallUsage {
   const ids =
     u.usage_event_ids ?? (u.usage_event_id != null ? [u.usage_event_id] : []);
   const subscription = SUBSCRIPTION_PROVIDERS.has(u.provider_id ?? "");
@@ -259,8 +249,6 @@ function addUsage(
     },
     providerId: u.provider_id ?? usage.providerId,
     local: u.local ?? usage.local,
-    anyCloud: usage.anyCloud || u.local !== true,
-    offeneCloudAnfragen: usage.offeneCloudAnfragen - (cloud ? 1 : 0),
   };
 }
 
@@ -1041,17 +1029,9 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
                 }
               : {},
           ),
-        onCloud: () =>
-          set((s) => ({
-            usage: {
-              ...s.usage,
-              anyCloud: true,
-              offeneCloudAnfragen: s.usage.offeneCloudAnfragen + 1,
-            },
-          })),
-        onUsage: (u, cloud, spaet) => {
-          if (!spaet) pendingUsage = mergeUsage(pendingUsage, u);
-          set((s) => ({ usage: addUsage(s.usage, u, cloud) }));
+        onUsage: (u: CallUsageEvent) => {
+          pendingUsage = mergeUsage(pendingUsage, u);
+          set((s) => ({ usage: addUsage(s.usage, u) }));
         },
         onAssistentStand: (assistentStand) => set({ assistentStand }),
         onAufnahmeOffen: (a) => void aufnahmen.push(offeneAufnahme(a)),
