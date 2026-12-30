@@ -205,6 +205,10 @@ pub(crate) fn delete_audio(
     // des Auftrags quittieren; bis dahin bleibt der Marker für den nächsten Lauf.
     let writing = super::job::global().is_running(id);
     let (deleted, complete) = remove_tracks(store, id, removal, app);
+    // lva#1344: auch die Kopien der Aufnahmen, aus denen importiert wurde.
+    let (kopien, ohne_rest) = super::aufnahmequellen::kopien_loeschen(store, id);
+    let ohne_rest = ohne_rest && (!withdrawn || super::aufnahmequellen::nach_loeschen(store));
+    let (deleted, complete) = (deleted + kopien, complete && ohne_rest);
     // Sicherungen vor Migrationen tragen widerrufene Inhalte weiter (Codex H2).
     let backups = !withdrawn || store.remove_migration_backups().is_ok();
     let complete = complete && backups && !writing && !super::job::global().is_running(id);
@@ -289,6 +293,8 @@ pub(crate) fn start(app: &tauri::AppHandle, store: &std::sync::Arc<MeetingStore>
         };
         prepared |= deadlines.is_ok();
         cleaned = cleaned || cleanup_temporary(&store).is_ok();
+        // lva#1344: Kopien geloeschter Gespraeche, die beim Loeschen noch in Gebrauch waren.
+        let _ = super::aufnahmequellen::nachholen(&store);
         // Sweep one tick ahead so the polling interval does not extend the cap.
         if sweep(&store, chrono::Utc::now().timestamp() + 10, Some(&app)).is_err()
             || deadlines.is_err()

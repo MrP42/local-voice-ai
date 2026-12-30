@@ -101,7 +101,12 @@ fn windows_1252(byte: u8) -> char {
 
 /// Text einer Datei. Fehler: `text_unreadable`, `text_too_long`, `text_empty`.
 pub fn read_file(path: &Path) -> Result<TextTranscript, String> {
-    let file = std::fs::File::open(path).map_err(|_| "text_unreadable")?;
+    // Schutz wie bei Aufnahmen: kein Netzpfad, keine Verknuepfung, kein Abruf aus der Cloud.
+    let _sperre = crate::ablage::eintrag::abruf_sperren();
+    if _sperre.fehlt() {
+        return Err("text_unreadable".into());
+    }
+    let file = super::aufnahmequellen::text_oeffnen(path).map_err(|_| "text_unreadable")?;
     let ext = extension(path).unwrap_or_default();
     let text = if ext == "docx" {
         let mut archive = zip::ZipArchive::new(file).map_err(|_| "text_unreadable")?;
@@ -304,6 +309,21 @@ mod tests {
             read_file(&dir.path().join("fehlt.txt")).unwrap_err(),
             "text_unreadable"
         );
+        // Ein Pfad ins Netz und eine Verknuepfung werden gar nicht erst geoeffnet.
+        assert_eq!(
+            read_file(Path::new(r"\\server\freigabe\a.txt")).unwrap_err(),
+            "text_unreadable"
+        );
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.txt");
+            std::os::unix::fs::symlink(&p, &link).unwrap();
+            assert_eq!(read_file(&link).unwrap_err(), "text_unreadable");
+            let ordner = dir.path().join("ordner");
+            std::os::unix::fs::symlink(dir.path(), &ordner).unwrap();
+            let ueber = ordner.join(p.file_name().unwrap());
+            assert_eq!(read_file(&ueber).unwrap_err(), "text_unreadable");
+        }
     }
 
     #[test]

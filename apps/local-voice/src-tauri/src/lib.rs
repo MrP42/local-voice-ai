@@ -2384,6 +2384,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::meeting_sources::meeting_sources_remove,
             commands::meeting_sources::meeting_sources_auto_set,
             commands::meeting_sources::meeting_sources_auto_status,
+            commands::meeting_sources::meeting_consent_basis,
             commands::meeting_sources::meeting_sources_scan,
             commands::meeting_sources::meeting_sources_check,
             commands::meeting_sources::meeting_sources_cancel,

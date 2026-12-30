@@ -1,9 +1,12 @@
 use super::storage::{self, Hash};
-use super::{media, Aufnahme, Auftrag, MeetingStore, Quelle, Result, Zeitquelle, Zustand};
+use super::{
+    loeschen, media, Aufnahme, Auftrag, MeetingStore, Quelle, Result, Zeitquelle, Zustand,
+};
 use crate::ablage::eintrag::{self, OeffnenArt, OeffnenFehler, Ordner, Roh, Urteil};
 use crate::managers::workflows::trigger::folder::{self, EntryState, HashGrenzen, Seen};
+use sha2::{Digest, Sha256};
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::ops::ControlFlow;
 use std::path::{Component, Path};
@@ -146,6 +149,57 @@ pub(super) fn eintraege(q: &Quelle) -> Result<Vec<Eintrag>> {
     Ok(liste)
 }
 
+/// Kennung einer Datei im Dateisystem, ohne Lesezugriff. Sie uebersteht das Umbenennen.
+pub(super) fn kennung_datei(p: &Path) -> Option<(u64, u64)> {
+    kennung(p).ok()
+}
+
+/// Kennung eines Ordners auf einem lokalen Laufwerk, ohne Netz, Verknuepfung oder Abruf.
+fn kennung_ordner(p: &Path) -> Option<(u64, u64)> {
+    let name = p.file_name()?;
+    verzeichnis(p).ok()?;
+    verzeichnis(p.parent()?).ok()?.kennung(name, art()).ok()
+}
+
+/// Derselbe Ordner? Ein Pfad ins Netz wird nur als Text verglichen, nie aufgerufen.
+pub(crate) fn gleicher_ordner(a: &Path, b: &Path) -> bool {
+    let text = |p: &Path| p.components().collect::<std::path::PathBuf>();
+    let (x, y) = (text(a), text(b));
+    x.as_os_str().eq_ignore_ascii_case(y.as_os_str())
+        || kennung_ordner(a).is_some_and(|k| kennung_ordner(b) == Some(k))
+}
+
+/// Oeffnet eine Textdatei unter demselben Schutz wie eine Aufnahme: nur lokale Laufwerke, keine
+/// Verknuepfung, kein Abruf aus der Cloud. Der Aufrufer haelt die Abrufsperre ueber das Lesen.
+pub(crate) fn text_oeffnen(p: &Path) -> Result<File> {
+    if !super::super::text_import::is_text(p) {
+        return Err("nicht_lesbar".into());
+    }
+    let dir = verzeichnis(p.parent().ok_or("pfad_ungueltig")?)?;
+    let r = eintrag::roh(p).map_err(|e| fehler(OeffnenFehler::Io(e)))?;
+    if folder::entry_state(&r) == EntryState::CloudOnly {
+        return Err("nur_online".into());
+    }
+    if !r.ist_datei() || r.urteil() != Urteil::Lesbar {
+        return Err("nicht_lesbar".into());
+    }
+    dir.datei_oeffnen(
+        p.file_name().ok_or("nicht_lesbar")?,
+        art(),
+        eintrag::reparse_urteil,
+    )
+    .map_err(fehler)
+}
+
+/// Ist die Aufnahme zu Ende geschrieben? `None`: das Format verraet es nicht.
+pub(super) fn vollstaendig(p: &Path) -> Result<Option<bool>> {
+    let _sperre = eintrag::abruf_sperren();
+    if _sperre.fehlt() {
+        return Err("nicht_lesbar".into());
+    }
+    media::vollstaendig(&mut oeffnen(p)?).map_err(|_| "nicht_lesbar".into())
+}
+
 fn eltern(p: &Path) -> Result<Arc<Ordner>> {
     if !format(p) || p.file_name().is_none() || !absolut(p) {
         return Err("nicht_lesbar".into());
@@ -220,6 +274,8 @@ struct Alt {
     pfad: String,
     dauer: Option<u64>,
     zustand: Zustand,
+    /// Anlage des Gespraechs in Sekunden.
+    angelegt: i64,
 }
 
 fn alt(store: &MeetingStore) -> Result<Vec<Alt>> {
@@ -233,7 +289,8 @@ fn alt(store: &MeetingStore) -> Result<Vec<Alt>> {
              WHERE source_path IS NOT NULL
          )
          SELECT m.id, m.title, p.source_path, p.duration_ms,
-                m.deleted_at IS NOT NULL, q.meeting_id IS NOT NULL
+                m.deleted_at IS NOT NULL OR m.audio_state = 'revoked',
+                q.meeting_id IS NOT NULL, m.created_at
          FROM quellen p JOIN meetings m ON p.meeting_id = m.id
          LEFT JOIN import_queue q ON q.meeting_id = m.id
          ORDER BY m.deleted_at IS NOT NULL, q.meeting_id IS NOT NULL, m.created_at, m.id, p.teil DESC"
@@ -254,6 +311,7 @@ fn alt(store: &MeetingStore) -> Result<Vec<Alt>> {
                 } else {
                     Zustand::Vorhanden
                 },
+                angelegt: row.get(6)?,
             })
         })
         .map_err(|_| "datenbank")?;
@@ -291,11 +349,38 @@ fn identifizieren(a: &mut Aufnahme, alt: &Alt, zustand: Zustand) {
     a.titel = Some(alt.titel.clone());
 }
 
-fn beurteilen(a: &mut Aufnahme, index: &HashMap<&str, &Alt>, ohne: &[&Alt]) {
-    if let Some(alt) = a.sha256.as_deref().and_then(|h| index.get(h)) {
+/// Ist die Datei am Pfad eines frueheren Imports noch dieselbe? `Some(true)`: belegt, denn sie ist
+/// aelter als das Gespraech und gleich lang. `Some(false)`: aelter, aber die Laenge ist unbekannt
+/// oder anders (etwa ein zugeschnittenes Gespraech). `None`: seither geaendert oder ersetzt.
+fn beleg(alt: &[&Alt], zeit: i64, dauer: Option<u64>) -> Option<bool> {
+    alt.iter()
+        .filter(|a| zeit.div_euclid(1000) < a.angelegt)
+        .map(|a| matches!((a.dauer, dauer), (Some(x), Some(y)) if x.abs_diff(y) <= 1000))
+        .max()
+}
+
+struct Bekannt<'a> {
+    /// Je Inhalt das Gespraech und ob die Zuordnung belegt ist.
+    index: HashMap<&'a str, (&'a Alt, bool)>,
+    geloescht: &'a BTreeSet<String>,
+    ohne: Vec<&'a Alt>,
+}
+
+fn beurteilen(a: &mut Aufnahme, bekannt: &Bekannt) {
+    let Some(sha) = a.sha256.as_deref() else {
+        return;
+    };
+    let treffer = bekannt.index.get(sha);
+    if let Some((alt, true)) = treffer {
         identifizieren(a, alt, alt.zustand);
+    } else if bekannt.geloescht.contains(sha) {
+        // Mehr als der Fingerabdruck ist von dem Gespraech nicht geblieben.
+        a.zustand = Zustand::Papierkorb;
+    } else if let Some((alt, _)) = treffer {
+        identifizieren(a, alt, Zustand::VermutlichVorhanden);
     } else if a.dauer_ms.is_some() && !a.name.is_empty() {
-        if let Some(alt) = ohne
+        if let Some(alt) = bekannt
+            .ohne
             .iter()
             .find(|alt| alt.dauer == a.dauer_ms && name(&alt.pfad) == a.name)
         {
@@ -361,28 +446,87 @@ fn lesen(
     Ok(())
 }
 
+/// Was der Abgleich ueber eine Datei frueherer Importe gelernt hat.
+enum Fund {
+    Lebend(String, Hash),
+    /// Quelle eines geloeschten Gespraechs: Pfad und, wenn belegt, der Inhalt.
+    Geloescht(String, Option<String>),
+}
+
+fn fund(pfad: &str, alt: &[&Alt], r: Roh, sha256: String, dauer_ms: Option<u64>) -> Option<Fund> {
+    let sicher = beleg(alt, r.zeit, dauer_ms)?;
+    if alt.iter().all(|a| a.zustand == Zustand::Papierkorb) {
+        return Some(Fund::Geloescht(pfad.into(), sicher.then_some(sha256)));
+    }
+    Some(Fund::Lebend(
+        pfad.into(),
+        Hash {
+            sha256,
+            original: pfad.into(),
+            groesse: r.groesse,
+            zeit: r.zeit,
+            dauer_ms,
+            vermutet: !sicher,
+        },
+    ))
+}
+
+fn merken(c: &mut storage::Cache, funde: &[Fund]) {
+    for f in funde {
+        match f {
+            Fund::Lebend(pfad, h) => {
+                c.eintraege.insert(pfad.clone(), h.clone());
+            }
+            Fund::Geloescht(pfad, sha) => {
+                c.beurteilt.insert(fingerabdruck(pfad));
+                c.geloescht.extend(sha.clone());
+            }
+        }
+    }
+}
+
+/// SHA-256 eines Namens oder Pfads: wiedererkennbar, ohne ihn zu speichern.
+pub(super) fn fingerabdruck(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
 pub(super) fn bestand(
-    dir: &Path,
     store: &MeetingStore,
     job: &Auftrag,
     kandidaten: Vec<Kandidat>,
 ) -> Result<Vec<Aufnahme>> {
+    loeschen::aufraeumen(store)?;
+    let dir = loeschen::ablage(store)?;
     let mut cache = storage::cache(dir)?;
     let alt = alt(store)?;
+    let mut je_pfad: BTreeMap<&str, Vec<&Alt>> = BTreeMap::new();
+    for a in &alt {
+        je_pfad.entry(&a.pfad).or_default().push(a);
+    }
     let mut pfade = HashSet::new();
     let kandidaten: Vec<_> = kandidaten
         .into_iter()
         .filter(|(p, _)| pfade.insert(p.clone()))
         .collect();
+    // Nur Dateien, die aelter sind als ihr Gespraech, koennen noch seine Quelle sein.
+    let mut offen = BTreeMap::new();
     let mut beobachtet = HashMap::new();
-    let gesamt = kandidaten.len() + alt.len();
+    for (p, gespraeche) in &je_pfad {
+        job.pruefen()?;
+        if cache.eintraege.contains_key(*p) || cache.beurteilt.contains(&fingerabdruck(p)) {
+            continue;
+        }
+        let r = roh(Path::new(p));
+        if r.as_ref()
+            .is_ok_and(|r| beleg(gespraeche, r.zeit, None).is_some())
+        {
+            offen.insert(p.to_string(), gespraeche);
+            beobachtet.insert(p.to_string(), r);
+        }
+    }
+    let gesamt = kandidaten.len() + offen.len();
     job.melden("bestand", 0, gesamt, 0);
-    let mut offen = alt
-        .iter()
-        .filter(|a| !cache.eintraege.contains_key(&a.pfad))
-        .map(|a| a.pfad.clone())
-        .collect::<HashSet<_>>();
-    for p in kandidaten.iter().map(|k| &k.0).chain(offen.iter()) {
+    for (p, _) in &kandidaten {
         job.pruefen()?;
         if !beobachtet.contains_key(p) {
             beobachtet.insert(p.clone(), roh(Path::new(p)));
@@ -395,7 +539,7 @@ pub(super) fn bestand(
             std::thread::sleep(Duration::from_millis(40));
         }
     }
-    let mut geaendert = false;
+    let mut funde = Vec::new();
     let mut ausgabe = Vec::new();
     let mut gesehen = HashSet::new();
     for (i, (pfad, quelle)) in kandidaten.into_iter().enumerate() {
@@ -407,67 +551,53 @@ pub(super) fn bestand(
                 a.zustand = Zustand::NurOnline;
             }
         }
-        if offen.remove(&a.pfad) {
-            if let (Ok(r), Some(sha256)) = (vor, &a.sha256) {
-                cache.eintraege.insert(
-                    a.pfad.clone(),
-                    Hash {
-                        sha256: sha256.clone(),
-                        original: a.pfad.clone(),
-                        groesse: r.groesse,
-                        zeit: r.zeit,
-                        dauer_ms: a.dauer_ms,
-                    },
-                );
-                geaendert = true;
-            }
+        if let (Some(alt), Ok(r), Some(sha)) = (offen.remove(&a.pfad), vor, &a.sha256) {
+            funde.extend(fund(&a.pfad, alt, *r, sha.clone(), a.dauer_ms));
         }
         if a.sha256.as_ref().is_none_or(|s| gesehen.insert(s.clone())) {
             ausgabe.push(a);
         }
         job.melden("bestand", i + 1, gesamt, 0);
     }
-    for (i, a) in alt.iter().enumerate() {
+    for (pfad, alt) in offen {
         job.pruefen()?;
-        let p = Path::new(&a.pfad);
-        if offen.remove(&a.pfad) {
-            if let Ok(r) = roh(p) {
-                if stabil(&beobachtet[&a.pfad], r, seit.elapsed()) {
-                    if let Ok(sha256) = messen(job, p, r, gesamt - alt.len() + i, gesamt) {
-                        cache.eintraege.insert(
-                            a.pfad.clone(),
-                            Hash {
-                                sha256,
-                                original: a.pfad.clone(),
-                                groesse: r.groesse,
-                                zeit: r.zeit,
-                                dauer_ms: a.dauer,
-                            },
-                        );
-                        geaendert = true;
-                    }
-                }
-            }
+        let vor = &beobachtet[&pfad];
+        let mut a = neu(pfad, None);
+        // Nicht lesbar: der naechste Abgleich versucht es wieder.
+        let gelesen = lesen(&mut a, job, vor, seit.elapsed(), gesamt, gesamt).is_ok();
+        if let (true, Ok(r), Some(sha)) = (gelesen, vor, a.sha256) {
+            funde.extend(fund(&a.pfad, alt, *r, sha, a.dauer_ms));
         }
-        job.melden("bestand", gesamt - alt.len() + i + 1, gesamt, 0);
     }
     job.pruefen()?;
-    let mut index = HashMap::new();
-    let mut ohne = Vec::new();
-    for a in &alt {
+    merken(&mut cache, &funde);
+    let mut bekannt = Bekannt {
+        index: HashMap::new(),
+        geloescht: &cache.geloescht,
+        ohne: Vec::new(),
+    };
+    for a in alt.iter().filter(|a| a.zustand != Zustand::Papierkorb) {
         if let Some(h) = cache.eintraege.get(&a.pfad) {
-            index.entry(h.sha256.as_str()).or_insert(a);
+            let e = bekannt
+                .index
+                .entry(h.sha256.as_str())
+                .or_insert((a, !h.vermutet));
+            if !e.1 && !h.vermutet {
+                *e = (a, true);
+            }
         } else {
-            ohne.push(a);
+            bekannt.ohne.push(a);
         }
     }
     for a in &mut ausgabe {
         if a.zustand == Zustand::Neu {
-            beurteilen(a, &index, &ohne);
+            beurteilen(a, &bekannt);
         }
     }
-    if geaendert {
-        storage::cache_schreiben(dir, &cache)?;
+    if !funde.is_empty() {
+        storage::cache_aendern(dir, |c| merken(c, &funde))?;
+        // Ein Gespraech, das waehrenddessen geloescht wurde, nimmt seinen Eintrag mit.
+        loeschen::vormerken();
     }
     Ok(ausgabe)
 }

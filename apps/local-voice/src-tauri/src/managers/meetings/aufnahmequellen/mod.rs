@@ -3,6 +3,7 @@
 //! nur fuer die Laufzeit eines Befehls, auch bei Abbruch des wartenden Clients.
 
 mod automatik;
+mod loeschen;
 mod media;
 mod scan;
 mod storage;
@@ -200,32 +201,53 @@ impl Auftrag {
 }
 
 pub use automatik::{auto_stand, automatik_setzen, AutoStand, Automatik};
+pub(crate) use loeschen::{kopien_loeschen, nach_loeschen, nachholen};
+pub(crate) use scan::{gleicher_ordner, text_oeffnen};
 pub use storage::{entfernen, liste, speichern};
 pub use transfer::{alle, auswahl};
+
+/// Schluessel in `meetings.metadata_json`: worauf die Einwilligung eines Imports beruht.
+const EINWILLIGUNG: &str = "import_consent";
+
+/// Kennzeichnung eines Gespraechs, das die Automatik geladen hat: die Einwilligung stammt aus
+/// der dauerhaften Bestaetigung fuer den Ordner, nicht aus einer Bestaetigung fuer diese
+/// Aufnahme. Sie ist keine Einzelfreigabe fuer die Verarbeitung durch eine KI.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct Ordnerbestaetigung {
+    pub quelle_id: String,
+    pub quelle_name: String,
+    pub bestaetigt_ms: i64,
+}
+
+pub fn ordnerbestaetigung(store: &MeetingStore, id: &str) -> Result<Option<Ordnerbestaetigung>> {
+    Ok(store
+        .metadata_json(id)
+        .map_err(|_| "datenbank")?
+        .and_then(|m| serde_json::from_value(m.get(EINWILLIGUNG)?.clone()).ok()))
+}
+
+/// Einmal beim Start: Reste abgebrochener Importe und geloeschter Gespraeche.
+pub fn aufraeumen(store: &MeetingStore) -> Result<()> {
+    Auftrag::neu(automatik::AUFTRAG.into(), None)?.ausfuehren(|| loeschen::aufraeumen(store))
+}
 
 pub fn bestand(dir: &Path, store: &MeetingStore, job: &Auftrag, ids: &[String]) -> Result<Bestand> {
     let quellen = storage::quellen(dir, ids)?;
     let kandidaten = scan::ordner(&quellen, job)?;
-    pruefen(dir, store, job, kandidaten)
+    pruefen(store, job, kandidaten)
 }
 
-pub fn pfade(
-    dir: &Path,
-    store: &MeetingStore,
-    job: &Auftrag,
-    pfade: Vec<String>,
-) -> Result<Bestand> {
+pub fn pfade(store: &MeetingStore, job: &Auftrag, pfade: Vec<String>) -> Result<Bestand> {
     let kandidaten = pfade.into_iter().map(|pfad| (pfad, None)).collect();
-    pruefen(dir, store, job, kandidaten)
+    pruefen(store, job, kandidaten)
 }
 
 fn pruefen(
-    dir: &Path,
     store: &MeetingStore,
     job: &Auftrag,
     kandidaten: Vec<scan::Kandidat>,
 ) -> Result<Bestand> {
-    let aufnahmen = scan::bestand(dir, store, job, kandidaten)?;
+    let aufnahmen = scan::bestand(store, job, kandidaten)?;
     let mut neu: Vec<_> = aufnahmen
         .iter()
         .filter(|a| a.zustand == Zustand::Neu && a.beginn_ms.is_some())

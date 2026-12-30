@@ -1,19 +1,23 @@
 //! K2 (lva#1344): neue Aufnahmen eines Ordners von selbst importieren.
 //!
 //! Ein Takt listet nur auf (Name, Groesse, Zeit) und vergleicht mit dem gemerkten Stand;
-//! gelesen wird allein, was neu ist und zwischen zwei Takten gleich blieb.
+//! gelesen wird allein, was neu ist, eine Weile ruhte und vollstaendig aussieht.
 //! Genau einmal je Inhalt: Der Bestand (`scan::bestand`) erkennt vorhandene Gespraeche am
 //! SHA-256. Dazu merkt sich `erledigt` jeden Inhalt, damit ein endgueltig geloeschtes
 //! Gespraech nicht wiederkommt. Gemerkt wird nach dem Einreihen: stirbt die App dazwischen,
 //! findet der naechste Takt das Gespraech im Bestand und holt den Vermerk nach.
 
-use super::storage::{self, Stand};
-use super::{scan, transfer, Auftrag, MeetingStore, Quelle, Result, Zustand};
+use super::storage::{self, Marke, Stand};
+use super::transfer::{self, Neu};
+use super::{
+    scan, Auftrag, MeetingStore, Ordnerbestaetigung, Quelle, Result, Zustand, EINWILLIGUNG,
+};
 use serde::Serialize;
 use specta::Type;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 use tauri::AppHandle;
 
 /// Auftragskennung des Taktes. Befehle des Nutzers brechen ihn ab und gehen vor.
@@ -52,8 +56,20 @@ fn anzeigen(id: &str, f: impl FnOnce(&mut AutoStand)) {
 
 /// Kennzeichen einer Datei ohne Lesezugriff. Beim Umbenennen und beim Laden aus der Cloud
 /// bleibt es gleich.
-fn marke(r: &scan::Eintrag) -> String {
-    format!("{}:{}", r.groesse, r.zeit)
+fn stand(groesse: u64, zeit: i64) -> String {
+    format!("{groesse}:{zeit}")
+}
+
+fn marke(e: &scan::Eintrag) -> Marke {
+    Marke {
+        stand: stand(e.groesse, e.zeit),
+        kennung: scan::kennung_datei(Path::new(&e.pfad)),
+    }
+}
+
+/// Unter diesem Schluessel steht eine Datei im gemerkten Stand: nie mit ihrem Namen.
+fn schluessel(quelle_id: &str, name: &str) -> String {
+    scan::fingerabdruck(&format!("{quelle_id}\0{name}"))
 }
 
 /// Schaltet die Automatik einer Quelle. Beim Einschalten gilt der Bestand als bekannt, ausser
@@ -66,6 +82,7 @@ pub fn automatik_setzen(
     bestaetigt: bool,
 ) -> Result<Quelle> {
     super::abbrechen(AUFTRAG);
+    let _schalter = storage::schalter();
     let mut quelle = storage::quellen(dir, &[id.to_string()])?
         .pop()
         .ok_or("quelle_fehlt")?;
@@ -78,7 +95,7 @@ pub fn automatik_setzen(
         } else {
             scan::eintraege(&quelle)?
                 .into_iter()
-                .map(|e| (e.name.clone(), marke(&e)))
+                .map(|e| (schluessel(id, &e.name), marke(&e)))
                 .collect()
         };
         storage::stand_aendern(dir, |s| {
@@ -96,10 +113,57 @@ pub fn automatik_setzen(
     Ok(quelle)
 }
 
-/// Gedaechtnis zwischen zwei Takten: was zuletzt wie gesehen wurde.
-#[derive(Default)]
+/// So lange muss eine fertig geschriebene Aufnahme unveraendert liegen.
+const RUHE: Duration = Duration::from_secs(30);
+/// Und so lange, wenn ihr Format nicht verraet, ob sie fertig ist.
+const RUHE_UNGEWISS: Duration = Duration::from_secs(120);
+
+/// Gedaechtnis zwischen zwei Takten: was zuletzt wie gesehen wurde, und seit wann.
 pub struct Automatik {
-    gesehen: HashMap<(String, String), String>,
+    gesehen: HashMap<(String, String), (String, Instant)>,
+    pub(super) ruhe: Duration,
+    pub(super) ruhe_ungewiss: Duration,
+}
+
+impl Default for Automatik {
+    fn default() -> Self {
+        Self {
+            gesehen: HashMap::new(),
+            ruhe: RUHE,
+            ruhe_ungewiss: RUHE_UNGEWISS,
+        }
+    }
+}
+
+struct Kandidat {
+    schluessel: String,
+    pfad: String,
+    marke: Marke,
+}
+
+/// Letzte Pruefung vor dem Einreihen: noch eingeschaltet, mit derselben Bestaetigung? Die Sperre
+/// haelt das Umschalten auf, bis die Aufnahmen eingereiht sind.
+pub(super) fn freigeben(
+    dir: &Path,
+    job: &Auftrag,
+    q: &Quelle,
+) -> Result<Option<MutexGuard<'static, ()>>> {
+    let sperre = storage::schalter();
+    job.pruefen()?;
+    if crate::model_lifecycle::is_exiting() {
+        return Err("abgebrochen".into());
+    }
+    let gilt = storage::liste(dir)?.iter().any(|x| {
+        x.id == q.id
+            && x.automatisch
+            && x.pfad == q.pfad
+            && x.dauerbestaetigt_ms == q.dauerbestaetigt_ms
+    });
+    if gilt {
+        Ok(Some(sperre))
+    } else {
+        Err("ausgeschaltet".into())
+    }
 }
 
 impl Automatik {
@@ -112,6 +176,11 @@ impl Automatik {
         app: Option<&AppHandle>,
         belegt: &dyn Fn(&Path) -> bool,
     ) -> Result<Vec<String>> {
+        // Ab hier abbrechbar, auch waehrend nur aufgelistet wird.
+        let job = match Auftrag::neu(AUFTRAG.into(), app.cloned()) {
+            Err(e) if e == "beschaeftigt" => return Ok(Vec::new()),
+            job => job?,
+        };
         let quellen: Vec<Quelle> = storage::liste(dir)?
             .into_iter()
             .filter(|q| q.automatisch)
@@ -126,11 +195,12 @@ impl Automatik {
             let ergebnis = if belegt(Path::new(&q.pfad)) {
                 Err("ordner_im_ablauf".into())
             } else {
-                self.quelle(dir, store, app, q, &mut neu)
+                self.quelle(dir, store, &job, q, &mut neu)
             };
             match ergebnis {
                 // Der Nutzer geht vor, oder die App endet: der naechste Takt macht weiter.
-                Err(e) if e == "abgebrochen" || e == "beschaeftigt" => {}
+                Err(e)
+                    if matches!(e.as_str(), "abgebrochen" | "beschaeftigt" | "ausgeschaltet") => {}
                 ergebnis => anzeigen(&q.id, |s| {
                     s.geprueft_ms = Some(chrono::Utc::now().timestamp_millis());
                     s.fehler = ergebnis.err();
@@ -144,52 +214,82 @@ impl Automatik {
         &mut self,
         dir: &Path,
         store: &MeetingStore,
-        app: Option<&AppHandle>,
+        job: &Auftrag,
         q: &Quelle,
         neu: &mut Vec<String>,
     ) -> Result<()> {
+        job.pruefen()?;
         let eintraege = scan::eintraege(q)?;
         let bekannt = storage::stand(dir)?
             .quellen
             .remove(&q.id)
             .unwrap_or_default();
-        let da: HashSet<&str> = eintraege.iter().map(|e| e.name.as_str()).collect();
-        // Bekannt ist derselbe Name mit derselben Marke, sonst eine umbenannte Datei: gleiche
-        // Marke, und der alte Name ist weg.
-        let umbenannt: HashSet<&str> = bekannt
+        let da: HashSet<String> = eintraege
             .iter()
-            .filter(|(name, _)| !da.contains(name.as_str()))
-            .map(|(_, m)| m.as_str())
+            .map(|e| schluessel(&q.id, &e.name))
+            .collect();
+        // Umbenannt ist eine Datei nur, wenn der alte Name weg ist und es im Dateisystem
+        // nachweislich dieselbe ist. Gleiche Groesse und Zeit allein beweisen das nicht.
+        let verschwunden: Vec<&Marke> = bekannt
+            .iter()
+            .filter(|(name, m)| m.kennung.is_some() && !da.contains(*name))
+            .map(|(_, m)| m)
             .collect();
         self.gesehen
-            .retain(|(id, name), _| *id != q.id || da.contains(name.as_str()));
+            .retain(|(id, name), _| *id != q.id || da.contains(name));
         let mut kandidaten = Vec::new();
         let mut merken = BTreeMap::new();
-        let mut nur_online = 0;
+        let (mut nur_online, mut nicht_lesbar) = (0, 0);
         for e in &eintraege {
-            let m = marke(e);
-            if bekannt.get(&e.name) == Some(&m) {
+            let name = schluessel(&q.id, &e.name);
+            let jetzt = stand(e.groesse, e.zeit);
+            if bekannt.get(&name).is_some_and(|m| m.stand == jetzt) {
                 continue;
             }
-            if umbenannt.contains(m.as_str()) {
-                merken.insert(e.name.clone(), m);
+            let m = marke(e);
+            if verschwunden.contains(&&m) {
+                merken.insert(name, m);
                 continue;
             }
             if e.nur_online {
                 nur_online += 1;
                 continue;
             }
-            // Erst wenn sie einen ganzen Takt lang gleich blieb, ist die Datei fertig.
-            let vorher = self
+            let gesehen = self
                 .gesehen
-                .insert((q.id.clone(), e.name.clone()), m.clone());
-            if vorher.as_ref() == Some(&m) {
-                kandidaten.push((e.name.clone(), e.pfad.clone(), m));
+                .entry((q.id.clone(), name.clone()))
+                .or_insert_with(|| (String::new(), Instant::now()));
+            if gesehen.0 != jetzt {
+                *gesehen = (jetzt, Instant::now());
+                continue;
             }
+            let ruht = gesehen.1.elapsed();
+            if ruht < self.ruhe {
+                continue;
+            }
+            match scan::vollstaendig(Path::new(&e.pfad)) {
+                Ok(Some(true)) => {}
+                Err(e) if e == "nur_online" => {
+                    nur_online += 1;
+                    continue;
+                }
+                // Noch nicht fertig, oder das Format verraet es nicht.
+                _ if ruht < self.ruhe_ungewiss => continue,
+                Ok(None) => {}
+                Ok(Some(false)) | Err(_) => {
+                    nicht_lesbar += 1;
+                    continue;
+                }
+            }
+            kandidaten.push(Kandidat {
+                schluessel: name,
+                pfad: e.pfad.clone(),
+                marke: m,
+            });
         }
         anzeigen(&q.id, |s| {
             s.nur_online = nur_online;
-            s.nicht_lesbar = 0;
+            s.nicht_lesbar = nicht_lesbar;
         });
         if !merken.is_empty() {
             Self::vermerken(dir, &q.id, merken, None)?;
@@ -197,8 +297,7 @@ impl Automatik {
         if kandidaten.is_empty() {
             return Ok(());
         }
-        let job = Auftrag::neu(AUFTRAG.into(), app.cloned())?;
-        job.ausfuehren(|| Self::laden(dir, store, &job, q, kandidaten, neu))
+        job.ausfuehren(|| Self::laden(dir, store, job, q, kandidaten, neu))
     }
 
     fn laden(
@@ -206,29 +305,35 @@ impl Automatik {
         store: &MeetingStore,
         job: &Auftrag,
         q: &Quelle,
-        kandidaten: Vec<(String, String, String)>,
+        kandidaten: Vec<Kandidat>,
         neu: &mut Vec<String>,
     ) -> Result<()> {
         let pfade = kandidaten
             .iter()
-            .map(|(_, pfad, _)| (pfad.clone(), Some(q.id.clone())))
+            .map(|k| (k.pfad.clone(), Some(q.id.clone())))
             .collect();
-        let liste = scan::bestand(dir, store, job, pfade)?;
+        let liste = scan::bestand(store, job, pfade)?;
         // Was der Bestand weglaesst, hat denselben Inhalt wie eine andere Datei der Liste.
         let doppelt: BTreeMap<_, _> = kandidaten
             .iter()
-            .filter(|(_, pfad, _)| !liste.iter().any(|a| a.pfad == *pfad))
-            .map(|(name, _, m)| (name.clone(), m.clone()))
+            .filter(|k| !liste.iter().any(|a| a.pfad == k.pfad))
+            .map(|k| (k.schluessel.clone(), k.marke.clone()))
             .collect();
         let mut fehler = None;
         let mut offen = false;
         for a in liste {
             job.pruefen()?;
-            let marke = kandidaten
-                .iter()
-                .filter(|(_, pfad, _)| *pfad == a.pfad)
-                .map(|(name, _, m)| (name.clone(), m.clone()))
-                .collect();
+            let Some(k) = kandidaten.iter().find(|k| k.pfad == a.pfad) else {
+                continue;
+            };
+            // Seit der Pruefung auf Vollstaendigkeit weitergeschrieben: der naechste Takt.
+            if scan::roh(Path::new(&a.pfad))
+                .is_ok_and(|r| stand(r.groesse, r.zeit) != k.marke.stand)
+            {
+                offen = true;
+                continue;
+            }
+            let marke = BTreeMap::from([(k.schluessel.clone(), k.marke.clone())]);
             let sha = a.sha256.clone();
             match a.zustand {
                 Zustand::NurOnline | Zustand::NichtLesbar => {
@@ -239,38 +344,43 @@ impl Automatik {
                     continue;
                 }
                 Zustand::Neu => {
-                    let stand = storage::stand(dir)?;
-                    if !sha.as_ref().is_some_and(|h| stand.erledigt.contains(h)) {
-                        // Ausgeschaltet oder entfernt, waehrend geprueft wurde?
-                        let Some(q) = storage::liste(dir)?
-                            .into_iter()
-                            .find(|x| x.id == q.id && x.automatisch)
-                        else {
-                            return Ok(());
-                        };
-                        let zeit = q.dauerbestaetigt_ms.ok_or("einwilligung_fehlt")?;
+                    let erledigt = storage::stand(dir)?.erledigt;
+                    if !sha.as_ref().is_some_and(|h| erledigt.contains(h)) {
+                        let bestaetigt_ms = q.dauerbestaetigt_ms.ok_or("einwilligung_fehlt")?;
                         // Ein geloeschtes Projekt haelt die Aufnahme nicht auf.
-                        let projekt = match q.projekt_id {
+                        let projekt = match &q.projekt_id {
                             Some(id) => store
                                 .folders_list()
                                 .map_err(|_| "datenbank")?
                                 .iter()
-                                .any(|o| o.id == id)
-                                .then_some(id),
+                                .any(|o| o.id == *id)
+                                .then(|| id.clone()),
                             None => None,
                         };
-                        let paar = vec![(a, projekt)];
-                        match transfer::laden(dir, store, job, paar, false, zeit / 1000) {
+                        let bestaetigung = Ordnerbestaetigung {
+                            quelle_id: q.id.clone(),
+                            quelle_name: q.name.clone(),
+                            bestaetigt_ms,
+                        };
+                        let eine = vec![Neu {
+                            aufnahme: a,
+                            projekt,
+                            metadaten: Some(serde_json::json!({ EINWILLIGUNG: bestaetigung })),
+                        }];
+                        let zeit = bestaetigt_ms / 1000;
+                        match transfer::laden(store, job, eine, false, zeit, &|| {
+                            freigeben(dir, job, q)
+                        }) {
                             Ok(ids) => {
                                 anzeigen(&q.id, |s| s.geladen += ids.len() as u32);
                                 neu.extend(ids);
                             }
+                            Err(e) if e == "abgebrochen" || e == "ausgeschaltet" => return Err(e),
                             // Eine schlechte Datei haelt die anderen nicht auf.
-                            Err(e) if e != "abgebrochen" => {
+                            Err(e) => {
                                 fehler = Some(e);
                                 continue;
                             }
-                            Err(e) => return Err(e),
                         }
                     }
                 }
@@ -293,7 +403,7 @@ impl Automatik {
     fn vermerken(
         dir: &Path,
         id: &str,
-        marken: BTreeMap<String, String>,
+        marken: BTreeMap<String, Marke>,
         sha: Option<String>,
     ) -> Result<()> {
         storage::stand_aendern(dir, |s: &mut Stand| {

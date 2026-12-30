@@ -437,6 +437,8 @@ pub async fn meetings_delete(app: tauri::AppHandle, meeting_id: String) -> Resul
     indexer::submit(&app, IndexJob::Deleted(meeting_id.clone())); // M4-P4b
     super::meeting_voiceprint::forget_meeting(&meeting_id); // Stimmprofile 2a
     delete_audio_files(&paths);
+    // lva#1344: Kopie und Name der importierten Aufnahme gehen mit; der Takt holt Reste nach.
+    crate::managers::meetings::aufnahmequellen::nach_loeschen(&store);
     // #15: der Ordner der Besprechung geht mit (Protokoll als Markdown, Reste ohne
     // DB-Eintrag). Die Besprechung ist hier schon geloescht: ein Fehler wird nur
     // geloggt, damit er das Loeschen nicht rueckgaengig aussehen laesst.

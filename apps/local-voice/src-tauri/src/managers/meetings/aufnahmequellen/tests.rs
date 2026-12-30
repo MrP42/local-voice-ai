@@ -46,16 +46,11 @@ impl Test {
     }
 
     fn pruefen(&self, pfad: &Path) -> Aufnahme {
-        pfade(
-            self.dir.path(),
-            &self.store,
-            &self.job,
-            vec![pfad.to_str().unwrap().into()],
-        )
-        .unwrap()
-        .aufnahmen
-        .pop()
-        .unwrap()
+        pfade(&self.store, &self.job, vec![pfad.to_str().unwrap().into()])
+            .unwrap()
+            .aufnahmen
+            .pop()
+            .unwrap()
     }
 
     fn alt(&self, pfad: &Path) -> String {
@@ -83,6 +78,16 @@ fn wav(p: &Path, wert: i16) {
         w.write_sample(wert).unwrap();
     }
     w.finalize().unwrap();
+}
+
+/// Zuletzt geaendert vor einer Stunde: die Aufnahme lag schon da, als das Gespraech entstand.
+fn aelter(p: &Path) {
+    fs::File::options()
+        .write(true)
+        .open(p)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
 }
 
 fn film(p: &Path, sekunden: u32) {
@@ -157,14 +162,211 @@ fn papierkorb_und_geloeschte_quelle_mit_cache() {
     let kopie = t.pfad("anders.wav");
     wav(&p, 2);
     fs::copy(&p, &kopie).unwrap();
+    aelter(&p);
     let id = t.alt(&p);
+    t.store.set_audio_paths(&id, None, None, Some(100)).unwrap();
     assert_eq!(t.pruefen(&kopie).zustand, Zustand::Vorhanden);
     fs::remove_file(p).unwrap();
     t.store.soft_delete_meeting(&id).unwrap();
+    assert!(nach_loeschen(&t.store));
     let a = t.pruefen(&kopie);
     assert_eq!(a.zustand, Zustand::Papierkorb);
-    assert_eq!(a.meeting_id, Some(id));
-    assert_eq!(a.titel.as_deref(), Some("Termin"));
+    assert_eq!((a.meeting_id, a.titel), (None, None), "nur der Inhalt");
+}
+
+/// Codex 1: am Pfad eines frueheren Imports liegt inzwischen eine andere Aufnahme.
+#[test]
+fn eine_ersetzte_quelle_ist_nicht_vorhanden() {
+    let t = Test::neu();
+    let p = t.pfad("rekorder.wav");
+    let id = t.alt(&p);
+    t.store.set_audio_paths(&id, None, None, Some(100)).unwrap();
+    // Neuer als das Gespraech, unter demselben Namen: nicht seine Quelle.
+    wav(&p, 7);
+    fs::File::options()
+        .write(true)
+        .open(&p)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
+        .unwrap();
+    let neu = t.pruefen(&p);
+    assert_ne!(neu.zustand, Zustand::Vorhanden);
+    let kopie = t.pfad("unter-anderem-namen.wav");
+    fs::copy(&p, &kopie).unwrap();
+    assert_eq!(t.pruefen(&kopie).zustand, Zustand::Neu);
+}
+
+/// Codex 1: aelter, aber andere Laenge. Das ist ein Verdacht, und der sperrt nicht.
+#[test]
+fn ein_verdacht_laesst_sich_ausdruecklich_laden() {
+    let t = Test::neu();
+    let p = t.pfad("rekorder.wav");
+    wav(&p, 7);
+    aelter(&p);
+    let id = t.alt(&p);
+    t.store
+        .set_audio_paths(&id, None, None, Some(60_000))
+        .unwrap();
+    let a = t.pruefen(&p);
+    assert_eq!(a.zustand, Zustand::VermutlichVorhanden);
+    let wahl = vec![Auswahl {
+        pfad: a.pfad,
+        sha256: a.sha256.unwrap(),
+    }];
+    let ids = super::auswahl(&t.store, &t.job, wahl, None, false, true).unwrap();
+    assert_eq!(ids.len(), 1);
+}
+
+impl Test {
+    fn wahl(&self, pfade: &[&Path]) -> Vec<Auswahl> {
+        let einzeln = |p: &&Path| {
+            let a = self.pruefen(p);
+            Auswahl {
+                pfad: a.pfad,
+                sha256: a.sha256.unwrap(),
+            }
+        };
+        pfade.iter().map(einzeln).collect()
+    }
+
+    fn kopien(&self) -> usize {
+        fs::read_dir(self.dir.path())
+            .unwrap()
+            .filter(|e| {
+                let name = e.as_ref().unwrap().file_name();
+                name.to_string_lossy().starts_with(loeschen::PRAEFIX)
+            })
+            .count()
+    }
+
+    fn zahl(&self, tabelle: &str) -> i64 {
+        self.store
+            .get_connection()
+            .unwrap()
+            .query_row(&format!("SELECT COUNT(*) FROM {tabelle}"), [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn sql(&self, sql: &str) {
+        self.store
+            .get_connection()
+            .unwrap()
+            .execute_batch(sql)
+            .unwrap();
+    }
+}
+
+/// Codex 2: bricht das Anlegen in der Mitte ab, bleibt nichts zurueck, weder Gespraech noch Kopie.
+#[test]
+fn mehrere_aufnahmen_ganz_oder_gar_nicht() {
+    let t = Test::neu();
+    let (a, b) = (t.pfad("a.wav"), t.pfad("b.wav"));
+    wav(&a, 1);
+    wav(&b, 2);
+    let leer = |t: &Test| {
+        for tabelle in ["meetings", "import_queue", "meeting_append_pending"] {
+            assert_eq!(t.zahl(tabelle), 0, "{tabelle}");
+        }
+        assert_eq!(t.kopien(), 0);
+    };
+    t.sql(
+        "CREATE TRIGGER halt BEFORE INSERT ON meeting_append_pending
+         BEGIN SELECT RAISE(ABORT, 'test'); END",
+    );
+    let wahl = t.wahl(&[&a, &b]);
+    assert_eq!(
+        super::auswahl(&t.store, &t.job, wahl, None, true, true).unwrap_err(),
+        "warteschlange"
+    );
+    leer(&t);
+    t.sql(
+        "DROP TRIGGER halt;
+         CREATE TRIGGER halt BEFORE INSERT ON import_queue
+         WHEN (SELECT COUNT(*) FROM import_queue) > 0
+         BEGIN SELECT RAISE(ABORT, 'test'); END",
+    );
+    let wahl = t.wahl(&[&a, &b]);
+    assert!(super::auswahl(&t.store, &t.job, wahl, None, false, true).is_err());
+    leer(&t);
+    t.sql("DROP TRIGGER halt");
+    let wahl = t.wahl(&[&a, &b]);
+    let ids = super::auswahl(&t.store, &t.job, wahl, None, true, true).unwrap();
+    assert_eq!((ids.len(), t.kopien()), (2, 2));
+}
+
+/// Codex 3: mit dem Gespraech gehen Kopie und Name; ein Fingerabdruck verhindert den Reimport.
+#[test]
+fn loeschen_nimmt_kopie_und_namen_mit() {
+    let t = Test::neu();
+    let p = t.pfad("Vertrauliches Gespraech.wav");
+    wav(&p, 9);
+    let ids = super::auswahl(&t.store, &t.job, t.wahl(&[&p]), None, false, true).unwrap();
+    assert_eq!(t.kopien(), 1);
+    t.store.queue_finish(&ids[0]).unwrap();
+    // Nur der Ton: die Kopie geht, das Gespraech bleibt bekannt.
+    assert_eq!(kopien_loeschen(&t.store, &ids[0]), (1, true));
+    assert_eq!(t.kopien(), 0);
+    assert_eq!(t.pruefen(&p).meeting_id, Some(ids[0].clone()));
+
+    let andere = t.pfad("Zweites Gespraech.wav");
+    wav(&andere, 10);
+    let zweite = super::auswahl(&t.store, &t.job, t.wahl(&[&andere]), None, false, true).unwrap();
+    for id in [&ids[0], &zweite[0]] {
+        t.store.soft_delete_meeting(id).unwrap();
+    }
+    assert!(nach_loeschen(&t.store));
+    assert_eq!(t.kopien(), 0);
+    let cache = fs::read_to_string(t.pfad("meeting-source-hashes.json")).unwrap();
+    assert!(!cache.contains("Gespraech"), "{cache}");
+    assert_eq!(t.pruefen(&p).zustand, Zustand::Papierkorb);
+    assert_eq!(t.pruefen(&andere).zustand, Zustand::Papierkorb);
+    assert!(
+        p.exists() && andere.exists(),
+        "die Dateien des Nutzers bleiben"
+    );
+}
+
+/// Codex 2 und 3: Kopien eines Imports, der vor der Uebergabe abstuerzte.
+#[test]
+fn verwaiste_kopien_verschwinden_beim_naechsten_abgleich() {
+    let t = Test::neu();
+    let rest = t.pfad("meeting-import-rest.wav");
+    wav(&rest, 1);
+    let p = t.pfad("a.wav");
+    wav(&p, 2);
+    t.pruefen(&p);
+    assert!(!rest.exists() && p.exists());
+}
+
+/// Codex 4: dieselbe Aufnahme aus zwei Ordnern, beide angekreuzt.
+#[test]
+fn gleicher_inhalt_in_zwei_ordnern_wird_einmal_geladen() {
+    let t = Test::neu();
+    let (a, b) = (t.pfad("a.wav"), t.pfad("b.wav"));
+    wav(&a, 1);
+    fs::copy(&a, &b).unwrap();
+    let wahl = t.wahl(&[&a, &b]);
+    let ids = super::auswahl(&t.store, &t.job, wahl, None, true, true).unwrap();
+    assert_eq!(ids.len(), 1);
+    assert_eq!(t.zahl("meeting_append_pending"), 0);
+}
+
+/// Codex 7: Netzpfade werden nur als Text verglichen, Verknuepfungen nicht verfolgt.
+#[test]
+fn ordnervergleich_ruft_keine_netzpfade_auf() {
+    let t = Test::neu();
+    let a = t.pfad("a");
+    fs::create_dir(&a).unwrap();
+    assert!(gleicher_ordner(&a, &a.join(".")));
+    assert!(!gleicher_ordner(&a, &t.pfad("b")));
+    let netz = Path::new(r"\\server\freigabe");
+    assert!(gleicher_ordner(netz, Path::new(r"\\Server\Freigabe")));
+    assert!(!gleicher_ordner(netz, &a));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&a, t.pfad("link")).unwrap();
+        assert!(!gleicher_ordner(&a, &t.pfad("link")));
+    }
 }
 
 #[test]
@@ -173,6 +375,7 @@ fn teil_einer_zusammengelegten_besprechung() {
     let ziel = t.alt(&t.pfad("erste.wav"));
     let p = t.pfad("zweite.wav");
     wav(&p, 3);
+    aelter(&p);
     t.store.get_connection().unwrap().execute(
         "INSERT INTO meeting_parts (meeting_id,part_index,title,source_path,offset_ms,duration_ms,created_at)
          VALUES (?1,1,'Teil',?2,100,100,1)", rusqlite::params![ziel,p.to_str().unwrap()]
@@ -256,7 +459,7 @@ fn beschaedigtes_json_bleibt_erhalten() {
     let cache = t.pfad("meeting-source-hashes.json");
     fs::write(&cache, b"null").unwrap();
     assert_eq!(
-        pfade(t.dir.path(), &t.store, &t.job, vec![]).err().unwrap(),
+        pfade(&t.store, &t.job, vec![]).err().unwrap(),
         "json_ungueltig"
     );
     assert_eq!(fs::read(cache).unwrap(), b"null");
@@ -270,7 +473,6 @@ fn gruppe_vormerken_in_aufnahme_reihenfolge() {
     film(&erste, 1_700_000_000);
     film(&zweite, 1_700_000_100);
     let b = pfade(
-        t.dir.path(),
         &t.store,
         &t.job,
         vec![
@@ -299,7 +501,7 @@ fn gruppe_vormerken_in_aufnahme_reihenfolge() {
             }
         })
         .collect();
-    let ids = super::auswahl(t.dir.path(), &t.store, &t.job, auswahl, None, true, true).unwrap();
+    let ids = super::auswahl(&t.store, &t.job, auswahl, None, true, true).unwrap();
     let wartend = t.store.queue_rows().unwrap();
     assert_eq!(
         wartend
@@ -381,14 +583,9 @@ fn abbruch_und_feste_fehlercodes() {
     let p = t.pfad("privat.wav");
     wav(&p, 1);
     assert!(abbrechen(&t.job.id));
-    let err = pfade(
-        t.dir.path(),
-        &t.store,
-        &t.job,
-        vec![p.to_str().unwrap().into()],
-    )
-    .err()
-    .unwrap();
+    let err = pfade(&t.store, &t.job, vec![p.to_str().unwrap().into()])
+        .err()
+        .unwrap();
     assert_eq!(err, "abgebrochen");
     assert!(t.store.queue_rows().unwrap().is_empty());
 }
@@ -406,21 +603,12 @@ fn ersetzte_aufnahme_und_fehlende_einwilligung() {
         }]
     };
     assert_eq!(
-        super::auswahl(
-            t.dir.path(),
-            &t.store,
-            &t.job,
-            auswahl(),
-            None,
-            false,
-            false
-        )
-        .unwrap_err(),
+        super::auswahl(&t.store, &t.job, auswahl(), None, false, false).unwrap_err(),
         "einwilligung_fehlt"
     );
     wav(&p, 2);
     assert_eq!(
-        super::auswahl(t.dir.path(), &t.store, &t.job, auswahl(), None, false, true).unwrap_err(),
+        super::auswahl(&t.store, &t.job, auswahl(), None, false, true).unwrap_err(),
         "bestand_geaendert"
     );
     assert!(t.store.queue_rows().unwrap().is_empty());
@@ -462,12 +650,175 @@ impl Test {
         neu
     }
 
+    fn einschalten(&self) -> (Quelle, PathBuf) {
+        let q = self.quelle("aufnahmen");
+        let q = automatik_setzen(self.dir.path(), &q.id, true, false, true).unwrap();
+        (q, self.pfad("aufnahmen"))
+    }
+
     fn auto(&self, id: &str) -> AutoStand {
         auto_stand()
             .into_iter()
             .find(|s| s.quelle_id == id)
             .unwrap_or_default()
     }
+}
+
+/// Ohne Wartezeit: sie haben ihre eigenen Tests.
+fn flink() -> Automatik {
+    let mut a = Automatik::default();
+    (a.ruhe, a.ruhe_ungewiss) = (Duration::ZERO, Duration::ZERO);
+    a
+}
+
+/// Codex 5: eine Aufnahme, die noch geschrieben wird, laedt erst, wenn sie fertig ist.
+#[test]
+fn eine_halbe_aufnahme_wartet() {
+    let _einzeln = EINZELN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = Test::neu();
+    let (q, ordner) = t.einschalten();
+    let (fertig, p) = (t.pfad("fertig.wav"), ordner.join("a.wav"));
+    wav(&fertig, 1);
+    let ganz = fs::read(&fertig).unwrap();
+    fs::write(&p, &ganz[..ganz.len() / 2]).unwrap();
+    let mut a = flink();
+    a.ruhe_ungewiss = Duration::from_secs(600);
+    assert!(t.takte(&mut a).is_empty());
+    assert_eq!(t.auto(&q.id).nicht_lesbar, 0, "noch kein Fehler");
+    a.ruhe_ungewiss = Duration::ZERO;
+    assert!(t.takte(&mut a).is_empty());
+    assert_eq!(t.auto(&q.id).nicht_lesbar, 1, "aber irgendwann sichtbar");
+    fs::write(&p, &ganz).unwrap();
+    assert_eq!(t.takte(&mut a).len(), 1);
+
+    // Auch eine vollstaendige Datei liegt erst eine Weile still.
+    wav(&ordner.join("b.wav"), 2);
+    let mut a = Automatik::default();
+    assert!(a.ruhe >= Duration::from_secs(30));
+    assert!(t.takte(&mut a).is_empty());
+}
+
+#[test]
+fn vollstaendigkeit_aus_dem_container() {
+    let t = Test::neu();
+    let p = t.pfad("a");
+    let urteil = |daten: &[u8]| {
+        fs::write(&p, daten).unwrap();
+        media::vollstaendig(&mut fs::File::open(&p).unwrap()).unwrap()
+    };
+    let film = t.pfad("film.m4a");
+    super::tests::film(&film, 1_700_000_000);
+    let moov = fs::read(&film).unwrap();
+    let kasten = |art: &[u8; 4], len: u32, n: usize| {
+        let mut b = len.to_be_bytes().to_vec();
+        b.extend(art);
+        b.resize(n, 0);
+        b
+    };
+    let mdat = kasten(b"mdat", 64, 64);
+    assert_eq!(urteil(&[mdat.clone(), moov.clone()].concat()), Some(true));
+    assert_eq!(urteil(&mdat), Some(false), "ohne Index");
+    assert_eq!(
+        urteil(&kasten(b"mdat", 640, 64)),
+        Some(false),
+        "abgeschnitten"
+    );
+    assert_eq!(urteil(&kasten(b"mdat", 0, 64)), None, "bis zum Dateiende");
+    let stuecke = [moov, kasten(b"moof", 16, 16)].concat();
+    assert_eq!(urteil(&stuecke), None, "in Stuecken geschrieben");
+    assert_eq!(urteil(b"ID3 irgendein MP3"), None);
+    assert_eq!(urteil(b""), Some(false));
+}
+
+/// Codex 5: gleiche Groesse und Zeit wie eine verschwundene Datei, aber eine andere Aufnahme.
+#[test]
+fn gleiche_groesse_und_zeit_sind_keine_umbenennung() {
+    let _einzeln = EINZELN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = Test::neu();
+    let q = t.quelle("aufnahmen");
+    let ordner = t.pfad("aufnahmen");
+    let (alt, neu) = (ordner.join("alt.wav"), ordner.join("neu.wav"));
+    let zeit = std::time::SystemTime::now() - Duration::from_secs(3600);
+    let stempeln = |p: &Path| {
+        let f = fs::File::options().write(true).open(p).unwrap();
+        f.set_modified(zeit).unwrap();
+    };
+    wav(&alt, 1);
+    stempeln(&alt);
+    automatik_setzen(t.dir.path(), &q.id, true, false, true).unwrap();
+    // Erst anlegen, dann loeschen: sonst vergibt das Dateisystem dieselbe Kennung erneut.
+    wav(&neu, 2);
+    stempeln(&neu);
+    fs::remove_file(&alt).unwrap();
+    assert_eq!(t.takte(&mut flink()).len(), 1);
+    let stand = fs::read_to_string(t.pfad("meeting-source-auto.json")).unwrap();
+    assert!(!stand.contains("alt.wav") && !stand.contains("neu.wav"));
+}
+
+/// Codex 6: ausgeschaltet, waehrend die Aufnahme schon geprueft und kopiert wird.
+#[test]
+fn ausschalten_waehrend_der_uebernahme_laedt_nichts_mehr() {
+    let _einzeln = EINZELN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = Test::neu();
+    let (q, ordner) = t.einschalten();
+    let p = ordner.join("a.wav");
+    wav(&p, 1);
+    let laden = |freigabe: &dyn Fn()| {
+        let neu = transfer::Neu {
+            aufnahme: t.pruefen(&p),
+            projekt: None,
+            metadaten: None,
+        };
+        transfer::laden(&t.store, &t.job, vec![neu], false, 1, &|| {
+            freigabe();
+            automatik::freigeben(t.dir.path(), &t.job, &q)
+        })
+    };
+    // Aus und wieder an ist eine neue Bestaetigung: die alte Uebernahme gilt nicht mehr.
+    let aus = || drop(automatik_setzen(t.dir.path(), &q.id, false, false, false).unwrap());
+    let aus_an = || {
+        aus();
+        std::thread::sleep(Duration::from_millis(3));
+        automatik_setzen(t.dir.path(), &q.id, true, true, true).unwrap();
+    };
+    for umschalten in [&aus as &dyn Fn(), &aus_an] {
+        assert_eq!(laden(umschalten).unwrap_err(), "ausgeschaltet");
+        assert_eq!((t.zahl("import_queue"), t.kopien()), (0, 0));
+    }
+}
+
+/// Codex 6: geloescht, bevor die Automatik sich den Inhalt gemerkt hat.
+#[test]
+fn geloescht_vor_dem_vermerk_kommt_nicht_wieder() {
+    let _einzeln = EINZELN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = Test::neu();
+    let (_, ordner) = t.einschalten();
+    wav(&ordner.join("a.wav"), 1);
+    let ids = t.takte(&mut flink());
+    storage::stand_aendern(t.dir.path(), |s| *s = Default::default()).unwrap();
+    t.store.soft_delete_meeting(&ids[0]).unwrap();
+    assert!(nach_loeschen(&t.store));
+    assert!(t.takte(&mut flink()).is_empty());
+}
+
+/// Auflage A: eine Dauerbestaetigung ist als solche gekennzeichnet, mit Bezug zum Ordner.
+#[test]
+fn ordnerbestaetigung_steht_am_gespraech() {
+    let _einzeln = EINZELN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = Test::neu();
+    let (q, ordner) = t.einschalten();
+    wav(&ordner.join("a.wav"), 1);
+    let ids = t.takte(&mut flink());
+    let erwartet = Ordnerbestaetigung {
+        quelle_id: q.id,
+        quelle_name: q.name,
+        bestaetigt_ms: q.dauerbestaetigt_ms.unwrap(),
+    };
+    assert_eq!(ordnerbestaetigung(&t.store, &ids[0]), Ok(Some(erwartet)));
+    let p = t.pfad("einzeln.wav");
+    wav(&p, 2);
+    let ids = super::auswahl(&t.store, &t.job, t.wahl(&[&p]), None, false, true).unwrap();
+    assert_eq!(ordnerbestaetigung(&t.store, &ids[0]), Ok(None));
 }
 
 /// Der Takt teilt sich Auftrag und Anzeige mit allen Quellen: ein Test zur Zeit.
@@ -489,7 +840,7 @@ fn automatik_laedt_nur_neues_und_jeden_inhalt_genau_einmal() {
     let q = automatik_setzen(t.dir.path(), &q.id, true, false, true).unwrap();
     assert!(q.automatisch && q.ab_ms.is_some());
 
-    let mut a = Automatik::default();
+    let mut a = flink();
     assert!(t.takte(&mut a).is_empty(), "der Bestand gilt als bekannt");
     fs::rename(ordner.join("alt.wav"), ordner.join("umbenannt.wav")).unwrap();
     assert!(t.takte(&mut a).is_empty(), "umbenannt ist nicht neu");
@@ -505,7 +856,7 @@ fn automatik_laedt_nur_neues_und_jeden_inhalt_genau_einmal() {
     assert_eq!(t.auto(&q.id).geladen, 1);
 
     // Neustart der App, dann eine Kopie desselben Inhalts unter anderem Namen.
-    let mut a = Automatik::default();
+    let mut a = flink();
     assert!(t.takte(&mut a).is_empty());
     std::thread::sleep(std::time::Duration::from_millis(20));
     wav(&ordner.join("kopie.wav"), 2);
@@ -531,7 +882,7 @@ fn automatik_holt_nach_absturz_nur_den_vermerk_nach() {
     let q = t.quelle("aufnahmen");
     automatik_setzen(t.dir.path(), &q.id, true, false, true).unwrap();
     wav(&t.pfad("aufnahmen").join("neu.wav"), 4);
-    let ids = t.takte(&mut Automatik::default());
+    let ids = t.takte(&mut flink());
     assert_eq!(ids.len(), 1);
     // Abgestuerzt zwischen Einreihen und Vermerk.
     storage::stand_aendern(t.dir.path(), |s| {
@@ -539,7 +890,7 @@ fn automatik_holt_nach_absturz_nur_den_vermerk_nach() {
         s.quellen.values_mut().for_each(|m| m.clear());
     })
     .unwrap();
-    assert!(t.takte(&mut Automatik::default()).is_empty());
+    assert!(t.takte(&mut flink()).is_empty());
     let stand = storage::stand(t.dir.path()).unwrap();
     assert_eq!((stand.erledigt.len(), stand.quellen[&q.id].len()), (1, 1));
 }
@@ -552,7 +903,7 @@ fn automatik_mit_bestand_und_belegtem_ordner() {
     wav(&t.pfad("aufnahmen").join("eins.wav"), 5);
     wav(&t.pfad("aufnahmen").join("zwei.wav"), 6);
     automatik_setzen(t.dir.path(), &q.id, true, true, true).unwrap();
-    let mut a = Automatik::default();
+    let mut a = flink();
     for _ in 0..2 {
         assert!(a
             .takt(t.dir.path(), &t.store, None, &|_| true)

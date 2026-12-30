@@ -515,6 +515,9 @@ pub enum RunOutcome {
     /// Der Lauf konnte nicht beginnen (keine eigene Engine ladbar): die Datei
     /// wartet wieder an ihrer Stelle, die Warteschlange wartet kurz.
     Deferred(DeferReason, String),
+    /// Der Platz der Besprechung war nur kurz intern belegt (lva#1357): die Datei wartet wieder
+    /// an ihrer Stelle. Nach [`MAX_RESERVED`] solchen Versuchen gilt sie als gescheitert.
+    Reserved(String),
 }
 
 /// Meldet das Laden der eigenen Engine.
@@ -596,6 +599,8 @@ struct State {
     defers: HashMap<String, u32>,
     /// lva#684: Grund der letzten Zurueckstellung (fuer die Oberflaeche).
     defer_reasons: HashMap<String, DeferReason>,
+    /// lva#1357: Versuche, die an einer internen Reservierung scheiterten.
+    reserved: HashMap<String, u32>,
 }
 
 impl State {
@@ -603,11 +608,15 @@ impl State {
     fn clear_defer(&mut self, meeting_id: &str) {
         self.defers.remove(meeting_id);
         self.defer_reasons.remove(meeting_id);
+        self.reserved.remove(meeting_id);
     }
 }
 
 /// Zurueckstellungen auf Extra-Plaetzen, bevor eine Datei nur noch den gemeinsamen Platz nimmt.
 const MAX_DEFERS: u32 = 5;
+/// Eine Reservierung dauert sonst Bruchteile einer Sekunde. So viele Versuche von je
+/// `RESERVATION_PATIENCE` heissen: sie geht nicht mehr weg.
+const MAX_RESERVED: u32 = 10;
 
 struct Inner {
     deps: QueueDeps,
@@ -872,8 +881,15 @@ impl ImportQueue {
                         // dann greift das Merkmal, sobald er da ist.
                         flag.store(true, Ordering::Release);
                         let _ = deps.jobs.stop(meeting_id);
-                        RemoveOutcome::Stopping
+                        // Stellte der Lauf die Datei zurueck, bevor das Merkmal stand, wartet
+                        // sie jetzt: dann nimmt sie dieser zweite Versuch heraus.
+                        if self.inner.cancel_waiting(meeting_id) {
+                            RemoveOutcome::Cancelled
+                        } else {
+                            RemoveOutcome::Stopping
+                        }
                     }
+                    None if self.inner.cancel_waiting(meeting_id) => RemoveOutcome::Cancelled,
                     None => RemoveOutcome::NotInQueue,
                 }
             }
@@ -1307,7 +1323,7 @@ impl Inner {
                 inner: Arc::clone(&self),
                 meeting_id: meeting_id.clone(),
             },
-            stop_requested,
+            stop_requested: Arc::clone(&stop_requested),
         };
         match catch_unwind(AssertUnwindSafe(|| (deps.runner)(request))) {
             Ok(RunOutcome::Yielded) => {
@@ -1340,17 +1356,62 @@ impl Inner {
                 info!(
                     "meetings: queued import deferred ({meeting_id}): {reason} (Versuch {tries}/{MAX_DEFERS})"
                 );
-                if let Err(e) = deps.store.queue_mark_waiting(&meeting_id) {
-                    warn!("meetings: deferred import not re-queued ({meeting_id}): {e}");
-                    self.fail(&meeting_id, "queue_failed");
-                } else {
-                    (deps.state_event)(&meeting_id, "queued");
+                if self.put_back(&meeting_id, &stop_requested) {
                     self.lock().cooldown_until = Some(Instant::now() + deps.cooldown);
+                }
+            }
+            Ok(RunOutcome::Reserved(reason)) => {
+                let tries = {
+                    let mut st = self.lock();
+                    let n = st.reserved.entry(meeting_id.clone()).or_insert(0);
+                    *n += 1;
+                    *n
+                };
+                info!(
+                    "meetings: queued import found its meeting reserved ({meeting_id}): {reason} (Versuch {tries}/{MAX_RESERVED})"
+                );
+                if tries >= MAX_RESERVED && !stop_requested.load(Ordering::Acquire) {
+                    self.lock().clear_defer(&meeting_id);
+                    self.fail(&meeting_id, "job_reserved");
+                } else {
+                    self.put_back(&meeting_id, &stop_requested);
                 }
             }
             Err(_) => {
                 error!("meetings: queued import panicked ({meeting_id})");
                 self.fail(&meeting_id, "import_panicked");
+            }
+        }
+    }
+
+    /// Stellt eine Datei wieder an ihre Stelle. Hat der Nutzer sie inzwischen gestoppt, endet sie
+    /// stattdessen: das Merkmal dieses Laufs kennt der naechste nicht mehr. `true`: sie wartet.
+    fn put_back(&self, meeting_id: &str, stop_requested: &AtomicBool) -> bool {
+        if let Err(e) = self.deps.store.queue_mark_waiting(meeting_id) {
+            warn!("meetings: deferred import not re-queued ({meeting_id}): {e}");
+            self.fail(meeting_id, "queue_failed");
+            return false;
+        }
+        if stop_requested.load(Ordering::Acquire) {
+            self.cancel_waiting(meeting_id);
+            return false;
+        }
+        (self.deps.state_event)(meeting_id, "queued");
+        true
+    }
+
+    /// Nimmt eine wartende Datei heraus und meldet es. `false`: sie wartete nicht.
+    fn cancel_waiting(&self, meeting_id: &str) -> bool {
+        match self.deps.store.queue_cancel_waiting(meeting_id) {
+            Ok(CancelWaiting::Cancelled) => {
+                self.lock().clear_defer(meeting_id);
+                (self.deps.state_event)(meeting_id, "cancelled");
+                true
+            }
+            Ok(CancelWaiting::NotWaiting) => false,
+            Err(e) => {
+                warn!("meetings: stopped import not removed ({meeting_id}): {e}");
+                false
             }
         }
     }
@@ -1513,11 +1574,12 @@ fn run_request(
         &meeting_id,
         job::app_emit(app),
         RESERVATION_PATIENCE,
+        &stop_requested,
     ) {
         Ok(job) => job,
         // Nur kurz intern belegt (lva#1357): die Datei wartet wieder an ihrer Stelle.
         Err(e @ job::JobError::Reserved) => {
-            return RunOutcome::Deferred(DeferReason::Slot, e.to_string());
+            return RunOutcome::Reserved(e.to_string());
         }
         Err(e) => {
             emit_error(app, &meeting_id, "import_failed");
@@ -2207,6 +2269,9 @@ mod tests {
         Fail(&'static str),
         Panic,
         Defer,
+        Reserve,
+        /// Zurueckgestellt, nachdem der Nutzer gestoppt hat.
+        ReserveAfterStop,
     }
 
     struct RigOptions {
@@ -2300,6 +2365,15 @@ mod tests {
                 // Wartet auf die Freigabe des Tests oder einen Stopp; ein
                 // angehaltener Lauf (Pause) wacht fuer die Freigabe auf.
                 let outcome = loop {
+                    if request.stop_requested.load(Ordering::Acquire)
+                        && matches!(*slot.lock().unwrap(), Some(Release::ReserveAfterStop))
+                    {
+                        break Release::Reserve;
+                    }
+                    if matches!(*slot.lock().unwrap(), Some(Release::ReserveAfterStop)) {
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
                     if request.stop_requested.load(Ordering::Acquire) {
                         stop_seen.lock().unwrap().push(request.meeting_id.clone());
                         break Release::Done;
@@ -2333,6 +2407,9 @@ mod tests {
                     Release::Panic => panic!("Absturz im Lauf"),
                     Release::Defer => {
                         RunOutcome::Deferred(DeferReason::Memory, "kein Speicher".into())
+                    }
+                    Release::Reserve | Release::ReserveAfterStop => {
+                        RunOutcome::Reserved("belegt".into())
                     }
                 }
             })
@@ -2647,7 +2724,11 @@ mod tests {
             .unwrap_err()
             .contains("locked"));
         assert_eq!(
-            r.store.audiobook_control(&book).unwrap().unwrap().desired_state,
+            r.store
+                .audiobook_control(&book)
+                .unwrap()
+                .unwrap()
+                .desired_state,
             "paused"
         );
         conn.execute_batch("ROLLBACK;").unwrap();
@@ -2655,7 +2736,11 @@ mod tests {
             .control_audiobooks(&[book.clone()], "running", true)
             .unwrap();
         assert_eq!(
-            r.store.audiobook_control(&book).unwrap().unwrap().desired_state,
+            r.store
+                .audiobook_control(&book)
+                .unwrap()
+                .unwrap()
+                .desired_state,
             "running"
         );
     }
@@ -3141,13 +3226,20 @@ mod tests {
         // Welche vier zuerst beginnen, ist nicht zugesagt: Ist die Datenbank in einem
         // Takt belegt, kommt ein Teil erst im nächsten an die Reihe.
         let first = r.started();
-        let rest: Vec<String> = ids.iter().filter(|id| !first.contains(id)).cloned().collect();
+        let rest: Vec<String> = ids
+            .iter()
+            .filter(|id| !first.contains(id))
+            .cloned()
+            .collect();
         assert_eq!(r.queue.snapshot().waiting, rest);
         eventually(
             || r.queue.snapshot().blocked == Some(WaitReason::Slot),
             "Grund: kein freier Platz",
         );
-        let primary = first.iter().filter(|id| r.slot_of(id) == Slot::Primary).count();
+        let primary = first
+            .iter()
+            .filter(|id| r.slot_of(id) == Slot::Primary)
+            .count();
         assert_eq!(primary, 1, "genau einer nutzt den gemeinsamen Platz");
         for id in &first {
             r.finish(id, Release::Done);
@@ -3158,7 +3250,11 @@ mod tests {
         }
         assert!(r.queue.wait_idle(IDLE));
         assert_eq!(r.started().len(), 6);
-        assert_eq!(started_set(&r), ids.iter().cloned().collect(), "jeder Teil genau einmal");
+        assert_eq!(
+            started_set(&r),
+            ids.iter().cloned().collect(),
+            "jeder Teil genau einmal"
+        );
         assert_eq!(r.peak.load(Ordering::SeqCst), 4, "nie mehr als vier");
     }
 
@@ -3186,13 +3282,20 @@ mod tests {
         assert_eq!(r.queue.snapshot().limit, 2, "wirksame Grenze mit Hoerbuch");
         // Die Reihenfolge der Teile ist nicht zugesagt (siehe oben).
         let first = r.started()[1..].to_vec();
-        for id in first.iter().chain(ids.iter().filter(|id| !first.contains(id))) {
+        for id in first
+            .iter()
+            .chain(ids.iter().filter(|id| !first.contains(id)))
+        {
             r.finish(id, Release::Done);
         }
         assert!(r.queue.wait_idle(IDLE));
         let parts: HashSet<String> = r.started()[1..].iter().cloned().collect();
         assert_eq!(r.started().len(), 4);
-        assert_eq!(parts, ids.iter().cloned().collect(), "jeder Teil genau einmal");
+        assert_eq!(
+            parts,
+            ids.iter().cloned().collect(),
+            "jeder Teil genau einmal"
+        );
         assert_eq!(r.peak.load(Ordering::SeqCst), 2, "nie mehr als zwei");
     }
 
@@ -3221,7 +3324,10 @@ mod tests {
             "der andere Teil wartet auf Speicher",
         );
         r.gate.store(true, Ordering::SeqCst);
-        eventually(|| r.started().len() == 2, "Tor offen: der andere Teil beginnt");
+        eventually(
+            || r.started().len() == 2,
+            "Tor offen: der andere Teil beginnt",
+        );
         // Eine Besprechung dahinter wartet bei Einstellung 1, solange Teile laufen.
         let m = r.add("besprechung");
         settle(&r);
@@ -3633,6 +3739,41 @@ mod tests {
         eventually(|| r.started().contains(&c), "c");
         r.finish(&c, Release::Done);
         assert!(r.queue.wait_idle(IDLE));
+    }
+
+    /// lva#1357: Stopp, waehrend die Besprechung intern belegt ist. Frueher ging das Merkmal mit
+    /// dem zurueckgestellten Lauf verloren, und der Import lief beim naechsten Versuch an.
+    #[test]
+    fn a_stop_during_a_reservation_ends_the_file() {
+        let r = rig(RigOptions::default());
+        let a = r.add("a");
+        eventually(|| r.started().len() == 1, "a");
+        r.finish(&a, Release::ReserveAfterStop);
+        assert_ne!(r.queue.remove(&a), Ok(RemoveOutcome::NotInQueue));
+        eventually(|| r.status(&a) == "cancelled", "a endet");
+        settle(&r);
+        assert_eq!(r.started().len(), 1, "kein zweiter Versuch");
+        assert!(r.queue.snapshot().waiting.is_empty());
+        assert!(r
+            .events
+            .lock()
+            .unwrap()
+            .contains(&(a.clone(), "cancelled".into())));
+    }
+
+    /// lva#1357: eine Reservierung, die nie endet, haelt die Datei nicht ewig in der Schleife.
+    #[test]
+    fn a_reservation_that_never_ends_fails_visibly() {
+        let r = rig(RigOptions::default());
+        let a = r.add("a");
+        for n in 1..=MAX_RESERVED as usize {
+            eventually(|| r.started().len() == n, "Versuch");
+            r.finish(&a, Release::Reserve);
+        }
+        eventually(|| r.status(&a) == "failed", "a scheitert sichtbar");
+        settle(&r);
+        assert_eq!(r.started().len(), MAX_RESERVED as usize);
+        assert_eq!(*r.errors.lock().unwrap(), [(a, "job_reserved".to_string())]);
     }
 
     /// lva#681: nach `MAX_DEFERS` Zurueckstellungen bekommt die Datei keinen Extra-Platz mehr,

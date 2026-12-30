@@ -90,7 +90,80 @@ pub enum CancelWaiting {
     NotWaiting,
 }
 
+/// Eine Aufnahme des Aufnahmen-Imports (lva#1344) mit allem, was ihr Gespraech von Anfang an hat.
+pub(super) struct ImportVorlage {
+    pub titel: String,
+    pub source_path: String,
+    pub started_at: i64,
+    pub projekt_id: Option<String>,
+    pub metadaten: Option<serde_json::Value>,
+}
+
 impl MeetingStore {
+    /// lva#1344: legt alle Gespraeche samt Warteschlangenzeile, Zeitpunkt, Projekt und (bei
+    /// `zusammen`) Vormerkung zum Anhaengen an das erste in EINER Transaktion an. Ein Fehler oder
+    /// Absturz hinterlaesst nichts; niemand sieht einen Teil ohne sein Ziel.
+    pub(super) fn queue_enqueue_all(
+        &self,
+        vorlagen: &[ImportVorlage],
+        consent_confirmed_at: i64,
+        zusammen: bool,
+    ) -> Result<Vec<String>> {
+        let mut conn = self.get_connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = Utc::now().timestamp();
+        let seq: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM import_queue",
+            [],
+            |row| row.get(0),
+        )?;
+        let mut ids: Vec<String> = Vec::with_capacity(vorlagen.len());
+        for (i, v) in vorlagen.iter().enumerate() {
+            let id = Ulid::new().to_string();
+            tx.execute(
+                "INSERT INTO meetings (id, title, status, source, source_path,
+                     consent_confirmed_at, started_at, metadata_json, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, 'import', ?4, ?5, ?6, ?7, ?8, ?8)",
+                params![
+                    id,
+                    v.titel,
+                    STATUS_QUEUED,
+                    v.source_path,
+                    consent_confirmed_at,
+                    v.started_at,
+                    v.metadaten.as_ref().map(|m| m.to_string()),
+                    now
+                ],
+            )?;
+            tx.execute(
+                "INSERT INTO import_queue (meeting_id, seq, state, enqueued_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![id, seq + i as i64, STATE_WAITING, now],
+            )?;
+            if let Some(projekt) = &v.projekt_id {
+                let neu = tx.execute(
+                    "INSERT INTO meeting_folder_items (folder_id, meeting_id, added_at)
+                     SELECT id, ?2, ?3 FROM meeting_folders
+                     WHERE id = ?1 AND deleted_at IS NULL",
+                    params![projekt, id, now],
+                )?;
+                if neu == 0 {
+                    return Err(anyhow!("folder_not_found"));
+                }
+            }
+            if let Some(ziel) = ids.first().filter(|_| zusammen) {
+                tx.execute(
+                    "INSERT INTO meeting_append_pending (meeting_id, target_id, position, created_at)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![id, ziel, i as i64, now],
+                )?;
+            }
+            ids.push(id);
+        }
+        tx.commit()?;
+        Ok(ids)
+    }
+
     /// Legt die Besprechung der Datei an (Status `queued`) und reiht sie hinten
     /// ein: beides in einer Transaktion. Bei einem Fehler (Platte voll, Datei
     /// gesperrt) entsteht weder das eine noch das andere.

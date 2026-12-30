@@ -1,10 +1,11 @@
 use super::storage::{self, Hash};
-use super::{scan, Aufnahme, Auftrag, Auswahl, MeetingStore, Result, Zustand};
+use super::{loeschen, scan, Aufnahme, Auftrag, Auswahl, MeetingStore, Result, Zustand};
 use crate::ablage::eintrag;
-use crate::managers::meetings::{metadata::MetadataEdit, parts, queue};
+use crate::managers::meetings::{parts, queue, queue_store::ImportVorlage};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::MutexGuard;
 use tempfile::TempPath;
 
 pub fn alle(
@@ -24,7 +25,7 @@ pub fn alle(
         .map(|q| (q.id, q.projekt_id))
         .collect::<HashMap<_, _>>();
     let mut neu = Vec::new();
-    for a in scan::bestand(dir, store, job, kandidaten)? {
+    for a in scan::bestand(store, job, kandidaten)? {
         if a.zustand == Zustand::Neu {
             let projekt = a
                 .quelle_id
@@ -32,14 +33,24 @@ pub fn alle(
                 .and_then(|id| projekte.get(id))
                 .cloned()
                 .flatten();
-            neu.push((a, projekt));
+            neu.push(Neu {
+                aufnahme: a,
+                projekt,
+                metadaten: None,
+            });
         }
     }
-    laden(dir, store, job, neu, false, chrono::Utc::now().timestamp())
+    laden(
+        store,
+        job,
+        neu,
+        false,
+        chrono::Utc::now().timestamp(),
+        &|| Ok(None),
+    )
 }
 
 pub fn auswahl(
-    dir: &Path,
     store: &MeetingStore,
     job: &Auftrag,
     auswahl: Vec<Auswahl>,
@@ -61,30 +72,58 @@ pub fn auswahl(
     }
     let mut kandidaten: Vec<_> = erwartet.keys().cloned().map(|pfad| (pfad, None)).collect();
     kandidaten.sort_by(|a, b| a.0.cmp(&b.0));
-    let liste = scan::bestand(dir, store, job, kandidaten)?;
-    if liste.len() != erwartet.len() {
-        return Err("auswahl_ungueltig".into());
+    let liste = scan::bestand(store, job, kandidaten)?;
+    // Gleicher Inhalt an zwei Orten kommt nur einmal zurueck und wird einmal geladen.
+    if erwartet.iter().any(|(pfad, sha)| {
+        !liste
+            .iter()
+            .any(|a| a.sha256.as_ref() == Some(sha) || a.pfad == *pfad)
+    }) {
+        return Err("bestand_geaendert".into());
     }
     for a in &liste {
-        if a.zustand != Zustand::Neu || a.sha256.as_ref() != erwartet.get(&a.pfad) {
+        // Ein Verdacht sperrt nicht: wer die Aufnahme ausdruecklich waehlt, bekommt sie.
+        if !matches!(a.zustand, Zustand::Neu | Zustand::VermutlichVorhanden)
+            || a.sha256.as_ref() != erwartet.get(&a.pfad)
+        {
             return Err("bestand_geaendert".into());
         }
     }
+    let zusammen = zusammen && liste.len() > 1;
     laden(
-        dir,
         store,
         job,
-        liste.into_iter().map(|a| (a, projekt_id.clone())).collect(),
+        liste
+            .into_iter()
+            .map(|a| Neu {
+                aufnahme: a,
+                projekt: projekt_id.clone(),
+                metadaten: None,
+            })
+            .collect(),
         zusammen,
         chrono::Utc::now().timestamp(),
+        &|| Ok(None),
     )
 }
 
-struct Vorlage {
-    datei: TempPath,
-    pfad: String,
-    titel: String,
-    edit: MetadataEdit,
+/// Eine zu ladende Aufnahme und was ihr Gespraech bekommt.
+pub(super) struct Neu {
+    pub aufnahme: Aufnahme,
+    pub projekt: Option<String>,
+    pub metadaten: Option<serde_json::Value>,
+}
+
+/// Dauerhaft abgelegte Kopien. Sie verschwinden wieder, solange die Datenbank sie nicht kennt.
+#[derive(Default)]
+struct Kopien(Vec<PathBuf>);
+
+impl Drop for Kopien {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
 }
 
 // Die bestehende Warteschlange oeffnet source_path erst bei Ausfuehrung.
@@ -104,7 +143,7 @@ fn kopie(
         .ok_or("nicht_lesbar")?;
     let suffix = format!(".{}", ext.to_ascii_lowercase());
     let mut tmp = tempfile::Builder::new()
-        .prefix("meeting-import-")
+        .prefix(loeschen::PRAEFIX)
         .suffix(&suffix)
         .tempfile_in(dir)
         .map_err(|_| "kopie")?;
@@ -155,25 +194,27 @@ fn kopie(
     Ok(datei)
 }
 
+/// `freigabe` laeuft unmittelbar vor der Uebergabe an die Datenbank; ihre Sperre haelt bis danach.
 pub(super) fn laden(
-    dir: &Path,
     store: &MeetingStore,
     job: &Auftrag,
-    mut neu: Vec<(Aufnahme, Option<String>)>,
+    mut neu: Vec<Neu>,
     zusammen: bool,
     consent_at: i64,
+    freigabe: &dyn Fn() -> Result<Option<MutexGuard<'static, ()>>>,
 ) -> Result<Vec<String>> {
     if neu.is_empty() {
         return Ok(Vec::new());
     }
-    neu.sort_by(|(a, _), (b, _)| {
+    neu.sort_by(|a, b| {
+        let (a, b) = (&a.aufnahme, &b.aufnahme);
         a.beginn_ms
             .cmp(&b.beginn_ms)
             .then_with(|| a.pfad.cmp(&b.pfad))
     });
     let projekte = neu
         .iter()
-        .filter_map(|(_, id)| id.as_ref())
+        .filter_map(|n| n.projekt.as_ref())
         .collect::<HashSet<_>>();
     if !projekte.is_empty() {
         let ordner = store.folders_list().map_err(|_| "datenbank")?;
@@ -184,12 +225,15 @@ pub(super) fn laden(
             return Err("projekt_fehlt".into());
         }
     }
+    let dir = loeschen::ablage(store)?;
     scan::verzeichnis(dir)?;
-    let mut cache = storage::cache(dir)?;
     let gesamt = neu.len();
+    let mut dateien = Vec::with_capacity(gesamt);
     let mut vorlagen = Vec::with_capacity(gesamt);
-    for (i, (a, projekt)) in neu.into_iter().enumerate() {
+    let mut hashes = Vec::with_capacity(gesamt);
+    for (i, n) in neu.into_iter().enumerate() {
         job.pruefen()?;
+        let a = n.aufnahme;
         let zeit = a.beginn_ms.ok_or("zeit_ungueltig")?;
         let started_at = zeit.div_euclid(1000);
         if !(0..=super::super::metadata::MAX_STARTED_AT).contains(&started_at) {
@@ -197,59 +241,52 @@ pub(super) fn laden(
         }
         let datei = kopie(dir, job, &a, i, gesamt)?;
         let pfad = datei.to_str().ok_or("kopie")?.to_owned();
-        let titel = queue::title_from_path(Path::new(&a.pfad))
-            .chars()
-            .take(super::super::metadata::TITLE_MAX_CHARS)
-            .collect();
-        cache.eintraege.insert(
-            pfad.clone(),
+        dateien.push(datei);
+        vorlagen.push(ImportVorlage {
+            titel: queue::title_from_path(Path::new(&a.pfad))
+                .chars()
+                .take(super::super::metadata::TITLE_MAX_CHARS)
+                .collect(),
+            source_path: pfad.clone(),
+            started_at,
+            projekt_id: n.projekt,
+            metadaten: n.metadaten,
+        });
+        hashes.push((
+            pfad,
             Hash {
                 sha256: a.sha256.ok_or("bestand_geaendert")?,
                 original: a.pfad,
                 groesse: a.groesse.ok_or("bestand_geaendert")?,
                 zeit,
                 dauer_ms: a.dauer_ms,
+                vermutet: false,
             },
-        );
-        vorlagen.push(Vorlage {
-            datei,
-            pfad,
-            titel,
-            edit: MetadataEdit {
-                started_at: Some(started_at),
-                folder_ids: projekt.map(|id| vec![id]),
-                ..Default::default()
-            },
-        });
+        ));
         job.melden("kopie", i + 1, gesamt, 0);
     }
     job.pruefen()?;
-    storage::cache_schreiben(dir, &cache)?;
-    job.pruefen()?;
-    // Ab dem ersten Einreihen die Gruppe zu Ende vormerken. Ein Abbruch
-    // waehrend der Hash- und Kopierphase erzeugt keine Besprechungen.
-    let consent_at = Some(consent_at);
-    let einreihen = |v: Vorlage| {
-        let m = store
-            .queue_enqueue(&v.titel, &v.pfad, consent_at)
-            .map_err(|_| "warteschlange")?;
-        v.datei.keep().map_err(|_| "kopie")?;
-        store
-            .update_metadata(&m.id, &v.edit)
-            .map_err(|_| "metadaten")?;
-        Ok::<_, String>(m)
-    };
-    if !zusammen {
-        return vorlagen
-            .into_iter()
-            .map(|v| einreihen(v).map(|m| m.id))
-            .collect();
+    // Erst die Dateien, dann der Fingerabdruck, zuletzt die Datenbank: nennt sie ein Gespraech,
+    // ist alles andere da. Was ein Abbruch davor liegen laesst, holt `loeschen::aufraeumen`.
+    let mut kopien = Kopien::default();
+    for datei in dateien {
+        kopien.0.push(datei.keep().map_err(|_| "kopie")?);
     }
-    let mut folge = vorlagen.into_iter();
-    let ziel = einreihen(folge.next().ok_or("auswahl_ungueltig")?)?.id;
-    let teile =
-        parts::enqueue_appended(store, &ziel, folge.collect(), einreihen).map_err(|_| "gruppe")?;
-    let mut ids = vec![ziel];
-    ids.extend(teile);
+    storage::cache_aendern(dir, |c| c.eintraege.extend(hashes))?;
+    let freigegeben = freigabe()?;
+    job.pruefen()?;
+    // Unter der Tor-Sperre wie `parts::enqueue_appended`. Das Tor selbst hat hier nichts zu
+    // entscheiden: Das Ziel entsteht in derselben Transaktion und gehoert zu keiner Planung; vor
+    // jedem Modellaufruf wird es ohnehin geprueft.
+    let tor = zusammen.then(crate::managers::planning::tor_sperre);
+    let ids = store
+        .queue_enqueue_all(&vorlagen, consent_at, zusammen)
+        .map_err(|e| match e.to_string().as_str() {
+            "folder_not_found" => "projekt_fehlt",
+            _ => "warteschlange",
+        })?;
+    drop(tor);
+    drop(freigegeben);
+    kopien.0.clear();
     Ok(ids)
 }

@@ -221,6 +221,82 @@ pub(super) fn lesen(f: &mut File) -> Daten {
     )
 }
 
+/// Traegt die Datei selbst ein Ende, und ist es da? `None`: das Format verraet es nicht.
+pub(super) fn vollstaendig(f: &mut File) -> io::Result<Option<bool>> {
+    let ende = f.metadata()?.len();
+    if ende < 12 {
+        return Ok(Some(false));
+    }
+    f.rewind()?;
+    let kopf = bytes::<12>(f)?;
+    if &kopf[..4] == b"RIFF" && &kopf[8..] == b"WAVE" {
+        return riff_vollstaendig(f, ende);
+    }
+    if matches!(&kopf[4..8], b"ftyp" | b"moov" | b"mdat" | b"free" | b"wide") {
+        return film_vollstaendig(f, ende);
+    }
+    Ok(None)
+}
+
+fn riff_vollstaendig(f: &mut File, ende: u64) -> io::Result<Option<bool>> {
+    f.seek(SeekFrom::Start(4))?;
+    let gesamt = u32::from_le_bytes(bytes(f)?);
+    if gesamt == u32::MAX {
+        return Ok(None); // ohne Laenge geschrieben (Datenstrom)
+    }
+    let mut pos = 12;
+    while pos + 8 <= ende {
+        f.seek(SeekFrom::Start(pos))?;
+        let art = bytes::<4>(f)?;
+        let len = u32::from_le_bytes(bytes(f)?);
+        if &art == b"data" {
+            if len == u32::MAX {
+                return Ok(None);
+            }
+            let da = len > 0 && pos + 8 + u64::from(len) <= ende;
+            // Steht hinter dem angegebenen Ende noch etwas, wird vielleicht weitergeschrieben.
+            let genau = ende.abs_diff(u64::from(gesamt) + 8) <= 1;
+            return Ok(if da && !genau { None } else { Some(da) });
+        }
+        pos += 8 + u64::from(len) + u64::from(len % 2);
+    }
+    Ok(Some(false))
+}
+
+fn film_vollstaendig(f: &mut File, ende: u64) -> io::Result<Option<bool>> {
+    let mut pos = 0;
+    let mut index = false;
+    for _ in 0..4096 {
+        if pos == ende {
+            return Ok(Some(index));
+        }
+        if ende - pos < 8 {
+            return Ok(None);
+        }
+        f.seek(SeekFrom::Start(pos))?;
+        let len = u32be(f)?;
+        let art = bytes::<4>(f)?;
+        let len = match len {
+            0 => return Ok(None),
+            1 if ende - pos >= 16 => u64be(f)?,
+            n => u64::from(n),
+        };
+        if len < 8 {
+            return Ok(None);
+        }
+        if len > ende - pos {
+            return Ok(Some(false));
+        }
+        index |= &art == b"moov";
+        // In Stuecken geschrieben: es kann immer noch eines kommen.
+        if &art == b"moof" {
+            return Ok(None);
+        }
+        pos += len;
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 #[test]
 fn sommerzeitwechsel() {

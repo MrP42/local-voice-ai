@@ -870,12 +870,13 @@ impl MeetingJobs {
 
     /// Wie [`MeetingJobs::try_start`], wartet aber eine kurze interne Reservierung ab (lva#1357):
     /// wer eine Besprechung oeffnet, darf ihren Import nicht scheitern lassen. Ein echter zweiter
-    /// Auftrag bleibt sofort `Busy`; nach `patience` ohne Freigabe gilt `Reserved`.
+    /// Auftrag bleibt sofort `Busy`; nach `patience` ohne Freigabe oder bei `stop` gilt `Reserved`.
     pub fn start_after_reservation(
         &self,
         meeting_id: &str,
         emit: EmitFn,
         patience: std::time::Duration,
+        stop: &std::sync::atomic::AtomicBool,
     ) -> Result<JobGuard, JobError> {
         let since = std::time::Instant::now();
         loop {
@@ -887,7 +888,7 @@ impl MeetingJobs {
             if self.lock().get(meeting_id).is_some_and(|h| !h.reserved) {
                 return Err(JobError::Busy);
             }
-            if since.elapsed() >= patience {
+            if since.elapsed() >= patience || stop.load(std::sync::atomic::Ordering::Acquire) {
                 return Err(JobError::Reserved);
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -1083,7 +1084,7 @@ mod tests {
             let (jobs, quiet) = (jobs.clone(), Arc::clone(&quiet));
             thread::spawn(move || {
                 let _ = tx.send(());
-                jobs.start_after_reservation("m", quiet, long)
+                jobs.start_after_reservation("m", quiet, long, &AtomicBool::new(false))
             })
         };
         rx.recv().unwrap();
@@ -1092,13 +1093,20 @@ mod tests {
         drop(reserved);
         let running = import.join().unwrap().expect("der Import laeuft danach");
 
-        let second = jobs.start_after_reservation("m", Arc::clone(&quiet), long);
+        let go = AtomicBool::new(false);
+        let second = jobs.start_after_reservation("m", Arc::clone(&quiet), long, &go);
         assert_eq!(second.err(), Some(JobError::Busy));
         drop(running);
 
         let _held = jobs.try_reserve("m").unwrap();
-        let late = jobs.start_after_reservation("m", quiet, Duration::ZERO);
+        let late = jobs.start_after_reservation("m", Arc::clone(&quiet), Duration::ZERO, &go);
         assert_eq!(late.err(), Some(JobError::Reserved));
+
+        // Ein Stopp wartet die Geduld nicht ab.
+        let since = std::time::Instant::now();
+        let stopped = jobs.start_after_reservation("m", quiet, long, &AtomicBool::new(true));
+        assert_eq!(stopped.err(), Some(JobError::Reserved));
+        assert!(since.elapsed() < long / 2);
     }
 
     // ---- Fortschrittsrechnung ------------------------------------------------

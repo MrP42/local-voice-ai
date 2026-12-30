@@ -4,13 +4,20 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{ErrorKind, Read};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use ulid::Ulid;
 
 const QUELLEN: &str = "meeting-sources.json";
 const HASHES: &str = "meeting-source-hashes.json";
 const STAND: &str = "meeting-source-auto.json";
 static DATEIEN: Mutex<()> = Mutex::new(());
+/// Umschalten einer Quelle und Uebergabe der Automatik an die Warteschlange schliessen sich aus:
+/// ist „aus“ gespeichert, wird aus dem Ordner nichts mehr eingereiht. Immer vor `DATEIEN`.
+static SCHALTER: Mutex<()> = Mutex::new(());
+
+pub(super) fn schalter() -> MutexGuard<'static, ()> {
+    SCHALTER.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,9 +29,16 @@ struct Einstellungen {
 #[serde(deny_unknown_fields)]
 pub(super) struct Cache {
     pub eintraege: BTreeMap<String, Hash>,
+    /// SHA-256 der Aufnahmen geloeschter Gespraeche, ohne Namen und Pfad. Einziger Zweck: sie
+    /// nicht unbemerkt erneut zu importieren.
+    #[serde(default)]
+    pub geloescht: BTreeSet<String>,
+    /// SHA-256 der Quellpfade geloeschter Gespraeche, deren Datei schon beurteilt ist.
+    #[serde(default)]
+    pub beurteilt: BTreeSet<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Hash {
     pub sha256: String,
@@ -32,14 +46,26 @@ pub(super) struct Hash {
     pub groesse: u64,
     pub zeit: i64,
     pub dauer_ms: Option<u64>,
+    /// Aus der Zeit vor dem Abgleich, und nicht belegt, dass die Datei seit dem Import dieselbe
+    /// ist: nur ein Verdacht.
+    #[serde(default)]
+    pub vermutet: bool,
 }
 
-/// Stand der Automatik (K2): je Quelle Name und Marke der bekannten Dateien, dazu die Inhalte,
-/// die nie wieder von selbst geladen werden.
+/// Eine bekannte Datei: Groesse und Zeit, dazu ihre Kennung im Dateisystem.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Marke {
+    pub stand: String,
+    pub kennung: Option<(u64, u64)>,
+}
+
+/// Stand der Automatik (K2): je Quelle die Marken der bekannten Dateien (unter dem SHA-256 des
+/// Namens, nie dem Namen selbst), dazu die Inhalte, die nie wieder von selbst geladen werden.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Stand {
-    pub quellen: BTreeMap<String, BTreeMap<String, String>>,
+    pub quellen: BTreeMap<String, BTreeMap<String, Marke>>,
     pub erledigt: BTreeSet<String>,
 }
 
@@ -117,6 +143,7 @@ pub fn speichern(dir: &Path, mut quelle: Quelle) -> Result<Quelle> {
         return Err("quelle_ungueltig".into());
     }
     scan::verzeichnis(Path::new(&quelle.pfad))?;
+    let _schalter = schalter();
     let _sperre = DATEIEN.lock().map_err(|_| "intern")?;
     let mut e = einstellungen(dir)?;
     // Die Automatik schaltet nur `automatik_setzen`; hier gilt der gespeicherte Stand, und in
@@ -171,6 +198,7 @@ pub(super) fn stand_aendern(dir: &Path, f: impl FnOnce(&mut Stand)) -> Result<()
 }
 
 pub fn entfernen(dir: &Path, id: &str) -> Result<()> {
+    let _schalter = schalter();
     let _sperre = DATEIEN.lock().map_err(|_| "intern")?;
     let mut e = einstellungen(dir)?;
     let vorher = e.quellen.len();
@@ -183,19 +211,24 @@ pub fn entfernen(dir: &Path, id: &str) -> Result<()> {
 
 pub(super) fn cache(dir: &Path) -> Result<Cache> {
     let cache: Cache = lesen(&dir.join(HASHES))?;
-    if cache.eintraege.iter().any(|(pfad, hash)| {
-        pfad.is_empty()
-            || hash.original.is_empty()
-            || hash.sha256.len() != 64
-            || !hash.sha256.bytes().all(|c| c.is_ascii_hexdigit())
-    }) {
+    let sha = |s: &String| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit());
+    if !cache.geloescht.iter().chain(&cache.beurteilt).all(sha) {
+        return Err("json_ungueltig".into());
+    }
+    if cache
+        .eintraege
+        .iter()
+        .any(|(pfad, hash)| pfad.is_empty() || hash.original.is_empty() || !sha(&hash.sha256))
+    {
         return Err("json_ungueltig".into());
     }
     Ok(cache)
 }
 
-pub(super) fn cache_schreiben(dir: &Path, daten: &Cache) -> Result<()> {
+/// Lesen, Aendern und Schreiben in einem Zug: Loeschen und Import laufen nebeneinander.
+pub(super) fn cache_aendern(dir: &Path, f: impl FnOnce(&mut Cache)) -> Result<()> {
     let _sperre = DATEIEN.lock().map_err(|_| "intern")?;
-    cache(dir)?;
-    schreiben(dir, HASHES, daten)
+    let mut c = cache(dir)?;
+    f(&mut c);
+    schreiben(dir, HASHES, &c)
 }

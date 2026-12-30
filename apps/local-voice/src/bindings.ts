@@ -3619,6 +3619,17 @@ async meetingSourcesAutoSet(id: string, an: boolean, bestandLaden: boolean, best
 async meetingSourcesAutoStatus() : Promise<AutoStand[]> {
     return await TAURI_INVOKE("meeting_sources_auto_status");
 },
+/**
+ * Beruht die Einwilligung dieses Gespraechs auf der dauerhaften Bestaetigung fuer einen Ordner?
+ */
+async meetingConsentBasis(meetingId: string) : Promise<Result<Ordnerbestaetigung | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meeting_consent_basis", { meetingId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async meetingSourcesScan(auftrag: string, ids: string[]) : Promise<Result<Bestand, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("meeting_sources_scan", { auftrag, ids }) };
@@ -15285,6 +15296,12 @@ api_key_env: string | null;
  * Lizenzangaben des Nutzers (immer ungeprüft).
  */
 license: LicenseConfig | null }
+/**
+ * Kennzeichnung eines Gespraechs, das die Automatik geladen hat: die Einwilligung stammt aus
+ * der dauerhaften Bestaetigung fuer den Ordner, nicht aus einer Bestaetigung fuer diese
+ * Aufnahme. Sie ist keine Einzelfreigabe fuer die Verarbeitung durch eine KI.
+ */
+export type Ordnerbestaetigung = { quelle_id: string; quelle_name: string; bestaetigt_ms: number }
 export type Origin = "user" | "ai"
 export type OrtAcceleratorSetting = "auto" | "cpu" | "cuda" | "directml" | "rocm"
 /**
