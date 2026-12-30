@@ -323,6 +323,28 @@ fn check_jobs(audio: &AudioVersion, tracks: &[AudioTrack]) -> Result<(), String>
     Ok(())
 }
 
+/// Pfad in Teilen, damit Schrägstriche, Großschreibung und der Vorsatz `\\?\`
+/// keinen Unterschied machen. Nur Text: Fremde Aufträge können auf Netzpfade zeigen.
+fn pfadteile(path: &Path) -> Vec<String> {
+    use std::path::{Component, Prefix};
+    path.components()
+        .map(|part| match part {
+            Component::Prefix(prefix) => match prefix.kind() {
+                Prefix::Disk(disk) | Prefix::VerbatimDisk(disk) => {
+                    format!("{}:", char::from(disk).to_ascii_lowercase())
+                }
+                Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => format!(
+                    "//{}/{}",
+                    server.to_string_lossy().to_lowercase(),
+                    share.to_string_lossy().to_lowercase()
+                ),
+                _ => prefix.as_os_str().to_string_lossy().to_lowercase(),
+            },
+            part => part.as_os_str().to_string_lossy().to_lowercase(),
+        })
+        .collect()
+}
+
 fn check_queue(
     store: &MeetingStore,
     tracks: &[(PathBuf, AudioTrack)],
@@ -339,6 +361,7 @@ fn check_queue(
     if ids.is_empty() {
         return Ok(());
     }
+    let buchordner = text_only_dir.map(pfadteile);
     let mut identities = Vec::new();
     for (source, _) in tracks {
         let file = safe::open_read(source).map_err(|_| SOURCE)?;
@@ -354,27 +377,22 @@ fn check_queue(
             continue;
         };
         let path = Path::new(&path);
+        let teile = pfadteile(path);
         // Auch vor dem Eintrag im Buch kann ein Auftrag schon auf dessen Ordner zeigen.
-        if text_only_dir.is_some_and(|dir| {
-            path.ancestors().any(|p| {
-                p.to_string_lossy()
-                    .eq_ignore_ascii_case(&dir.to_string_lossy())
-            })
-        }) {
+        if buchordner
+            .as_ref()
+            .is_some_and(|dir| teile.starts_with(dir))
+        {
             return Err(SOURCE.into());
         }
-        if tracks.iter().any(|(source, _)| {
-            source
-                .to_string_lossy()
-                .eq_ignore_ascii_case(&path.to_string_lossy())
-        }) {
+        if tracks.iter().any(|(source, _)| pfadteile(source) == teile) {
             return Err(SOURCE.into());
         }
         // Fremde Aufträge können auf beliebige Orte zeigen. Nur im eigenen
         // Audioordner nach einem zweiten Namen derselben Datei suchen.
         if tracks
             .iter()
-            .any(|(source, _)| source.parent() == path.parent())
+            .any(|(source, _)| source.parent().map(pfadteile) == path.parent().map(pfadteile))
         {
             let file = safe::open_read(path).map_err(|_| SOURCE)?;
             let identity = safe::file_info(&file)
@@ -1505,6 +1523,22 @@ mod tests {
                 .len(),
             3
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pfade_mit_anderer_schreibweise_sind_gleich() {
+        let soll = pfadteile(Path::new(r"C:\Daten\library\book_3"));
+        for gleich in [
+            "C:/Daten/library/book_3",
+            r"c:\daten\Library/BOOK_3\",
+            r"\\?\C:\Daten\library\book_3",
+        ] {
+            assert_eq!(pfadteile(Path::new(gleich)), soll, "{gleich}");
+        }
+        for fremd in [r"D:\Daten\library\book_3", r"C:\Daten\library\book_33"] {
+            assert_ne!(pfadteile(Path::new(fremd)), soll, "{fremd}");
+        }
     }
 
     #[test]
