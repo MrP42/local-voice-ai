@@ -4520,6 +4520,11 @@
     "openSettings": "Systemeinstellungen öffnen"
   },
   "errors": {
+    "protokoll": {
+      "ordner": "Das Protokoll kann nicht geschrieben werden: Der Ordner ist umgeleitet oder nicht beschreibbar. Die App läuft weiter.",
+      "gesamt": "Die Protokolle belegen 50 MB. Es wird nichts mehr protokolliert, bis du alte Dateien im Protokollordner entfernst.",
+      "lauf": "Das Protokoll dieser Sitzung hat 5 MB erreicht. Nach einem Neustart der App wird wieder protokolliert."
+    },
     "loadDirectory": "Fehler beim Laden des Verzeichnisses: {{error}}",
     "micPermissionDeniedTitle": "Mikrofonzugriff verweigert",
     "micPermissionDenied": {

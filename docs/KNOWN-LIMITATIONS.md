@@ -175,9 +175,15 @@ Kernfunktion ist:
 Beides ist die vom Nutzer gewollte Verlaufsfunktion und unterliegt der
 Aufbewahrungseinstellung, nicht dem Logging.
 
-**Die alte Logdatei `handy.log` entfernt die App beim Start** (lva#1356), neue Einträge stehen in
-`%LOCALAPPDATA%\de.wolffappliedai.localvoiceai\logs\local-voice.log`. Von Hand umbenannte Kopien
-und Ordner früherer Produktnamen bleiben liegen, `scripts/check-old-log.ps1` findet sie.
+**Alte Logdateien bleiben vorerst liegen** (lva#1356, lva#1412): `handy.log` früherer Versionen kann getippte
+Diktate im Klartext enthalten. Die App schreibt nicht mehr hinein und löscht sie nicht; das verschlüsselte Sichern
+kommt mit lva#1412. `scripts/check-old-log.ps1` findet alte Dateien, auch in Ordnern früherer Produktnamen.
+Neue Einträge stehen unter `%LOCALAPPDATA%\de.wolffappliedai.localvoiceai\logs\`, eine Datei
+`local-voice-<Zeit>-<Prozess>.log` je Programmstart: höchstens 5 MB je Start und 50 MB zusammen. Danach stoppt das
+Protokoll mit einer Meldung, gelöscht wird nichts.
+
+**Achtung bei einem Rückfall auf 0.31.33 oder älter:** Diese Versionen schreiben auf der Stufe Debug wieder getippte
+Diktate im Klartext in `handy.log`.
 
 ## Besprechungen (Stand 2026-09-29)
 

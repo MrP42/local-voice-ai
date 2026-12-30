@@ -71,7 +71,7 @@ mod text_aufbereiten; // lva#658: Struktur und Format von Text
 pub fn lva_extrakt_main(args: &[String]) -> i32 {
     ablage::extrakt::haupt(args)
 }
-mod protokolldatei; // local-voice.log: was darin steht, wie lange es bleibt
+mod protokolldatei; // Protokoll: was darin steht, eine Datei je Lauf
 mod projekte; // ADR-0026 PR-7: Suite-Projekte und Recherche
 pub mod provision;
 pub mod richtlinie; // lva#882: unveraenderliches Firmenprofil
@@ -122,7 +122,7 @@ pub use transcription_coordinator::TranscriptionCoordinator;
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Listener, Manager};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
-use tauri_plugin_log::{Builder as LogBuilder, RotationStrategy, Target, TargetKind};
+use tauri_plugin_log::{Builder as LogBuilder, Target, TargetKind};
 
 use crate::settings::get_settings;
 
@@ -2306,6 +2306,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::get_app_settings,
             commands::get_default_settings,
             commands::get_log_dir_path,
+            commands::protokoll_stoerung,
             commands::set_log_level,
             commands::open_recordings_folder,
             commands::open_log_dir,
@@ -3171,11 +3172,25 @@ pub fn run(cli_args: CliArgs) {
         })
         .device_event_filter(tauri::DeviceEventFilter::Always)
         .plugin(tauri_plugin_dialog::init())
+        // Vor dem Log-Plugin: Plugins starten in dieser Reihenfolge, der Schreiber braucht den Ordner.
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("protokollordner")
+                .setup(|app, _| {
+                    let fenster = app.clone();
+                    protokolldatei::einrichten(portable::app_log_dir(app).ok(), move |stoerung| {
+                        let fenster = fenster.clone();
+                        // Nicht aus dem Schreiber heraus senden: Der hält gerade die Sperre des Protokolls.
+                        tauri::async_runtime::spawn(async move {
+                            let _ = fenster.emit("protokoll-stoerung", stoerung.kuerzel());
+                        });
+                    });
+                    Ok(())
+                })
+                .build(),
+        )
         .plugin(
             LogBuilder::new()
                 .level(log::LevelFilter::Trace) // Set to most verbose level globally
-                .max_file_size(protokolldatei::MAX_BYTES)
-                .rotation_strategy(RotationStrategy::KeepOne)
                 .clear_targets()
                 .targets([
                     // Console output respects RUST_LOG environment variable. In
@@ -3194,16 +3209,15 @@ pub fn run(cli_args: CliArgs) {
                         }
                     }),
                     // File logs respect the user's settings (stored in FILE_LOG_LEVEL atomic)
-                    Target::new(if let Some(data_dir) = portable::data_dir() {
-                        TargetKind::Folder {
-                            path: data_dir.join("logs"),
-                            file_name: Some(protokolldatei::NAME.into()),
-                        }
-                    } else {
-                        TargetKind::LogDir {
-                            file_name: Some(protokolldatei::NAME.into()),
-                        }
-                    })
+                    // Eigener Schreiber statt des Plugin-Ziels: Das würde Vorhandenes leeren und verlängern.
+                    Target::new(TargetKind::Dispatch(
+                        tauri_plugin_log::fern::Dispatch::new().chain(
+                            tauri_plugin_log::fern::Output::writer(
+                                Box::new(protokolldatei::Schreiber::neu()),
+                                "\n",
+                            ),
+                        ),
+                    ))
                     .filter(|metadata| {
                         let file_level = FILE_LOG_LEVEL.load(Ordering::Relaxed);
                         protokolldatei::erlaubt(metadata, level_filter_from_u8(file_level))
@@ -3306,9 +3320,6 @@ pub fn run(cli_args: CliArgs) {
         )))
         .manage(cli_args.clone())
         .setup(move |app| {
-            if let Ok(ordner) = portable::app_log_dir(app.handle()) {
-                protokolldatei::altes_entfernen(&ordner);
-            }
             richtlinie::protokollieren();
             // Auch Headless-Starts entfernen ausschliesslich den eigenen Eintrag.
             if richtlinie::autostart_entfernen(app.handle()).is_err() {

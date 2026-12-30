@@ -1,18 +1,27 @@
-//! Was in `local-voice.log` steht und wie lange es bleibt.
+//! Was im Protokoll steht und wohin es geschrieben wird.
 //!
 //! Fremdbibliotheken protokollieren auf den Stufen Debug und Trace auch Inhalte: `enigo`
 //! schreibt dort jeden getippten Text aus, also das Diktat. Ihre Stufe ist deshalb fest
 //! gedeckelt, unabhängig von der Einstellung des Nutzers.
+//!
+//! Jeder Programmlauf legt eine eigene, neue Datei `local-voice-<Zeit>-<Prozess>.log` an. Zwei Läufe
+//! teilen sich nie eine Datei, also braucht es weder Sperre noch Rotation, und ein vorhandener
+//! Verweis oder Hardlink wird nie beschrieben. Dieses Modul löscht, leert und benennt nichts um;
+//! alte Protokolle (`handy.log`) behandelt lva#1412.
 use log::{LevelFilter, Metadata};
-use std::io;
-use std::path::Path;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
-/// Name der Datei ohne Endung.
-pub const NAME: &str = "local-voice";
-/// Danach beginnt das Log-Plugin die Datei neu.
-pub const MAX_BYTES: u128 = 5_000_000;
-/// So hieß die Datei früher; darin können getippte Diktate stehen.
-const ALT: &str = "handy.log";
+const PRAEFIX: &str = "local-voice-";
+const ENDUNG: &str = ".log";
+/// So viel schreibt ein Lauf höchstens.
+const MAX_JE_LAUF: u64 = 5_000_000;
+/// So viel dürfen alle eigenen Protokolle zusammen belegen, danach schreibt kein neuer Lauf mehr.
+const MAX_GESAMT: u64 = 50_000_000;
+/// Mit weniger Platz lohnt kein neuer Lauf.
+const MINDESTENS: u64 = 100_000;
 
 /// Eigene Crates; alles andere gilt als fremd, auch künftige Abhängigkeiten.
 const EIGENE: [&str; 5] = [
@@ -47,16 +56,202 @@ pub fn erlaubt(metadata: &Metadata, eingestellt: LevelFilter) -> bool {
     metadata.level() <= eingestellt.min(grenze(metadata.target()))
 }
 
-/// Entfernt das Protokoll früherer Versionen. Läuft bei jedem Start und braucht keinen Vermerk: Neue Einträge stehen
-/// unter anderem Namen, weder ein zweiter Start noch eine zweite Instanz kann sie treffen. Ist `handy.log` ein Verweis,
-/// verschwindet nur der Verweis.
-pub fn altes_entfernen(ordner: &Path) {
-    match std::fs::remove_file(ordner.join(ALT)) {
-        Ok(()) => log::info!("Protokoll früherer Versionen entfernt"),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => log::warn!(
-            "Protokoll früherer Versionen nicht entfernt, neuer Versuch beim nächsten Start: {e}"
-        ),
+/// Warum nicht (weiter) protokolliert wird. Die Oberfläche übersetzt das Kürzel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stoerung {
+    /// Der Ordner fehlt, ist umgeleitet oder nicht beschreibbar.
+    Ordner,
+    /// Die eigenen Protokolle belegen zusammen `MAX_GESAMT`.
+    Gesamt,
+    /// Dieser Lauf hat `MAX_JE_LAUF` erreicht.
+    Lauf,
+}
+
+impl Stoerung {
+    pub fn kuerzel(self) -> &'static str {
+        match self {
+            Self::Ordner => "ordner",
+            Self::Gesamt => "gesamt",
+            Self::Lauf => "lauf",
+        }
+    }
+}
+
+type Melder = Box<dyn Fn(Stoerung) + Send + Sync>;
+
+static ORDNER: OnceLock<PathBuf> = OnceLock::new();
+static MELDER: OnceLock<Melder> = OnceLock::new();
+static STOERUNG: Mutex<Option<Stoerung>> = Mutex::new(None);
+
+/// Muss vor dem ersten Eintrag laufen. `melder` darf nicht selbst protokollieren.
+pub fn einrichten(ordner: Option<PathBuf>, melder: impl Fn(Stoerung) + Send + Sync + 'static) {
+    let _ = MELDER.set(Box::new(melder));
+    match ordner {
+        Some(ordner) => {
+            let _ = ORDNER.set(ordner);
+        }
+        None => melden(Stoerung::Ordner),
+    }
+}
+
+/// Die Störung dieses Laufs; die Oberfläche fragt sie beim Start ab, falls sie das Ereignis verpasst hat.
+pub fn stoerung() -> Option<Stoerung> {
+    *STOERUNG.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn melden(stoerung: Stoerung) {
+    *STOERUNG.lock().unwrap_or_else(|e| e.into_inner()) = Some(stoerung);
+    if let Some(melder) = MELDER.get() {
+        melder(stoerung);
+    }
+}
+
+fn ist_verweis(pfad: &Path) -> io::Result<bool> {
+    // Unter Windows gelten auch Junctions als Verweis, Cloud-Platzhalter (OneDrive) nicht.
+    Ok(std::fs::symlink_metadata(pfad)?.file_type().is_symlink())
+}
+
+/// Legt den Protokollordner an und lehnt ihn ab, wenn er oder der App-Ordner darüber umgeleitet ist. Weiter oben sind
+/// Verweise üblich (`/var` auf dem Mac, umgeleitete Profile) und Sache des Systems.
+fn ordner_pruefen(ordner: &Path) -> io::Result<()> {
+    let eltern = ordner.parent().filter(|e| !e.as_os_str().is_empty());
+    if eltern.is_some_and(|e| ist_verweis(e).unwrap_or(false)) {
+        return Err(io::Error::other("App-Ordner ist umgeleitet"));
+    }
+    std::fs::create_dir_all(ordner)?;
+    if ist_verweis(ordner)? {
+        return Err(io::Error::other("Protokollordner ist umgeleitet"));
+    }
+    Ok(())
+}
+
+/// `local-voice-<14 Ziffern>-<Prozess>[-<Nr>].log`, nichts anderes.
+fn ist_eigene(name: &str) -> bool {
+    let Some(rest) = name
+        .strip_prefix(PRAEFIX)
+        .and_then(|r| r.strip_suffix(ENDUNG))
+    else {
+        return false;
+    };
+    let teile: Vec<&str> = rest.split('-').collect();
+    matches!(teile.len(), 2 | 3)
+        && teile[0].len() == 14
+        && teile
+            .iter()
+            .all(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn belegt(ordner: &Path) -> io::Result<u64> {
+    let mut summe = 0;
+    for eintrag in std::fs::read_dir(ordner)? {
+        let eintrag = eintrag?;
+        if ist_eigene(&eintrag.file_name().to_string_lossy()) {
+            summe += eintrag.metadata()?.len();
+        }
+    }
+    Ok(summe)
+}
+
+/// Neue Datei und wie viel dieser Lauf hineinschreiben darf.
+fn oeffnen(ordner: &Path, zeit: &str, prozess: u32) -> Result<(File, u64), Stoerung> {
+    ordner_pruefen(ordner).map_err(|_| Stoerung::Ordner)?;
+    let frei = MAX_GESAMT.saturating_sub(belegt(ordner).map_err(|_| Stoerung::Ordner)?);
+    if frei < MINDESTENS {
+        return Err(Stoerung::Gesamt);
+    }
+    for nr in 0..100 {
+        let zusatz = if nr == 0 {
+            String::new()
+        } else {
+            format!("-{nr}")
+        };
+        let name = format!("{PRAEFIX}{zeit}-{prozess}{zusatz}{ENDUNG}");
+        // `create_new` nimmt nur einen freien Namen: nichts Vorhandenes wird geöffnet, kein Verweis verfolgt.
+        match OpenOptions::new()
+            .append(true)
+            .create_new(true)
+            .open(ordner.join(name))
+        {
+            // Wurde der Ordner zwischen Prüfung und Anlegen ausgetauscht, bleibt nur eine leere Datei zurück.
+            Ok(datei) => {
+                ordner_pruefen(ordner).map_err(|_| Stoerung::Ordner)?;
+                return Ok((datei, frei.min(MAX_JE_LAUF)));
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(_) => break,
+        }
+    }
+    Err(Stoerung::Ordner)
+}
+
+enum Stand {
+    Wartet,
+    Offen { datei: File, rest: u64 },
+    Aus,
+}
+
+/// Ziel des Log-Plugins. Meldet nie einen Fehler zurück: Ohne Protokoll läuft die App weiter und warnt.
+pub struct Schreiber {
+    stand: Stand,
+    ordner: fn() -> Option<PathBuf>,
+    melden: fn(Stoerung),
+}
+
+impl Schreiber {
+    pub fn neu() -> Self {
+        Self {
+            stand: Stand::Wartet,
+            ordner: || ORDNER.get().cloned(),
+            melden,
+        }
+    }
+
+    fn aus(&mut self, grund: Stoerung) {
+        self.stand = Stand::Aus;
+        (self.melden)(grund);
+    }
+}
+
+impl Write for Schreiber {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.write_all(buf)?;
+        Ok(buf.len())
+    }
+
+    /// Ein Aufruf ist ein ganzer Eintrag, er wird ganz oder gar nicht geschrieben.
+    fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
+        if matches!(self.stand, Stand::Wartet) {
+            let Some(ordner) = (self.ordner)() else {
+                return Ok(());
+            };
+            let zeit = chrono::Local::now().format("%Y%m%d%H%M%S").to_string();
+            match oeffnen(&ordner, &zeit, std::process::id()) {
+                Ok((datei, rest)) => self.stand = Stand::Offen { datei, rest },
+                Err(grund) => self.aus(grund),
+            }
+        }
+        if let Stand::Offen { datei, rest } = &mut self.stand {
+            let laenge = buf.len() as u64;
+            if laenge > *rest {
+                self.aus(Stoerung::Lauf);
+            } else if datei.write_all(buf).is_err() {
+                self.aus(Stoerung::Ordner);
+            } else {
+                *rest -= laenge;
+            }
+        }
+        Ok(())
+    }
+
+    fn write_fmt(&mut self, args: std::fmt::Arguments<'_>) -> io::Result<()> {
+        self.write_all(args.to_string().as_bytes())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if let Stand::Offen { datei, .. } = &mut self.stand {
+            let _ = datei.flush();
+        }
+        Ok(())
     }
 }
 
@@ -143,34 +338,211 @@ mod tests {
         }
     }
 
+    const ZEIT: &str = "20261230120000";
+
+    fn namen(ordner: &Path) -> Vec<String> {
+        let mut n: Vec<String> = std::fs::read_dir(ordner)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        n.sort();
+        n
+    }
+
     #[test]
-    fn nur_das_alte_protokoll_verschwindet_auch_bei_wiederholten_starts() {
+    fn jeder_lauf_bekommt_eine_eigene_datei_und_nichts_vorhandenes_aendert_sich() {
         let temp = tempfile::tempdir().unwrap();
-        let ordner = temp.path();
-        std::fs::write(ordner.join(ALT), "Merkwort-Zimtstern").unwrap();
-        let bleibt = [format!("{NAME}.log"), "handy_notizen.log".into()];
-        for name in &bleibt {
-            std::fs::write(ordner.join(name), "neu").unwrap();
+        let ordner = temp.path().join("logs");
+        std::fs::create_dir(&ordner).unwrap();
+        let alt = [
+            "handy.log",
+            "handy_2026.log",
+            "local-voice.log",
+            "notiz.txt",
+        ];
+        for name in alt {
+            std::fs::write(ordner.join(name), "Merkwort-Zimtstern").unwrap();
         }
-        for _ in 0..2 {
-            altes_entfernen(ordner);
-            assert!(!ordner.join(ALT).exists());
-            for name in &bleibt {
-                assert_eq!(std::fs::read_to_string(ordner.join(name)).unwrap(), "neu");
-            }
+        // Zwei Läufe zur selben Sekunde mit gleicher Prozessnummer, dazu ein zweiter Prozess.
+        for (prozess, text) in [(7, "eins"), (7, "zwei"), (8, "drei")] {
+            let (mut datei, _) = oeffnen(&ordner, ZEIT, prozess).unwrap();
+            datei.write_all(text.as_bytes()).unwrap();
         }
-        altes_entfernen(&ordner.join("fehlt"));
+        for name in alt {
+            assert_eq!(
+                std::fs::read_to_string(ordner.join(name)).unwrap(),
+                "Merkwort-Zimtstern"
+            );
+        }
+        for (name, text) in [("7", "eins"), ("7-1", "zwei"), ("8", "drei")] {
+            let datei = ordner.join(format!("local-voice-{ZEIT}-{name}.log"));
+            assert_eq!(std::fs::read_to_string(datei).unwrap(), text);
+        }
+        assert_eq!(namen(&ordner).len(), alt.len() + 3);
+    }
+
+    #[test]
+    fn nur_eigene_namen_zaehlen_zur_grenze() {
+        for name in [
+            "local-voice-20261230120000-7.log",
+            "local-voice-20261230120000-7-1.log",
+        ] {
+            assert!(ist_eigene(name), "{name}");
+        }
+        for name in [
+            "handy.log",
+            "local-voice.log",
+            "local-voice-notizen.log",
+            "local-voice-2026-7.log",
+            "local-voice-20261230120000-.log",
+            "local-voice-20261230120000-7.log.bak",
+            "local-voice-20261230120000-7-1-2.log",
+        ] {
+            assert!(!ist_eigene(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn volle_protokolle_stoppen_neue_laeufe_ohne_etwas_zu_loeschen() {
+        let temp = tempfile::tempdir().unwrap();
+        let gross = temp.path().join(format!("local-voice-{ZEIT}-1.log"));
+        File::create(&gross)
+            .unwrap()
+            .set_len(MAX_GESAMT - MINDESTENS)
+            .unwrap();
+        let (_, frei) = oeffnen(temp.path(), ZEIT, 2).unwrap();
+        assert_eq!(frei, MINDESTENS);
+        File::options()
+            .write(true)
+            .open(&gross)
+            .unwrap()
+            .set_len(MAX_GESAMT)
+            .unwrap();
+        assert_eq!(oeffnen(temp.path(), ZEIT, 3).unwrap_err(), Stoerung::Gesamt);
+        assert_eq!(namen(temp.path()).len(), 2);
+    }
+
+    #[test]
+    fn am_limit_endet_der_lauf_mit_ganzem_eintrag_und_einer_meldung() {
+        static GEMELDET: Mutex<Vec<Stoerung>> = Mutex::new(Vec::new());
+        let temp = tempfile::tempdir().unwrap();
+        let (datei, _) = oeffnen(temp.path(), ZEIT, 1).unwrap();
+        let mut schreiber = Schreiber {
+            stand: Stand::Offen { datei, rest: 10 },
+            ordner: || None,
+            melden: |s| GEMELDET.lock().unwrap().push(s),
+        };
+        for text in ["sechs.", "sieben.", "vier"] {
+            write!(schreiber, "{text}").unwrap();
+        }
+        let datei = temp.path().join(format!("local-voice-{ZEIT}-1.log"));
+        assert_eq!(std::fs::read_to_string(datei).unwrap(), "sechs.");
+        assert_eq!(*GEMELDET.lock().unwrap(), [Stoerung::Lauf]);
+    }
+
+    #[test]
+    fn unbrauchbarer_ordner_ist_eine_stoerung_kein_abbruch() {
+        let temp = tempfile::tempdir().unwrap();
+        let datei = temp.path().join("logs");
+        std::fs::write(&datei, "keine Mappe").unwrap();
+        assert_eq!(oeffnen(&datei, ZEIT, 1).unwrap_err(), Stoerung::Ordner);
+        assert_eq!(std::fs::read_to_string(&datei).unwrap(), "keine Mappe");
     }
 
     #[cfg(unix)]
     #[test]
-    fn ist_das_alte_protokoll_ein_verweis_bleibt_sein_ziel() {
+    fn verweise_und_umgeleitete_ordner_werden_nie_beschrieben() {
+        use std::os::unix::fs::symlink;
         let temp = tempfile::tempdir().unwrap();
-        let fremd = temp.path().join("fremd.txt");
-        std::fs::write(&fremd, "fremd").unwrap();
-        std::os::unix::fs::symlink(&fremd, temp.path().join(ALT)).unwrap();
-        altes_entfernen(temp.path());
-        assert!(!temp.path().join(ALT).exists());
-        assert_eq!(std::fs::read_to_string(&fremd).unwrap(), "fremd");
+        let fremd = temp.path().join("fremd");
+        std::fs::create_dir(&fremd).unwrap();
+        // Protokollordner selbst umgeleitet.
+        let app = temp.path().join("app");
+        std::fs::create_dir(&app).unwrap();
+        symlink(&fremd, app.join("logs")).unwrap();
+        assert_eq!(
+            oeffnen(&app.join("logs"), ZEIT, 1).unwrap_err(),
+            Stoerung::Ordner
+        );
+        // App-Ordner darüber umgeleitet.
+        let app2 = temp.path().join("app2");
+        symlink(&fremd, &app2).unwrap();
+        assert_eq!(
+            oeffnen(&app2.join("logs"), ZEIT, 1).unwrap_err(),
+            Stoerung::Ordner
+        );
+        assert!(namen(&fremd).is_empty());
+        // Vorbereiteter Verweis unter dem künftigen Dateinamen: Ziel bleibt, der Lauf nimmt den nächsten Namen.
+        let logs = temp.path().join("logs");
+        std::fs::create_dir(&logs).unwrap();
+        let ziel = temp.path().join("ziel.txt");
+        std::fs::write(&ziel, "fremd").unwrap();
+        let name = |zusatz: &str| logs.join(format!("local-voice-{ZEIT}-1{zusatz}.log"));
+        symlink(&ziel, name("")).unwrap();
+        std::fs::hard_link(&ziel, name("-1")).unwrap();
+        let (mut datei, _) = oeffnen(&logs, ZEIT, 1).unwrap();
+        datei.write_all(b"neu").unwrap();
+        assert_eq!(std::fs::read_to_string(&ziel).unwrap(), "fremd");
+        assert_eq!(std::fs::read_to_string(name("-2")).unwrap(), "neu");
+        // Ordner im laufenden Betrieb ausgetauscht: Geschrieben wird weiter nur in die eigene Datei.
+        let weg = temp.path().join("weg");
+        std::fs::rename(&logs, &weg).unwrap();
+        symlink(&fremd, &logs).unwrap();
+        datei.write_all(b" mehr").unwrap();
+        let eigene = weg.join(format!("local-voice-{ZEIT}-1-2.log"));
+        assert_eq!(std::fs::read_to_string(eigene).unwrap(), "neu mehr");
+        assert!(namen(&fremd).is_empty());
+    }
+
+    /// Die Ketten aus `run` (Datei und Ansicht: `erlaubt`, Konsole: `tippt`), gefüttert mit einem Merkwort auf
+    /// allen Stufen.
+    #[test]
+    fn merkwort_der_tippbibliothek_steht_weder_in_datei_noch_ansicht_noch_konsole() {
+        use tauri_plugin_log::fern;
+        type Filter = fn(&Metadata) -> bool;
+        let faelle: [(&str, Filter); 2] = [
+            ("datei und ansicht", |m| erlaubt(m, LevelFilter::Trace)),
+            ("konsole", |m| !tippt(m)),
+        ];
+        for (fall, filter) in faelle {
+            let temp = tempfile::tempdir().unwrap();
+            let (datei, rest) = oeffnen(temp.path(), ZEIT, 1).unwrap();
+            let schreiber = Schreiber {
+                stand: Stand::Offen { datei, rest },
+                ordner: || None,
+                melden: |_| {},
+            };
+            let (_, logger) = fern::Dispatch::new()
+                .level(LevelFilter::Trace)
+                .filter(filter)
+                .chain(fern::Output::writer(Box::new(schreiber), "\n"))
+                .into_log();
+            let schreiben = |ziel: &str, level, text: &str| {
+                logger.log(
+                    &log::Record::builder()
+                        .target(ziel)
+                        .level(level)
+                        .args(format_args!("{text}"))
+                        .build(),
+                );
+            };
+            for ziel in [
+                "enigo",
+                "enigo::platform::win_impl",
+                "enigo::platform::macos_impl",
+            ] {
+                for level in [Level::Warn, Level::Info, Level::Debug, Level::Trace] {
+                    schreiben(ziel, level, "Merkwort-Zimtstern");
+                }
+            }
+            schreiben("local_voice_ai_lib", Level::Debug, "eigene Zeile");
+            logger.flush();
+            let datei = temp.path().join(format!("local-voice-{ZEIT}-1.log"));
+            assert_eq!(
+                std::fs::read_to_string(datei).unwrap(),
+                "eigene Zeile\n",
+                "{fall}"
+            );
+        }
     }
 }

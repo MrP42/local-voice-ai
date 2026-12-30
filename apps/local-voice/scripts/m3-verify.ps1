@@ -235,6 +235,15 @@ $app = Get-Process local-voice-ai -ErrorAction SilentlyContinue
 if (-not $app) { throw "local-voice-ai is not running - start it before running this harness" }
 Write-Host "App PID $($app.Id); harness starting" -ForegroundColor Cyan
 
+# Each run of the app writes its own file (lva#1356); the newest one belongs to the running app.
+function Get-AppLog {
+    $dir = Join-Path $env:LOCALAPPDATA 'de.wolffappliedai.localvoiceai\logs'
+    $newest = Get-ChildItem $dir -Filter 'local-voice-*.log' -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($newest) { return $newest.FullName }
+    return (Join-Path $dir 'local-voice-missing.log')
+}
+
 # Preflight: does the app react to the hotkey at all?
 #
 # Without this, a dead hotkey looks exactly like a broken dictation path -
@@ -243,7 +252,7 @@ Write-Host "App PID $($app.Id); harness starting" -ForegroundColor Cyan
 # Measured against the log, because that is the only channel that proves the
 # app itself saw the key.
 function Assert-HotkeyReaches-App {
-    $log = Join-Path $env:LOCALAPPDATA 'de.wolffappliedai.localvoiceai\logs\local-voice.log'
+    $log = Get-AppLog
     if (-not (Test-Path $log)) {
         Write-Host "preflight: no log file yet, skipping hotkey check" -ForegroundColor DarkGray
         return
@@ -449,7 +458,7 @@ if ($Scenario -in @('all','log-privacy')) {
     # `info!("Transcription result: {}", ...)` entirely, and 47 verbatim
     # dictations sat in the log of the endurance run. Only measurement catches
     # a log statement nobody thought to look for.
-    $log = Join-Path $env:LOCALAPPDATA 'de.wolffappliedai.localvoiceai\logs\local-voice.log'
+    $log = Get-AppLog
     $np = Start-Notepad
     $run = Invoke-Dictation -Fixture "$FixtureDir\de_short_01.wav" -Target $np
     $spoken = ($run.Text) ?? ''
@@ -462,6 +471,7 @@ if ($Scenario -in @('all','log-privacy')) {
         $hits = @(Select-String -Path $log -Pattern $w -ErrorAction SilentlyContinue)
         if ($hits.Count -gt 0) { $leaks += "$w x$($hits.Count)" }
     }
+    if (-not (Test-Path $log)) { throw 'log-privacy: no log file of this app version found' }
     $ok = $spoken.Trim().Length -gt 0 -and $leaks.Count -eq 0
     $detail = if ($spoken.Trim().Length -eq 0) {
         'INCONCLUSIVE - nothing was dictated, so nothing could leak'

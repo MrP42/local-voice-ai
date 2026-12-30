@@ -222,7 +222,8 @@ $privacyWords = if ($manifest) { $manifest.privacy_words } else { @('Quartalsber
 $vttCues = if ($manifest) { $manifest.vtt_cues_ms } else { $null }
 
 $LogDir  = Join-Path $env:LOCALAPPDATA 'de.wolffappliedai.localvoiceai\logs'
-$LogFile = Join-Path $LogDir 'local-voice.log'
+# Each run of the app writes its own file (lva#1356).
+$LogFile = Join-Path $LogDir 'local-voice-*.log'
 $SettingsFile = Join-Path $env:APPDATA 'de.wolffappliedai.localvoiceai\settings_store.json'
 
 Write-Host "app:      $AppExe"
@@ -362,7 +363,7 @@ Invoke-Scenario 'log-privacy' {
     }
     $totalKb = [math]::Round((($logFiles | Measure-Object Length -Sum).Sum) / 1KB, 1)
     $fileList = ($logFiles | ForEach-Object { "{0} ({1} KB)" -f $_.Name, [math]::Round($_.Length / 1KB, 1) }) -join ', '
-    $script:Notes += ("log-privacy: geprueft wurden alle {0} Logdatei(en) im Log-Verzeichnis (Rotation bei 500 KB, KeepOne): {1}." -f $logFiles.Count, $fileList)
+    $script:Notes += ("log-privacy: geprueft wurden alle {0} Logdatei(en) im Log-Verzeichnis (eine Datei je Start): {1}." -f $logFiles.Count, $fileList)
     $detail = if ($leaks.Count -eq 0) {
         "no spoken word appears in any log file ({0} words probed, transcript {1} chars, {2} file(s), {3} KB total: {4})" -f `
             @($privacyWords).Count, $d.total_text_chars, $logFiles.Count, $totalKb, $fileList

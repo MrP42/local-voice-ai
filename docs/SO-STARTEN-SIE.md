@@ -100,10 +100,12 @@ Umschalten der Modelle im Hauptfenster unter „Modelle".
 Protokoll (enthält **keine** Diktatinhalte):
 
 ```
-%LOCALAPPDATA%\de.wolffappliedai.localvoiceai\logs\local-voice.log
+%LOCALAPPDATA%\de.wolffappliedai.localvoiceai\logs\local-voice-<Zeit>-<Prozess>.log
 ```
 
-Bei 5 MB beginnt die Datei neu. Das Protokoll früherer Versionen (`handy.log`) entfernt die App beim Start.
+Jeder Programmstart schreibt eine eigene Datei, höchstens 5 MB. Belegen alle zusammen 50 MB, meldet die App das und
+protokolliert nichts mehr, bis Sie alte Dateien entfernen. Das Protokoll früherer Versionen (`handy.log`) kann Diktate
+enthalten; die App schreibt nicht mehr hinein, lässt es aber liegen (lva#1412).
 
 Die Sicherung Ihrer vorherigen Einstellungen liegt unter
 `%APPDATA%\de.wolffappliedai.localvoiceai\settings_store.json.vor-stabilisierung-2026-08-17.bak`.

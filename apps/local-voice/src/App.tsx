@@ -266,6 +266,24 @@ function App() {
     };
   }, []);
 
+  // Das Protokoll wird nicht (weiter) geschrieben: Ordner unbrauchbar oder Grenze erreicht (lva#1356).
+  useEffect(() => {
+    const warnen = (grund: unknown) => {
+      if (grund !== "ordner" && grund !== "gesamt" && grund !== "lauf") return;
+      toast.warning(t(`errors.protokoll.${grund}`), {
+        id: "protokoll-stoerung",
+        duration: 15000,
+      });
+    };
+    const unlisten = listen("protokoll-stoerung", (event) =>
+      warnen(event.payload),
+    );
+    commands.protokollStoerung().then(warnen, () => undefined);
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, [t]);
+
   // Geschützter Inhalt: Der Kern liest mit einer lokalen Stimme weiter statt über das Netz.
   // Der Grund für den Stimmwechsel gilt für jeden Vorleseweg, deshalb hier und nur einmal.
   useEffect(() => {
