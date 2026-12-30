@@ -596,6 +596,15 @@ const PHANTOMS =
 /** Fehlertext eines abgebrochenen Starts (gestoppt, bevor er fertig war); kein echter Fehler. */
 export const START_ABORTED = "abgebrochen";
 
+/**
+ * Meldet der Update-Sperre das Ende des Anrufs. Niemand wartet darauf: scheitert die Meldung oder bleibt die Antwort
+ * aus, ist trotzdem aufgelegt, sonst bliebe der Wechsel des Gesprächs gesperrt (lva#1370).
+ */
+function meldeAnrufEnde(id: string | null): void {
+  if (id !== null)
+    void invoke("update_call_end", { id }).catch(() => undefined);
+}
+
 let counter = 0;
 const newId = () => `vc-${Date.now().toString(36)}-${counter++}`;
 
@@ -1280,9 +1289,7 @@ export class VoiceCallEngine {
         if (this.ctx === ctx) this.ctx = null;
         await ctx.close().catch(() => undefined);
       }
-      if (updateCallId !== null) {
-        await invoke("update_call_end", { id: updateCallId });
-      }
+      meldeAnrufEnde(updateCallId);
       throw e;
     }
   }
@@ -1316,9 +1323,7 @@ export class VoiceCallEngine {
     this.taker.reset();
     this.fortsetzung = null;
     this.setState("idle");
-    if (updateCallId !== null) {
-      await invoke("update_call_end", { id: updateCallId });
-    }
+    meldeAnrufEnde(updateCallId);
   }
 
   // -- Audio-Eingang --------------------------------------------------------
