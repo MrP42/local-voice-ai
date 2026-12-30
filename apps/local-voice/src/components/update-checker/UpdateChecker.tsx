@@ -289,11 +289,10 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
   const installLocalUpdate = async () => {
     if (!localUpdate || selbstupdateGesperrt || installingRef.current) return;
     installingRef.current = true;
-    let ownsGate = false;
+    let versuch: number | null = null;
     try {
       setIsInstalling(true);
-      await beginUpdateInstallation(localUpdate.version, installAbort.current.signal);
-      ownsGate = true;
+      versuch = await beginUpdateInstallation(localUpdate.version, installAbort.current.signal);
       if (installAbort.current.signal.aborted) throw new Error("update_abgebrochen");
       const result = await commands.localUpdateInstall(localUpdate.path);
       if (result.status === "error") {
@@ -306,7 +305,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
       if (!installAbort.current.signal.aborted)
         meldeInstallationFehler(() => void installLocalUpdateRef.current());
     } finally {
-      if (ownsGate) await commands.updateInstallAbort();
+      if (versuch !== null) await commands.updateInstallAbort(versuch);
       installingRef.current = false;
       setIsInstalling(false);
     }
@@ -323,7 +322,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
     setDownloadProgress(0);
     groesseBekanntRef.current = false;
 
-    let ownsGate = false;
+    let versuch: number | null = null;
     let candidate: Awaited<ReturnType<typeof check>> = null;
     let paket: Resource | null = null;
     try {
@@ -359,20 +358,20 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
       // Herunterladen darf während einer Aufnahme laufen, Installieren beendet
       // die App: erst nach dem Ende der Aufnahme (lva#869).
       setInstallPhase("warten");
-      await beginUpdateInstallation(update.version, installAbort.current.signal);
-      ownsGate = true;
+      versuch = await beginUpdateInstallation(update.version, installAbort.current.signal);
       setInstallPhase("installieren");
       if (installAbort.current.signal.aborted) throw new Error("update_abgebrochen");
       // Ab hier gehört die Sperre dem Kern: er löst sie, wenn die Installation endet.
       const installed = await commands.updateInstallRun(
         update.rid,
         paket.rid,
+        versuch,
         update.version,
       );
       if (installed.status === "error") throw new Error(installed.error);
       await relaunch();
     } catch {
-      if (ownsGate) await commands.updateInstallAbort();
+      if (versuch !== null) await commands.updateInstallAbort(versuch);
       console.error("Failed to install update");
       if (!installAbort.current.signal.aborted)
         meldeInstallationFehler(() => void installUpdateRef.current(confirmedVersion));

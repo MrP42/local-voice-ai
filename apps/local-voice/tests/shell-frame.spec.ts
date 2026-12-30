@@ -34,6 +34,45 @@ async function setup(page: Page, theme: "light" | "dark") {
         }
       }
     };
+    // Die Sperre wie `Gate` in update_gate.rs, je Versuch eine Kennung. Sie übersteht wie der Kern
+    // ein Neuladen der Seite. `kern` spricht auch für ein zweites Fenster.
+    type Tor = { zuletzt: number; inst: { versuch: number; version: string; bestaetigt: boolean } | null };
+    const tor = {
+      lies: (): Tor => JSON.parse(sessionStorage.getItem("test.tor") ?? '{"zuletzt":0,"inst":null}'),
+      setze: (neu: Partial<Tor>) => {
+        sessionStorage.setItem("test.tor", JSON.stringify({ ...tor.lies(), ...neu }));
+        updateState.__lvEmit("lv-update-gate", kern.status());
+      },
+    };
+    const kern = {
+      status: () => {
+        const { inst } = tor.lies();
+        return { belegt: !!inst || (updateState.__LV_REC ?? false), installation: !!inst, reserviert: inst && !inst.bestaetigt ? inst.versuch : undefined };
+      },
+      /** Beginn einer Aufnahme: `false`, solange die Sperre besteht. */
+      aufnahme: () => !tor.lies().inst,
+      begin: (version: string) => {
+        if (updateState.__LV_REC) throw { code: "belegt", grund: "Diktat" };
+        const { zuletzt, inst } = tor.lies();
+        if (inst) throw { code: "update_laeuft" };
+        tor.setze({ zuletzt: zuletzt + 1, inst: { versuch: zuletzt + 1, version, bestaetigt: false } });
+        return zuletzt + 1;
+      },
+      bestaetigen: (versuch: number, version: string) => {
+        const { inst } = tor.lies();
+        if (inst?.versuch !== versuch || inst.version !== version || inst.bestaetigt) throw "update_sperre";
+        tor.setze({ inst: { ...inst, bestaetigt: true } });
+      },
+      aufgeben: (versuch: number) => {
+        const { inst } = tor.lies();
+        if (inst && inst.versuch !== versuch) throw { code: "anderer_versuch" };
+        if (inst?.bestaetigt) throw { code: "update_laeuft" };
+        tor.setze({ inst: null });
+      },
+      /** Ende des Installers oder Ablauf der zehn Minuten. */
+      frei: () => tor.setze({ inst: null }),
+    };
+    Object.assign(window, { __kern: kern });
     const settings: Record<string, unknown> = {
       onboarding_completed: true,
       app_language: "de",
@@ -84,7 +123,7 @@ async function setup(page: Page, theme: "light" | "dark") {
             return id;
           }
           if (cmd === "plugin:event|unlisten") { listeners.delete(args?.eventId as number); return null; }
-          if (cmd === "update_gate_status") return { belegt: updateState.__LV_REC ?? false };
+          if (cmd === "update_gate_status") return kern.status();
           if (cmd === "update_verlauf") return { spaeter: JSON.parse(localStorage.getItem("test.update_spaeter") ?? "null"), aktualisiert_auf: updateState.__LV_UPDATED ?? null };
           if (cmd === "update_spaeter") {
             localStorage.setItem("test.update_spaeter", JSON.stringify(args));
@@ -92,10 +131,14 @@ async function setup(page: Page, theme: "light" | "dark") {
           }
           if (cmd === "update_install_begin") {
             calls.push([cmd, args]);
-            if (updateState.__LV_REC) throw { code: "belegt", grund: "Diktat" };
+            return kern.begin(args?.version as string);
+          }
+          if (cmd === "update_install_abort") {
+            calls.push([cmd, args]);
+            kern.aufgeben(args?.versuch as number);
             return null;
           }
-          if (cmd === "update_install_abort" || cmd === "plugin:process|restart") { calls.push([cmd, args]); return null; }
+          if (cmd === "plugin:process|restart") { calls.push([cmd, args]); return null; }
           if (cmd === "plugin:updater|check") {
             calls.push([cmd, args]);
             return updateState.__LV_ONLINE_VERSION ? { rid: 1, currentVersion: "0.21.30", version: updateState.__LV_ONLINE_VERSION, body: "- Synthetische Aenderung", rawJson: {} } : null;
@@ -109,7 +152,12 @@ async function setup(page: Page, theme: "light" | "dark") {
           // Wie im Kern: bestätigen, installieren und danach in jedem Fall die Sperre lösen.
           if (cmd === "update_install_run") {
             calls.push([cmd, args]);
-            if (updateState.__LV_INSTALL_FAIL) throw "update_install";
+            kern.bestaetigen(args?.versuch as number, args?.version as string);
+            try {
+              if (updateState.__LV_INSTALL_FAIL) throw "update_install";
+            } finally {
+              kern.frei();
+            }
             return null;
           }
           if (cmd === "get_selected_model") return "";
@@ -136,6 +184,10 @@ async function setup(page: Page, theme: "light" | "dark") {
     });
   }, theme);
 }
+
+/** Lässt die Sperre im Kern eine Aufnahme zu? */
+const aufnahmeMoeglich = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __kern: { aufnahme: () => boolean } }).__kern.aufnahme());
 
 const callsOf = (page: Page) =>
   page.evaluate(() => (window as unknown as { __calls: [string, unknown][] }).__calls);
@@ -661,10 +713,11 @@ for (const fail of [false, true]) {
     expect(calls.lastIndexOf("update_install_begin")).toBeLessThan(calls.indexOf("update_install_run"));
     // Bestätigen, Installieren und Lösen der Sperre ist ein einziger Kernaufruf (lva#1375).
     expect((await callsOf(page)).filter(([c]) => c === "update_install_run")).toEqual([
-      ["update_install_run", { rid: 1, paket: 2, version: "0.31.0" }],
+      ["update_install_run", { rid: 1, paket: 2, versuch: 1, version: "0.31.0" }],
     ]);
     expect(calls.filter((c) => c.startsWith("plugin:updater|") && c !== "plugin:updater|check")).toEqual([]);
     expect(calls.includes("plugin:process|restart")).toBe(!fail);
+    if (fail) await expect.poll(() => aufnahmeMoeglich(page)).toBe(true);
   });
 }
 

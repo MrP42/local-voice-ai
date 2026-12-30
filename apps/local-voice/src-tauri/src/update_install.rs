@@ -11,8 +11,11 @@ use tauri_plugin_updater::Update;
 use crate::richtlinie::{erlauben, Vorgang};
 use crate::update_gate::{self, UpdateGateFehler};
 
-/// Von `Update::download` gegen die Signatur geprueft.
-struct Paket(Vec<u8>);
+/// Von `Update::download` gegen die Signatur geprueft; `rid` ist genau dieses Update.
+struct Paket {
+    rid: u32,
+    bytes: Vec<u8>,
+}
 impl Resource for Paket {}
 
 /// `gesamt` fehlt, wenn der Server keine Groesse nennt.
@@ -69,10 +72,10 @@ pub async fn update_download(fenster: WebviewWindow, rid: u32) -> Result<u32, St
         )
         .await
         .map_err(|e| fehler("update_download")(e).0.to_string())?;
-    Ok(fenster.resources_table().add(Paket(bytes)))
+    Ok(fenster.resources_table().add(Paket { rid, bytes }))
 }
 
-/// Installiert das Paket der bestaetigten `version`. Unter Windows beendet der
+/// Installiert das Paket der bestaetigten `version` unter der Reservierung `versuch`. Unter Windows beendet der
 /// Installer die App. Das Ende der Installation loest die Sperre selbst; scheitert
 /// der Aufruf vorher, gibt die Oberflaeche ihre Reservierung auf.
 #[tauri::command]
@@ -81,6 +84,7 @@ pub async fn update_install_run(
     fenster: WebviewWindow,
     rid: u32,
     paket: u32,
+    versuch: u32,
     version: String,
 ) -> Result<(), String> {
     let update = update(&fenster, rid)?;
@@ -90,11 +94,15 @@ pub async fn update_install_run(
     let paket = fenster
         .resources_table()
         .take::<Paket>(paket)
-        .map_err(|_| "update_paket")?;
+        .ok()
+        .filter(|paket| paket.rid == rid)
+        .ok_or("update_paket")?;
     let app = fenster.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        update_gate::installation(&app, &version, || {
-            update.install(&paket.0).map_err(fehler("update_install"))
+        update_gate::installation(&app, versuch, &version, || {
+            update
+                .install(&paket.bytes)
+                .map_err(fehler("update_install"))
         })
     })
     .await
