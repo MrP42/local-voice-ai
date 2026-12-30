@@ -89,7 +89,16 @@ export const CoverDialog: React.FC<{
     setState("loading");
     setError(null);
     setBroken(new Set());
-    if (netz) setBegonnen(true);
+    if (netz) {
+      setBegonnen(true);
+      // Alte Netztreffer und ihre Wahl gelten für die neue Suche nicht mehr.
+      setCandidates((c) => c.filter((x) => x.source === "audio"));
+      setChoice((ch) =>
+        ch.kind === "candidate" && ch.candidate.source !== "audio"
+          ? { kind: "current" }
+          : ch,
+      );
+    }
     const r = await commands.libraryCoverCandidates(id, netz);
     if (mine !== ticket.current) return;
     // Hat der Wechsel des Regelwerks inzwischen begonnen (auch vor dem nächsten
@@ -390,6 +399,7 @@ export const CoverDialog: React.FC<{
                 // Kein direkter Abruf aus dem Netz (lva#1384): Der Kern lädt
                 // die Vorschau geprüft und liefert sie als Daten.
                 <CoverVorschau
+                  key={`${ticket.current}-${key}`}
                   coverId={c.cover_id}
                   bookId={book.id}
                   placeholderClassName="library-cover-pick__placeholder"

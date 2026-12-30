@@ -404,8 +404,11 @@ test.beforeEach(async ({ page }) => {
             cmd === "llm_ps"
           )
             return [];
-          if (cmd === "library_metadata_search")
+          if (cmd === "library_metadata_search") {
+            if ((w as { __metaHalten?: boolean }).__metaHalten)
+              await new Promise((r) => ((w as { __metaLos?: unknown }).__metaLos = r));
             return (w as { __metaHits?: unknown[] }).__metaHits ?? [];
+          }
           // Geprüfte Vorschau aus dem Kern: window.__vorschau[cover_id] ist eine
           // Data-URL oder ein Fehlercode (beginnt mit "!").
           if (cmd === "library_cover_preview") {
@@ -4046,8 +4049,9 @@ test("Cover ändern: Hörbuch-Cover und mehrere Ausgaben zur Wahl, Übernehmen l
   await expect(page.getByTestId("library-cover-online-hint")).toHaveText(
     "Bisher wurde nur im Hörbuch selbst gesucht. Auf Klick fragt die App Open Library an " +
       "(openlibrary.org, Internet Archive, USA) und sendet dabei der Titel „Rich Dad Poor Dad“ " +
-      "und die Autoren „Robert T. Kiyosaki“. Danach holt sie für die Vorschau die Bilder der Treffer " +
-      "von covers.openlibrary.org. Ohne Klick verlässt nichts dieses Gerät.",
+      "und die Autoren „Robert T. Kiyosaki“. Für die Vorschaubilder sendet die App die Cover-IDs an " +
+      "covers.openlibrary.org und folgt möglichen Weiterleitungen zu archive.org und Servern unter " +
+      "*.us.archive.org. Ohne Klick verlässt nichts dieses Gerät.",
   );
   await page.getByTestId("library-cover-online").click();
   // Aktuell + Hörbuch + 6 Ausgaben, alle als Platzhalter: kein Bild aus dem Netz.
@@ -4168,7 +4172,7 @@ test("Cover ändern: der Hinweis nennt genau, was der Kern sendet (ISBN normalis
   await page.keyboard.press("Escape");
   await page.getByTestId("library-more-book_x").click();
   await page.getByTestId("library-cover-book_x").click();
-  await expect(hint).toContainText("sendet dabei der Titel „Ohne gültige ISBN“. Danach holt sie");
+  await expect(hint).toContainText("sendet dabei der Titel „Ohne gültige ISBN“. Für die Vorschaubilder sendet");
   await expect(hint).not.toContainText("ISBN 978");
 });
 
@@ -4320,6 +4324,89 @@ test("Metadaten suchen: Vorschauen kommen aus dem Kern, mit der Kennung des Eint
     ].sort())
     .toEqual(["41:book_rd", "42:book_rd"]);
   expect(netz).toEqual([]);
+});
+
+test("Metadaten suchen: Buchwechsel während der Suche verwirft die Treffer, keine Vorschau mit fremder Kennung", async ({
+  page,
+}) => {
+  await addBooks(page, [richDad(), baseBook("book_b", "Anderes Buch", { authors: ["Bea Beispiel"] })]);
+  await page.addInitScript((png) => {
+    const w = window as unknown as {
+      __vorschau: Record<string, string>;
+      __metaHits: unknown[];
+      __metaHalten: boolean;
+    };
+    w.__vorschau = { "41": png };
+    w.__metaHalten = true;
+    w.__metaHits = [
+      {
+        title: "A",
+        subtitle: null,
+        authors: ["Robert T. Kiyosaki"],
+        first_publish_year: 1997,
+        publisher: null,
+        isbn: null,
+        language: null,
+        pages: null,
+        cover_id: 41,
+        work_key: "/works/A",
+      },
+    ];
+  }, PNG);
+  await page.goto("/");
+  await page.getByRole("button", { name: "„Rich Dad Poor Dad“: Details öffnen" }).click();
+  await page.getByRole("tab", { name: "Metadaten" }).click();
+  await page.getByTestId("library-detail").getByTestId("library-meta-search").click();
+  await expect.poll(async () => (await calls(page, "library_metadata_search")).length).toBe(1);
+  // Während die Suche für A läuft, wechselt die Seite auf B (Rückweg aus dem Leser).
+  await page.evaluate(async () => {
+    const m = await import("/src/lib/library/readerOrigin.ts");
+    m.requestLibraryBook("book_b");
+  });
+  await expect(
+    page.getByTestId("library-detail").getByRole("heading", { name: "Anderes Buch" }),
+  ).toBeVisible();
+  await page.evaluate(() => (window as unknown as { __metaLos: () => void }).__metaLos());
+  await page.waitForTimeout(300);
+  await expect(page.getByTestId("library-candidate")).toHaveCount(0);
+  expect(await calls(page, "library_cover_preview")).toEqual([]);
+});
+
+test("Cover ändern: erneute Suche räumt alte Netztreffer, eine alte Vorschau erscheint nicht mehr", async ({
+  page,
+}) => {
+  await addBooks(page, [richDad()]);
+  await withCandidates(page);
+  await serveCovers(page);
+  await page.addInitScript((png) => {
+    const w = window as unknown as {
+      __vorschau: Record<string, string>;
+      __vorschauHalten: boolean;
+    };
+    w.__vorschau = { "1": png };
+  }, PNG);
+  await page.goto("/");
+  await page.getByTestId("library-more-book_rd").click();
+  await page.getByTestId("library-cover-book_rd").click();
+  const dialog = page.getByTestId("library-cover-dialog");
+  await page.getByTestId("library-cover-online").click();
+  await expect(dialog.locator('[data-cover="ol-1"] img')).toHaveAttribute("src", PNG);
+  await dialog.locator('[data-cover="ol-1"]').click();
+  await expect(page.getByTestId("library-cover-apply")).toBeEnabled();
+  // Zweite Suche wird zurückgehalten: Die alten Netztreffer und die Wahl sind
+  // sofort weg, nur Aktuell und Hörbuch bleiben.
+  await page.evaluate(() => ((window as unknown as { __coverHalten: boolean }).__coverHalten = true));
+  await page.getByTestId("library-cover-online").click();
+  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(2);
+  await expect(dialog.getByTestId("library-cover-image")).toHaveCount(0);
+  await expect(page.getByTestId("library-cover-apply")).toBeDisabled();
+  // Neue Antwort: jede Vorschau wird neu beim Kern angefragt.
+  const vorher = (await calls(page, "library_cover_preview")).filter((a) => a.coverId === 1).length;
+  await page.evaluate(() => (window as unknown as { __coverLos: () => void }).__coverLos());
+  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(8);
+  await expect
+    .poll(async () => (await calls(page, "library_cover_preview")).filter((a) => a.coverId === 1).length)
+    .toBeGreaterThan(vorher);
 });
 
 test("Cover ändern: Antwort genau zwischen Beginn des Profilwechsels und dem nächsten Zeichnen wird verworfen", async ({
@@ -4517,8 +4604,9 @@ test("Cover ändern: der Hinweis auf Englisch", async ({ page }) => {
   await expect(page.getByTestId("library-cover-online-hint")).toHaveText(
     "So far only the audiobook itself was searched. On click the app queries Open Library " +
       '(openlibrary.org, Internet Archive, USA) and sends the title "Rich Dad Poor Dad" and the authors ' +
-      '"Robert T. Kiyosaki". It then fetches the preview images of the results from ' +
-      "covers.openlibrary.org. Without a click nothing leaves this device.",
+      '"Robert T. Kiyosaki". For the preview images the app sends the cover IDs to ' +
+      "covers.openlibrary.org and follows possible redirects to archive.org and servers under " +
+      "*.us.archive.org. Without a click nothing leaves this device.",
   );
   await expect(page.getByTestId("library-cover-online")).toHaveText("Search Open Library");
 });

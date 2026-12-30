@@ -1,9 +1,10 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Search } from "lucide-react";
 import { commands, type LibraryBook, type MetadataCandidate } from "@/bindings";
 import { Button } from "../ui/Button";
 import { CoverVorschau } from "./CoverVorschau";
+import { netzprofilJetzt, useNetzprofil } from "@/hooks/useNetzprofil";
 
 /** Sprache aus Open Library (ISO 639-2) in Klartext, sonst unverändert. */
 const LANG: Record<string, string> = {
@@ -74,8 +75,27 @@ export const MetadataPicker: React.FC<{
     | { kind: "error"; message: string }
   >({ kind: "idle" });
   const [chosen, setChosen] = useState<number | null>(null);
+  // Treffer und Auswahl gehören zu genau einem Buch, einer Suchanfrage und
+  // einem Regelwerk (lva#1384). Ändert sich eins davon, gelten sie nicht mehr:
+  // laufende Antworten verwerfen, Treffer und Auswahl entfernen.
+  const profil = useNetzprofil();
+  const lauf = useRef(0);
+  const anfrage = JSON.stringify([bookId, title, authors, isbn ?? null]);
+  const erste = useRef(true);
+  useEffect(() => {
+    if (erste.current) {
+      erste.current = false;
+      return;
+    }
+    lauf.current++;
+    setState({ kind: "idle" });
+    setChosen(null);
+    onSelect?.(null);
+  }, [anfrage, profil]);
 
   const search = async () => {
+    const mine = ++lauf.current;
+    const vorher = netzprofilJetzt();
     setState({ kind: "loading" });
     setChosen(null);
     onSelect?.(null);
@@ -84,6 +104,8 @@ export const MetadataPicker: React.FC<{
       authors.join(" "),
       isbn ?? null,
     );
+    // Inzwischen anderes Buch, andere Anfrage oder anderes Regelwerk: verwerfen.
+    if (mine !== lauf.current || netzprofilJetzt() !== vorher) return;
     if (r.status === "error") setState({ kind: "error", message: r.error });
     else setState({ kind: "done", hits: r.data });
   };
@@ -149,6 +171,7 @@ export const MetadataPicker: React.FC<{
               {/* Kein direkter Bildabruf aus dem Netz (lva#1384): Der Kern
                   lädt die Vorschau geprüft und liefert sie als Daten. */}
               <CoverVorschau
+                key={`${lauf.current}-${i}`}
                 coverId={c.cover_id}
                 bookId={bookId}
                 className="book-cover"
