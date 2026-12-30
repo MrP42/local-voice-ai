@@ -73,7 +73,8 @@ pub async fn update_download(fenster: WebviewWindow, rid: u32) -> Result<u32, St
 }
 
 /// Installiert das Paket der bestaetigten `version`. Unter Windows beendet der
-/// Installer die App; kehrt der Befehl zurueck, ist die Sperre geloest.
+/// Installer die App. Das Ende der Installation loest die Sperre selbst; scheitert
+/// der Aufruf vorher, gibt die Oberflaeche ihre Reservierung auf.
 #[tauri::command]
 #[specta::specta]
 pub async fn update_install_run(
