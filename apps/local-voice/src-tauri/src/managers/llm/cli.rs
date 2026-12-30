@@ -1264,11 +1264,13 @@ fn claude_abo_limit(text: &str) -> bool {
             .filter(|wort| !wort.is_empty());
         while let Some(wort) = woerter.next() {
             if wort == "hit" && woerter.next() == Some("your") {
+                let mut temporaer = false;
                 for teil in woerter.by_ref() {
                     match teil {
                         "limit" => return true,
+                        "request" if temporaer => break,
                         "context" | "token" | "tokens" | "max_output_tokens" => break,
-                        _ => {}
+                        _ => temporaer = teil == "temporary",
                     }
                 }
             }
@@ -1295,7 +1297,11 @@ pub(crate) fn classify_error(msg: &str) -> String {
         format!(
             "cli_model_not_in_plan: Dieses Modell nimmt der Server von der installierten              Codex-CLI nicht an. Meist hilft ein Update: npm i -g @openai/codex@latest, oder den offiziellen Installer erneut ausfuehren ({msg})"
         )
-    } else if lower.contains("usage limit") || lower.contains("rate limit") || lower.contains("429")
+    } else if lower.contains("usage limit")
+        || lower.contains("rate limit")
+        || lower
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|n| n == "429")
     {
         format!("cli_limit_reached: {msg}")
     } else {
@@ -2444,6 +2450,21 @@ pub(crate) mod tests {
                 assert!(!fehler.contains(&meldung));
             }
         }
+    }
+
+    #[test]
+    fn nur_eigenstaendige_429_ist_ein_limit() {
+        assert!(classify_error("HTTP 429: busy").starts_with("cli_limit_reached:"));
+        for meldung in ["context length 4290", "1429", "id429"] {
+            assert!(classify_error(meldung).starts_with("cli_failed:"));
+        }
+    }
+
+    #[test]
+    fn temporaeres_anfragelimit_ist_kein_abo_limit() {
+        assert!(
+            classify_error("You've hit your temporary request limit").starts_with("cli_failed:")
+        );
     }
 
     #[test]

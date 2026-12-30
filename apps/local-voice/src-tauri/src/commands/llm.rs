@@ -397,8 +397,44 @@ pub async fn llm_abo_nutzung(
     connection_id: String,
     frisch: bool,
 ) -> Result<AboNutzung, String> {
-    let cli = settings::aktive_cli_verbindung(&app, &connection_id).map_err(str::to_string)?;
-    Ok(abo::nutzung(connection_id, cli, frisch).await)
+    let id = connection_id.clone();
+    abo_nutzung_mit(
+        connection_id,
+        frisch,
+        move || settings::aktive_cli_verbindung(&app, &id),
+        abo::abfragen,
+    )
+    .await
+}
+
+async fn abo_nutzung_mit(
+    connection_id: String,
+    frisch: bool,
+    lesen: impl Fn() -> Result<Cli, &'static str> + Send + Sync + 'static,
+    abfragen: impl FnOnce(
+            Cli,
+            std::time::Instant,
+            &dyn Fn() -> bool,
+            &dyn Fn() -> Result<(), &'static str>,
+        ) -> abo::Ergebnis
+        + Send
+        + 'static,
+) -> Result<AboNutzung, String> {
+    let cli = lesen().map_err(str::to_string)?;
+    let pruefen = std::sync::Arc::new(move || {
+        if lesen()? != cli {
+            return Err("keine_aktive_cli_verbindung");
+        }
+        Ok(())
+    });
+    let vor_start = pruefen.clone();
+    let wert = abo::nutzung(connection_id, cli, frisch, move |cli, ende, abbruch| {
+        abfragen(cli, ende, abbruch, &*vor_start)
+    })
+    .await
+    .map_err(str::to_string)?;
+    pruefen().map_err(str::to_string)?;
+    Ok(wert)
 }
 
 /// Erlaubt oder verbietet, dass die App die Codex-CLI selbst aktualisiert.
@@ -997,6 +1033,88 @@ pub async fn llm_local_fit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn wechsel_vor_start(code: &'static str) {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let gesperrt = Arc::new(AtomicBool::new(false));
+        let starts = Arc::new(AtomicUsize::new(0));
+        let abrufe = Arc::new(AtomicUsize::new(0));
+        let abruf = |frisch| {
+            let profil = gesperrt.clone();
+            let starts = starts.clone();
+            let abrufe = abrufe.clone();
+            let wechsel = gesperrt.clone();
+            abo_nutzung_mit(
+                code.to_owned(),
+                frisch,
+                move || {
+                    if profil.load(Ordering::SeqCst) {
+                        Err(code)
+                    } else {
+                        Ok(Cli::Claude)
+                    }
+                },
+                move |_, ende, abbruch, pruefen| {
+                    abrufe.fetch_add(1, Ordering::SeqCst);
+                    wechsel.store(true, Ordering::SeqCst);
+                    abo::mit_startpruefung(ende, abbruch, pruefen, || {
+                        starts.fetch_add(1, Ordering::SeqCst);
+                        Err("fehlt")
+                    })
+                },
+            )
+        };
+        let (a, b) = tokio::join!(abruf(false), abruf(false));
+        assert_eq!(a.err().as_deref(), Some(code));
+        assert_eq!(b.err().as_deref(), Some(code));
+        assert_eq!(starts.load(Ordering::SeqCst), 0);
+        assert_eq!(abrufe.load(Ordering::SeqCst), 1);
+
+        gesperrt.store(false, Ordering::SeqCst);
+        assert_eq!(abruf(false).await.err().as_deref(), Some(code));
+        assert_eq!(abrufe.load(Ordering::SeqCst), 2);
+        assert_eq!(starts.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn nur_lokal_vor_start_ohne_cache() {
+        wechsel_vor_start("nur_lokal").await;
+    }
+
+    #[tokio::test]
+    async fn verbindung_aus_vor_start_ohne_cache() {
+        wechsel_vor_start("keine_aktive_cli_verbindung").await;
+    }
+
+    #[tokio::test]
+    async fn nur_lokal_sperrt_auch_fertigen_cache() {
+        let id = "test-cache-profil";
+        abo_nutzung_mit(
+            id.into(),
+            false,
+            || Ok(Cli::Claude),
+            |_, _, _, _| {
+                Ok(AboNutzung {
+                    anbieter: "claude".into(),
+                    status: "ok".into(),
+                    fenster: Vec::new(),
+                    stand: 0,
+                })
+            },
+        )
+        .await
+        .unwrap();
+        let ergebnis = abo_nutzung_mit(
+            id.into(),
+            false,
+            || Err("nur_lokal"),
+            |_, _, _, _| panic!("zweite Abfrage"),
+        )
+        .await;
+        assert_eq!(ergebnis.err().as_deref(), Some("nur_lokal"));
+    }
 
     /// Ein zweiter Aufrufer bekommt keinen Guard und laesst die Sperre stehen.
     #[test]

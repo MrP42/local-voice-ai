@@ -3930,6 +3930,7 @@ pub fn run(cli_args: CliArgs) {
             }
             // Teardown transcribe.cpp before exit
             tauri::RunEvent::Exit => {
+                managers::llm::abo::beenden();
                 model_lifecycle::begin_exit();
                 // B2: die Workflow-Arbeiter zuerst (hoechstens 3 s); ein laufender Lauf wird
                 // beim naechsten Start fortgesetzt.
