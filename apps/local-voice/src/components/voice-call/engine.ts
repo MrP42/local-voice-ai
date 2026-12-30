@@ -675,7 +675,10 @@ interface Erkennung {
 export class VoiceCallEngine {
   private modellFehlerId: string | null = null;
   /** Schritt → Ziel seiner am Limit gescheiterten Anfrage (nur die jüngsten Schritte). */
-  private readonly versandziele = new Map<string, Promise<string | null>>();
+  private readonly versandziele = new Map<
+    string,
+    { anfrage: string; ziel: Promise<string | null> }
+  >();
   private cb: CallCallbacks;
   private cfg: CallConfig;
   private ctx: AudioContext | null = null;
@@ -1063,29 +1066,30 @@ export class VoiceCallEngine {
     if (!h) return;
     const versandziel =
       h.code === "voiceCall.fehler.cli_limit" && turnId
-        ? this.versandziel(turnId, turnId)
+        ? (this.versandziele.get(turnId)?.ziel ?? this.versandziel(turnId, turnId))
         : undefined;
     this.cb.onProjekt?.({ ...h, turnId, ...(versandziel ? { versandziel } : {}) });
   }
 
   /**
    * Wohin die gescheiterte Anfrage eines Schritts wirklich ging. Das weiß nur der Kern: Die Auswahl kann seit
-   * dem Absenden gewechselt haben. Gefragt wird einmal je Schritt; ohne Antwort `null` (keine Nutzung statt
+   * dem Absenden gewechselt haben. Gefragt wird einmal je Anfrage, je Schritt gilt
+   * die zuletzt gescheiterte; ohne Antwort `null` (keine Nutzung statt
    * einer falschen).
    */
   private versandziel(id: string, anfrage: string): Promise<string | null> {
-    let ziel = this.versandziele.get(id);
-    if (!ziel) {
-      ziel = invoke<string | null>("voice_call_versandziel", {
-        requestId: anfrage,
-      }).then(
-        (art) => art ?? null,
-        () => null,
-      );
-      this.versandziele.set(id, ziel);
-      const [aeltestes] = this.versandziele.keys();
-      if (this.versandziele.size > 8) this.versandziele.delete(aeltestes);
-    }
+    const bekannt = this.versandziele.get(id);
+    if (bekannt?.anfrage === anfrage) return bekannt.ziel;
+    const ziel = invoke<string | null>("voice_call_versandziel", {
+      requestId: anfrage,
+    }).then(
+      (art) => art ?? null,
+      () => null,
+    );
+    this.versandziele.delete(id);
+    this.versandziele.set(id, { anfrage, ziel });
+    const [aeltestes] = this.versandziele.keys();
+    if (this.versandziele.size > 8) this.versandziele.delete(aeltestes);
     return ziel;
   }
 

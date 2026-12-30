@@ -4226,6 +4226,7 @@
               "anmelden": "The program is installed, but the sign-in couldn't be opened. Click “Sign in”."
             }
           },
+          "localOnly": "Under the “Local only” rule set, the app doesn't start the subscription program. The sign-in status is shown again as soon as another rule set applies.",
           "loggedIn": "Signed in.",
           "loggedOut": "Not signed in. Signing in opens a window and then your browser.",
           "unknown": "The sign-in could not be checked.",

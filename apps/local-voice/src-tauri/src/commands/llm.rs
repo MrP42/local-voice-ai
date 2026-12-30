@@ -438,7 +438,8 @@ async fn abo_nutzung_mit(
 }
 
 /// Erlaubt oder verbietet, dass die App die Codex-CLI selbst aktualisiert.
-/// Ist die CLI einer Abo-Verbindung installiert und angemeldet?
+/// Ist die CLI einer Abo-Verbindung installiert und angemeldet? Unter „Nur lokal“ der Fehler
+/// `nur_lokal`, ohne die CLI zu starten (lva#1405).
 #[tauri::command]
 #[specta::specta]
 pub async fn llm_cli_status(app: AppHandle, kind: String) -> Result<cli::CliStatus, String> {
@@ -447,7 +448,7 @@ pub async fn llm_cli_status(app: AppHandle, kind: String) -> Result<cli::CliStat
     cli::forget_installed();
     tokio::task::spawn_blocking(move || cli::status(cli))
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?
 }
 
 /// Verbindungen, die auf diesem Rechner nicht laufen (Abo ohne installierte
@@ -525,7 +526,11 @@ pub async fn llm_cli_download(app: AppHandle, kind: String) -> Result<(), Instal
     crate::richtlinie::erlauben(crate::richtlinie::Vorgang::ProgrammDownload)
         .map_err(|meldung| InstallFehler::Firmenrichtlinie { meldung })?;
     let cli = Cli::from_kind(&kind).ok_or(InstallFehler::Ungueltig)?;
-    if settings::get_settings(&app).cli_download_disabled { return Err(InstallFehler::Richtlinie); }
+    // „Nur lokal“ sperrt auch das Laden: danach wuerde sofort die Anmeldung starten (lva#1405).
+    let gesperrt = || {
+        settings::get_settings(&app).cli_download_disabled || cli::nur_lokal_pruefen().is_err()
+    };
+    if gesperrt() { return Err(InstallFehler::Richtlinie); }
     let job = cli_install::Auftrag::begin(cli)?;
     let target = cli_install::ziel(cli)?;
     let emit = |phase: &str, received, total| {
@@ -536,7 +541,7 @@ pub async fn llm_cli_download(app: AppHandle, kind: String) -> Result<(), Instal
     };
     let result = async {
         let verified = cli_install::download(cli, &target, &job.cancel,
-            || settings::get_settings(&app).cli_download_disabled, &emit).await?;
+            gesperrt, &emit).await?;
         // Auch bei PATH-Altlasten wird anschliessend genau das heruntergeladene Programm genutzt.
         settings::update_settings_gesperrt(&app, |s| {
             s.llm_cli_paths.insert(kind.clone(), target.to_string_lossy().into_owned());

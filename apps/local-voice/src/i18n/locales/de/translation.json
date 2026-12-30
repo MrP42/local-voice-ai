@@ -4226,6 +4226,7 @@
               "anmelden": "Das Programm ist installiert, aber die Anmeldung ließ sich nicht öffnen. Klick auf „Anmelden“."
             }
           },
+          "localOnly": "Unter dem Regelwerk „Nur lokal“ startet die App das Abo-Programm nicht. Den Anmeldestatus zeigt sie wieder, sobald ein anderes Regelwerk gilt.",
           "loggedIn": "Angemeldet.",
           "loggedOut": "Nicht angemeldet. Die Anmeldung öffnet ein Fenster und danach den Browser.",
           "unknown": "Die Anmeldung ließ sich nicht prüfen.",

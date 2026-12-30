@@ -86,6 +86,7 @@ async function install(
         },
       ],
       llm_active_model_id: "cli:sonnet",
+      compliance_profile: "none",
       push_to_talk: true,
     };
     Object.assign(settings, extra.settings ?? {});
@@ -6644,6 +6645,47 @@ test.describe("Modellmenü, Schnellmodus und Abo-Nutzung (lva#1345)", () => {
     expect((await calls(page, "voice_call_versandziel")).map((c) => c.args)).toEqual([
       { requestId: gesendet.requestId },
     ]);
+  });
+
+  test("Limit erreicht: beim nächsten Limitfehler bleibt das vorige Abo auch kurz nicht stehen", async ({
+    page,
+  }) => {
+    await install(page, "light", { settings: VIELE_MODELLE });
+    await page.addInitScript((n) => ((window as any).__nutzung = n), NUTZUNG(100));
+    await openPage(page);
+    const melden = (art: string) =>
+      page.evaluate(async (ziel) => {
+        const pfad = "/src/stores/voiceCallStore.ts";
+        const { useVoiceCallStore } = await import(pfad);
+        useVoiceCallStore.setState({
+          projektHinweis: {
+            code: "voiceCall.fehler.cli_limit",
+            turnId: ziel,
+            versandziel: Promise.resolve(ziel),
+          },
+        });
+      }, art);
+    const leiste = page.getByTestId("projekt-hinweis");
+    await melden("claude_cli");
+    await expect(leiste.locator('[data-abo="cli"]')).toContainText("Limit erreicht");
+    // Das zweite Abo antwortet verzögert; ab dem zweiten Fehler zählt jedes Bild mit dem ersten.
+    await page.evaluate(() => {
+      const w = window as any;
+      const echt = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any, o: unknown) => {
+        if (cmd === "llm_abo_nutzung" && args.connectionId === "codex")
+          await new Promise((r) => (w.__aboLos = r));
+        return echt(cmd, args, o);
+      };
+    });
+    await melden("codex_cli");
+    await expect.poll(() => page.evaluate(() => !!(window as any).__aboLos)).toBe(true);
+    await expect(leiste).toBeVisible();
+    expect(await leiste.locator('[data-abo="cli"]').count()).toBe(0);
+    await expect(leiste.getByTestId("abo-nutzung")).toHaveAttribute("aria-busy", "true");
+    await page.evaluate(() => (window as any).__aboLos());
+    await expect(leiste.locator('[data-abo="codex"]')).toContainText("12 % genutzt");
+    await expect(leiste.locator('[data-abo="cli"]')).toHaveCount(0);
   });
 
   test("Limit erreicht: kennt der Kern das Ziel der Anfrage nicht, erscheint keine Nutzung", async ({

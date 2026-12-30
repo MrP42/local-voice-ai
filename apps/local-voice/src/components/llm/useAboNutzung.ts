@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { LlmConnection } from "@/bindings";
+import { erlaubtNetz, useNetzprofil } from "@/hooks/useNetzprofil";
 import { naechsterAblauf, type AboNutzung } from "@/lib/llm/aboNutzung";
 
 export const istAbo = (c: LlmConnection): boolean =>
@@ -14,8 +15,11 @@ export interface AboStand {
 /** Längste Pause zwischen zwei Blicken auf die Uhr: Nach dem Ruhezustand stimmt ein langer Zeitgeber nicht mehr. */
 const TAKT_MS = 30_000;
 
+const KEINE: AboStand[] = [];
+
 /**
- * Nutzung der Abos, solange `aktiv`. `frisch` umgeht den Zwischenspeicher des Kerns (nach einem
+ * Nutzung der Abos, solange `aktiv` und solange das Regelwerk das Netz erlaubt: Die Abfrage startet das
+ * Abo-Programm (lva#1405). Ein Stand gilt nur für die Verbindungen, für die er geholt wurde. `frisch` umgeht den Zwischenspeicher des Kerns (nach einem
  * erreichten Limit). Eine Verbindung ohne Antwort fehlt in der Liste. Läuft ein Fenster ab, während die
  * Anzeige offen ist, entfällt es sofort (`jetzt`), und der Kern wird neu gefragt.
  */
@@ -24,7 +28,11 @@ export function useAboNutzung(
   aktiv: boolean,
   frisch = false,
 ): { staende: AboStand[]; laedt: boolean; jetzt: number } {
-  const [staende, setStaende] = useState<AboStand[]>([]);
+  const [geholt, setGeholt] = useState<{ fuer: string | null; liste: AboStand[] }>({
+    fuer: null,
+    liste: KEINE,
+  });
+  const fragen = erlaubtNetz(useNetzprofil()) && aktiv;
   const [laedt, setLaedt] = useState(false);
   const [jetzt, setJetzt] = useState(() => Date.now());
   /** Zählt die Abfragen nach einem Ablauf. */
@@ -34,10 +42,12 @@ export function useAboNutzung(
     // Claude vor ChatGPT, wie in der Modellliste.
     .sort((a, b) => a.kind.localeCompare(b.kind));
   const schluessel = JSON.stringify(abos.map((c) => [c.id, c.label]));
+  const passt = fragen && geholt.fuer === schluessel;
+  const staende = passt ? geholt.liste : KEINE;
 
   useEffect(() => {
-    if (!aktiv || abos.length === 0) {
-      setStaende([]);
+    if (!fragen || abos.length === 0) {
+      setGeholt({ fuer: null, liste: KEINE });
       setLaedt(false);
       setAbgelaufen(0);
       return;
@@ -60,7 +70,7 @@ export function useAboNutzung(
       ),
     ).then((liste) => {
       if (!aktuell) return;
-      setStaende(liste.flat());
+      setGeholt({ fuer: schluessel, liste: liste.flat() });
       setJetzt(Date.now());
       setLaedt(false);
     });
@@ -68,7 +78,7 @@ export function useAboNutzung(
       aktuell = false;
     };
     // `schluessel` steht für den Inhalt von `abos` (die Liste entsteht bei jedem Rendern neu).
-  }, [schluessel, aktiv, frisch, abgelaufen]);
+  }, [schluessel, fragen, frisch, abgelaufen]);
 
   useEffect(() => {
     const ablauf = naechsterAblauf(
@@ -87,5 +97,6 @@ export function useAboNutzung(
     return () => clearTimeout(timer);
   }, [staende, jetzt]);
 
-  return { staende, laedt, jetzt };
+  // Zwischen Zeichnen und Effekt gilt ein Wechsel der Verbindungen schon als Laden.
+  return { staende, laedt: laedt || (fragen && abos.length > 0 && !passt), jetzt };
 }

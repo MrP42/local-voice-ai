@@ -36,7 +36,8 @@ test("Jeder Fehler hat eine konkrete Aktion, Abbruch keinen Hinweis", () => {
 test("Limit: das Versandziel bleibt beim Turn, der gescheitert ist", () => {
   const code = "voiceCall.fehler.cli_limit";
   const a = Promise.resolve("claude_cli"), b = Promise.resolve("codex_cli");
-  assert.equal(zusammen({ code, turnId: "1", versandziel: a }, { code, turnId: "1", versandziel: b }).versandziel, a);
+  assert.equal(zusammen({ code, turnId: "1", versandziel: a }, { code, turnId: "1", versandziel: b }).versandziel, b);
+  assert.equal(zusammen({ code, turnId: "1", versandziel: a }, { code, turnId: "1" }).versandziel, a);
   assert.equal(zusammen({ code, turnId: "1", versandziel: a }, { code, turnId: "2", versandziel: b }).versandziel, b);
   assert.equal(zusammen({ code, turnId: "1", versandziel: a }, { code, turnId: "2" }).versandziel, undefined);
 });

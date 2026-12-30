@@ -802,7 +802,10 @@ impl Pinned {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000 | crate::process_guard::CREATE_SUSPENDED);
         }
-        let child = cmd.spawn().map_err(|e| format!("cli_missing: {e}"))?;
+        // Unter „Nur lokal“ startet auch die Versionsabfrage nicht (lva#1405).
+        let child = super::cli::start_wenn_erlaubt(super::cli::NUR_LOKAL.to_string(), || {
+            cmd.spawn().map_err(|e| format!("cli_missing: {e}"))
+        })?;
         let out = super::cli::wait_with_timeout(child, std::time::Duration::from_secs(15))?;
         let version = parse_version(&String::from_utf8_lossy(&out.stdout))
             .or_else(|| parse_version(&String::from_utf8_lossy(&out.stderr)))

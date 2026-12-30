@@ -571,24 +571,66 @@ pub(crate) fn parse_auth_kind(cli: Cli, stdout: &str, stderr: &str) -> AuthKind 
     }
 }
 
-/// Ist die CLI da, und ist man angemeldet? Blockiert -- auf einem
-/// Blocking-Thread ausfuehren.
-pub fn status(cli: Cli) -> CliStatus {
-    status_detail(cli).0
+/// Fehlertext, wenn das Profil „Nur lokal“ den Start eines Abo-Programms verbietet (lva#1405).
+pub(crate) const NUR_LOKAL: &str = "nur_lokal";
+
+/// Fruehe Absage, bevor ueberhaupt nach dem Programm gesucht wird. Ersetzt
+/// [`start_wenn_erlaubt`] nicht: das Profil kann bis zum Start noch wechseln.
+pub(crate) fn nur_lokal_pruefen() -> Result<(), String> {
+    if crate::projekte::versandschutz::profil_erlaubt_netz() {
+        Ok(())
+    } else {
+        Err(NUR_LOKAL.to_string())
+    }
+}
+
+/// Jeder Start eines Abo-Programms ausserhalb des Versands laeuft hier durch: Das Profil wird
+/// unmittelbar vor dem Start unter der Sperre gelesen, die auch jeder Profilwechsel haelt.
+/// `start` darf nur starten, nie auf den Prozess warten.
+pub(crate) fn start_wenn_erlaubt<T, E>(
+    gesperrt: E,
+    start: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    let _sperre = crate::app_context::berechtigung::global().sperren_wenn_noetig();
+    if !crate::projekte::versandschutz::profil_erlaubt_netz() {
+        return Err(gesperrt);
+    }
+    #[cfg(test)]
+    STARTS.with(|n| n.set(n.get() + 1));
+    start()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Nur Tests: wie oft dieser Faden wirklich einen Start versucht hat.
+    pub(crate) static STARTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Ist die CLI da, und ist man angemeldet? Unter „Nur lokal“ [`NUR_LOKAL`], ohne die CLI
+/// zu starten. Blockiert -- auf einem Blocking-Thread ausfuehren.
+pub fn status(cli: Cli) -> Result<CliStatus, String> {
+    status_detail(cli).map(|(status, _)| status)
 }
 
 /// Wie [`status`], dazu die Anmeldeart (eine einzige Abfrage der CLI).
-pub fn status_detail(cli: Cli) -> (CliStatus, AuthKind) {
+pub fn status_detail(cli: Cli) -> Result<(CliStatus, AuthKind), String> {
+    // Vor der Suche: „Nur lokal“ ist weder „nicht installiert“ noch „nicht angemeldet“.
+    nur_lokal_pruefen()?;
     let Some(binary) = locate(cli) else {
-        return (
+        return Ok((
             CliStatus {
                 installed: false,
                 logged_in: None,
             },
             AuthKind::Unknown,
-        );
+        ));
     };
-    let (program, mut argv) = launcher(&binary);
+    status_von(cli, &binary)
+}
+
+/// Abfrage der Anmeldung am gefundenen Programm.
+fn status_von(cli: Cli, binary: &Path) -> Result<(CliStatus, AuthKind), String> {
+    let (program, mut argv) = launcher(binary);
     argv.extend(status_args(cli).iter().map(|s| s.to_string()));
     let mut cmd = Command::new(program);
     cmd.args(&argv)
@@ -600,9 +642,12 @@ pub fn status_detail(cli: Cli) -> (CliStatus, AuthKind) {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000 | crate::process_guard::CREATE_SUSPENDED);
     }
-    let out = check_cli_program(cmd.get_program())
-        .ok()
-        .and_then(|()| cmd.spawn().ok())
+    let child = match check_cli_program(cmd.get_program()) {
+        // Aussen die Sperre, innen der Start: nur ein echter Startfehler wird zu `None`.
+        Ok(()) => start_wenn_erlaubt(NUR_LOKAL.to_string(), || Ok(cmd.spawn().ok()))?,
+        Err(_) => None,
+    };
+    let out = child
         .and_then(|child| run_with_timeout(child, None, STATUS_TIMEOUT).ok())
         .map(|out| {
             (
@@ -615,13 +660,13 @@ pub fn status_detail(cli: Cli) -> (CliStatus, AuthKind) {
         .as_ref()
         .map(|(o, e)| parse_auth_kind(cli, o, e))
         .unwrap_or(AuthKind::Unknown);
-    (
+    Ok((
         CliStatus {
             installed: true,
             logged_in,
         },
         kind,
-    )
+    ))
 }
 
 /// Befehlszeile fuer `cmd`: scheitert die Anmeldung, bleibt das Fenster mit
@@ -640,6 +685,7 @@ fn login_command_line(program: &Path, argv: &[String]) -> String {
 #[cfg(windows)]
 pub fn open_login(cli: Cli) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
+    nur_lokal_pruefen()?;
     let binary = locate(cli)
         .ok_or_else(|| "cli_missing: Die CLI des Anbieters ist nicht installiert".to_string())?;
     let (program, mut argv) = launcher(&binary);
@@ -654,9 +700,9 @@ pub fn open_login(cli: Cli) -> Result<(), String> {
     cmd.creation_flags(0x0000_0010); // CREATE_NEW_CONSOLE
                                       // Proxy nur fuer diesen Kindprozess (lva#739): die Anmeldung der CLI geht ueber den Firmenproxy.
     super::cli_netz::anwenden(&mut cmd, cli);
-    cmd.spawn()
-        .map(|_| ())
-        .map_err(login_spawn_error)
+    start_wenn_erlaubt(NUR_LOKAL.to_string(), || {
+        cmd.spawn().map(|_| ()).map_err(login_spawn_error)
+    })
 }
 
 /// Download-Anmeldung startet genau die noch gesperrte EXE, ohne erneute Suche oder Launcher.
@@ -671,11 +717,13 @@ pub fn open_download_login(cli: Cli, binary: &Path, cancel: &super::cli_install:
         let mut cmd = native_login_command(binary, &argv);
         cmd.creation_flags(0x0000_0010); // CREATE_NEW_CONSOLE
         super::cli_netz::anwenden(&mut cmd, cli);
-        cancel.start_login(|| cmd.spawn().map(|_| ()).map_err(|e| {
-            if super::cli_install::io_fehler(e) == InstallFehler::Blockiert {
-                InstallFehler::Blockiert
-            } else { InstallFehler::Anmelden }
-        }))
+        start_wenn_erlaubt(InstallFehler::Richtlinie, || {
+            cancel.start_login(|| cmd.spawn().map(|_| ()).map_err(|e| {
+                if super::cli_install::io_fehler(e) == InstallFehler::Blockiert {
+                    InstallFehler::Blockiert
+                } else { InstallFehler::Anmelden }
+            }))
+        })
     }
     #[cfg(not(windows))]
     {
@@ -702,6 +750,7 @@ fn native_login_command(program: &Path, argv: &[String]) -> Command {
 
 #[cfg(not(windows))]
 pub fn open_login(cli: Cli) -> Result<(), String> {
+    nur_lokal_pruefen()?;
     Err(format!(
         "cli_failed: Bitte im Terminal anmelden: {} {}",
         if cli == Cli::Claude {
@@ -1196,18 +1245,24 @@ pub fn api_key_in(cli: Cli, get: impl Fn(&str) -> Option<String>) -> bool {
 /// Ist die CLI installiert, per Abo angemeldet, ohne API-Schluessel in der
 /// Umgebung und kennt sie alle Isolationsschalter? Blockiert (startet die CLI
 /// mehrfach) -- auf einem Blocking-Thread ausfuehren und das Ergebnis merken.
-pub fn relay_ready(cli: Cli) -> bool {
+/// [`NUR_LOKAL`] ist kein Ergebnis zum Merken: es gilt nur bis zum Profilwechsel.
+pub fn relay_ready(cli: Cli) -> Result<bool, String> {
     if api_key_in_env(cli) {
-        return false;
+        return Ok(false);
     }
-    let (st, kind) = status_detail(cli);
+    let (st, kind) = status_detail(cli)?;
     if !st.installed || st.logged_in != Some(true) || kind != AuthKind::Subscription {
-        return false;
+        return Ok(false);
     }
     let Some(binary) = locate(cli) else {
-        return false;
+        return Ok(false);
     };
-    let (program, mut argv) = launcher(&binary);
+    relay_schalter(cli, &binary)
+}
+
+/// Kennt das gefundene Programm alle Schalter fuers Relay (Hilfetext)?
+fn relay_schalter(cli: Cli, binary: &Path) -> Result<bool, String> {
+    let (program, mut argv) = launcher(binary);
     match cli {
         Cli::Claude => argv.push("--help".into()),
         Cli::Codex => argv.extend(["exec".to_string(), "--help".to_string()]),
@@ -1222,19 +1277,20 @@ pub fn relay_ready(cli: Cli) -> bool {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000 | crate::process_guard::CREATE_SUSPENDED);
     }
-    let Some(out) = check_cli_program(cmd.get_program())
-        .ok()
-        .and_then(|()| cmd.spawn().ok())
+    if check_cli_program(cmd.get_program()).is_err() {
+        return Ok(false);
+    }
+    let Some(out) = start_wenn_erlaubt(NUR_LOKAL.to_string(), || Ok(cmd.spawn().ok()))?
         .and_then(|child| run_with_timeout(child, None, STATUS_TIMEOUT).ok())
     else {
-        return false;
+        return Ok(false);
     };
     let help = format!(
         "{}\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    missing_flags(cli, &help).is_empty() && missing_relay_flags(cli, &help).is_empty()
+    Ok(missing_flags(cli, &help).is_empty() && missing_relay_flags(cli, &help).is_empty())
 }
 
 /// Zusaetzlich fuers Relay: der Schalter, ueber den `max_tokens` an die CLI
@@ -1829,7 +1885,9 @@ pub(crate) fn codex_isolation_args(
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000 | crate::process_guard::CREATE_SUSPENDED);
         }
-        let child = cmd.spawn().map_err(|e| format!("cli_missing: {e}"))?;
+        let child = start_wenn_erlaubt(NUR_LOKAL.to_string(), || {
+            cmd.spawn().map_err(|e| format!("cli_missing: {e}"))
+        })?;
         let out = wait_with_timeout(child, Duration::from_secs(30))?;
         if !out.status.success() {
             return Err(format!("cli_failed: codex {} scheiterte", args.join(" ")));
@@ -1888,6 +1946,10 @@ pub(crate) fn mcp_disable_args(list_json: &str) -> Result<Vec<String>, String> {
     }
     Ok(out)
 }
+
+#[cfg(test)]
+#[path = "cli_nur_lokal_tests.rs"]
+mod nur_lokal_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

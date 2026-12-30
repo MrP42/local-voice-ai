@@ -72,17 +72,21 @@ const LimitNutzung: React.FC<{ versandziel: Promise<string | null> }> = ({
   versandziel,
 }) => {
   const { getSetting } = useSettings();
-  const [art, setArt] = useState<string | null>(null);
+  // Mit seinem Hinweis gemerkt: Beim nächsten Limitfehler darf das vorige Abo nicht kurz stehen bleiben.
+  const [ziel, setZiel] = useState<{
+    fuer: Promise<string | null>;
+    art: string | null;
+  } | null>(null);
   useEffect(() => {
     let aktuell = true;
-    setArt(null);
-    void versandziel.then((ziel) => {
-      if (aktuell) setArt(ziel);
+    void versandziel.then((art) => {
+      if (aktuell) setZiel({ fuer: versandziel, art });
     });
     return () => {
       aktuell = false;
     };
   }, [versandziel]);
+  const art = ziel?.fuer === versandziel ? ziel.art : null;
   const connections = (getSetting("llm_connections") ?? []) as LlmConnection[];
   // Verbindungen derselben Art teilen sich die Anmeldung der CLI: eine genügt.
   const abo = connections.find((c) => c.enabled !== false && c.kind === art);

@@ -95,7 +95,7 @@ pub(crate) fn profilstand() -> Option<u64> {
 }
 
 /// Unklare oder unlesbare Einstellungen erlauben nichts.
-fn profil_erlaubt_netz() -> bool {
+pub(crate) fn profil_erlaubt_netz() -> bool {
     use tauri_plugin_store::StoreExt;
     #[cfg(test)]
     if let Some(pfad) = TESTPROFIL.with(|p| p.borrow().clone()) {

@@ -340,7 +340,8 @@ async llmSetAutoUpdateModels(mode: string) : Promise<Result<null, string>> {
 },
 /**
  * Erlaubt oder verbietet, dass die App die Codex-CLI selbst aktualisiert.
- * Ist die CLI einer Abo-Verbindung installiert und angemeldet?
+ * Ist die CLI einer Abo-Verbindung installiert und angemeldet? Unter „Nur lokal“ der Fehler
+ * `nur_lokal`, ohne die CLI zu starten (lva#1405).
  */
 async llmCliStatus(kind: string) : Promise<Result<CliStatus, string>> {
     try {

@@ -119,10 +119,10 @@ export function zusammen(
       ...alt,
       ...neu,
       budget: neu.budget ?? alt.budget ?? null,
-      // Das Abo gilt nur für den Turn, in dem der Fehler entstand.
+      // Das Abo gehört zur zuletzt gescheiterten Anfrage; das alte gilt nur im selben Turn weiter.
       versandziel:
-        (alt.turnId === neu.turnId ? alt.versandziel : undefined) ??
-        neu.versandziel,
+        neu.versandziel ??
+        (alt.turnId === neu.turnId ? alt.versandziel : undefined),
     };
   // Ein Folgefehler desselben Turns darf den ersten konkreten Grund nicht verdecken.
   if (
