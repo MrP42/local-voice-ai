@@ -1467,6 +1467,35 @@ async fn buchindex_wertet_genau_die_geprueften_bytes_aus() {
     assert!(index.is_some());
 }
 
+/// Eine beschädigte Seitenkennung darf nicht dazu führen, dass die Seite als frei gilt.
+#[tokio::test]
+async fn buchindex_sperrt_bei_beschaedigter_seitenkennung() {
+    use super::versandschutz::buchindex_lesen;
+
+    let (e, meta, schutz) = freie_seite_neben_personal_buch().await;
+    drop(schutz);
+    let data = e.ordner.parent().unwrap().to_owned();
+    let index_pfad = crate::library_layout::index_pfad(&data);
+    std::fs::create_dir_all(index_pfad.parent().unwrap()).unwrap();
+    let index = |id: &str| {
+        let seite = serde_json::json!({"id":id,"title":"S","created_ms":0,"updated_ms":0,"buch":"book_test"});
+        std::fs::write(&index_pfad, serde_json::json!({"pages":[seite]}).to_string()).unwrap();
+    };
+    let buch = std::fs::read_to_string(&meta).unwrap();
+    std::fs::write(&meta, buch.replace("\"page_test\"", "")).unwrap();
+
+    index("page_test");
+    let gut = buchindex_lesen(data.clone(), 1, None).unwrap();
+    assert!(gut.buecher["book_test"].contains("page_test"));
+    index("page_test ");
+    assert!(buchindex_lesen(data.clone(), 1, Some(gut.clone())).is_none());
+    assert!(buchindex_lesen(data.clone(), 1, None).is_none());
+
+    index("page_test");
+    std::fs::write(&meta, buch.replace("\"page_test\"", "\"page_test \"")).unwrap();
+    assert!(buchindex_lesen(data, 1, Some(gut)).is_none());
+}
+
 pub(crate) async fn freie_seite_neben_personal_buch() -> (
     super::tests_p4c::Env,
     PathBuf,
