@@ -681,6 +681,8 @@ export class VoiceCallEngine {
   private schliesst = false;
   /** Zählt Abschlüsse: ein zurückgenommener darf nichts mehr beenden. */
   private abschluss = 0;
+  /** `abschliessen` hat die Wiedergabe angehalten. */
+  private abschlussPause = false;
   private sentenceHandlers = new Map<string, (e: VoiceCallEvent) => void>();
   private muted = false;
   /** Laufende Text-Anfrage (Textmodus ohne Anruf). */
@@ -1154,6 +1156,8 @@ export class VoiceCallEngine {
   async abschliessen(): Promise<void> {
     const nr = ++this.abschluss;
     this.schliesst = true;
+    // Zu hören ist ab sofort nichts mehr, auch wenn auf eine Erkennung noch gewartet wird.
+    if (this.player?.pause()) this.abschlussPause = true;
     this.aeusserungAbschliessen();
     while (this.erkennungOffen) {
       await Promise.allSettled(this.gueltigeErkennungen());
@@ -1167,12 +1171,23 @@ export class VoiceCallEngine {
     if (this.inCall) this.setState("listening");
   }
 
+  /** Die Frist ist um: ein noch wartendes `abschliessen` ändert nichts mehr. Es folgt `weiterhoeren()`. */
+  abschlussBeenden(): void {
+    this.abschluss++;
+  }
+
   /** Nimmt `abschliessen` zurück: der Anruf geht weiter, das Mikrofon ist wieder so offen oder stumm wie zuvor. */
   weiterhoeren(): void {
     this.abschluss++;
     if (!this.schliesst) return;
     this.schliesst = false;
+    const pause = this.abschlussPause;
+    this.abschlussPause = false;
     if (!this.inCall) return;
+    if (pause && !this.held) {
+      this.player?.resume();
+      if (this.turn?.audible && !this.player?.active) this.playerLeer();
+    }
     this.zurueckInsGespraech();
     this.pruefeNachreichen();
   }
@@ -1406,6 +1421,7 @@ export class VoiceCallEngine {
     this.updateCallId = null;
     this.stopped = true;
     this.schliesst = false;
+    this.abschlussPause = false;
     this.abschluss++;
     this.vadFeed.stop();
     this.verwerfeAuftrag();
@@ -1706,7 +1722,9 @@ export class VoiceCallEngine {
     this.holdRun++;
     this.holdBusy = false;
     this.zaehleHaltezeit(turn);
-    this.player?.resume();
+    // Während des Abschließens bleibt es still.
+    if (this.schliesst) this.abschlussPause = true;
+    else this.player?.resume();
     // Setzt die Wiedergabe leer fort (nichts mehr zu spielen), gilt das wie ein Leerlauf des Players: der fertige
     // Schritt endet, sonst läuft die Wartezeit auf das nächste Stück von neuem. In der Pause war sie ausgesetzt, und
     // das Fortsetzen meldet nicht in jedem Fall einen Leerlauf (`resume` ohne `onIdle`).
