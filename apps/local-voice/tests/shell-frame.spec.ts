@@ -22,7 +22,7 @@ async function setup(page: Page, theme: "light" | "dark") {
       __LV_REC?: boolean;
       __LV_ONLINE?: boolean;
       __LV_ONLINE_VERSION?: string;
-      __LV_INSTALL_FAIL?: boolean;
+      __LV_INSTALL_FAIL?: boolean; __LV_CLOSE_HAENGT?: boolean;
       __LV_DOWNLOAD_FAIL?: boolean;
       /** Freigabe: Fehler, keine Antwort oder erst auf `__antworte()`. */
       __LV_ABORT?: "fehler" | "stumm" | "spaet";
@@ -175,6 +175,7 @@ async function setup(page: Page, theme: "light" | "dark") {
             }
             return null;
           }
+          if (cmd === "plugin:resources|close" && updateState.__LV_CLOSE_HAENGT) return new Promise(() => {});
           if (cmd === "get_selected_model") return "";
           if (cmd === "meetings_is_recording" || cmd === "is_recording")
             return (window as unknown as { __LV_REC?: boolean }).__LV_REC ?? false;
@@ -784,6 +785,26 @@ test("Update: Downloadfehler zeigt Toast, Erneut versuchen startet genau eine In
   const calls2 = (await callsOf(page)).map(([c]) => c);
   expect(calls2.filter((c) => c === "update_download")).toHaveLength(2);
   expect(calls2.filter((c) => c === "update_install_run")).toHaveLength(1);
+});
+
+// lva#1383: Der Installer startet nicht. Die App bleibt offen, und „Erneut versuchen“ greift sofort,
+// auch wenn das Aufräumen des alten Pakets noch läuft.
+test("Update: Installer startet nicht, sofortiges Erneut versuchen installiert", async ({ page }) => {
+  await setup(page, "light");
+  await page.addInitScript(() => { Object.assign(window, { __LV_ONLINE: true, __LV_ONLINE_VERSION: "0.31.0", __LV_INSTALL_FAIL: true }); });
+  await page.goto("/");
+  await expect(page.getByTestId("update-install")).toBeVisible();
+  // Erst jetzt: Auch die Updatesuche schließt ihr Paket.
+  await page.evaluate(() => { Object.assign(window, { __LV_CLOSE_HAENGT: true }); });
+  await page.getByTestId("update-install").click();
+  const toast = page.locator("[data-sonner-toast]");
+  await expect(toast).toContainText("Update fehlgeschlagen");
+  expect((await callsOf(page)).some(([c]) => c === "plugin:process|restart")).toBe(false);
+  expect(await aufnahmeMoeglich(page)).toBe(true);
+  await page.evaluate(() => { (window as unknown as { __LV_INSTALL_FAIL: boolean }).__LV_INSTALL_FAIL = false; });
+  await toast.getByRole("button", { name: "Erneut versuchen" }).click();
+  await expect.poll(async () => (await callsOf(page)).some(([c]) => c === "plugin:process|restart")).toBe(true);
+  expect((await callsOf(page)).filter(([c]) => c === "update_install_run")).toHaveLength(2);
 });
 
 // lva#1377: Eine gescheiterte Freigabe blieb unbemerkt, solange startete keine Aufnahme. Die Sperre

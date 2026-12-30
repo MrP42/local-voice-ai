@@ -322,6 +322,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
     if (!localUpdate || selbstupdateGesperrt || installingRef.current) return;
     installingRef.current = true;
     let versuch: number | null = null;
+    let gescheitert = false;
     try {
       setIsInstalling(true);
       versuch = await beginUpdateInstallation(localUpdate.version, installAbort.current.signal);
@@ -329,18 +330,19 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
       const result = await commands.localUpdateInstall(localUpdate.path);
       if (result.status === "error") {
         console.error("update_local_install_failed");
-        meldeInstallationFehler(() => void installLocalUpdateRef.current());
+        gescheitert = true;
       }
       // Der lokale Weg zeigt nur den Ordner; er beendet die App nicht.
     } catch {
       console.error("update_local_install_failed");
-      if (!installAbort.current.signal.aborted)
-        meldeInstallationFehler(() => void installLocalUpdateRef.current());
+      gescheitert = !installAbort.current.signal.aborted;
     } finally {
       if (versuch !== null) await releaseUpdateInstallation(versuch);
       installingRef.current = false;
       setIsInstalling(false);
     }
+    // Erst jetzt: vorher verfiele ein sofortiger Klick auf „Erneut versuchen“ (lva#1383).
+    if (gescheitert) meldeInstallationFehler(() => void installLocalUpdateRef.current());
   };
 
   const installUpdate = async (bestaetigt: Angebot) => {
@@ -409,9 +411,10 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
       if (!installAbort.current.signal.aborted)
         meldeInstallationFehler(() => void installUpdateRef.current(bestaetigt));
     } finally {
+      // Ohne zu warten: „Erneut versuchen“ steht schon da und muss sofort greifen (lva#1383).
       // Nach dem Installieren kennt der Kern das Paket nicht mehr.
-      await paket?.close().catch(() => {});
-      await candidate?.close().catch(() => console.error("update_resource_failed"));
+      void paket?.close().catch(() => {});
+      void candidate?.close().catch(() => console.error("update_resource_failed"));
       installingRef.current = false;
       setIsInstalling(false);
       setDownloadProgress(0);
