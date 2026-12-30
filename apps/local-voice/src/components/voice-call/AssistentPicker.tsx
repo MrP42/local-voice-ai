@@ -128,7 +128,7 @@ export const AssistentPicker: React.FC<{ gesperrt?: boolean }> = ({
               aria-hidden="true"
             />
             {gewaehlt && (
-              <span className="truncate max-w-[10rem] max-sm:hidden font-semibold text-text/90">
+              <span className="truncate max-w-[10rem] max-sm:hidden @max-[40rem]/kopf:hidden font-semibold text-text/90">
                 {name}
               </span>
             )}
@@ -140,7 +140,7 @@ export const AssistentPicker: React.FC<{ gesperrt?: boolean }> = ({
               />
             )}
             <ChevronDown
-              className="w-3 h-3 shrink-0 text-text-muted @max-[440px]/kopf:hidden"
+              className="w-3 h-3 shrink-0 text-text-muted @max-[29.333rem]/kopf:hidden"
               aria-hidden="true"
             />
           </button>

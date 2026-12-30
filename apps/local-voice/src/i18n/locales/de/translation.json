@@ -9454,9 +9454,12 @@
       "tokens": "Token Eingabe / Ausgabe",
       "tokensHint": "Eingabe {{input}} · Ausgabe {{output}}",
       "cost": "Kosten",
-      "latency": "Erster Ton, letzte Antwort",
+      "latency": "Aufteilung, letzte Antwort",
       "recognitionVoice": "Spracherkennung · Stimme",
-      "model": "Antwortmodell"
+      "model": "Antwortmodell",
+      "modelUsed": "Verwendetes Modell",
+      "firstSound": "Zeit bis zum ersten Ton",
+      "firstSoundValue": "{{last}} · Median {{median}}"
     },
     "empty": {
       "title": "Worüber möchtest du sprechen?",

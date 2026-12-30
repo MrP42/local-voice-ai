@@ -96,13 +96,13 @@ export const PermissionChip: React.FC = () => {
               Wissen. Vorgelesen wird immer der volle Text (aria-label). */}
           <span
             data-kurz={count > 0 ? ` · ${count}` : ""}
-            className="@max-[520px]/kopf:after:content-[attr(data-kurz)]"
+            className="@max-[34.667rem]/kopf:after:content-[attr(data-kurz)]"
           >
             {level}
-            <span className="@max-[520px]/kopf:hidden">{zusatz}</span>
+            <span className="@max-[34.667rem]/kopf:hidden">{zusatz}</span>
           </span>
           <ChevronDown
-            className="w-3 h-3 shrink-0 text-text-muted @max-[440px]/kopf:hidden"
+            className="w-3 h-3 shrink-0 text-text-muted @max-[29.333rem]/kopf:hidden"
             aria-hidden="true"
           />
         </button>
