@@ -267,8 +267,6 @@ fn pcm16_b64_to_f32(b64: &str) -> Result<Vec<f32>, String> {
 /// Verbrauch der erfassten Modellaufrufe für das `done`-Ereignis: Summe der
 /// Token, die Ereignisnummern des Ledgers als Liste (`usage_event_ids`; die
 /// erste zusätzlich als `usage_event_id`), Anbieter und ob er lokal läuft.
-/// `model` ist das Modell, das wirklich geantwortet hat; ohne erfolgreichen
-/// letzten Aufruf `null`, damit die Anzeige nichts Falsches nennt.
 fn usage_payload(calls: &[CapturedCall]) -> serde_json::Value {
     let ids: Vec<i64> = calls.iter().filter_map(|c| c.usage_event_id).collect();
     serde_json::json!({
@@ -277,7 +275,6 @@ fn usage_payload(calls: &[CapturedCall]) -> serde_json::Value {
         "usage_event_id": ids.first(),
         "usage_event_ids": ids,
         "provider_id": calls.last().map(|c| c.provider_id.clone()),
-        "model": calls.last().filter(|c| c.ok).map(|c| c.model_label.clone()),
         "local": calls.last().map(|c| c.local).unwrap_or(false),
     })
 }
@@ -1192,15 +1189,6 @@ mod tests {
         assert_eq!(v["usage_event_ids"], serde_json::json!([7]));
         assert_eq!(v["provider_id"], "openai");
         assert_eq!(usage_payload(&[])["prompt_tokens"], 0);
-        // Das Modell der letzten Antwort, nicht das erste; ohne Antwort keine Angabe.
-        let mit = |modell: &str, ok| CapturedCall {
-            model_label: modell.into(),
-            ok,
-            ..call(1, 1, None)
-        };
-        assert_eq!(usage_payload(&[mit("A", true), mit("B", true)])["model"], "B");
-        assert!(usage_payload(&[mit("A", true), mit("B", false)])["model"].is_null());
-        assert!(usage_payload(&[])["model"].is_null());
     }
 
     #[test]

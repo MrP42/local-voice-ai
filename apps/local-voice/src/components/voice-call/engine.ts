@@ -156,8 +156,6 @@ export interface CallUsageEvent {
   usage_event_id?: number | null;
   usage_event_ids?: number[];
   provider_id?: string | null;
-  /** Modell, das wirklich geantwortet hat (vom Kern je Aufruf); fehlt ohne erfolgreichen Aufruf. */
-  model?: string | null;
   local?: boolean;
 }
 

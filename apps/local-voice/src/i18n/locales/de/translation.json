@@ -9457,7 +9457,6 @@
       "latency": "Aufteilung, letzte Antwort",
       "recognitionVoice": "Spracherkennung · Stimme",
       "model": "Antwortmodell",
-      "modelUsed": "Modell der letzten Antwort",
       "firstSound": "Zeit bis zum ersten Ton",
       "firstSoundValue": "{{last}} · Median {{median}}"
     },

@@ -212,8 +212,6 @@ export interface CallUsage {
   /** Anzahl Antworten je Abrechnungsart. */
   calls: { subscription: number; local: number; api: number };
   providerId: string | null;
-  /** Modell der letzten Antwort; `null`, wenn der Kern keins gemeldet hat (nie ein älteres). */
-  model: string | null;
   local: boolean;
   /** Mindestens ein Aufruf lief nicht lokal (Cloud oder Abo): „lokal“ zeigt die Infozeile dann nicht. */
   anyCloud: boolean;
@@ -226,7 +224,6 @@ const EMPTY_USAGE: CallUsage = {
   billableEventIds: [],
   calls: { subscription: 0, local: 0, api: 0 },
   providerId: null,
-  model: null,
   local: false,
   anyCloud: false,
 };
@@ -254,7 +251,6 @@ function addUsage(usage: CallUsage, u: CallUsageEvent): CallUsage {
       api: usage.calls.api + (api ? 1 : 0),
     },
     providerId: u.provider_id ?? usage.providerId,
-    model: u.model ?? null,
     local: u.local ?? usage.local,
     anyCloud: usage.anyCloud || u.local !== true,
   };
