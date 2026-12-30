@@ -206,7 +206,13 @@ pub(crate) fn lokaler_client() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .resolve("localhost", std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .resolve_to_addrs(
+            "localhost",
+            &[
+                std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+                std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 0)),
+            ],
+        )
 }
 
 pub(crate) fn cloud_modell(modell: &str) -> bool {
@@ -230,33 +236,154 @@ pub(crate) fn ollama_cloud_auskunft(info: &Value) -> bool {
         || info["model_info"]["general.architecture"].as_str() == Some("cloud")
 }
 
-pub(crate) async fn ollama_lokal(basis: &str, modell: &str) -> bool {
-    if cloud_modell(modell) {
+// Nur die fehlende Route kurz merken. Eine erfolgreiche Auskunft kann schon
+// beim nächsten Aufruf über denselben Alias ein anderes Modell beschreiben.
+#[derive(Default)]
+struct Modellauskunft {
+    ohne_route: Option<(String, String, std::time::Instant)>,
+    ollama: std::collections::HashSet<String>,
+}
+
+static AUSKUNFT: std::sync::LazyLock<std::sync::Mutex<Modellauskunft>> =
+    std::sync::LazyLock::new(Default::default);
+
+pub(crate) async fn ollama_lokal(basis: &str, modell: &str, erwartet_ollama: bool) -> bool {
+    if cloud_modell(modell) || !is_loopback_url(basis) {
         return false;
     }
-    let Some(url) = crate::model_lifecycle::logic::ollama_endpoint(basis, "show") else {
+    let Ok(url) = reqwest::Url::parse(basis.trim()) else {
         return false;
     };
-    let Ok(client) = lokaler_client()
-        .timeout(std::time::Duration::from_secs(2))
-        .build()
-    else {
+    let ursprung = url.origin().ascii_serialization();
+    if url.host_str() == Some("localhost") {
+        // Zwei verschiedene Dienste können denselben Port belegen. Die
+        // Auskunft des ersten darf den Rückfall auf den zweiten nicht erlauben.
+        let (v4, v6) = tokio::join!(
+            pruefe_modell(&ursprung, modell, erwartet_ollama, Some("127.0.0.1")),
+            pruefe_modell(&ursprung, modell, erwartet_ollama, Some("::1")),
+        );
+        return v4 && v6;
+    }
+    pruefe_modell(&ursprung, modell, erwartet_ollama, None).await
+}
+
+async fn pruefe_modell(
+    ursprung: &str,
+    modell: &str,
+    erwartet_ollama: bool,
+    ip: Option<&str>,
+) -> bool {
+    use std::time::{Duration, Instant};
+
+    let schluessel = format!("{ursprung}|{}", ip.unwrap_or_default());
+    let bekannt = {
+        let Ok(cache) = AUSKUNFT.lock() else {
+            return false;
+        };
+        let bekannt = erwartet_ollama || cache.ollama.contains(&schluessel);
+        if !bekannt
+            && cache.ohne_route.as_ref().is_some_and(|(ziel, name, zeit)| {
+                ziel == &schluessel && name == modell && zeit.elapsed() < Duration::from_millis(500)
+            })
+        {
+            return true;
+        }
+        bekannt
+    };
+    let mut builder = lokaler_client().timeout(Duration::from_millis(500));
+    if let Some(ip) = ip {
+        let Ok(ip) = ip.parse::<std::net::IpAddr>() else {
+            return false;
+        };
+        builder = builder.resolve_to_addrs("localhost", &[std::net::SocketAddr::new(ip, 0)]);
+    }
+    let Ok(client) = builder.build() else {
         return false;
     };
-    let Ok(resp) = client
-        .post(url)
+    let antwort = client
+        .post(format!("{ursprung}/api/show"))
         .json(&serde_json::json!({"model": modell}))
         .send()
-        .await
-    else {
+        .await;
+    // Ein reiner IPv6- oder IPv4-Dienst hat auf der anderen Adresse
+    // keinen Listener. Nur eine abgelehnte Verbindung zählt als abwesend.
+    if ip.is_some()
+        && antwort.as_ref().is_err_and(|e| {
+            use std::error::Error;
+            let mut quelle = e.source();
+            while let Some(fehler) = quelle {
+                if let Some(io) = fehler.downcast_ref::<std::io::Error>() {
+                    return matches!(
+                        io.kind(),
+                        std::io::ErrorKind::ConnectionRefused
+                            | std::io::ErrorKind::AddrNotAvailable
+                    ) || matches!(io.raw_os_error(), Some(10047 | 97 | 47));
+                }
+                quelle = fehler.source();
+            }
+            false
+        })
+    {
+        return true;
+    }
+    let mut fehlt = false;
+    let mut ollama = bekannt;
+    let mut lokal = false;
+    if let Ok(resp) = antwort {
+        let status = resp.status();
+        fehlt = matches!(status.as_u16(), 404 | 405 | 501);
+        ollama |= resp.headers().contains_key("x-ollama-version")
+            || resp.headers().get("server").is_some_and(|v| {
+                v.to_str()
+                    .is_ok_and(|s| s.to_ascii_lowercase().contains("ollama"))
+            });
+        if let Ok(info) = resp.json::<Value>().await {
+            if ollama_cloud_auskunft(&info) {
+                ollama = true;
+            } else if info["details"].is_object() || info["model_info"].is_object() {
+                ollama = true;
+                lokal = status.is_success() && info.get("error").is_none();
+            }
+        }
+    }
+    // Ein unbekannter Server kann /api/show ignorieren, verzögern oder
+    // HTML liefern. Nur bei Ollama-Indizien ist eine fehlende Auskunft
+    // gefährlich. Die Versionsroute identifiziert auch eigene Ports.
+    if !ollama {
+        let (version, startseite) = tokio::join!(
+            client.get(format!("{ursprung}/api/version")).send(),
+            client.get(ursprung).send(),
+        );
+        ollama = match version {
+            Ok(resp) if resp.status().is_success() => resp
+                .json::<Value>()
+                .await
+                .is_ok_and(|v| v["version"].is_string()),
+            _ => false,
+        };
+        ollama |= match startseite {
+            Ok(resp) if resp.status().is_success() => resp
+                .text()
+                .await
+                .is_ok_and(|text| text.trim() == "Ollama is running"),
+            _ => false,
+        };
+    }
+    let Ok(mut cache) = AUSKUNFT.lock() else {
         return false;
     };
-    resp.status().is_success()
-        && resp.json::<Value>().await.is_ok_and(|info| {
-            info.get("error").is_none()
-                && (info["details"].is_object() || info["model_info"].is_object())
-                && !ollama_cloud_auskunft(&info)
-        })
+    if ollama {
+        cache.ohne_route = None;
+        cache.ollama.insert(schluessel);
+        return lokal;
+    }
+    if cache.ollama.contains(&schluessel) {
+        return false;
+    }
+    if fehlt {
+        cache.ohne_route = Some((schluessel, modell.to_owned(), Instant::now()));
+    }
+    true
 }
 
 /// Zeigt die Adresse auf diesen Rechner (127.0.0.0/8, ::1, localhost)?

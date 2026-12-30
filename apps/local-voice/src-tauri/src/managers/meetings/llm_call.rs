@@ -628,6 +628,16 @@ pub(crate) mod test_support {
                                     &buf[header_end + 4..header_end + 4 + content_length],
                                 )
                                 .to_string();
+                                use crate::llm_versand::testhilfe::{
+                                    ist_modellauskunft, KEINE_AUSKUNFT,
+                                };
+                                let roh = String::from_utf8_lossy(&buf[..header_end]);
+                                let zeile = roh.lines().next().unwrap_or_default();
+                                if ist_modellauskunft(zeile, &request) {
+                                    let _ = sock.write_all(KEINE_AUSKUNFT).await;
+                                    let _ = sock.shutdown().await;
+                                    break;
+                                }
                                 let (status, body) = match handler(&request) {
                                     MockReply::Body(body) => ("200 OK".to_string(), body),
                                     MockReply::Status(code) => {

@@ -177,7 +177,7 @@ impl OllamaRefiner {
     async fn generate(&self, model: &str, transcript: &str) -> Option<String> {
         let client = self.client.as_ref()?;
         let nachweis = crate::projekte::versandschutz::Nachweis::auftrag();
-        let schutz = nachweis.ollama(&self.base_url, model).await.ok()?;
+        let schutz = nachweis.ollama(&self.base_url, model, true).await.ok()?;
         crate::model_lifecycle::remember_ollama(&self.base_url, model);
         let request = GenerateRequest {
             model,

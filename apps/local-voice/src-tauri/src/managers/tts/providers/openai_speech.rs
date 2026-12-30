@@ -944,19 +944,10 @@ impl OpenAiSpeechProvider {
         if schutz.is_none() {
             let nachweis = crate::projekte::versandschutz::Nachweis::auftrag();
             let ollama = self.cfg.id == super::ollama_speech::OLLAMA_ID || basis.contains(":11434");
-            if ollama {
-                schutz = nachweis
-                    .ollama(basis, modell)
-                    .await
-                    .map_err(|_| TtsError::netzstimme_gesperrt())?;
-            } else if crate::llm_client::cloud_modell(modell) {
-                schutz = Some(
-                    nachweis
-                        .pruefen()
-                        .await
-                        .map_err(|_| TtsError::netzstimme_gesperrt())?,
-                );
-            }
+            schutz = nachweis
+                .ollama(basis, modell, ollama)
+                .await
+                .map_err(|_| TtsError::netzstimme_gesperrt())?;
         }
         let resp = self.senden(req, schutz).await?;
         if !resp.status().is_success() {

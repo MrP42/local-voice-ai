@@ -1177,3 +1177,178 @@ async fn uebergabefrist_bricht_vor_nutzdaten_ab() {
     assert_eq!(antwort.unwrap_err(), VersandFehler::Zeitueberschreitung);
     assert!(server.requests().is_empty());
 }
+
+#[tokio::test]
+async fn alias_am_fremden_port_und_wechsel_ohne_wartezeit() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use crate::projekte::versandschutz::Nachweis;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let stand = Arc::new(AtomicUsize::new(0));
+    let modus = stand.clone();
+    let server = FakeServer::start(move |req| match req.path.as_str() {
+        "/api/show" => {
+            assert_eq!(req.json(), serde_json::json!({"model":"alias"}));
+            match modus.load(Ordering::SeqCst) {
+                0 => Reply::json(200, serde_json::json!({"details":{}})),
+                1 => Reply::json(200, serde_json::json!({"remote_host":"https://ollama.com"})),
+                _ => Reply::text(200, "{"),
+            }
+        }
+        "/v1/chat/completions" => Reply::json(
+            200,
+            serde_json::json!({"choices":[{"message":{"role":"assistant","content":"ok"}}]}),
+        ),
+        _ => Reply::text(404, ""),
+    })
+    .await;
+    let basis = format!("{}/v1", server.root);
+    let provider = anbieter("custom", &basis);
+    let ziel = Ziel::http("custom", &basis, "alias");
+    let senden = || Nachweis::geschuetzt().mit(chat(&ziel, &provider));
+    stand.store(1, Ordering::SeqCst);
+    assert_eq!(
+        fehler(senden().await),
+        VersandFehler::gesperrt(grund::NUR_LOKAL)
+    );
+    assert_eq!(server.count("/v1/chat/completions"), 0);
+    stand.store(0, Ordering::SeqCst);
+    assert!(senden().await.is_ok());
+    for modus in [1, 2] {
+        stand.store(modus, Ordering::SeqCst);
+        assert_eq!(
+            fehler(senden().await),
+            VersandFehler::gesperrt(grund::NUR_LOKAL)
+        );
+    }
+    assert_eq!(server.count("/api/show"), 4);
+    assert_eq!(server.count("/v1/chat/completions"), 1);
+}
+
+#[tokio::test]
+async fn fremder_server_ohne_modellauskunft_bleibt_lokal() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use crate::projekte::versandschutz::Nachweis;
+
+    for status in [404, 405, 200] {
+        let server = FakeServer::start(move |req| match req.path.as_str() {
+            "/api/show" => Reply::text(status, "kein JSON"),
+            "/v1/chat/completions" => Reply::json(
+                200,
+                serde_json::json!({"choices":[{"message":{"role":"assistant","content":"ok"}}]}),
+            ),
+            _ => Reply::text(404, ""),
+        })
+        .await;
+        let (ziel, provider) = lokal(&format!("{}/v1", server.root));
+        assert!(Nachweis::geschuetzt()
+            .mit(chat(&ziel, &provider))
+            .await
+            .is_ok());
+        assert_eq!(server.count("/api/show"), 1);
+        assert_eq!(server.count("/v1/chat/completions"), 1);
+    }
+}
+
+#[tokio::test]
+async fn localhost_erreicht_reinen_ipv6_dienst() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = match TcpListener::bind("[::1]:0").await {
+        Ok(listener) => listener,
+        Err(e)
+            if e.kind() == std::io::ErrorKind::AddrNotAvailable
+                || matches!(e.raw_os_error(), Some(10047 | 97 | 47)) =>
+        {
+            eprintln!("localhost_erreicht_reinen_ipv6_dienst übersprungen, ::1 fehlt ({e})");
+            return;
+        }
+        Err(e) => panic!("::1: {e}"),
+    };
+    let port = listener.local_addr().unwrap().port();
+    let server = async {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut kopf = [0; 1024];
+        assert!(sock.read(&mut kopf).await.unwrap() > 0);
+        sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+    };
+    let client = crate::llm_client::lokaler_client().build().unwrap();
+    let get = client.get(format!("http://localhost:{port}/")).send();
+    let (antwort, ()) =
+        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(get, server) })
+            .await
+            .unwrap();
+    assert_eq!(antwort.unwrap().status(), 200);
+}
+
+#[tokio::test]
+async fn uebergabefrist_nach_transportbeginn_ohne_nutzdaten() {
+    use crate::projekte::versandschutz::{Nachweis, TESTBODY};
+    use std::sync::Arc;
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpListener;
+    use tokio::sync::Notify;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let client = crate::llm_client::lokaler_client().build().unwrap();
+    let req = client.post(url).body("Nutzdaten");
+    let schutz = Nachweis::ohne().pruefen().await.unwrap();
+    let abgerufen = Arc::new(Notify::new());
+    let weiter = Arc::new(Notify::new());
+    let versand = TESTBODY.scope(
+        (abgerufen.clone(), weiter.clone()),
+        http::senden(req, Some(schutz)),
+    );
+    let server = async {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        abgerufen.notified().await;
+        let mut bytes = Vec::new();
+        while !bytes.ends_with(b"\r\n\r\n") {
+            bytes.push(sock.read_u8().await.unwrap());
+        }
+        assert!(bytes.starts_with(b"POST / HTTP/1.1"));
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(6)).await;
+        tokio::time::resume();
+        weiter.notify_one();
+        let mut rest = Vec::new();
+        let _ = sock.read_to_end(&mut rest).await;
+        assert!(rest.is_empty());
+    };
+    let (antwort, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(versand, server)
+    })
+    .await
+    .unwrap();
+    assert_eq!(antwort.unwrap_err(), VersandFehler::Zeitueberschreitung);
+}
+
+#[tokio::test]
+async fn unbelegt_bei_geschuetztem_bestand_und_ollama_ohne_auskunft() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use crate::projekte::versandschutz::{Nachweis, TESTBESTAND};
+
+    let (dir, _mdir, d, p) = crate::projekte::tests_p4::versandumgebung().await;
+    d.seite_zuordnen(&p, "page_test").await.unwrap();
+    let server = FakeServer::start(|req| match req.path.as_str() {
+        "/api/show" => Reply::text(200, "{"),
+        "/api/version" => Reply::json(200, serde_json::json!({"version":"0.40.11"})),
+        _ => Reply::text(404, ""),
+    })
+    .await;
+    let (ziel, provider) = lokal(&format!("{}/v1", server.root));
+    let antwort = TESTBESTAND
+        .scope(
+            (d, dir.path().to_owned()),
+            Nachweis::ohne().mit(chat(&ziel, &provider)),
+        )
+        .await;
+    assert_eq!(fehler(antwort), VersandFehler::gesperrt(grund::NUR_LOKAL));
+    assert_eq!(server.count("/api/show"), 1);
+    assert_eq!(server.count("/v1/chat/completions"), 0);
+}

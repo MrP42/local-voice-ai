@@ -74,8 +74,7 @@ pub fn normalize_isbn(input: &str) -> Option<String> {
 
 /// Die Antwort von `api/books?jscmd=data` lesen. `None`: kein Treffer.
 pub fn parse_open_library(isbn: &str, body: &str) -> Result<Option<IsbnBook>, String> {
-    let value: serde_json::Value = serde_json::from_str(body)
-        .map_err(|e| format!("Antwort von Open Library unlesbar: {e}"))?;
+    let value: serde_json::Value = serde_json::from_str(body).map_err(|_| OFFLINE.to_string())?;
     let Some(entry) = value.get(format!("ISBN:{isbn}")) else {
         return Ok(None);
     };
@@ -124,33 +123,19 @@ pub async fn isbn_lookup(isbn: String) -> Result<Option<IsbnBook>, String> {
     let isbn = normalize_isbn(&isbn).ok_or_else(|| {
         "Keine gültige ISBN (10 oder 13 Stellen mit passender Prüfziffer).".to_string()
     })?;
-    let client = crate::netz::proxy::client_fuer(OPEN_LIBRARY)
-        .await
-        .user_agent("LocalVoiceAI (Vorlesen; ISBN-Abfrage)")
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let response = client
-        .get(OPEN_LIBRARY)
-        .query(&[
+    let response = crate::library::open_library_get(
+        OPEN_LIBRARY,
+        &[
             ("bibkeys", format!("ISBN:{isbn}")),
             ("format", "json".to_string()),
             ("jscmd", "data".to_string()),
-        ])
-        .send()
-        .await
-        .map_err(|e| {
-            // Technische Ursache ins Log, verstaendlicher Satz in den Dialog.
-            log::warn!(
-                "ISBN-Abfrage: Open Library nicht erreichbar: {}",
-                e.without_url()
-            );
-            OFFLINE.to_string()
-        })?;
+        ],
+    )
+    .await?;
     if !response.status().is_success() {
         return Err(format!("Open Library antwortete mit {}", response.status()));
     }
-    let body = response.text().await.map_err(|e| e.to_string())?;
+    let body = response.text().await.map_err(|_| OFFLINE)?;
     parse_open_library(&isbn, &body)
 }
 
