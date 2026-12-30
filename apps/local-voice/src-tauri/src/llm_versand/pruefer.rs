@@ -46,7 +46,7 @@
 //!
 //! 1. [`freigabe_ausstellen`] vor jedem Transportversuch; jeder Fallback (Stream ohne Stream,
 //!    CLI-Neuversuch, JSON-Reparatur) ist ein **neuer** Versuch mit eigener Prüfung.
-//! 2. Compliance und Budget; danach [`Versandfreigabe::einloesen`] unmittelbar vor dem
+//! 2. Compliance und Budget; danach [`Versandfreigabe::uebergabe`] unmittelbar vor dem
 //!    Transport (Zielwechsel bei gleicher Anbieter-ID wird abgewiesen).
 //! 3. Genau **ein** Transportversuch.
 //! 4. [`abschliessen`] mit dem Ergebnis des Transports, **in jedem Fall**: auch nach einem
@@ -96,7 +96,7 @@
 //!
 //! # Versandfreigabe
 //!
-//! Die [`Versandfreigabe`] ist ein **Einmalwert**: besitzend verbraucht ([`Versandfreigabe::einloesen`]
+//! Die [`Versandfreigabe`] ist ein **Einmalwert**: besitzend verbraucht ([`Versandfreigabe::uebergabe`]
 //! nimmt `self`), gebunden an das konkrete [`Ziel`] und den Fingerabdruck der [`Quellen`],
 //! ohne `Clone`, `Copy`, `Default`, `Serialize`, `Deserialize`, mit privaten Feldern. Sie wird
 //! nur hier im Prüfer ausgestellt (privater Konstruktor) und verlässt `llm_versand` nie
@@ -226,7 +226,7 @@ impl fmt::Debug for Versandfreigabe {
 /// Abschlussvergleich.
 ///
 /// Kein `Clone`: die Freigabe ist ein Einmalwert. Der Transport löst sie ein
-/// ([`Versandfreigabe::einloesen`]), `r2` bleibt für [`abschliessen`] übrig.
+/// ([`Versandfreigabe::uebergabe`]), `r2` bleibt für [`abschliessen`] übrig.
 pub(super) struct Geprueft {
     /// Die einmalige, an Ziel und Quellen gebundene Freigabe.
     pub(super) freigabe: Versandfreigabe,
