@@ -2,15 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { open as dateidialog } from "@tauri-apps/plugin-dialog";
 import { toast } from "sonner";
-import type { Meeting } from "@/bindings";
+import { commands, type Meeting } from "@/bindings";
 import { notifyMeetingsChanged } from "@/lib/meetingsBus";
 import { findMeeting } from "../findMeeting";
+import { translateMeetingError } from "../meetingErrors";
 import { useSelectedProject } from "../projects/selectedProject";
-import { IMPORT_EXTENSIONS, isSubtitlePath } from "../useMeetingImport";
+import { IMPORT_EXTENSIONS, isTextPath } from "../useMeetingImport";
 import {
   fehlercode,
   fehlertext,
   quellenApi,
+  type AutoStand,
   type Bestand,
   type Fortschritt,
   type Quelle,
@@ -30,7 +32,7 @@ export function useImportCenter({
   onOther,
 }: {
   onOpenMeeting: (meeting: Meeting) => void;
-  /** Untertitel-Dateien gehen den bisherigen Importweg. */
+  /** Untertitel und Textdateien gehen den bisherigen Importweg. */
   onOther: (pfade: string[]) => void;
 }) {
   const { t } = useTranslation();
@@ -50,6 +52,14 @@ export function useImportCenter({
   const [geprueft, setGeprueft] = useState<Date | null>(null);
   const [zustimmung, setZustimmung] = useState(false);
   const [projekt, setProjekt] = useState<string | null>(null);
+
+  const [autoStand, setAutoStand] = useState<Record<string, AutoStand>>({});
+  /** Text aus der Zwischenablage, der ein Gespräch werden soll. */
+  const [einfuegen, setEinfuegen] = useState<{
+    titel: string;
+    text: string;
+  } | null>(null);
+  const [legtAn, setLegtAn] = useState(false);
 
   const quellenRef = useRef<Quelle[]>([]);
   const dateienRef = useRef<string[]>([]);
@@ -146,6 +156,10 @@ export function useImportCenter({
     const liste = await quellenApi.liste();
     quellenRef.current = liste;
     setQuellen(liste);
+    const stand = liste.some((q) => q.automatisch)
+      ? await quellenApi.autoStand()
+      : [];
+    setAutoStand(Object.fromEntries(stand.map((s) => [s.quelle_id, s])));
   }, []);
 
   // Beim Betreten der Seite still prüfen: die Zahl am Knopf nennt neue Aufnahmen.
@@ -154,16 +168,27 @@ export function useImportCenter({
       .then(() => (quellenRef.current.length > 0 ? pruefen() : undefined))
       .catch((e) => setFehler(fehlertext(e, tRef.current)));
     let weg = false;
-    let ab: (() => void) | null = null;
-    void quellenApi
-      .beiFortschritt((f) => {
+    const ab: (() => void)[] = [];
+    const lauschen = (anmeldung: Promise<() => void>) =>
+      void anmeldung
+        .then((un) => (weg ? un() : ab.push(un)))
+        .catch(() => undefined);
+    lauschen(
+      quellenApi.beiFortschritt((f) => {
         if (f.auftrag === auftrag.current?.id) setFortschritt(f);
-      })
-      .then((un) => (weg ? un() : (ab = un)))
-      .catch(() => undefined);
+      }),
+    );
+    lauschen(
+      quellenApi.beiAutomatik(() => {
+        notifyMeetingsChanged();
+        void quellenLaden()
+          .then(pruefen)
+          .catch(() => undefined);
+      }),
+    );
     return () => {
       weg = true;
-      ab?.();
+      ab.forEach((un) => un());
       pruefNr.current += 1;
       if (auftrag.current?.art === "pruefen")
         void quellenApi.abbrechen(auftrag.current.id).catch(() => undefined);
@@ -183,6 +208,7 @@ export function useImportCenter({
 
   const schliessen = useCallback(() => {
     setOffen(false);
+    setEinfuegen(null);
     setEigene(null);
     if (dateienRef.current.length > 0) {
       // Einzeln gewählte Dateien gelten nur für diesen Dialog.
@@ -194,7 +220,7 @@ export function useImportCenter({
   const hinzufuegen = useCallback(
     (pfade: string[]) => {
       if (pfade.length === 0) return;
-      if (pfade.some(isSubtitlePath)) {
+      if (pfade.some(isTextPath)) {
         schliessen();
         onOther(pfade);
         return;
@@ -214,6 +240,62 @@ export function useImportCenter({
     });
     hinzufuegen(Array.isArray(wahl) ? wahl : wahl ? [wahl] : []);
   }, [hinzufuegen]);
+
+  const ausZwischenablage = async () => {
+    setFehler(null);
+    try {
+      const inhalt = await quellenApi.zwischenablage();
+      const pfade = inhalt.paths.filter((p) =>
+        IMPORT_EXTENSIONS.includes(p.split(".").pop()?.toLowerCase() ?? ""),
+      );
+      if (pfade.length > 0) hinzufuegen(pfade);
+      else if (inhalt.paths.length > 0)
+        setFehler(t("meetings.errors.unsupportedFile"));
+      else if (inhalt.text)
+        setEinfuegen({ titel: "", text: inhalt.text.trim() });
+      else setFehler(t("meetings.importCenter.paste.nothing"));
+    } catch (e) {
+      setFehler(translateMeetingError(fehlercode(e), t));
+    }
+  };
+
+  const textAnlegen = async () => {
+    if (!einfuegen || !zustimmung || legtAn) return;
+    setLegtAn(true);
+    setFehler(null);
+    try {
+      const id = await quellenApi.textAnlegen(
+        einfuegen.titel.trim() || t("meetings.importCenter.paste.defaultTitle"),
+        einfuegen.text,
+        true,
+      );
+      if (projekt) await commands.meetingsSetFolders(id, [projekt]);
+      notifyMeetingsChanged();
+      await gespraechOeffnen(id);
+    } catch (e) {
+      setFehler(translateMeetingError(fehlercode(e), t));
+    } finally {
+      setLegtAn(false);
+    }
+  };
+
+  /** Schaltet „Neue automatisch laden“; meldet, ob es geklappt hat. */
+  const automatik = async (
+    id: string,
+    an: boolean,
+    bestandLaden = false,
+    bestaetigt = false,
+  ) => {
+    setFehler(null);
+    try {
+      await quellenApi.automatik(id, an, bestandLaden, bestaetigt);
+      await quellenLaden();
+      return true;
+    } catch (e) {
+      setFehler(fehlertext(e, t));
+      return false;
+    }
+  };
 
   const ordnerHinzufuegen = useCallback(async () => {
     const pfad = await dateidialog({ directory: true, multiple: false });
@@ -382,6 +464,13 @@ export function useImportCenter({
     abbrechen,
     hinzufuegen,
     dateienWaehlen,
+    ausZwischenablage,
+    einfuegen,
+    setEinfuegen,
+    textAnlegen,
+    legtAn,
+    autoStand,
+    automatik,
     ordnerHinzufuegen,
     ordnerEntfernen,
     umschalten,

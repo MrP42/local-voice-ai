@@ -1,13 +1,17 @@
 import React, { useState } from "react";
+import { Switch } from "@fluentui/react-components";
 import { useTranslation } from "react-i18next";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { formatBytes } from "@/lib/library/remove";
 import { Button } from "../../../ui/Button";
 import { Dialog } from "../../../ui/Dialog";
+import { Input } from "../../../ui/Input";
+import { Textarea } from "../../../ui/Textarea";
 import { Dropdown } from "../../../ui/Dropdown";
 import { TabList } from "../../../ui/TabList";
 import { relativeDay } from "../projects/overviewModel";
-import type { Aufnahme } from "./api";
+import { fehlertext, type Aufnahme, type Quelle } from "./api";
+import { AutomatikDialog } from "./AutomatikDialog";
 import { istOffen, nachTagen, waehlbar } from "./plan";
 import type { ImportCenter } from "./useImportCenter";
 import "./importCenter.css";
@@ -28,7 +32,9 @@ export const ImportCenterDialog: React.FC<{
   const { aufnahmen, quellen, gewaehlt, gruppen, zahlen, fortschritt } = center;
   const offene = aufnahmen.filter(istOffen);
   const tage = nachTagen(reiter === "neu" ? offene : aufnahmen, gruppen);
-  const laedt = center.phase === "laden";
+  const [einschalten, setEinschalten] = useState<Quelle | null>(null);
+  const laedt = center.phase === "laden" || center.legtAn;
+  const { einfuegen } = center;
   const alleGewaehlt = center.neue > 0 && gewaehlt.size === center.neue;
   const leer = quellen.length === 0 && aufnahmen.length === 0;
 
@@ -108,6 +114,29 @@ export const ImportCenterDialog: React.FC<{
     );
   };
 
+  /** Was die Automatik eines Ordners gerade tut oder woran sie hängt. */
+  const automatikZeile = (q: Quelle) => {
+    const stand = center.autoStand[q.id];
+    if (!q.automatisch) return null;
+    if (stand?.fehler)
+      return (
+        <p role="alert" className="impc-error">
+          {k("auto.stopped", { reason: fehlertext(stand.fehler, t) })}
+        </p>
+      );
+    const angaben = [
+      k("auto.on"),
+      stand && stand.geladen > 0 && k("auto.loaded", { count: stand.geladen }),
+      stand &&
+        stand.nur_online > 0 &&
+        k("auto.online", { count: stand.nur_online }),
+      stand &&
+        stand.nicht_lesbar > 0 &&
+        k("auto.unreadable", { count: stand.nicht_lesbar }),
+    ].filter(Boolean);
+    return <p className="impc-meta">{angaben.join(" · ")}</p>;
+  };
+
   const knopftext =
     zahlen.aufnahmen === 0
       ? k("load")
@@ -134,7 +163,7 @@ export const ImportCenterDialog: React.FC<{
       closeLabel={t("common.close")}
       footer={
         <div className="impc-foot">
-          {!leer && (
+          {(!leer || einfuegen) && (
             <>
               <label className="impc-consent">
                 <input
@@ -144,7 +173,7 @@ export const ImportCenterDialog: React.FC<{
                   onChange={(e) => center.setZustimmung(e.target.checked)}
                   data-testid="import-center-consent"
                 />
-                <span>{k("consent")}</span>
+                <span>{k(einfuegen ? "paste.consent" : "consent")}</span>
               </label>
               <div className="impc-project">
                 <span aria-hidden="true">{k("project")}</span>
@@ -166,7 +195,17 @@ export const ImportCenterDialog: React.FC<{
             </>
           )}
           <div className="impc-actions">
-            {!leer && (
+            {einfuegen && (
+              <Button
+                variant="primary"
+                onClick={() => void center.textAnlegen()}
+                disabled={!center.zustimmung || laedt}
+                data-testid="import-center-paste-create"
+              >
+                {k("paste.create")}
+              </Button>
+            )}
+            {!leer && !einfuegen && (
               <Button
                 variant="primary"
                 onClick={() => void center.laden()}
@@ -178,27 +217,26 @@ export const ImportCenterDialog: React.FC<{
             )}
             <Button
               variant="secondary"
-              onClick={laedt ? center.abbrechen : center.schliessen}
+              disabled={center.legtAn}
+              onClick={
+                einfuegen
+                  ? () => center.setEinfuegen(null)
+                  : laedt
+                    ? center.abbrechen
+                    : center.schliessen
+              }
             >
-              {leer ? t("common.close") : t("meetings.consent.cancel")}
+              {einfuegen
+                ? k("paste.back")
+                : leer
+                  ? t("common.close")
+                  : t("meetings.consent.cancel")}
             </Button>
           </div>
         </div>
       }
     >
       <div data-testid="import-center" className="impc-body">
-        <div className="impc-quick">
-          <Button
-            variant="secondary"
-            disabled={laedt}
-            onClick={() => void center.dateienWaehlen()}
-            data-testid="import-center-files"
-          >
-            {k("pickFiles")}
-          </Button>
-          <span className="impc-meta">{k("pickHint")}</span>
-        </div>
-
         {center.fehler && (
           <p
             role="alert"
@@ -209,193 +247,281 @@ export const ImportCenterDialog: React.FC<{
           </p>
         )}
 
-        {quellen.length === 0 ? (
-          <div className="impc-empty">
-            <h3>{k("empty.title")}</h3>
-            <p>{k("empty.body")}</p>
-            <Button
-              variant={leer ? "primary" : "secondary"}
-              disabled={laedt}
-              onClick={() => void center.ordnerHinzufuegen()}
-              data-testid="import-center-add-folder"
-            >
-              {k("folders.pick")}
-            </Button>
+        {einfuegen ? (
+          <div className="impc-paste">
+            <label>
+              <span>{k("paste.title")}</span>
+              <Input
+                value={einfuegen.titel}
+                placeholder={k("paste.defaultTitle")}
+                disabled={laedt}
+                maxLength={300}
+                autoFocus
+                onChange={(e) =>
+                  center.setEinfuegen({ ...einfuegen, titel: e.target.value })
+                }
+                data-testid="import-center-paste-title"
+              />
+            </label>
+            <label>
+              <span>{k("paste.text")}</span>
+              <Textarea
+                value={einfuegen.text}
+                rows={12}
+                disabled={laedt}
+                onChange={(e) =>
+                  center.setEinfuegen({ ...einfuegen, text: e.target.value })
+                }
+                data-testid="import-center-paste-text"
+              />
+            </label>
+            <p className="impc-meta">{k("paste.hint")}</p>
           </div>
         ) : (
-          <section aria-label={k("folders.title")}>
-            <div className="impc-sources">
-              <div className="impc-sourcelist">
-                {quellen.map((q) => (
-                  <div key={q.id} className="impc-source">
-                    <div className="min-w-0 flex-1">
-                      <h3>{q.name}</h3>
-                      <p className="impc-meta" title={q.pfad}>
-                        {q.pfad}
-                      </p>
-                      {center.quellenFehler[q.id] && (
-                        <p role="alert" className="impc-error">
-                          {center.quellenFehler[q.id]}
-                        </p>
-                      )}
-                    </div>
-                    {verwalten && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={laedt}
-                        aria-label={k("folders.removeNamed", { name: q.name })}
-                        onClick={() => void center.ordnerEntfernen(q.id)}
-                      >
-                        {k("folders.remove")}
-                      </Button>
-                    )}
-                  </div>
-                ))}
-              </div>
+          <>
+            <div className="impc-quick">
               <Button
-                variant="ghost"
-                size="sm"
-                aria-expanded={verwalten}
-                onClick={() => setVerwalten((v) => !v)}
-                data-testid="import-center-manage"
+                variant="secondary"
+                disabled={laedt}
+                onClick={() => void center.dateienWaehlen()}
+                data-testid="import-center-files"
               >
-                {verwalten ? k("folders.done") : k("folders.manage")}
+                {k("pickFiles")}
               </Button>
+              <Button
+                variant="secondary"
+                disabled={laedt}
+                onClick={() => void center.ausZwischenablage()}
+                data-testid="import-center-paste"
+              >
+                {k("paste.button")}
+              </Button>
+              <span className="impc-meta">{k("pickHint")}</span>
             </div>
-            {verwalten && (
-              <div className="impc-quick">
+
+            {quellen.length === 0 ? (
+              <div className="impc-empty">
+                <h3>{k("empty.title")}</h3>
+                <p>{k("empty.body")}</p>
                 <Button
-                  variant="secondary"
-                  size="sm"
+                  variant={leer ? "primary" : "secondary"}
                   disabled={laedt}
                   onClick={() => void center.ordnerHinzufuegen()}
                   data-testid="import-center-add-folder"
                 >
-                  {k("folders.add")}
+                  {k("folders.pick")}
                 </Button>
-                <span className="impc-meta">{k("folders.removeHint")}</span>
               </div>
-            )}
-          </section>
-        )}
-
-        {!leer && (
-          <>
-            <div className="impc-status" role="status">
-              <span className="impc-meta">
-                {center.phase
-                  ? `${k(laedt ? "loading" : "checking")}${
-                      fortschritt && fortschritt.gesamt > 0
-                        ? ` ${k("progress", { done: fortschritt.fertig, total: fortschritt.gesamt })}`
-                        : ""
-                    }`
-                  : center.geprueft
-                    ? k("checkedAt", { time: uhrzeit(center.geprueft) })
-                    : ""}
-              </span>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() =>
-                  center.phase ? center.abbrechen() : void center.pruefen()
-                }
-              >
-                {center.phase ? k("stop") : k("checkAgain")}
-              </Button>
-            </div>
-            <div className="impc-bar">
-              <TabList
-                compact
-                ariaLabel={k("filter")}
-                tabs={[
-                  { id: "neu", label: k("tabNew"), zaehler: offene.length },
-                  { id: "alle", label: k("tabAll"), zaehler: aufnahmen.length },
-                ]}
-                value={reiter}
-                onChange={setReiter}
-              />
-              <span className="flex-1" />
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={center.neue === 0 || laedt}
-                onClick={() => center.alleWaehlen(!alleGewaehlt)}
-                data-testid="import-center-all"
-              >
-                {alleGewaehlt ? k("selectNone") : k("selectAll")}
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={
-                  zahlen.aufnahmen < 2 || zahlen.gespraeche === 1 || laedt
-                }
-                onClick={center.zusammenlegen}
-                data-testid="import-center-merge"
-              >
-                {k("merge")}
-              </Button>
-            </div>
-            {tage.length === 0 ? (
-              <p className="impc-none">
-                {center.phase === "pruefen"
-                  ? k("checking")
-                  : reiter === "neu" && aufnahmen.length > 0
-                    ? k("nothingNew")
-                    : k("nothingFound")}
-              </p>
             ) : (
-              <div className="impc-list">
-                {tage.map((tag) => (
-                  <section key={tag.datum?.getTime() ?? "ohne"}>
-                    <h4>{tagname(tag.datum)}</h4>
-                    <ul>
-                      {tag.eintraege.map((e) =>
-                        e.art === "einzeln" ? (
-                          zeile(e.aufnahme)
-                        ) : (
-                          <li
-                            key={e.aufnahmen[0].pfad}
-                            className="impc-group"
-                            data-testid="import-center-group"
+              <section aria-label={k("folders.title")}>
+                <div className="impc-sources">
+                  <div className="impc-sourcelist">
+                    {quellen.map((q) => (
+                      <div key={q.id} className="impc-source">
+                        <div className="min-w-0 flex-1">
+                          <h3>{q.name}</h3>
+                          <p className="impc-meta" title={q.pfad}>
+                            {q.pfad}
+                          </p>
+                          {center.quellenFehler[q.id] && (
+                            <p role="alert" className="impc-error">
+                              {center.quellenFehler[q.id]}
+                            </p>
+                          )}
+                          {automatikZeile(q)}
+                        </div>
+                        <Switch
+                          checked={q.automatisch}
+                          disabled={laedt}
+                          label={k("auto.switch")}
+                          labelPosition="before"
+                          aria-label={k("auto.switchNamed", { name: q.name })}
+                          onChange={(_e, data) =>
+                            data.checked
+                              ? setEinschalten(q)
+                              : void center.automatik(q.id, false)
+                          }
+                          data-testid="import-center-auto"
+                        />
+                        {verwalten && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={laedt}
+                            aria-label={k("folders.removeNamed", {
+                              name: q.name,
+                            })}
+                            onClick={() => void center.ordnerEntfernen(q.id)}
                           >
-                            <div className="impc-grouphead">
-                              <div className="min-w-0 flex-1">
-                                <span className="impc-name">
-                                  {k("group.title")}
-                                </span>
-                                <span className="impc-meta">
-                                  {k(
-                                    center.vorschlag(e.aufnahmen[0].pfad)
-                                      ? "group.suggested"
-                                      : "group.manual",
-                                  )}
-                                </span>
-                              </div>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                disabled={laedt}
-                                onClick={() =>
-                                  center.trennen(e.aufnahmen[0].pfad)
-                                }
+                            {k("folders.remove")}
+                          </Button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-expanded={verwalten}
+                    onClick={() => setVerwalten((v) => !v)}
+                    data-testid="import-center-manage"
+                  >
+                    {verwalten ? k("folders.done") : k("folders.manage")}
+                  </Button>
+                </div>
+                {verwalten && (
+                  <div className="impc-quick">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={laedt}
+                      onClick={() => void center.ordnerHinzufuegen()}
+                      data-testid="import-center-add-folder"
+                    >
+                      {k("folders.add")}
+                    </Button>
+                    <span className="impc-meta">{k("folders.removeHint")}</span>
+                  </div>
+                )}
+              </section>
+            )}
+
+            {!leer && (
+              <>
+                <div className="impc-status" role="status">
+                  <span className="impc-meta">
+                    {center.phase
+                      ? `${k(laedt ? "loading" : "checking")}${
+                          fortschritt && fortschritt.gesamt > 0
+                            ? ` ${k("progress", { done: fortschritt.fertig, total: fortschritt.gesamt })}`
+                            : ""
+                        }`
+                      : center.geprueft
+                        ? k("checkedAt", { time: uhrzeit(center.geprueft) })
+                        : ""}
+                  </span>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() =>
+                      center.phase ? center.abbrechen() : void center.pruefen()
+                    }
+                  >
+                    {center.phase ? k("stop") : k("checkAgain")}
+                  </Button>
+                </div>
+                <div className="impc-bar">
+                  <TabList
+                    compact
+                    ariaLabel={k("filter")}
+                    tabs={[
+                      { id: "neu", label: k("tabNew"), zaehler: offene.length },
+                      {
+                        id: "alle",
+                        label: k("tabAll"),
+                        zaehler: aufnahmen.length,
+                      },
+                    ]}
+                    value={reiter}
+                    onChange={setReiter}
+                  />
+                  <span className="flex-1" />
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={center.neue === 0 || laedt}
+                    onClick={() => center.alleWaehlen(!alleGewaehlt)}
+                    data-testid="import-center-all"
+                  >
+                    {alleGewaehlt ? k("selectNone") : k("selectAll")}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={
+                      zahlen.aufnahmen < 2 || zahlen.gespraeche === 1 || laedt
+                    }
+                    onClick={center.zusammenlegen}
+                    data-testid="import-center-merge"
+                  >
+                    {k("merge")}
+                  </Button>
+                </div>
+                {tage.length === 0 ? (
+                  <p className="impc-none">
+                    {center.phase === "pruefen"
+                      ? k("checking")
+                      : reiter === "neu" && aufnahmen.length > 0
+                        ? k("nothingNew")
+                        : k("nothingFound")}
+                  </p>
+                ) : (
+                  <div className="impc-list">
+                    {tage.map((tag) => (
+                      <section key={tag.datum?.getTime() ?? "ohne"}>
+                        <h4>{tagname(tag.datum)}</h4>
+                        <ul>
+                          {tag.eintraege.map((e) =>
+                            e.art === "einzeln" ? (
+                              zeile(e.aufnahme)
+                            ) : (
+                              <li
+                                key={e.aufnahmen[0].pfad}
+                                className="impc-group"
+                                data-testid="import-center-group"
                               >
-                                {k("group.split")}
-                              </Button>
-                            </div>
-                            <ul>{e.aufnahmen.map(zeile)}</ul>
-                          </li>
-                        ),
-                      )}
-                    </ul>
-                  </section>
-                ))}
-              </div>
+                                <div className="impc-grouphead">
+                                  <div className="min-w-0 flex-1">
+                                    <span className="impc-name">
+                                      {k("group.title")}
+                                    </span>
+                                    <span className="impc-meta">
+                                      {k(
+                                        center.vorschlag(e.aufnahmen[0].pfad)
+                                          ? "group.suggested"
+                                          : "group.manual",
+                                      )}
+                                    </span>
+                                  </div>
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    disabled={laedt}
+                                    onClick={() =>
+                                      center.trennen(e.aufnahmen[0].pfad)
+                                    }
+                                  >
+                                    {k("group.split")}
+                                  </Button>
+                                </div>
+                                <ul>{e.aufnahmen.map(zeile)}</ul>
+                              </li>
+                            ),
+                          )}
+                        </ul>
+                      </section>
+                    ))}
+                  </div>
+                )}
+              </>
             )}
           </>
         )}
       </div>
+      <AutomatikDialog
+        quelle={einschalten}
+        neue={
+          aufnahmen.filter(
+            (a) => a.quelle_id === einschalten?.id && istOffen(a),
+          ).length
+        }
+        onClose={() => setEinschalten(null)}
+        onConfirm={async (bestandLaden) => {
+          const id = einschalten?.id;
+          setEinschalten(null);
+          if (id) await center.automatik(id, true, bestandLaden, true);
+        }}
+      />
     </Dialog>
   );
 };

@@ -1,56 +1,21 @@
-import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { TFunction } from "i18next";
+import {
+  commands,
+  type Auswahl,
+  type Aufnahmequelle,
+} from "../../../../bindings";
 
-/**
- * lva#1344: der eine Zugang zu den Aufnahmequellen des Backends (Paket K1).
- * Namen und Felder stehen nur hier; sobald `bindings.ts` die Befehle enthält,
- * wird allein diese Datei umgestellt.
- */
+export type {
+  Aufnahme,
+  AutoStand,
+  Auswahl,
+  Bestand,
+  Aufnahmequelle as Quelle,
+  Zustand,
+} from "../../../../bindings";
 
-export interface Quelle {
-  id: string;
-  pfad: string;
-  name: string;
-  projekt_id: string | null;
-  automatisch: boolean;
-  ab_ms: number | null;
-  dauerbestaetigt_ms: number | null;
-}
-
-export type Zustand =
-  | "neu"
-  | "vorhanden"
-  | "papierkorb"
-  | "in_warteschlange"
-  | "nur_online"
-  | "nicht_lesbar"
-  | "vermutlich_vorhanden";
-
-export interface Aufnahme {
-  quelle_id: string | null;
-  pfad: string;
-  name: string;
-  groesse: number | null;
-  beginn_ms: number | null;
-  zeitquelle: "metadaten" | "aenderungszeit" | null;
-  dauer_ms: number | null;
-  sha256: string | null;
-  zustand: Zustand;
-  meeting_id: string | null;
-  titel: string | null;
-}
-
-export interface Bestand {
-  aufnahmen: Aufnahme[];
-  /** Vorschläge zum Zusammenlegen als Pfadlisten. */
-  gruppen: string[][];
-}
-
-export interface Auswahl {
-  pfad: string;
-  sha256: string;
-}
+/** lva#1344: der eine Zugang der Oberfläche zu Aufnahmequellen und Import. */
 
 export interface Fortschritt {
   auftrag: string;
@@ -60,18 +25,26 @@ export interface Fortschritt {
   bloecke: number;
 }
 
+type Ergebnis<T> =
+  { status: "ok"; data: T } | { status: "error"; error: string };
+
+/** Fehlercodes des Backends kommen als Ausnahme an, siehe `fehlercode`. */
+const wert = async <T>(aufruf: Promise<Ergebnis<T>>): Promise<T> => {
+  const ergebnis = await aufruf;
+  if (ergebnis.status === "error") throw ergebnis.error;
+  return ergebnis.data;
+};
+
 export const quellenApi = {
-  liste: async () =>
-    (await invoke<Quelle[] | null>("meeting_sources_list")) ?? [],
-  speichern: (quelle: Quelle) =>
-    invoke<Quelle>("meeting_sources_save", { quelle }),
-  entfernen: (id: string) => invoke<null>("meeting_sources_remove", { id }),
+  liste: async () => (await wert(commands.meetingSourcesList())) ?? [],
+  speichern: (quelle: Aufnahmequelle) =>
+    wert(commands.meetingSourcesSave(quelle)),
+  entfernen: (id: string) => wert(commands.meetingSourcesRemove(id)),
   bestand: (auftrag: string, ids: string[]) =>
-    invoke<Bestand>("meeting_sources_scan", { auftrag, ids }),
+    wert(commands.meetingSourcesScan(auftrag, ids)),
   pruefen: (auftrag: string, pfade: string[]) =>
-    invoke<Bestand>("meeting_sources_check", { auftrag, pfade }),
-  abbrechen: (auftrag: string) =>
-    invoke<boolean>("meeting_sources_cancel", { auftrag }),
+    wert(commands.meetingSourcesCheck(auftrag, pfade)),
+  abbrechen: (auftrag: string) => commands.meetingSourcesCancel(auftrag),
   laden: (
     auftrag: string,
     auswahl: Auswahl[],
@@ -79,13 +52,27 @@ export const quellenApi = {
     zusammen: boolean,
     consentConfirmed: boolean,
   ) =>
-    invoke<string[]>("meeting_sources_import", {
-      auftrag,
-      auswahl,
-      projektId,
-      zusammen,
-      consentConfirmed,
-    }),
+    wert(
+      commands.meetingSourcesImport(
+        auftrag,
+        auswahl,
+        projektId,
+        zusammen,
+        consentConfirmed,
+      ),
+    ),
+  automatik: (
+    id: string,
+    an: boolean,
+    bestandLaden = false,
+    bestaetigt = false,
+  ) => wert(commands.meetingSourcesAutoSet(id, an, bestandLaden, bestaetigt)),
+  autoStand: async () => (await commands.meetingSourcesAutoStatus()) ?? [],
+  beiAutomatik: (callback: () => void) =>
+    listen<string[]>("meeting-sources-auto", () => callback()),
+  zwischenablage: () => wert(commands.meetingsClipboardRead()),
+  textAnlegen: (title: string, text: string, consentConfirmed: boolean) =>
+    wert(commands.meetingsImportText(title, text, consentConfirmed)),
   beiFortschritt: (callback: (f: Fortschritt) => void) =>
     listen<Fortschritt>("meeting-sources-progress", (e) => callback(e.payload)),
 };
@@ -106,6 +93,7 @@ const FEHLER = new Set([
   "bestand_geaendert",
   "nicht_lesbar",
   "nur_online",
+  "ordner_im_ablauf",
   "ordner_zu_gross",
   "pfad_ungueltig",
   "projekt_fehlt",

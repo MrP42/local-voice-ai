@@ -19,6 +19,10 @@ export const isSubtitlePath = (path: string) => {
   return ext === "vtt" || ext === "srt";
 };
 
+/** Fertiger Text (Untertitel, TXT, MD, DOCX): keine Transkription, sofort ein Gespräch. */
+export const isTextPath = (path: string) =>
+  isSubtitlePath(path) || /\.(txt|md|docx)$/i.test(path);
+
 /** Dieselben Endungen fuer Auswahl und Ablage (gleiche Import-Pipeline). */
 export const IMPORT_EXTENSIONS = [
   "wav",
@@ -31,6 +35,9 @@ export const IMPORT_EXTENSIONS = [
   "ogg",
   "vtt",
   "srt",
+  "txt",
+  "md",
+  "docx",
 ];
 
 const hasImportExtension = (path: string) => {
@@ -40,9 +47,9 @@ const hasImportExtension = (path: string) => {
 
 const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
-/** Mehrere Audio-/Videodateien (keine Untertitel) lassen sich zu einer Besprechung zusammenfassen. */
+/** Mehrere Audio-/Videodateien (kein fertiger Text) lassen sich zu einer Besprechung zusammenfassen. */
 const canCombine = (paths: string[]) =>
-  paths.length >= 2 && paths.every((p) => !isSubtitlePath(p));
+  paths.length >= 2 && paths.every((p) => !isTextPath(p));
 
 /** So viele Besprechungen sieht die Suche nach der neuen (sie steht ganz vorn). */
 const LIST_PAGE = 50;

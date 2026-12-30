@@ -1186,6 +1186,11 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   const whoLabel = (segment: StoredSegment) =>
     speakerOf(segment)?.label ?? channelLabel(segment.channel);
 
+  /** Transkript aus fertigem Text (lva#1344): es gibt keine Zeiten, also zeigen wir keine. */
+  const timeless =
+    segments.length > 0 &&
+    segments.every((s) => s.start_ms === 0 && s.end_ms === 0);
+
   /** `withMeta` false liefert den blanken Text — ohne Zeitstempel, ohne
    *  Quelle, mit Leerzeile zwischen den Abschnitten, damit er sich als
    *  Fliesstext weiterverwenden laesst. */
@@ -1194,6 +1199,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
       .map((s) => {
         if (!withMeta) return s.text;
         const who = showChannels ? `${whoLabel(s)} ` : ``;
+        if (timeless) return who ? `${who.trim()}: ${s.text}` : s.text;
         return `${who}[${formatMmSs(s.start_ms)}]: ${s.text}`;
       })
       .join(withMeta ? "\n" : "\n\n");
@@ -1223,7 +1229,11 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
     // nur $APPDATA zulaesst. Der Sprecher steht fett vor seinem Beitrag,
     // damit die Word-Fassung als Mitschrift lesbar ist und nicht als Liste.
     const body = segments
-      .map((s) => `**${whoLabel(s)} [${formatMmSs(s.start_ms)}]:** ${s.text}`)
+      .map((s) =>
+        timeless
+          ? `**${whoLabel(s)}:** ${s.text}`
+          : `**${whoLabel(s)} [${formatMmSs(s.start_ms)}]:** ${s.text}`,
+      )
       .join("\n\n");
     const result = await commands.meetingsExportDocument(target, body);
     if (result.status !== "ok") {
@@ -1640,7 +1650,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
                         : ""
                   } ${player.canSeek && editingIndex !== segment.segment_index ? "cursor-pointer" : ""}`}
                 >
-                  {player.canSeek ? (
+                  {timeless ? null : player.canSeek ? (
                     <button
                       type="button"
                       data-act="seek"

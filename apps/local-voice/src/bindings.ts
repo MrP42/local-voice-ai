@@ -3557,6 +3557,104 @@ async meetingsImportFile(path: string, consentConfirmed: boolean, targetMeetingI
 }
 },
 /**
+ * Liest die Zwischenablage erst auf Klick. Dateien haben Vorrang: der Explorer legt zu ihnen
+ * auch ihre Namen als Text ab. Eine leere Zwischenablage ist kein Fehler.
+ */
+async meetingsClipboardRead() : Promise<Result<ImportClipboard, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meetings_clipboard_read") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * lva#1344 K3: legt aus eingefügtem Text ein Gespräch mit fertigem Transkript an.
+ * Fehler: `text_empty`, `text_too_long`.
+ */
+async meetingsImportText(title: string, text: string, consentConfirmed: boolean) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meetings_import_text", { title, text, consentConfirmed }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async meetingSourcesList() : Promise<Result<Aufnahmequelle[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meeting_sources_list") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async meetingSourcesSave(quelle: Aufnahmequelle) : Promise<Result<Aufnahmequelle, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meeting_sources_save", { quelle }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async meetingSourcesRemove(id: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meeting_sources_remove", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * K2: schaltet „Neue automatisch laden“ eines Ordners. `bestaetigt` ist die einmalige
+ * Bestaetigung der Einwilligung fuer alle kuenftigen Aufnahmen aus diesem Ordner.
+ */
+async meetingSourcesAutoSet(id: string, an: boolean, bestandLaden: boolean, bestaetigt: boolean) : Promise<Result<Aufnahmequelle, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meeting_sources_auto_set", { id, an, bestandLaden, bestaetigt }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async meetingSourcesAutoStatus() : Promise<AutoStand[]> {
+    return await TAURI_INVOKE("meeting_sources_auto_status");
+},
+async meetingSourcesScan(auftrag: string, ids: string[]) : Promise<Result<Bestand, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meeting_sources_scan", { auftrag, ids }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async meetingSourcesCheck(auftrag: string, pfade: string[]) : Promise<Result<Bestand, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meeting_sources_check", { auftrag, pfade }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async meetingSourcesCancel(auftrag: string) : Promise<boolean> {
+    return await TAURI_INVOKE("meeting_sources_cancel", { auftrag });
+},
+async meetingSourcesImportAll(auftrag: string, ids: string[], consentConfirmed: boolean) : Promise<Result<string[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meeting_sources_import_all", { auftrag, ids, consentConfirmed }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async meetingSourcesImport(auftrag: string, auswahl: Auswahl[], projektId: string | null, zusammen: boolean, consentConfirmed: boolean) : Promise<Result<string[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meeting_sources_import", { auftrag, auswahl, projektId, zusammen, consentConfirmed }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * lva#208: stellt einen Hörbuch-Teil in die Import-Warteschlange und kehrt sofort
  * mit der ID der Hilfs-Besprechung zurück. Mit `start_ms`/`end_ms` wird nur
  * dieser Abschnitt der Datei transkribiert (Segmentzeiten relativ zum Beginn des
@@ -11793,11 +11891,14 @@ export type Aufbereitung = { id: string; dokument: Dokument; basis: Basis; vorga
 export type AufbereitungEntscheidung = "angenommen" | "abgelehnt" | "offen"
 export type AufbereitungQuelle = "buch" | "seite" | "transkript"
 export type AufbereitungStatus = "laeuft" | "entwurf" | "aktiv" | "abgeloest" | "verworfen" | "veraltet" | "abgebrochen"
+export type Aufnahme = { quelle_id: string | null; pfad: string; name: string; groesse: number | null; beginn_ms: number | null; zeitquelle: Zeitquelle | null; dauer_ms: number | null; sha256: string | null; zustand: Zustand; meeting_id: string | null; titel: string | null }
+export type Aufnahmequelle = { id: string; pfad: string; name: string; projekt_id: string | null; automatisch: boolean; ab_ms: number | null; dauerbestaetigt_ms: number | null }
 /**
  * Ein Stück des Sprechtexts: unveränderter Text oder die Aussprache eines Treffers. Dieselbe Form
  * liefert `zerlegeAussprache` im Frontend.
  */
 export type AusspracheTeil = { text: string; ersetzt: boolean }
+export type Auswahl = { pfad: string; sha256: string }
 /**
  * Wie sich der Dienst anmeldet. Das Geheimnis steht immer im Fach `token`.
  */
@@ -11843,6 +11944,22 @@ export type AutoOutcome =
  * Der Aufruf ist gescheitert (Fehler, Zeitlimit): "Allgemein".
  */
 "failed"
+/**
+ * Was die Oberflaeche ueber eine automatische Quelle wissen muss. Nur im Arbeitsspeicher.
+ */
+export type AutoStand = { quelle_id: string; geprueft_ms: number | null;
+/**
+ * Seit dem Start der App von selbst importiert.
+ */
+geladen: number;
+/**
+ * Neue Aufnahmen, die nur in der Cloud liegen; sie laden, sobald sie hier sind.
+ */
+nur_online: number;
+/**
+ * Neue Aufnahmen, die sich nicht lesen lassen.
+ */
+nicht_lesbar: number; fehler: string | null }
 export type AutoSubmitKey = "enter" | "ctrl_enter" | "cmd_enter"
 /**
  * Eine vom LLM vorgeschlagene Tag-Einfügung. `offset_in_original` ist ein
@@ -11898,6 +12015,7 @@ einstufung: Einstufung;
  * Fingerabdruck der Teilnehmerliste zum Zeitpunkt der Bestätigung.
  */
 fingerabdruck: string }
+export type Bestand = { aufnahmen: Aufnahme[]; gruppen: string[][] }
 export type BildBeschreibungStatus = { verfuegbar: boolean; code: string }
 export type BindingResponse = { success: boolean; binding: ShortcutBinding | null; error: string | null }
 /**
@@ -13539,6 +13657,10 @@ export type ImplementationChangeResult = { success: boolean;
  * List of binding IDs that were reset to defaults due to incompatibility
  */
 reset_bindings: string[] }
+/**
+ * lva#1344 K3: Inhalt der Zwischenablage für den Import: kopierte Dateien oder Text.
+ */
+export type ImportClipboard = { paths: string[]; text: string | null }
 /**
  * Jede Aenderung der Warteschlange geht als Ereignis mit dem vollen Stand
  * hinaus (verlustfrei: ein verpasstes Ereignis wird vom naechsten ersetzt).
@@ -17824,7 +17946,9 @@ url: string; title: string; channel: string; channel_url: string | null; thumbna
  */
 start_s: number | null }
 export type ZeitGuete = "Wort" | "Satz" | "Grob"
+export type Zeitquelle = "metadaten" | "aenderungszeit"
 export type ZielArt = "lokal" | "cloud"
+export type Zustand = "neu" | "vorhanden" | "papierkorb" | "in_warteschlange" | "nur_online" | "nicht_lesbar" | "vermutlich_vorhanden"
 
 /** tauri-specta globals **/
 

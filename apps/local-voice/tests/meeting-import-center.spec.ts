@@ -74,7 +74,12 @@ const install = async (
       w.__fehler = {};
       const inner = w.__TAURI_INTERNALS__.invoke;
       w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
-        if (!cmd.startsWith("meeting_sources_")) return inner(cmd, args);
+        if (
+          !cmd.startsWith("meeting_sources_") &&
+          cmd !== "meetings_clipboard_read" &&
+          cmd !== "meetings_import_text"
+        )
+          return inner(cmd, args);
         w.__calls.push({ cmd, args });
         if (w.__fehler[cmd]) throw w.__fehler[cmd];
         switch (cmd) {
@@ -110,6 +115,20 @@ const install = async (
             w.__gruppen = [];
             return geladen.map((_: string, i: number) => `neu-${i}`);
           }
+          case "meeting_sources_auto_set": {
+            const q = w.__quellen.find((x: any) => x.id === args.id);
+            const neu = { ...q, automatisch: args.an };
+            w.__quellen = w.__quellen.map((x: any) =>
+              x.id === args.id ? neu : x,
+            );
+            return neu;
+          }
+          case "meeting_sources_auto_status":
+            return w.__auto ?? [];
+          case "meetings_clipboard_read":
+            return w.__ablage;
+          case "meetings_import_text":
+            return "m1";
           case "meeting_sources_cancel":
             return true;
         }
@@ -260,6 +279,91 @@ test("gewählte Dateien werden geprüft; Untertitel gehen den bisherigen Weg", a
   );
 });
 
+test("Zwischenablage: Text wird ein Gespräch, kopierte Dateien werden geprüft", async ({
+  page,
+}) => {
+  await install(page, { quellen: false });
+  await openRecordings(page, 1440, 900);
+  await oeffnen(page);
+  const ablage = (inhalt: unknown) =>
+    page.evaluate((x) => {
+      (window as any).__ablage = x;
+    }, inhalt);
+  const knopf = page.getByTestId("import-center-paste");
+  await ablage({ paths: [], text: null });
+  await knopf.click();
+  await expect(page.getByTestId("import-center-error")).toContainText(
+    "weder Text noch Dateien",
+  );
+  await ablage({ paths: ["C:\\Beispiel\\Interview.mp3"], text: null });
+  await knopf.click();
+  await expect(
+    zeile(page, "Interview.mp3").getByRole("checkbox"),
+  ).toBeChecked();
+
+  await ablage({ paths: [], text: " Anna: Guten Tag.\nBernd: Hallo. " });
+  await knopf.click();
+  await expect(page.getByTestId("import-center-paste-text")).toHaveValue(
+    "Anna: Guten Tag.\nBernd: Hallo.",
+  );
+  const anlegen = page.getByTestId("import-center-paste-create");
+  await expect(anlegen).toBeDisabled();
+  await page.getByTestId("import-center-paste-title").fill("Kurzes Gespräch");
+  await page.getByTestId("import-center-consent").check();
+  await anlegen.click();
+  await expect(page.getByTestId("import-center")).toBeHidden();
+  expect(await aufrufe(page, "meetings_import_text")).toEqual([
+    {
+      title: "Kurzes Gespräch",
+      text: "Anna: Guten Tag.\nBernd: Hallo.",
+      consentConfirmed: true,
+    },
+  ]);
+});
+
+test("Automatik: einschalten nur mit Bestätigung, Stand sichtbar, ausschalten", async ({
+  page,
+}) => {
+  await install(page);
+  await openRecordings(page, 1440, 900);
+  await oeffnen(page);
+  const schalter = page.getByRole("switch", {
+    name: "Neue Aufnahmen aus iPhone automatisch laden",
+  });
+  await expect(schalter).not.toBeChecked();
+  await schalter.click();
+  const dialog = page.getByTestId("import-auto");
+  await expect(page.getByTestId("import-auto-new")).toBeChecked();
+  await expect(dialog).toContainText("Auch die 4 neuen Aufnahmen laden");
+  const ein = page.getByTestId("import-auto-confirm");
+  await expect(ein).toBeDisabled();
+  await page.getByTestId("import-auto-all").check();
+  await page.getByTestId("import-auto-consent").check();
+  await page.evaluate(() => {
+    (window as any).__auto = [
+      {
+        quelle_id: "q1",
+        geprueft_ms: 1,
+        geladen: 2,
+        nur_online: 1,
+        nicht_lesbar: 0,
+        fehler: null,
+      },
+    ];
+  });
+  await ein.click();
+  await expect(schalter).toBeChecked();
+  await expect(page.getByTestId("import-center")).toContainText(
+    "Lädt neue Aufnahmen von selbst · 2 geladen · 1 nur online",
+  );
+  await schalter.click();
+  await expect(schalter).not.toBeChecked();
+  expect(await aufrufe(page, "meeting_sources_auto_set")).toEqual([
+    { id: "q1", an: true, bestandLaden: true, bestaetigt: true },
+    { id: "q1", an: false, bestandLaden: false, bestaetigt: false },
+  ]);
+});
+
 for (const [theme, name] of [
   ["light", "hell"],
   ["dark", "dunkel"],
@@ -302,5 +406,29 @@ for (const [theme, name] of [
       if (shots)
         await page.screenshot({
           path: join(shots, `app-alle-${breite}-${name}.png`),
+        });
+
+      await page.getByTestId("import-center-auto").click({ force: true });
+      await expect(page.getByTestId("import-auto")).toBeVisible();
+      expect(await passt()).toBe(true);
+      if (shots)
+        await page.screenshot({
+          path: join(shots, `app-automatik-${breite}-${name}.png`),
+        });
+      await page.keyboard.press("Escape");
+      await page.evaluate(() => {
+        (window as any).__ablage = {
+          paths: [],
+          text: "Anna: Guten Tag zusammen.\nBernd: Hallo, wir beginnen mit dem Zeitplan.",
+        };
+      });
+      await page.getByTestId("import-center-paste").click();
+      await expect(
+        page.getByTestId("import-center-paste-create"),
+      ).toBeVisible();
+      expect(await passt()).toBe(true);
+      if (shots)
+        await page.screenshot({
+          path: join(shots, `app-text-${breite}-${name}.png`),
         });
     });
