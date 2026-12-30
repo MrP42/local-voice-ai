@@ -4624,13 +4624,32 @@ mod tests {
         };
         let eu = mit("eu".into(), true);
         assert!(cli_verbindung_aus(Some(&eu), "a").is_ok());
-        assert_eq!(cli_verbindung_aus(Some(&eu), "b"), Err("keine_aktive_cli_verbindung"));
-        assert_eq!(cli_verbindung_aus(Some(&eu), "c"), Err("keine_aktive_cli_verbindung"));
-        assert_eq!(cli_verbindung_aus(None, "a"), Err("keine_aktive_cli_verbindung"));
+        assert_eq!(
+            cli_verbindung_aus(Some(&eu), "b"),
+            Err("keine_aktive_cli_verbindung")
+        );
+        assert_eq!(
+            cli_verbindung_aus(Some(&eu), "c"),
+            Err("keine_aktive_cli_verbindung")
+        );
+        assert_eq!(
+            cli_verbindung_aus(None, "a"),
+            Err("keine_aktive_cli_verbindung")
+        );
         let aus = mit("eu".into(), false);
-        assert_eq!(cli_verbindung_aus(Some(&aus), "a"), Err("keine_aktive_cli_verbindung"));
-        for profil in ["local_only".into(), "neu_und_unbekannt".into(), serde_json::Value::Null] {
-            assert_eq!(cli_verbindung_aus(Some(&mit(profil, true)), "a"), Err("nur_lokal"));
+        assert_eq!(
+            cli_verbindung_aus(Some(&aus), "a"),
+            Err("keine_aktive_cli_verbindung")
+        );
+        for profil in [
+            "local_only".into(),
+            "neu_und_unbekannt".into(),
+            serde_json::Value::Null,
+        ] {
+            assert_eq!(
+                cli_verbindung_aus(Some(&mit(profil, true)), "a"),
+                Err("nur_lokal")
+            );
         }
     }
 
