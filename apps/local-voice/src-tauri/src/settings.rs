@@ -2403,6 +2403,8 @@ pub fn get_settings(app: &AppHandle) -> AppSettings {
 pub(crate) trait EinstellungsAblage {
     fn lesen(&self) -> Option<serde_json::Value>;
     fn schreiben(&self, wert: serde_json::Value);
+    /// Profilwechsel brauchen eine Rückmeldung vom Speichern auf Platte.
+    fn profil_speichern(&self, wert: serde_json::Value) -> Result<(), String>;
     /// Richtlinienspiegel der Besprechungsdatenbank nach `settings` (ohne Datenbank: nichts).
     fn spiegeln(&self, settings: &AppSettings) -> Result<(), String>;
 }
@@ -2430,6 +2432,19 @@ impl EinstellungsAblage for AppAblage<'_> {
     }
     fn schreiben(&self, wert: serde_json::Value) {
         self.store.set("settings", wert)
+    }
+    fn profil_speichern(&self, wert: serde_json::Value) -> Result<(), String> {
+        let alt = self.lesen();
+        self.schreiben(wert);
+        if let Err(e) = self.store.save() {
+            if let Some(alt) = alt {
+                self.schreiben(alt);
+            } else {
+                self.store.delete("settings");
+            }
+            return Err(e.to_string());
+        }
+        Ok(())
     }
     fn spiegeln(&self, settings: &AppSettings) -> Result<(), String> {
         richtlinie_spiegeln(self.app, settings)
@@ -2610,8 +2625,8 @@ fn cli_download_sperre(value: &serde_json::Value) -> bool {
 }
 
 /// G9a-2 (Codex #583 Fixrunde 3, M1): Die Richtlinie fuer KI-Clients (Kundenprofil, eigene
-/// Domaenen, Cloud bei Externen) aendert NUR [`richtlinie_aendern`], das frisch unter der Sperre
-/// liest. Jeder andere Schreibpfad uebernimmt sie aus dem gespeicherten Stand: eine veraltete
+/// Domaenen, Cloud bei Externen) aendern [`profil_aendern`] und [`richtlinie_aendern`] nach frischem
+/// Lesen unter der Sperre. Jeder andere Schreibpfad uebernimmt sie aus dem gespeicherten Stand: eine veraltete
 /// Gesamtkopie eines anderen Befehls (gelesen vor einer Einschraenkung, geschrieben danach) bringt
 /// so keine gelockerte Richtlinie zurueck. Ohne gespeicherten Stand gibt es nichts zu schuetzen.
 fn richtlinie_festhalten(gespeichert: Option<&serde_json::Value>, settings: &mut AppSettings) {
@@ -2976,7 +2991,7 @@ fn tts_engine_for_platform(engine: &str, platform: &str) -> Option<String> {
 /// (`app_context::berechtigung::begrenze`): ein veralteter Lesen-Aendern-Schreiben-Zyklus eines
 /// anderen Befehls bringt so keine widerrufene Freigabe zurueck (lva#509). Erweitern geht nur ueber
 /// [`update_settings_gesperrt`] und `voice_call_inhaltszugriff_setzen`. Die Richtlinie fuer
-/// KI-Clients aendert er nie ([`richtlinie_festhalten`]); das tut nur [`richtlinie_aendern`].
+/// KI-Clients aendert er nie ([`richtlinie_festhalten`]).
 pub fn write_settings(app: &AppHandle, settings: AppSettings) {
     let zaehler = crate::app_context::berechtigung::global();
     let _sperre = zaehler.sperren();
@@ -2998,7 +3013,7 @@ pub(crate) enum Schreibart {
     Allgemein,
     /// Berechtigungsfelder frei (der Aufrufer las frisch unter der Sperre), Richtlinie wie gespeichert.
     Berechtigung,
-    /// Nur [`richtlinie_aendern`]: frisch unter der Sperre gelesen, alles frei; scheitert der
+    /// Nur Richtlinienbefehle: frisch unter der Sperre gelesen, scheitert der
     /// Richtlinienspiegel, wird nichts geschrieben.
     Richtlinie,
 }
@@ -3014,15 +3029,17 @@ fn schreibe_unter_sperre(
         crate::app_context::berechtigung::global(),
         settings,
         art,
+        None,
     )
 }
 
 /// Kern von [`schreibe_unter_sperre`]; die Sperre von `zaehler` haelt der Aufrufer.
-pub(crate) fn schreiben_in(
+fn schreiben_in(
     ablage: &impl EinstellungsAblage,
     zaehler: &crate::app_context::berechtigung::Zaehler,
     settings: AppSettings,
     art: Schreibart,
+    profil: Option<&crate::projekte::versandschutz::Profilwechsel>,
 ) -> Result<(), String> {
     crate::richtlinie::einstellungen_pruefen(crate::richtlinie::aktuell(), &settings)?;
     let alt = ablage.lesen();
@@ -3032,14 +3049,13 @@ pub(crate) fn schreiben_in(
     if let Some(e) = error {
         log::error!("{e}");
     }
-    let _profil = if art == Schreibart::Richtlinie
+    if art == Schreibart::Richtlinie
+        && profil.is_none()
         && kundenprofil_streng(alt.as_ref().and_then(|v| v.get(KEY_COMPLIANCE_PROFILE)))
             != settings.compliance_profile
     {
-        Some(crate::projekte::versandschutz::profil_gewechselt()?)
-    } else {
-        None
-    };
+        return Err(crate::projekte::versandschutz::gesperrt().alte_textform());
+    }
     // G9a-2 (Codex #583 Fixrunde 2): Richtlinie fuer KI-Clients zuerst in den Spiegel der
     // Besprechungsdatenbank. Weichen Spiegel und Datei ab, gibt der MCP-Server nichts aus;
     // unveraendert schreibt der Spiegel nichts. Eine Richtlinienaenderung ohne Spiegel unterbleibt.
@@ -3051,11 +3067,20 @@ pub(crate) fn schreiben_in(
     }
     // Erst speichern, dann die Version veroeffentlichen (Sperre haelt der Aufrufer; Reihenfolge der
     // Sperren: `app_context::berechtigung`).
-    zaehler.schreiben_mit(
-        &crate::app_context::berechtigung::Stand::aus_json(alt.as_ref()),
-        &crate::app_context::berechtigung::Stand::aus_einstellungen(&settings),
-        || ablage.schreiben(value),
-    );
+    let vorher = crate::app_context::berechtigung::Stand::aus_json(alt.as_ref());
+    let nachher = crate::app_context::berechtigung::Stand::aus_einstellungen(&settings);
+    if profil.is_some() {
+        if let Err(e) = ablage.profil_speichern(value) {
+            let (alte_einstellungen, _) = auswerten(alt.as_ref());
+            if let Err(fehler) = ablage.spiegeln(&alte_einstellungen) {
+                log::error!("Richtlinienspiegel: {fehler}");
+            }
+            return Err(e);
+        }
+    } else {
+        ablage.schreiben(value);
+    }
+    zaehler.beim_schreiben(&vorher, &nachher);
     Ok(())
 }
 
@@ -3085,8 +3110,8 @@ pub fn update_settings_gesperrt(app: &AppHandle, f: impl FnOnce(&mut AppSettings
     write_settings_gesperrt(app, settings);
 }
 
-/// G9a-2 (Codex #583 Fixrunde 3, M1): der EINZIGE Weg, die Richtlinie fuer KI-Clients zu aendern
-/// (Kundenprofil, eigene Domaenen, Cloud bei Externen). Liest frisch unter der Sperre des
+/// G9a-2 (Codex #583 Fixrunde 3, M1): Richtlinie ohne Profilwechsel aendern
+/// (eigene Domaenen, Cloud bei Externen, CLI-Downloads). Liest frisch unter der Sperre des
 /// Berechtigungszaehlers, die jeder Schreibpfad haelt, aendert gezielt und schreibt erst den
 /// Richtlinienspiegel, dann die Datei. Scheitert der Spiegel, bleibt alles beim Alten.
 pub fn richtlinie_aendern<T>(
@@ -3098,20 +3123,56 @@ pub fn richtlinie_aendern<T>(
         &AppAblage::von(app),
         crate::app_context::berechtigung::global(),
         f,
+        None,
     )
 }
 
-/// Kern von [`richtlinie_aendern`].
+/// Einziger Einstieg für einen Profilwechsel zur Laufzeit.
+pub(crate) async fn profil_aendern(
+    app: &AppHandle,
+    profil: crate::managers::compliance::ComplianceProfile,
+) -> Result<(), String> {
+    crate::llm_keys::ensure_dir(app);
+    profil_aendern_in(
+        &AppAblage::von(app),
+        crate::app_context::berechtigung::global(),
+        profil,
+    )
+    .await
+}
+
+pub(crate) async fn profil_aendern_in(
+    ablage: &(impl EinstellungsAblage + Sync),
+    zaehler: &crate::app_context::berechtigung::Zaehler,
+    profil: crate::managers::compliance::ComplianceProfile,
+) -> Result<(), String> {
+    // Kein Einstellungs-Guard über await. Auch ein verschachtelter Aufruf
+    // darf die Reihenfolge Versand -> Einstellungen nicht umkehren.
+    if zaehler.von_mir_gehalten() {
+        return Err(crate::projekte::versandschutz::gesperrt().alte_textform());
+    }
+    let versand = crate::projekte::versandschutz::profil_gewechselt().await?;
+    richtlinie_aendern_in(
+        ablage,
+        zaehler,
+        |s| s.compliance_profile = profil,
+        Some(&versand),
+    )
+}
+
+/// Gemeinsamer synchroner Kern. Erst hier sperren, frisch lesen und die
+/// Richtlinie prüfen. Der Schreibpfad selbst fordert keine Versandsperre an.
 pub(crate) fn richtlinie_aendern_in<T>(
     ablage: &impl EinstellungsAblage,
     zaehler: &crate::app_context::berechtigung::Zaehler,
     f: impl FnOnce(&mut AppSettings) -> T,
+    profil: Option<&crate::projekte::versandschutz::Profilwechsel>,
 ) -> Result<T, String> {
     let _sperre = zaehler.sperren();
     let mut settings = laden(ablage, zaehler);
     crate::richtlinie::einstellungen_begrenzen(crate::richtlinie::aktuell(), &mut settings);
     let ergebnis = f(&mut settings);
-    schreiben_in(ablage, zaehler, settings, Schreibart::Richtlinie)?;
+    schreiben_in(ablage, zaehler, settings, Schreibart::Richtlinie, profil)?;
     Ok(ergebnis)
 }
 

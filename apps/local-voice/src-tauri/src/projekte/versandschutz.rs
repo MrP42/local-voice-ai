@@ -20,6 +20,7 @@ static APP: OnceLock<Option<AppHandle>> = OnceLock::new();
 // Auch die Kommandozeile braucht das Profil, bevor die Projektverwaltung startet.
 static PROFIL: OnceLock<(AppHandle, PathBuf)> = OnceLock::new();
 static PROFILSTAND: AtomicU64 = AtomicU64::new(0);
+static PROFILWECHSEL: AtomicU64 = AtomicU64::new(0);
 static ONLINE_ABBRUCH: tokio::sync::Notify = tokio::sync::Notify::const_new();
 static ONLINE_LESER: AtomicU64 = AtomicU64::new(0);
 
@@ -29,10 +30,36 @@ pub(crate) fn profil_installieren(app: &AppHandle) {
     }
 }
 
-pub(crate) fn profil_gewechselt() -> Result<RwLockWriteGuard<'static, ()>, String> {
+// Auch bei Timeout, Abbruch des Futures oder fehlgeschlagenem Speichern
+// wieder freigeben. Mehrere gleichzeitig wartende Schreiber zählen einzeln.
+struct Anmeldung;
+
+impl Drop for Anmeldung {
+    fn drop(&mut self) {
+        PROFILWECHSEL.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub(crate) struct Profilwechsel {
+    _guard: RwLockWriteGuard<'static, ()>,
+    _anmeldung: Anmeldung,
+}
+
+/// Vor der Einstellungssperre aufrufen. Die Herkunftsprüfung, die erneute
+/// Webprüfung und die Übergabe haben je 5 s. Projektleser (z. B. kontext_bauen)
+/// und der CLI-Prozessstart haben keine durchgehende Frist.
+pub(crate) async fn profil_gewechselt() -> Result<Profilwechsel, String> {
+    PROFILWECHSEL.fetch_add(1, Ordering::SeqCst);
+    let anmeldung = Anmeldung;
     PROFILSTAND.fetch_add(1, Ordering::SeqCst);
     ONLINE_ABBRUCH.notify_waiters();
-    synchron_schreiben()
+    let guard = tokio::time::timeout(std::time::Duration::from_secs(15), SPERRE.write())
+        .await
+        .map_err(|_| gesperrt().alte_textform())?;
+    Ok(Profilwechsel {
+        _guard: guard,
+        _anmeldung: anmeldung,
+    })
 }
 
 // Nur Open Library weicht synchronen Schreibern. Die Sprachmodellwege
@@ -61,9 +88,14 @@ thread_local! {
 pub(crate) fn profilstand() -> Option<u64> {
     use tauri_plugin_store::StoreExt;
     let stand = PROFILSTAND.load(Ordering::SeqCst);
+    if PROFILWECHSEL.load(Ordering::SeqCst) != 0 {
+        return None;
+    }
     #[cfg(test)]
     if let Some(pfad) = TESTPROFIL.with(|p| p.borrow().clone()) {
-        return (!crate::mcp::read_ki_sperre(&pfad).ganz_gesperrt()).then_some(stand);
+        return (!crate::mcp::read_ki_sperre(&pfad).ganz_gesperrt()
+            && stand == PROFILSTAND.load(Ordering::SeqCst))
+        .then_some(stand);
     }
     let Some((app, pfad)) = PROFIL.get() else {
         #[cfg(test)]
@@ -708,7 +740,7 @@ pub(crate) async fn senden<E>(
     antwort.await.map_err(fehler)
 }
 
-fn gesperrt() -> VersandFehler {
+pub(crate) fn gesperrt() -> VersandFehler {
     VersandFehler::gesperrt(grund::NUR_LOKAL)
 }
 

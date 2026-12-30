@@ -846,6 +846,10 @@ impl crate::settings::EinstellungsAblage for DateiAblage {
     fn schreiben(&self, wert: Value) {
         std::fs::write(&self.settings, json!({ "settings": wert }).to_string()).unwrap();
     }
+    fn profil_speichern(&self, wert: Value) -> Result<(), String> {
+        std::fs::write(&self.settings, json!({ "settings": wert }).to_string())
+            .map_err(|e| e.to_string())
+    }
     fn spiegeln(&self, s: &crate::settings::AppSettings) -> Result<(), String> {
         crate::managers::meetings::store::MeetingStore::open_at(&self.db)
             .map_err(|e| e.to_string())?
@@ -885,14 +889,7 @@ impl Drop for LadeBarriere {
 #[test]
 fn reparatur_beim_laden_nimmt_keine_einschraenkung_zurueck() {
     use crate::managers::compliance::ComplianceProfile;
-    type Aenderung = fn(&mut crate::settings::AppSettings);
-    let faelle: [(&str, Aenderung); 2] = [
-        ("cloud_aus", |s| s.meeting_cloud_with_externals = false),
-        ("nur_lokal", |s| {
-            s.compliance_profile = ComplianceProfile::LocalOnly
-        }),
-    ];
-    for (art, aenderung) in faelle {
+    for art in ["cloud_aus", "nur_lokal"] {
         let fx = freigegeben(true);
         // Ein Feld, das die App beim Laden reparieren muss (sonst gaebe es nichts zu schreiben).
         let mut roh = datei(&fx);
@@ -911,7 +908,27 @@ fn reparatur_beim_laden_nimmt_keine_einschraenkung_zurueck() {
                 // Was das Laden VOR der Barriere gelesen hat: Cloud noch an, Profil EU.
                 let vorher = ablage.lesen_cloud_und_profil();
                 gesehen.set(Some(vorher));
-                crate::settings::richtlinie_aendern_in(&ablage, zaehler, aenderung).unwrap();
+                if art == "nur_lokal" {
+                    let laufzeit = tokio::runtime::Builder::new_current_thread()
+                        .enable_time()
+                        .build()
+                        .unwrap();
+                    laufzeit
+                        .block_on(crate::settings::profil_aendern_in(
+                            &ablage,
+                            zaehler,
+                            ComplianceProfile::LocalOnly,
+                        ))
+                        .unwrap();
+                } else {
+                    crate::settings::richtlinie_aendern_in(
+                        &ablage,
+                        zaehler,
+                        |s| s.meeting_cloud_with_externals = false,
+                        None,
+                    )
+                    .unwrap();
+                }
             })
         };
         let geladen = crate::settings::laden(&ablage, zaehler);

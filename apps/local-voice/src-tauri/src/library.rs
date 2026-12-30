@@ -5235,16 +5235,154 @@ mod online_tests {
         std::fs::write(pfad, roh.to_string()).unwrap();
     }
 
-    // Wie der Hauptthread der App: außerhalb der Laufzeit, der Schreiber darf dort warten.
     async fn wechsel(pfad: PathBuf) {
-        let (fertig, gewechselt) = oneshot::channel();
-        std::thread::spawn(move || {
-            let guard = crate::projekte::versandschutz::profil_gewechselt().unwrap();
-            profil(&pfad, "local_only");
-            drop(guard);
-            let _ = fertig.send(());
-        });
-        gewechselt.await.unwrap();
+        let _guard = crate::projekte::versandschutz::profil_gewechselt()
+            .await
+            .unwrap();
+        profil(&pfad, "local_only");
+    }
+
+    struct TestAblage {
+        pfad: PathBuf,
+        fehler: bool,
+    }
+
+    impl crate::settings::EinstellungsAblage for TestAblage {
+        fn lesen(&self) -> Option<serde_json::Value> {
+            let roh = std::fs::read_to_string(&self.pfad).unwrap();
+            serde_json::from_str::<serde_json::Value>(&roh)
+                .unwrap()
+                .get("settings")
+                .cloned()
+        }
+
+        fn schreiben(&self, wert: serde_json::Value) {
+            let roh = serde_json::json!({"settings": wert});
+            std::fs::write(&self.pfad, roh.to_string()).unwrap();
+        }
+
+        fn profil_speichern(&self, wert: serde_json::Value) -> Result<(), String> {
+            if self.fehler {
+                return Err("Testfehler".into());
+            }
+            self.schreiben(wert);
+            Ok(())
+        }
+
+        fn spiegeln(&self, _: &crate::settings::AppSettings) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    async fn profilwechsel_mit_modellversand(fehler: bool) {
+        use crate::app_context::berechtigung::Zaehler;
+        use crate::managers::compliance::ComplianceProfile;
+        use crate::settings::{self, EinstellungsAblage};
+
+        let _test = ONLINE_TESTS.lock().await;
+        let (data, _meetings, dienst, _) = versandumgebung().await;
+        let ablage = TestAblage {
+            pfad: data.path().join("profil.json"),
+            fehler,
+        };
+        let zaehler = Zaehler::neu();
+        profil(&ablage.pfad, "eu");
+        testprofil(&ablage.pfad);
+        let (base, seen) = serve(vec![json_ok(HIT)]).await;
+        TESTBESTAND
+            .scope(
+                (dienst, data.path().to_owned()),
+                TESTZIEL.scope(base.parse().unwrap(), async {
+                    let leser = Nachweis::ohne().pruefen().await.unwrap();
+                    let wechsel = settings::profil_aendern_in(
+                        &ablage,
+                        &zaehler,
+                        ComplianceProfile::LocalOnly,
+                    );
+                    fn send<T: Send>(_: &T) {}
+                    send(&wechsel);
+                    tokio::pin!(wechsel);
+                    assert!(futures_util::poll!(&mut wechsel).is_pending());
+                    assert!(profilstand().is_none());
+                    assert_eq!(
+                        open_library_get(OPEN_LIBRARY_SEARCH, &[])
+                            .await
+                            .unwrap_err(),
+                        LOCAL_ONLY
+                    );
+                    assert_eq!(anzahl(&seen), 0);
+
+                    // Die Einstellungssperre muss frei sein. Ein anderer
+                    // Richtlinienbefehl darf auch bei aktivem Leser schreiben.
+                    drop(zaehler.sperren());
+                    settings::richtlinie_aendern_in(
+                        &ablage,
+                        &zaehler,
+                        |s| s.meeting_own_domains = vec!["example.org".into()],
+                        None,
+                    )
+                    .unwrap();
+                    drop(leser);
+                    let ergebnis = wechsel.await;
+                    let roh = ablage.lesen().unwrap();
+                    assert_eq!(
+                        roh["meeting_own_domains"],
+                        serde_json::json!(["example.org"])
+                    );
+                    if fehler {
+                        assert_eq!(ergebnis.unwrap_err(), "Testfehler");
+                        assert_eq!(roh["compliance_profile"], "eu");
+                        open_library_get(OPEN_LIBRARY_SEARCH, &[]).await.unwrap();
+                        assert_eq!(anzahl(&seen), 1);
+                    } else {
+                        ergebnis.unwrap();
+                        assert_eq!(roh["compliance_profile"], "local_only");
+                        assert_eq!(
+                            open_library_get(OPEN_LIBRARY_SEARCH, &[])
+                                .await
+                                .unwrap_err(),
+                            LOCAL_ONLY
+                        );
+                        assert_eq!(anzahl(&seen), 0);
+                    }
+                }),
+            )
+            .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn profilwechsel_wartet_mehrere_threads() {
+        profilwechsel_mit_modellversand(false).await;
+    }
+
+    #[tokio::test]
+    async fn profilwechsel_wartet_ein_thread() {
+        profilwechsel_mit_modellversand(false).await;
+    }
+
+    #[tokio::test]
+    async fn profilwechsel_speicherfehler_gibt_abrufe_wieder_frei() {
+        profilwechsel_mit_modellversand(true).await;
+    }
+
+    #[tokio::test]
+    async fn profilwechsel_frist_gibt_abrufe_wieder_frei() {
+        use crate::projekte::versandschutz::{gesperrt, profil_gewechselt};
+
+        let _test = ONLINE_TESTS.lock().await;
+        let data = tempfile::tempdir().unwrap();
+        let pfad = data.path().join("profil.json");
+        profil(&pfad, "eu");
+        testprofil(&pfad);
+        let leser = Nachweis::ohne().pruefen().await.unwrap();
+        tokio::time::pause();
+        let wechsel = profil_gewechselt();
+        tokio::pin!(wechsel);
+        assert!(futures_util::poll!(&mut wechsel).is_pending());
+        tokio::time::advance(Duration::from_secs(15)).await;
+        assert_eq!(wechsel.await.err().unwrap(), gesperrt().alte_textform());
+        assert!(profilstand().is_some());
+        drop(leser);
     }
 
     #[tokio::test]
