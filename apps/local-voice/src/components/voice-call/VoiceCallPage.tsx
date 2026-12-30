@@ -408,6 +408,8 @@ export const VoiceCallPage: React.FC = () => {
   );
 
   const onSend = () => {
+    // Beim Auflegen kommt nichts Neues mehr dazu: der Entwurf bleibt stehen (lva#1376).
+    if (store.getState().sichert) return;
     send(draft, attachments);
     setDraft("");
     setAttachments([]);

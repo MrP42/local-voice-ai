@@ -4475,6 +4475,12 @@
       "description": "Die neue Version konnte nicht heruntergeladen oder installiert werden. Die laufende Version bleibt unverändert.",
       "retry": "Erneut versuchen"
     },
+    "updateGeaendert": "Das Update hat sich inzwischen geändert. Bitte bestätige es noch einmal.",
+    "releaseFailed": {
+      "title": "Sperre für das Update besteht noch",
+      "description": "Aufnahme, Vorlesen und Sprachgespräche starten erst wieder, wenn sie gelöst ist, spätestens nach zehn Minuten.",
+      "retry": "Sperre lösen"
+    },
     "preparing": "Wird vorbereitet...",
     "checkForUpdates": "Nach Updates suchen",
     "portableUpdateTitle": "Manuelles Update erforderlich",
@@ -6174,6 +6180,8 @@
       "reloaded": "Die KI-Notizen wurden zwischenzeitlich geändert (anderes Fenster oder neuer Lauf) und neu geladen.",
       "leaveBlocked": "Die KI-Notizen ließen sich nicht sichern. Die Besprechung bleibt offen, bitte prüfe deine Änderung.",
       "leaveAnyway": "Ohne Sichern wechseln",
+      "quitBlocked": "Die KI-Notizen ließen sich nicht sichern. Local Voice bleibt offen, bitte prüfe deine Änderung.",
+      "quitAnyway": "Ohne Sichern beenden",
       "staleSources": "Quellen veraltet – neu erzeugen. Das Transkript wurde seit dem Erzeugen neu erstellt; die Quellverweise passen nicht mehr.",
       "audioGone": "Das Audio ist nicht mehr vorhanden. Ein Klick auf eine Quelle springt nur ins Transkript.",
       "oldVersion": "Ältere Version, nur zum Ansehen. Für Änderungen die neueste Version wählen.",
@@ -9203,7 +9211,21 @@
     }
   },
   "voiceCall": {
+    "aufnahmen": {
+      "titel": "Sprachbeitrag nicht erkannt",
+      "text": "Dieser Sprachbeitrag konnte nicht erkannt werden. Die Aufnahme ist noch im Arbeitsspeicher.",
+      "erneut": "Erneut erkennen",
+      "zurueck": "Zurück",
+      "verwerfen": "Verwerfen"
+    },
+    "speichern": {
+      "titel": "Beitrag nicht gespeichert",
+      "text": "Das Gespräch ließ sich nicht vollständig speichern. Der Beitrag ist noch im Arbeitsspeicher.",
+      "erneut": "Erneut versuchen",
+      "trotzdem": "Ohne Sichern auflegen"
+    },
     "fehler": {
+      "beenden_offen": "Das Gespräch ließ sich nicht vollständig speichern. Local Voice bleibt offen.",
       "titel": "Keine Antwort",
       "cli_missing": "Das Abo-Programm (Claude Code oder Codex) ist auf diesem Rechner nicht installiert.",
       "cli_login": "Das Abo-Programm ist nicht angemeldet. Melde dich einmal im Browser an.",

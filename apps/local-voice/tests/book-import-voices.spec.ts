@@ -445,6 +445,13 @@ test("Escape closes only the inner dialog; focus is visible by keyboard", async 
   });
   expect(ring.outline || ring.shadow).toBe(true);
   await page.screenshot({ path: shot("buchimport-fokus.png") });
+  // Der Tastaturfokus auf „Schließen“ blendet nach 250 ms den Kurztipp ein. Das
+  // erste Escape schließt nur ihn, erst das zweite den inneren Dialog.
+  const tipp = page.getByRole("tooltip");
+  await expect(tipp).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(tipp).toHaveCount(0);
+  await expect(ask).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(ask).toHaveCount(0);
   await expect(outer).toBeVisible();
