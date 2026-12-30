@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
+import type { Resource } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ProgressBar } from "../shared";
@@ -14,7 +15,7 @@ import { commands, type LocalUpdate } from "../../bindings";
 import { useFirmenrichtlinie } from "../../hooks/useFirmenrichtlinie";
 import { RELEASE_SEITE } from "../../lib/firmenrichtlinie";
 import { useUpdatePolling } from "./useUpdatePolling";
-import { beginUpdateInstallation } from "./updateInstallation";
+import { beginUpdateInstallation, downloadUpdate } from "./updateInstallation";
 import { compareVersions, promptDue } from "./updatePolicy";
 
 /** Wunsch aus dem Profilmenü ▸ Hilfe: jetzt nach Updates suchen. */
@@ -101,8 +102,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
 
   const upToDateTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
   const isManualCheckRef = useRef(false);
-  const downloadedBytesRef = useRef(0);
-  const contentLengthRef = useRef(0);
+  const groesseBekanntRef = useRef(false);
 
   useEffect(() => {
     installAbort.current = new AbortController();
@@ -321,11 +321,11 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
     setIsInstalling(true);
     setInstallPhase("laden");
     setDownloadProgress(0);
-    downloadedBytesRef.current = 0;
-    contentLengthRef.current = 0;
+    groesseBekanntRef.current = false;
 
     let ownsGate = false;
     let candidate: Awaited<ReturnType<typeof check>> = null;
+    let paket: Resource | null = null;
     try {
       const portable = await commands.isPortable();
       if (portable || selbstupdateGesperrt) {
@@ -349,29 +349,12 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
         return;
       }
 
-      await update.download((event) => {
-        switch (event.event) {
-          case "Started":
-            downloadedBytesRef.current = 0;
-            contentLengthRef.current = event.data.contentLength ?? 0;
-            break;
-          case "Progress":
-            downloadedBytesRef.current += event.data.chunkLength;
-            if (contentLengthRef.current <= 0) {
-              // Neu zeichnen, damit „Wird heruntergeladen …“ erscheint.
-              setDownloadProgress((p) => (p === 0 ? 0.5 : p));
-              break;
-            }
-            const progress =
-              contentLengthRef.current > 0
-                ? Math.round(
-                    (downloadedBytesRef.current / contentLengthRef.current) *
-                      100,
-                  )
-                : 0;
-            setDownloadProgress(Math.min(progress, 100));
-            break;
-        }
+      paket = await downloadUpdate(update.rid, (geladen, gesamt) => {
+        groesseBekanntRef.current = !!gesamt;
+        // Ohne bekannte Größe nur neu zeichnen, damit „Wird heruntergeladen …“ erscheint.
+        setDownloadProgress(
+          gesamt ? Math.min(Math.round((geladen / gesamt) * 100), 100) : 0.5,
+        );
       });
       // Herunterladen darf während einer Aufnahme laufen, Installieren beendet
       // die App: erst nach dem Ende der Aufnahme (lva#869).
@@ -380,9 +363,13 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
       ownsGate = true;
       setInstallPhase("installieren");
       if (installAbort.current.signal.aborted) throw new Error("update_abgebrochen");
-      const committed = await commands.updateInstallCommit(update.version);
-      if (committed.status === "error") throw new Error(committed.error.code);
-      await update.install();
+      // Ab hier gehört die Sperre dem Kern: er löst sie, wenn die Installation endet.
+      const installed = await commands.updateInstallRun(
+        update.rid,
+        paket.rid,
+        update.version,
+      );
+      if (installed.status === "error") throw new Error(installed.error);
       await relaunch();
     } catch {
       if (ownsGate) await commands.updateInstallAbort();
@@ -390,12 +377,12 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
       if (!installAbort.current.signal.aborted)
         meldeInstallationFehler(() => void installUpdateRef.current(confirmedVersion));
     } finally {
+      // Nach dem Installieren kennt der Kern das Paket nicht mehr.
+      await paket?.close().catch(() => {});
       await candidate?.close().catch(() => console.error("update_resource_failed"));
       installingRef.current = false;
       setIsInstalling(false);
       setDownloadProgress(0);
-      downloadedBytesRef.current = 0;
-      contentLengthRef.current = 0;
     }
   };
 
@@ -409,7 +396,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
           ? t("footer.waitingForRecording")
           : t("footer.installing");
       // Ohne Content-Length gibt es keinen Prozentwert: dann ohne Zahl.
-      if (downloadedBytesRef.current > 0 && contentLengthRef.current <= 0)
+      if (downloadProgress > 0 && !groesseBekanntRef.current)
         return t("footer.downloadingNoProgress");
       return downloadProgress > 0 && downloadProgress < 100
         ? t("footer.downloading", {
@@ -598,7 +585,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
         )}
         {isInstalling &&
           installPhase === "laden" &&
-          contentLengthRef.current > 0 &&
+          groesseBekanntRef.current &&
           downloadProgress > 0 &&
           downloadProgress < 100 && (
           <ProgressBar
