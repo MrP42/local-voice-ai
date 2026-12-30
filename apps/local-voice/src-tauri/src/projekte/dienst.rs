@@ -851,6 +851,13 @@ impl ProjektDienst {
         self.eintraege_lesen(suite_id).await
     }
 
+    /// Für die Oberfläche: erst abgleichen, damit Gelöschtes nicht erscheint, dann lesen. Der Versand
+    /// nimmt [`Self::eintraege`] beziehungsweise den Kontext, dort wird nie geschrieben.
+    pub async fn eintraege_abgeglichen(&self, suite_id: &str) -> Res<Vec<EintragSicht>> {
+        self.abgleichen().await?;
+        self.eintraege(suite_id).await
+    }
+
     async fn eintraege_lesen(&self, suite_id: &str) -> Res<Vec<EintragSicht>> {
         let h = self.herkunft().await?;
         let liste = self
@@ -1390,7 +1397,7 @@ impl ProjektDienst {
     pub async fn quellenraum(&self, suite_id: &str) -> Res<super::quellenraum::QuellenraumSicht> {
         Self::projekt_pruefen(suite_id)?;
         let ablage = self.ablage()?.to_path_buf();
-        let liste = self.eintraege(suite_id).await?;
+        let liste = self.eintraege_abgeglichen(suite_id).await?;
         let mitglieder = Self::mitglieder(&liste);
         // Nur der Schalterbestand, nie die Kontextübersicht: sie liest jede lesbare Quelle (Tokens,
         // Hinweise). Der Quellenraum liest allein ausgewählte Quellen (Leitplanke N1).

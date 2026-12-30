@@ -655,6 +655,13 @@ fn allowlist_modellaufrufe_alle_wege_ueber_das_tor() {
                 assert!(code.contains(".mit(generate("));
                 continue;
             }
+            // Die Besprechungsfrage weist nur die Herkunft ihrer Fundstellen nach.
+            if rel == "managers/meetings/chat/controller.rs" && verboten == "projekte::" {
+                assert_eq!(code.matches("projekte::").count(), 1, "{rel}");
+                assert!(code.contains("versandschutz::Nachweis::besprechungen("));
+                assert!(code.contains(".mit(call_llm("));
+                continue;
+            }
             assert!(!code.contains(verboten), "{rel}: `{verboten}` ohne Tor");
         }
     }

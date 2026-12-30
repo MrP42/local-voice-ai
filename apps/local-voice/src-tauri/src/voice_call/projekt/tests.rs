@@ -12,8 +12,8 @@ use super::*;
 use crate::conversations::store::{ConversationStore, ProjectBinding};
 use crate::projekte::kontext::KontextForm;
 use crate::projekte::tests_p4c::{
-    buch, env, env_echt, env_mit, freigeschaltet, leerer_raum, projekt, seite, suite_projekt,
-    szene_mit, ziel, Env, GEHEIM, P,
+    buch, buch_auf_platte, env, env_echt, env_mit, freigeschaltet, leerer_raum, projekt, seite,
+    suite_projekt, szene_mit, ziel, Env, GEHEIM, P,
 };
 use crate::projekte::tor::{CODE_KLASSE, ENTZOGEN_ANTWORT_PROJEKT};
 use crate::projekte::tor_herkunft::{self, Register};
@@ -2467,8 +2467,9 @@ fn kurzbuch_ohne_rohtext_lauf(echt: bool) {
         for art in ARTEN {
             let e = abnahme_env(echt).await;
             let p = projekt_mit(&e, Klasse::Internal, &[("s1", BELEG)]).await;
-            buch(&e, "b1", None, ROHTEXT);
-            e.dienst.buch_zuordnen(&p, "b1").await.unwrap();
+            buch(&e, "book_1", None, ROHTEXT);
+            buch_auf_platte(&e, "book_1");
+            e.dienst.buch_zuordnen(&p, "book_1").await.unwrap();
             let g = format!("g-kb-{art:?}");
             let (weg, bote) = (FakeWeg::mit(&[ANTWORT]), FakeBote::default());
             durch(
@@ -2487,7 +2488,7 @@ fn kurzbuch_ohne_rohtext_lauf(echt: bool) {
             );
             // Gegenprobe: Auf ausdrückliche Wahl des Volltexts steht der Rohtext im Prompt, der Test
             // könnte ihn also sehen.
-            let eintrag = eintrag_zu_link(&e, &p, "wai://lva/buch/b1").await;
+            let eintrag = eintrag_zu_link(&e, &p, "wai://lva/buch/book_1").await;
             e.dienst
                 .kontext_schalten(&p, &eintrag, true, Some(KontextForm::Volltext), None)
                 .await

@@ -603,6 +603,17 @@ pub(crate) fn seite(e: &Env, id: &str, text: &str) {
         .insert(format!("wai://lva/seite/{id}"), text.into());
 }
 
+/// Die Buchdatei neben dem Projektordner, wie in der App. Ohne sie gilt die Klasse des Buchs als unklar.
+pub(crate) fn buch_auf_platte(e: &Env, id: &str) {
+    let ordner = e.ordner.parent().unwrap().join("library").join(id);
+    std::fs::create_dir_all(&ordner).unwrap();
+    let meta = crate::library::LibraryBook {
+        id: id.into(),
+        ..Default::default()
+    };
+    std::fs::write(ordner.join("buch.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+}
+
 /// Ein Buch im Bestand der Bibliothek (`wai://lva/buch/<id>`). `kurzbuch` ist der Text der Form Kurzbuch
 /// (`None`: es gibt keins), `volltext` der Rohtext des Buchs. Zugeordnet wird es mit `buch_zuordnen`.
 pub(crate) fn buch(e: &Env, id: &str, kurzbuch: Option<&str>, volltext: &str) {

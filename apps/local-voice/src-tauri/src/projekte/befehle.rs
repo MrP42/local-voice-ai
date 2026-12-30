@@ -77,7 +77,7 @@ pub async fn projekt_eintraege(
     z: State<'_, ProjekteZustand>,
     suite_id: String,
 ) -> Antwort<Vec<EintragSicht>> {
-    Ok(z.dienste().await?.projekte.eintraege(&suite_id).await?)
+    Ok(z.dienste().await?.projekte.eintraege_abgeglichen(&suite_id).await?)
 }
 
 #[tauri::command]

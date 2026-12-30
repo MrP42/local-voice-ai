@@ -38,7 +38,7 @@ use super::recherche::{
 };
 use super::tests::server;
 use super::tests_p4c::{
-    ablage_verweis, auszug, buch, env, env_echt, env_echt_mit_ablage, env_mit, env_mit_ablage,
+    ablage_verweis, auszug, buch, buch_auf_platte, env, env_echt, env_echt_mit_ablage, env_mit, env_mit_ablage,
     freigeschaltet, leerer_raum, projekt, seite, seite_text, szene, ziel, Env, GEHEIM, P,
     RAUM_FAELLE,
 };
@@ -2006,13 +2006,7 @@ const ROHTEXT: &str = "ROHTEXT-BUCH-4d21";
 async fn buch_ohne_kurzbuch(e: &Env, p: &str) -> String {
     let id = "book_1";
     buch(e, id, None, ROHTEXT);
-    let ordner = e.ordner.join("library").join(id);
-    std::fs::create_dir_all(&ordner).unwrap();
-    let meta = crate::library::LibraryBook {
-        id: id.into(),
-        ..Default::default()
-    };
-    std::fs::write(ordner.join("buch.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+    buch_auf_platte(e, id);
     e.dienst.buch_zuordnen(p, id).await.unwrap();
     eintrag_zu(e, p, "wai://lva/buch/book_1").await
 }

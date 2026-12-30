@@ -411,7 +411,12 @@ async fn geloeschte_besprechung_verschwindet_aus_dem_projektordner() {
     let e = env(false).await;
     let (_o, m, suite) = verknuepft(&e, false).await;
     e.store.soft_delete_meeting(&m).unwrap();
-    assert!(e.projekte.eintraege(&suite).await.unwrap().is_empty());
+    assert!(e
+        .projekte
+        .eintraege_abgeglichen(&suite)
+        .await
+        .unwrap()
+        .is_empty());
     assert!(e.projekte.offene_meldungen().await.unwrap().is_empty());
 }
 
