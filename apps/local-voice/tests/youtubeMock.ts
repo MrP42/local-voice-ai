@@ -113,7 +113,7 @@ export const installYoutubeMock = async (
       w.__holdLoads = false;
       w.__heldLoads = [];
       if (privateOn) w.__settings.meeting_youtube_private = true;
-      if (nurLokal) w.__settings.compliance_profile = "local_only";
+      w.__settings.compliance_profile = nurLokal ? "local_only" : "eu";
       if (fakePlayer) {
         w.YT = {
           Player: class {

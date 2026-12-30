@@ -83,9 +83,10 @@ export const YoutubePlayerPanel = forwardRef<YoutubePanelHandle, Props>(
       String(STAGE_DEFAULT),
       isHeightText,
     );
-    const { settings } = useSettings();
-    const gesperrt =
-      settings == null || settings.compliance_profile === "local_only";
+    const { settings, isLoading } = useSettings();
+    // Unbekannt (lädt, Ladefehler, fehlt) zählt wie gesperrt.
+    const profil = isLoading ? undefined : settings?.compliance_profile;
+    const gesperrt = profil === undefined || profil === "local_only";
     const gesperrtRef = useRef(gesperrt);
     gesperrtRef.current = gesperrt;
     const open = openState === "open";
@@ -350,11 +351,11 @@ export const YoutubePlayerPanel = forwardRef<YoutubePanelHandle, Props>(
                         data-testid="yt-hint"
                         className="max-w-xs text-xs text-white/70"
                       >
-                        {settings?.compliance_profile === "local_only"
+                        {profil === "local_only"
                           ? t("meetings.youtube.player.localOnly")
                           : t("meetings.youtube.player.privacy")}
                       </p>
-                      {settings?.compliance_profile === "local_only" && (
+                      {profil === "local_only" && (
                         <Button
                           size="sm"
                           variant="secondary"
