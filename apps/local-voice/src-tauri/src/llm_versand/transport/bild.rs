@@ -57,6 +57,8 @@ pub(in crate::llm_versand) async fn senden(
         schutz,
         |e| format!("request_failed: {}", netzmeldung(e)),
         crate::llm_versand::VersandFehler::Zeitueberschreitung.alte_textform(),
+        crate::llm_versand::VersandFehler::gesperrt(crate::llm_versand::fehler::grund::NUR_LOKAL)
+            .alte_textform(),
     )
     .await?;
     let status = response.status();

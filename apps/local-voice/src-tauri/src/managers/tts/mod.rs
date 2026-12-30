@@ -6797,6 +6797,119 @@ pub(crate) mod attrappe {
     use super::tests::MockEngine;
     use super::*;
 
+    /// Nur die drei App-Einstiege brauchen hier Ersatz für den Tauri-Zustand.
+    pub(crate) enum Zugang {
+        App(tauri::AppHandle),
+        Test(Arc<TestStimme>),
+    }
+
+    pub(crate) struct TestStimme {
+        pub provider: providers::OpenAiSpeechProvider,
+        pub dienst: Arc<crate::projekte::dienst::ProjektDienst>,
+        pub ordner: std::path::PathBuf,
+    }
+
+    impl From<tauri::AppHandle> for Zugang {
+        fn from(app: tauri::AppHandle) -> Self {
+            Self::App(app)
+        }
+    }
+
+    impl std::ops::Deref for Zugang {
+        type Target = tauri::AppHandle;
+
+        fn deref(&self) -> &Self::Target {
+            match self {
+                Self::App(app) => app,
+                Self::Test(..) => panic!("App-Zugriff im TTS-Test"),
+            }
+        }
+    }
+
+    impl Zugang {
+        pub(crate) fn stimmen(&self) -> Option<Stimme> {
+            use tauri::Manager;
+            match self {
+                Self::App(app) => app
+                    .try_state::<Arc<TtsManager>>()
+                    .map(|s| Stimme::App(s.inner().clone())),
+                Self::Test(stimme) => Some(Stimme::Test(stimme.clone())),
+            }
+        }
+    }
+
+    pub(crate) enum Stimme {
+        App(Arc<TtsManager>),
+        Test(Arc<TestStimme>),
+    }
+
+    impl Stimme {
+        pub(crate) fn list_voice_ids(&self) -> Vec<String> {
+            match self {
+                Self::App(tts) => tts.list_voice_ids(),
+                Self::Test(_) => Vec::new(),
+            }
+        }
+
+        pub(crate) fn export_target_path(&self, path: &str) -> String {
+            match self {
+                Self::App(tts) => tts.export_target_path(path),
+                Self::Test(_) => path.to_owned(),
+            }
+        }
+
+        pub(crate) fn cancel_export(&self) {
+            if let Self::App(tts) = self {
+                tts.cancel_export();
+            }
+        }
+
+        pub(crate) async fn synthesize_wavs(
+            &self,
+            text: &str,
+            voice: Option<&str>,
+            cancel: &Arc<AtomicBool>,
+        ) -> Result<Vec<Vec<u8>>, String> {
+            use providers::{CancelToken, SynthesisOptions, TtsProvider};
+            match self {
+                Self::App(tts) => tts.synthesize_wavs(text, voice, cancel).await,
+                Self::Test(stimme) => {
+                    use crate::projekte::versandschutz::TESTBESTAND;
+                    use providers::openai_speech::TESTSERVER_IM_NETZ;
+                    let opts = SynthesisOptions::default();
+                    let token = CancelToken::detached();
+                    let lauf = stimme.provider.synthesize(text, &opts, &token);
+                    let clip = TESTBESTAND
+                        .scope(
+                            (stimme.dienst.clone(), stimme.ordner.clone()),
+                            TESTSERVER_IM_NETZ.scope((), lauf),
+                        )
+                        .await
+                        .map_err(|e| e.message)?;
+                    Ok(vec![clip.data])
+                }
+            }
+        }
+
+        pub(crate) async fn speak_to_file(
+            &self,
+            text: &str,
+            path: &str,
+            pruefung: Option<&StimmPruefung>,
+        ) -> Result<(usize, String), String> {
+            match self {
+                Self::App(tts) => tts.speak_to_file(text, path, pruefung).await,
+                Self::Test(_) => {
+                    let wavs = self
+                        .synthesize_wavs(text, None, &Arc::new(AtomicBool::new(false)))
+                        .await?;
+                    std::fs::write(path, &wavs[0]).map_err(|e| e.to_string())?;
+                    Ok((1, path.to_owned()))
+                }
+            }
+        }
+    }
+
     pub(crate) struct Gespraech {
         core: Arc<TtsCore>,
         engine: Arc<MockEngine>,

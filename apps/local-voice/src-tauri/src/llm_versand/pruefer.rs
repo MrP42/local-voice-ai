@@ -189,7 +189,7 @@ impl Versandfreigabe {
         self,
         ziel: &Ziel,
         quellen: &Quellen,
-    ) -> Result<Option<tokio::sync::RwLockReadGuard<'static, ()>>, VersandFehler> {
+    ) -> Result<Option<crate::projekte::versandschutz::Versandschutz>, VersandFehler> {
         self.bindung(ziel, quellen)?;
         if ziel.ist_lokal() {
             let basis = ziel.basis_url().ok_or(VersandFehler::Transport)?;

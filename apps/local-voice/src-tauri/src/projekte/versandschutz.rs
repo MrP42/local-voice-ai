@@ -4,6 +4,7 @@ use super::herkunft::{besprechung_link, buch_id, buch_link, recherche_link, seit
 use super::tor::klasse_wirksam;
 use super::zustand::{ProjekteZustand, Seitenbindung};
 use crate::llm_versand::{fehler::grund, VersandFehler};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -145,53 +146,62 @@ pub(super) struct Bestand {
     zuordnungen: Vec<(String, String)>,
 }
 
-type Fingerabdruck = BTreeMap<PathBuf, (bool, u64, std::time::SystemTime)>;
+type Fingerabdruck = BTreeMap<PathBuf, Option<[u8; 32]>>;
 
 pub(super) struct Buchindex {
     data: PathBuf,
     fassung: u64,
-    stand: Option<Fingerabdruck>,
+    stand: Fingerabdruck,
     buecher: BTreeMap<String, BTreeSet<String>>,
 }
 
-// Auch die Verzeichnisinhalte erfassen. Ein neuer Eintrag kann bei
-// unveränderter Verzeichniszeit sichtbar werden. Fehlende Pfade fehlen
-// im Schlüsselbestand. Bei unzuverlässiger Metadatenlage entfällt der Cache.
+// Nur der Seitenindex und die Buchdateien tragen Zuordnungen im Inhalt.
+// Bei Fassungen zählen allein die Namen der Seitenverzeichnisse.
 fn buchstand(data: &Path) -> Option<Fingerabdruck> {
-    use crate::library_layout::{gueltiges_buch, BIBLIOTHEK, BUCH_JSON, FASSUNGEN};
+    use crate::library_layout::{gueltige_seite, gueltiges_buch, BIBLIOTHEK, BUCH_JSON, FASSUNGEN};
     let mut stand = Fingerabdruck::new();
-    let mut erfassen = |pfad: &Path| {
+    let mut erfassen = |pfad: &Path, datei: bool| {
         let meta = match std::fs::symlink_metadata(pfad) {
             Ok(meta) => meta,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(false),
             Err(_) => return None,
         };
-        if !meta.is_file() && !meta.is_dir() {
-            return None;
+        if datei {
+            if !meta.is_file() {
+                return None;
+            }
+            let bytes = std::fs::read(pfad).ok()?;
+            stand.insert(pfad.to_owned(), Some(Sha256::digest(bytes).into()));
+        } else {
+            if !meta.is_dir() {
+                return None;
+            }
+            stand.insert(pfad.to_owned(), None);
         }
-        stand.insert(
-            pfad.to_owned(),
-            (meta.is_dir(), meta.len(), meta.modified().ok()?),
-        );
         Some(true)
     };
-    erfassen(&crate::library_layout::index_pfad(data))?;
+    erfassen(&crate::library_layout::index_pfad(data), true)?;
     for ordner in [BIBLIOTHEK, "books"] {
         let wurzel = data.join(ordner);
-        if !erfassen(&wurzel)? {
+        if !erfassen(&wurzel, false)? {
             continue;
         }
         for eintrag in std::fs::read_dir(wurzel).ok()? {
             let pfad = eintrag.ok()?.path();
-            erfassen(&pfad)?;
             if !gueltiges_buch(pfad.file_name()?.to_str()?) {
                 continue;
             }
-            erfassen(&pfad.join(BUCH_JSON))?;
+            erfassen(&pfad, false)?;
+            erfassen(&pfad.join(BUCH_JSON), true)?;
             let fassungen = pfad.join(FASSUNGEN);
-            if ordner == BIBLIOTHEK && erfassen(&fassungen)? {
+            if ordner == BIBLIOTHEK && erfassen(&fassungen, false)? {
                 for fassung in std::fs::read_dir(fassungen).ok()? {
-                    erfassen(&fassung.ok()?.path())?;
+                    let fassung = fassung.ok()?;
+                    if gueltige_seite(fassung.file_name().to_str()?)
+                        && fassung.file_type().ok()?.is_dir()
+                    {
+                        erfassen(&fassung.path(), false)?;
+                    }
                 }
             }
         }
@@ -202,6 +212,7 @@ fn buchstand(data: &Path) -> Option<Fingerabdruck> {
 #[derive(Clone)]
 pub(crate) struct Klassen {
     index: Option<Arc<Buchindex>>,
+    einzelbuch: Option<(String, [u8; 32])>,
     ablage: Option<BTreeSet<String>>,
     links: HashMap<String, Klasse>,
     buchprojekte: BTreeMap<String, Klasse>,
@@ -290,6 +301,34 @@ async fn ablagebestand(ablage: &Path) -> Option<BTreeSet<String>> {
     Some(dateien.lebend.into_iter().map(|(p, _)| p).collect())
 }
 
+// Ohne Projekte genügt die einzelne Buchdatei. Auch dieser Sonderfall
+// muss beim Transport noch dieselbe Datei vorfinden.
+async fn einzelbuch(data: &Path, id: &str) -> Option<[u8; 32]> {
+    let data = data.to_owned();
+    let id = id.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let mut gefunden = None;
+        for ordner in [crate::library_layout::BIBLIOTHEK, "books"] {
+            let pfad = data
+                .join(ordner)
+                .join(&id)
+                .join(crate::library_layout::BUCH_JSON);
+            if !pfad.try_exists().ok()? {
+                continue;
+            }
+            let roh = std::fs::read(pfad).ok()?;
+            let wert: serde_json::Value = serde_json::from_slice(&roh).ok()?;
+            if gefunden.is_some() || wert.get("id")?.as_str()? != id {
+                return None;
+            }
+            gefunden = Some(Sha256::digest(roh).into());
+        }
+        gefunden
+    })
+    .await
+    .ok()?
+}
+
 impl ProjektDienst {
     // Nur die unter Schreibschutz veränderten Datenbankstände teilen.
     async fn bestand(&self) -> Option<Bestand> {
@@ -311,14 +350,14 @@ impl ProjektDienst {
             .filter(|index| index.data == data && index.fassung == fassung);
         let data = data.to_owned();
         let index = tokio::task::spawn_blocking(move || {
-            let stand = buchstand(&data);
+            let stand = buchstand(&data)?;
             if let Some(index) = alt {
-                if stand.is_some() && index.stand == stand {
+                if index.stand == stand {
                     return Some(index);
                 }
             }
             let buecher = crate::library_layout::versand_buecher(&data)?;
-            if stand.is_some() && stand != buchstand(&data) {
+            if stand != buchstand(&data)? {
                 return None;
             }
             Some(Arc::new(Buchindex {
@@ -342,6 +381,7 @@ impl ProjektDienst {
             .ok()?;
         let mut k = Klassen {
             index: None,
+            einzelbuch: None,
             ablage: None,
             links: HashMap::new(),
             buchprojekte: BTreeMap::new(),
@@ -419,25 +459,8 @@ impl ProjektDienst {
         let k = &mut klassen;
         if k.projekte.is_empty() {
             if let Some(id) = buch {
-                let mut gefunden = false;
-                for ordner in [crate::library_layout::BIBLIOTHEK, "books"] {
-                    let pfad = data
-                        .join(ordner)
-                        .join(id)
-                        .join(crate::library_layout::BUCH_JSON);
-                    if !pfad.try_exists().ok()? {
-                        continue;
-                    }
-                    let roh = std::fs::read(pfad).ok()?;
-                    let wert: serde_json::Value = serde_json::from_slice(&roh).ok()?;
-                    if gefunden || wert.get("id")?.as_str()? != id {
-                        return None;
-                    }
-                    gefunden = true;
-                }
-                if !gefunden {
-                    return None;
-                }
+                let merkmal = einzelbuch(data, id).await?;
+                k.einzelbuch = Some((id.to_owned(), merkmal));
                 k.links.insert(buch_link(id), Klasse::Public);
             }
             return Some(klassen);
@@ -507,17 +530,75 @@ impl ProjektDienst {
     }
 }
 
+struct Dateistand {
+    data: PathBuf,
+    index: Option<Arc<Buchindex>>,
+    einzelbuch: Option<(String, [u8; 32])>,
+    ablage: Option<(PathBuf, BTreeSet<String>)>,
+}
+
+impl Dateistand {
+    async fn gleich(&self) -> bool {
+        if let Some((pfad, alt)) = &self.ablage {
+            if ablagebestand(pfad).await.as_ref() != Some(alt) {
+                return false;
+            }
+        }
+        if let Some((id, alt)) = &self.einzelbuch {
+            if einzelbuch(&self.data, id).await != Some(*alt) {
+                return false;
+            }
+        }
+        if let Some(index) = &self.index {
+            let data = self.data.clone();
+            let stand = tokio::task::spawn_blocking(move || buchstand(&data)).await;
+            return matches!(stand, Ok(Some(aktuell)) if aktuell == index.stand);
+        }
+        true
+    }
+}
+
+pub(crate) struct Versandschutz {
+    guard: RwLockReadGuard<'static, ()>,
+    stand: Option<Dateistand>,
+}
+
+impl Versandschutz {
+    pub(super) async fn aktuell(&self, dauer: std::time::Duration) -> bool {
+        let Some(stand) = &self.stand else {
+            return true;
+        };
+        let frist = tokio::time::Instant::now() + dauer;
+        matches!(
+            tokio::time::timeout_at(frist, stand.gleich()).await,
+            Ok(true)
+        ) && tokio::time::Instant::now() < frist
+    }
+
+    /// Beide CLI-Pfade laufen auf einem blockierenden Thread. Der Leser
+    /// bleibt auch zwischen Prozessstart und Übergabe an stdin gehalten.
+    pub(crate) fn vor_prozess(&self, rest: std::time::Duration) -> Result<(), String> {
+        let dauer = rest.min(std::time::Duration::from_secs(5));
+        if tauri::async_runtime::block_on(self.aktuell(dauer)) {
+            Ok(())
+        } else {
+            Err(gesperrt().alte_textform())
+        }
+    }
+}
+
 /// Bei einer gepufferten Anfrage übernimmt der HTTP-Transport den ganzen
 /// Körper mit genau einem Poll. Danach darf die Antwort beliebig lange dauern.
 /// Der Stream ist nicht wiederholbar. Auch ein nach Abbruch noch gepollter
 /// Stream darf keine Nutzdaten mehr liefern.
 pub(crate) async fn senden<E>(
     anfrage: reqwest::RequestBuilder,
-    schutz: Option<RwLockReadGuard<'static, ()>>,
+    schutz: Option<Versandschutz>,
     fehler: impl FnOnce(reqwest::Error) -> E,
     fristfehler: E,
+    sperrfehler: E,
 ) -> Result<reqwest::Response, E> {
-    let Some(guard) = schutz else {
+    let Some(Versandschutz { guard, stand }) = schutz else {
         return anfrage.send().await.map_err(fehler);
     };
     let dauer = std::time::Duration::from_secs(5);
@@ -550,7 +631,7 @@ pub(crate) async fn senden<E>(
     if tokio::time::Instant::now() >= frist {
         return Err(fristfehler);
     }
-    let (sender, empfang) = tokio::sync::oneshot::channel();
+    let (mut sender, mut empfang) = tokio::sync::oneshot::channel();
     #[cfg(test)]
     let testbody = TESTBODY.try_with(Clone::clone).ok();
     let body = futures_util::stream::once(async move {
@@ -559,7 +640,22 @@ pub(crate) async fn senden<E>(
             abgerufen.notify_one();
             weiter.notified().await;
         }
-        if tokio::time::Instant::now() >= frist || sender.send(()).is_err() {
+        if let Some(stand) = stand {
+            let gleich = tokio::select! {
+                _ = sender.closed() => false,
+                gleich = tokio::time::timeout_at(frist, stand.gleich()) => {
+                    match gleich {
+                        Ok(gleich) => gleich,
+                        Err(_) => return Err(std::io::Error::from(std::io::ErrorKind::TimedOut)),
+                    }
+                }
+            };
+            if !gleich {
+                let _ = sender.send(false);
+                return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+            }
+        }
+        if tokio::time::Instant::now() >= frist || sender.send(true).is_err() {
             return Err(std::io::Error::from(std::io::ErrorKind::TimedOut));
         }
         Ok(bytes)
@@ -570,14 +666,19 @@ pub(crate) async fn senden<E>(
     tokio::select! {
         biased;
         ergebnis = antwort.as_mut() => {
+            if matches!(empfang.try_recv(), Ok(false)) {
+                return Err(sperrfehler);
+            }
             if ergebnis.is_err() && tokio::time::Instant::now() >= frist {
                 return Err(fristfehler);
             }
             return ergebnis.map_err(fehler);
         }
-        uebernommen = tokio::time::timeout_at(frist, empfang) => {
-            if !matches!(uebernommen, Ok(Ok(()))) {
-                return Err(fristfehler);
+        uebernommen = tokio::time::timeout_at(frist, &mut empfang) => {
+            match uebernommen {
+                Ok(Ok(true)) => {}
+                Ok(Ok(false)) => return Err(sperrfehler),
+                _ => return Err(fristfehler),
             }
         }
     }
@@ -751,7 +852,7 @@ impl Nachweis {
         basis: &str,
         modell: &str,
         erwartet_ollama: bool,
-    ) -> Result<Option<RwLockReadGuard<'static, ()>>, VersandFehler> {
+    ) -> Result<Option<Versandschutz>, VersandFehler> {
         if crate::llm_client::cloud_modell(modell) {
             return self.pruefen().await.map(Some);
         }
@@ -772,21 +873,15 @@ impl Nachweis {
     }
 
     /// Die Übergabe hält den Leser bis zur Übernahme der Nutzdaten.
-    pub(crate) async fn pruefen(self) -> Result<RwLockReadGuard<'static, ()>, VersandFehler> {
+    pub(crate) async fn pruefen(self) -> Result<Versandschutz, VersandFehler> {
         self.pruefen_fuer(None).await
     }
 
-    pub(super) async fn web(
-        self,
-        projekt: &str,
-    ) -> Result<RwLockReadGuard<'static, ()>, VersandFehler> {
+    pub(super) async fn web(self, projekt: &str) -> Result<Versandschutz, VersandFehler> {
         self.pruefen_fuer(Some(projekt)).await
     }
 
-    async fn pruefen_fuer(
-        self,
-        web: Option<&str>,
-    ) -> Result<RwLockReadGuard<'static, ()>, VersandFehler> {
+    async fn pruefen_fuer(self, web: Option<&str>) -> Result<Versandschutz, VersandFehler> {
         if matches!(self.0, Herkunft::Geschuetzt) {
             return Err(gesperrt());
         }
@@ -797,7 +892,10 @@ impl Nachweis {
         let Some(Some(app)) = APP.get() else {
             #[cfg(test)]
             if APP.get().is_none() {
-                return Ok(lesen().await);
+                return Ok(Versandschutz {
+                    guard: lesen().await,
+                    stand: None,
+                });
             }
             return Err(gesperrt());
         };
@@ -812,21 +910,20 @@ impl Nachweis {
         dienst: &ProjektDienst,
         data: &Path,
         web: Option<&str>,
-    ) -> Result<RwLockReadGuard<'static, ()>, VersandFehler> {
+    ) -> Result<Versandschutz, VersandFehler> {
         let guard = tokio::time::timeout(std::time::Duration::from_secs(3), lesen())
             .await
             .map_err(|_| gesperrt())?;
-        let frei = tokio::time::timeout(
+        let stand = tokio::time::timeout(
             std::time::Duration::from_secs(5),
             self.freigabe(dienst, data, web),
         )
         .await
         .map_err(|_| gesperrt())??;
-        if frei {
-            Ok(guard)
-        } else {
-            Err(gesperrt())
-        }
+        Ok(Versandschutz {
+            guard,
+            stand: Some(stand),
+        })
     }
 
     async fn freigabe(
@@ -834,7 +931,7 @@ impl Nachweis {
         dienst: &ProjektDienst,
         data: &Path,
         web: Option<&str>,
-    ) -> Result<bool, VersandFehler> {
+    ) -> Result<Dateistand, VersandFehler> {
         let (herkunft, freitext) = match self.0 {
             Herkunft::Gemischt(teil) => (*teil, true),
             teil => (teil, false),
@@ -905,23 +1002,22 @@ impl Nachweis {
         #[cfg(test)]
         pause(2).await;
         if !frei || (freitext && !freitext_frei()) {
-            return Ok(false);
+            return Err(gesperrt());
         }
         // Nach allen asynchronen Quellenprüfungen nochmals abgleichen.
-        // Bei fehlenden Metadaten liefert buchindex stets eine neue Lesung.
-        if let Some(alt) = &k.ablage {
-            let ablage = dienst.ablage.as_ref().ok_or_else(gesperrt)?;
-            if &ablagebestand(ablage).await.ok_or_else(gesperrt)? != alt {
-                return Ok(false);
-            }
+        let stand = Dateistand {
+            data: data.to_owned(),
+            index: k.index,
+            einzelbuch: k.einzelbuch,
+            ablage: match k.ablage {
+                Some(alt) => Some((dienst.ablage.clone().ok_or_else(gesperrt)?, alt)),
+                None => None,
+            },
+        };
+        if !stand.gleich().await {
+            return Err(gesperrt());
         }
-        if let Some(index) = &k.index {
-            let aktuell = dienst.buchindex(data).await.ok_or_else(gesperrt)?;
-            if !Arc::ptr_eq(index, &aktuell) && index.buecher != aktuell.buecher {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        Ok(stand)
     }
 }
 

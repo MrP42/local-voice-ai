@@ -633,7 +633,7 @@ pub(crate) mod test_support {
                                 };
                                 let roh = String::from_utf8_lossy(&buf[..header_end]);
                                 let zeile = roh.lines().next().unwrap_or_default();
-                                if ist_modellauskunft(zeile, &request) {
+                                if ist_modellauskunft(zeile, &request, "test-model") {
                                     let _ = sock.write_all(KEINE_AUSKUNFT).await;
                                     let _ = sock.shutdown().await;
                                     break;

@@ -403,12 +403,13 @@ impl Client {
                     .body(bytes.clone());
             }
             let nachweis = crate::projekte::versandschutz::Nachweis::auftrag();
+            let gesperrt = || GradiumError {
+                kind: GradiumErrorKind::Cancelled,
+                message: super::providers::TtsError::netzstimme_gesperrt().message,
+            };
             let schutz = cancellable(cancel, nachweis.pruefen())
                 .await?
-                .map_err(|_| GradiumError {
-                    kind: GradiumErrorKind::Cancelled,
-                    message: super::providers::TtsError::netzstimme_gesperrt().message,
-                })?;
+                .map_err(|_| gesperrt())?;
             let senden = crate::projekte::versandschutz::senden(
                 req,
                 Some(schutz),
@@ -417,6 +418,7 @@ impl Client {
                     GradiumErrorKind::Timeout,
                     "Die Verbindung zu Gradium wurde unterbrochen. Bitte erneut versuchen.",
                 ),
+                gesperrt(),
             );
             let resp = cancellable(cancel, senden).await??;
             let status = resp.status();

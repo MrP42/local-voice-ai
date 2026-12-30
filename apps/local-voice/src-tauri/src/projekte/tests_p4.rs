@@ -1333,3 +1333,133 @@ fn herkunftsmatrix_einstiege_nur_ueber_freitext() {
             .contains("Nachweis::auftrag().mit_freitext().mit(lauf).await"));
     }
 }
+
+#[tokio::test]
+async fn echte_tts_einstiege_senden_nur_freien_text() {
+    use crate::agent_bridge::tools::{app_host::AppHost, Host};
+    use crate::managers::tts::{
+        attrappe::{TestStimme, Zugang},
+        providers::{
+            test_http::{speech_reply, FakeServer},
+            OpenAiSpeechConfig, OpenAiSpeechProvider,
+        },
+    };
+    use crate::managers::workflows::{app_actions::AppServices, app_services::AppServicesImpl};
+    use crate::sprachdienst::{app::AppSprache, engine::Sprache};
+    use std::sync::atomic::AtomicBool;
+
+    let e = env().await;
+    let p = e
+        .projekte
+        .anlegen("P", Klasse::Personal, false)
+        .await
+        .unwrap()
+        .id;
+    seite(&e, "page_test", "Geschützt");
+    let server = FakeServer::start(|req| speech_reply(req, std::time::Duration::ZERO)).await;
+    let stimme = Arc::new(TestStimme {
+        provider: OpenAiSpeechProvider::new(OpenAiSpeechConfig {
+            base_url: format!("{}/v1", server.root),
+            model: "test-modell".into(),
+            ..Default::default()
+        }),
+        dienst: e.projekte.clone(),
+        ordner: e._dir.path().to_owned(),
+    });
+    let aufrufen = |text: &'static str| {
+        let stimme = stimme.clone();
+        tokio::task::spawn_blocking(move || {
+            let sprache = AppSprache {
+                app: Zugang::Test(stimme.clone()),
+            };
+            let host = AppHost {
+                app: Zugang::Test(stimme.clone()),
+            };
+            let workflow = AppServicesImpl {
+                app: Zugang::Test(stimme.clone()),
+            };
+            let abbruch = Arc::new(AtomicBool::new(false));
+            [
+                sprache.sprechen(text, None, &abbruch).is_ok(),
+                host.render_audio("page_test", text, "agent").is_ok(),
+                workflow
+                    .render_speech(text, &stimme.ordner.join("workflow.wav"), &|| false)
+                    .is_ok(),
+            ]
+        })
+    };
+    assert_eq!(aufrufen("Frei").await.unwrap(), [true; 3]);
+    assert_eq!(server.count("/v1/audio/speech"), 3);
+    e.projekte.seite_zuordnen(&p, "page_test").await.unwrap();
+    assert_eq!(aufrufen("Geschützt").await.unwrap(), [false; 3]);
+    assert_eq!(server.requests().len(), 3);
+    for req in server.requests() {
+        assert_eq!(req.json()["input"], "Frei");
+    }
+}
+
+pub(crate) async fn freie_seite_neben_personal_buch() -> (
+    super::tests_p4c::Env,
+    PathBuf,
+    super::versandschutz::Versandschutz,
+) {
+    use super::tests_p4c as f;
+    use super::versandschutz::TESTBESTAND;
+
+    let e = f::env().await;
+    let p = f::projekt(&e, Klasse::Personal).await;
+    let data = e.ordner.parent().unwrap().to_owned();
+    f::seite(&e, "page_frei", "Beleg");
+    f::buch(&e, "book_test", None, "Beleg");
+    let buch = data.join("books/book_test");
+    std::fs::create_dir_all(&buch).unwrap();
+    let meta = buch.join("buch.json");
+    std::fs::write(
+        &meta,
+        r#"{"id":"book_test","title":"B","created_ms":0,"page_ids":["page_test"],"characters":[]}"#,
+    )
+    .unwrap();
+    e.dienst.buch_zuordnen(&p, "book_test").await.unwrap();
+    let (seite, _) = super::zustand::Seitenbindung::test_mit_id("page_frei", Klasse::Internal);
+    let schutz = TESTBESTAND
+        .scope((e.dienst.clone(), data), seite.nachweis().pruefen())
+        .await
+        .unwrap();
+    assert!(e.dienst.verz_index.lock().await.is_some());
+    (e, meta, schutz)
+}
+
+pub(crate) fn seite_extern_ersetzen(meta: &std::path::Path) {
+    let alt = std::fs::metadata(meta).unwrap();
+    let zeit = alt.modified().unwrap();
+    let text = std::fs::read_to_string(meta).unwrap();
+    let neu = text.replace("page_test", "page_frei");
+    assert_ne!(text, neu);
+    assert_eq!(text.len(), neu.len());
+    std::fs::write(meta, neu).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(meta)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(zeit))
+        .unwrap();
+    let aktuell = std::fs::metadata(meta).unwrap();
+    assert_eq!(aktuell.len(), alt.len());
+    assert_eq!(aktuell.modified().unwrap(), zeit);
+}
+
+#[tokio::test]
+async fn buchindex_erkennt_ersatz_bei_gleicher_groesse_und_zeit() {
+    use super::versandschutz::testfassung;
+    let (e, meta, schutz) = freie_seite_neben_personal_buch().await;
+    let data = e.ordner.parent().unwrap();
+    // Der gehaltene Leser verhindert auch Schreibzugriffe anderer Tests.
+    let vorher = testfassung();
+    seite_extern_ersetzen(&meta);
+    assert_eq!(
+        e.dienst.seitenklasse_gesperrt(data, "page_frei").await,
+        Klasse::Personal
+    );
+    assert_eq!(testfassung(), vorher);
+    drop(schutz);
+}

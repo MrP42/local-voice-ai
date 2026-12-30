@@ -164,7 +164,7 @@ tokio::task_local! {
 /// auf diesem Rechner ist keine Netzstimme und bleibt frei.
 pub(super) async fn netzschutz(
     basis_url: &str,
-) -> Result<Option<tokio::sync::RwLockReadGuard<'static, ()>>, TtsError> {
+) -> Result<Option<crate::projekte::versandschutz::Versandschutz>, TtsError> {
     let lokal = is_loopback_url(basis_url);
     #[cfg(test)]
     let lokal = lokal && TESTSERVER_IM_NETZ.try_with(|_| ()).is_err();
@@ -808,13 +808,14 @@ impl OpenAiSpeechProvider {
     async fn senden(
         &self,
         req: reqwest::RequestBuilder,
-        schutz: Option<tokio::sync::RwLockReadGuard<'static, ()>>,
+        schutz: Option<crate::projekte::versandschutz::Versandschutz>,
     ) -> Result<reqwest::Response, TtsError> {
         crate::projekte::versandschutz::senden(
             req,
             schutz,
             |e| self.send_error(e),
             TtsError::network("Der Sprachserver antwortet nicht innerhalb der Frist"),
+            TtsError::netzstimme_gesperrt(),
         )
         .await
     }
