@@ -1141,6 +1141,8 @@ fn ziel_erlaubt(url: &url::Url, cover: bool) -> bool {
         (false, Some("openlibrary.org")) => true,
         (true, Some("covers.openlibrary.org")) => url.path().starts_with("/b/"),
         (true, Some("archive.org")) => url.path().starts_with("/download/"),
+        // Dorthin reicht archive.org weiter, der Rechnername wechselt (geprüft 30.12.2026).
+        (true, Some(host)) => host.ends_with(".us.archive.org"),
         _ => false,
     }
 }
@@ -1194,12 +1196,14 @@ async fn abruf(
             .checked_duration_since(tokio::time::Instant::now())
             .ok_or(OFFLINE)?;
         profilstand().ok_or(LOCAL_ONLY)?;
-        let response = client
-            .get(ziel)
-            .timeout(rest)
-            .send()
-            .await
-            .map_err(|_| OFFLINE)?;
+        // Die Lesesperre hält Schreiber auf, deshalb höchstens fünf Sekunden bis zu den Headern.
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            client.get(ziel).timeout(rest).send(),
+        )
+        .await
+        .map_err(|_| OFFLINE)?
+        .map_err(|_| OFFLINE)?;
         drop(guard);
         if !response.status().is_redirection() {
             return Ok(response);
@@ -5076,6 +5080,29 @@ mod online_tests {
             assert_eq!(result.unwrap_err(), PROJECT);
             assert_eq!(anzahl(&seen), vorher + 1);
             dienst.seite_entfernen(&privat, "page_test").await.unwrap();
+        }
+    }
+
+    #[test]
+    fn cover_ziele_sind_genau_die_echten_stationen() {
+        let erlaubt = |u: &str| ziel_erlaubt(&url::Url::parse(u).unwrap(), true);
+        // So leitet covers.openlibrary.org tatsächlich weiter.
+        assert!(erlaubt("https://covers.openlibrary.org/b/id/7-M.jpg"));
+        assert!(erlaubt(
+            "https://archive.org/download/m_covers_0012/m_covers_0012_54.zip/0012547191-M.jpg"
+        ));
+        assert!(erlaubt(
+            "https://ia600505.us.archive.org/view_archive.php?archive=/5/x.zip&file=7-M.jpg"
+        ));
+        for fremd in [
+            "http://ia600505.us.archive.org/x.jpg",
+            "https://ia600505.us.archive.org:8443/x.jpg",
+            "https://us.archive.org.example.com/x.jpg",
+            "https://fremdus.archive.org/x.jpg",
+            "https://a@ia600505.us.archive.org/x.jpg",
+            "https://archive.org/details/x",
+        ] {
+            assert!(!erlaubt(fremd), "{fremd}");
         }
     }
 
