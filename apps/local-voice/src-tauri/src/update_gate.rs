@@ -215,6 +215,12 @@ pub fn update_install_begin(app: AppHandle, version: String) -> Result<(), Updat
     Ok(())
 }
 
+/// Laeuft gerade der Installer? Dann beendet nichts anderes die App (lva#1375).
+pub fn installiert() -> bool {
+    GATE.lock()
+        .is_ok_and(|gate| matches!(gate.installation, Some((_, _, true))))
+}
+
 /// Unmittelbar vor plugin-updater.install: ab hier keine automatische Freigabe.
 #[tauri::command]
 #[specta::specta]
