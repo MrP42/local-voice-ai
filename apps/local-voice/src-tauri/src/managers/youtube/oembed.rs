@@ -203,6 +203,14 @@ pub async fn fetch(
     video: &YoutubeRef,
     opts: &FetchOpts,
 ) -> Result<VideoMeta, YoutubeError> {
+    super::online(YoutubeError::LocalOnly, fetch_inner(base, video, opts)).await
+}
+
+async fn fetch_inner(
+    base: &str,
+    video: &YoutubeRef,
+    opts: &FetchOpts,
+) -> Result<VideoMeta, YoutubeError> {
     let url = request_url(base, video)?;
     let weg = if opts.use_env_proxy {
         proxy::weg_fuer_async(url.as_str()).await
@@ -210,6 +218,7 @@ pub async fn fetch(
         Weg::Direkt
     };
     let client = build_client(opts, &weg)?;
+    super::profilstand().ok_or(YoutubeError::LocalOnly)?;
     let mut response = client
         .get(url)
         .header(reqwest::header::ACCEPT, "application/json")

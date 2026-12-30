@@ -290,7 +290,9 @@ const GlobalKnowledge: React.FC<{
         if (r.status === "error") throw new Error(r.error);
         return r.data;
       },
-      uebernehmen: () => useSettingsStore.getState().refreshSettings(),
+      uebernehmen: async () => {
+        await useSettingsStore.getState().refreshSettings();
+      },
     };
     const result = await schalteAllesEin(io);
     setFailed(result === "ein" ? null : result);

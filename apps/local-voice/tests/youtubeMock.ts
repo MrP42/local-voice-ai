@@ -32,6 +32,8 @@ export interface YoutubeMockOptions {
   empty?: boolean;
   /** Der Schalter „privat“ (yt-dlp) steht an (Standard: aus). */
   privateOn?: boolean;
+  /** Regelwerk „Nur lokal“: der Player bleibt gesperrt. */
+  nurLokal?: boolean;
   /** Fehlercode, mit dem `meetings_start_playback_capture` scheitert (Standard: keiner). */
   startError?: string;
   /**
@@ -83,6 +85,7 @@ export const installYoutubeMock = async (
       existing,
       empty,
       privateOn,
+      nurLokal,
       startError,
       startHold,
       cancelErrorOnce,
@@ -110,6 +113,7 @@ export const installYoutubeMock = async (
       w.__holdLoads = false;
       w.__heldLoads = [];
       if (privateOn) w.__settings.meeting_youtube_private = true;
+      w.__settings.compliance_profile = nurLokal ? "local_only" : "eu";
       if (fakePlayer) {
         w.YT = {
           Player: class {
@@ -378,6 +382,7 @@ export const installYoutubeMock = async (
       existing: options.existing ?? true,
       empty: options.empty ?? false,
       privateOn: options.privateOn ?? false,
+      nurLokal: options.nurLokal ?? false,
       startError: options.startError ?? null,
       startHold: options.startHold ?? false,
       cancelErrorOnce: options.cancelErrorOnce ?? null,

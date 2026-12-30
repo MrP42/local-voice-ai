@@ -22,12 +22,24 @@ use crate::managers::workflows::recording::RecordingControl;
 use crate::managers::youtube::source::AddOptions;
 
 pub struct AppHost {
+    #[cfg(not(test))]
     app: AppHandle,
+    #[cfg(test)]
+    pub(crate) app: crate::managers::tts::attrappe::Zugang,
+}
+
+pub(crate) async fn audioauftrag<T>(lauf: impl std::future::Future<Output = T>) -> T {
+    crate::projekte::versandschutz::Nachweis::auftrag()
+        .mit_freitext()
+        .mit(lauf)
+        .await
 }
 
 impl AppHost {
     pub fn new(app: &AppHandle) -> Self {
-        Self { app: app.clone() }
+        Self {
+            app: app.clone().into(),
+        }
     }
 }
 
@@ -141,18 +153,33 @@ impl Host for AppHost {
     }
 
     fn render_audio(&self, page_id: &str, text: &str, file_name: &str) -> Result<Rendered, String> {
-        let tts = self
+        #[cfg(test)]
+        let manager = self.app.stimmen();
+        #[cfg(not(test))]
+        let manager = self
             .app
             .try_state::<Arc<TtsManager>>()
-            .ok_or_else(|| "Die Sprachausgabe ist noch nicht bereit.".to_string())?;
-        let dir = PathBuf::from(crate::commands::pages::page_dir(
-            self.app.clone(),
-            page_id.to_string(),
-        )?);
+            .map(|s| s.inner().clone());
+        let tts = manager.ok_or_else(|| "Die Sprachausgabe ist noch nicht bereit.".to_string())?;
+        let seitenordner = || {
+            crate::commands::pages::page_dir(self.app.clone(), page_id.to_string())
+                .map(PathBuf::from)
+        };
+        #[cfg(not(test))]
+        let dir = seitenordner()?;
+        #[cfg(test)]
+        let dir = match &self.app {
+            crate::managers::tts::attrappe::Zugang::Test(stimme) => stimme.ordner.clone(),
+            _ => seitenordner()?,
+        };
         let target = free_target(&dir, file_name, &|p| tts.export_target_path(p))?;
         let target_text = target.to_string_lossy().into_owned();
         // Das Format bestimmt die Einstellung der App; der Lauf kehrt mit dem echten Pfad zurueck.
-        let (_, landed) = tauri::async_runtime::block_on(tts.speak_to_file(text, &target_text))?;
+        let (_, landed) = tauri::async_runtime::block_on(audioauftrag(tts.speak_to_file(
+            text,
+            &target_text,
+            None,
+        )))?;
         let meta = std::fs::metadata(&landed).map_err(|e| format!("Datei nicht gefunden: {e}"))?;
         let path = PathBuf::from(&landed);
         let format = path
@@ -165,7 +192,13 @@ impl Host for AppHost {
             .and_then(|n| n.to_str())
             .unwrap_or(file_name)
             .to_string();
-        let _ = self.app.emit(crate::sync::engine::EVENT_CHANGED, ());
+        #[cfg(test)]
+        let melden = matches!(&self.app, crate::managers::tts::attrappe::Zugang::App(_));
+        #[cfg(not(test))]
+        let melden = true;
+        if melden {
+            let _ = self.app.emit(crate::sync::engine::EVENT_CHANGED, ());
+        }
         Ok(Rendered {
             file_name: file,
             path: landed,

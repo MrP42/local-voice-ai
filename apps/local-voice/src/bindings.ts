@@ -1816,8 +1816,7 @@ async rechercheAdresseSetzen(adresse: string | null) : Promise<Result<RechercheS
 },
 /**
  * Chat-Werkzeug "recherche" (Modus Schnell). Der Kontext einer Besprechung ist mindestens
- * `PERSONAL`; die Klasse des Projekts hebt sie an. Ab `PERSONAL` haelt der Lauf an
- * (`status` = "freigabe") und wartet auf die Entscheidung in `recherche_freigabe_entscheiden`.
+ * `PERSONAL`; die Klasse des Projekts hebt sie an. Ab `PERSONAL` ist die Websuche gesperrt.
  * 
  * `mit_kontext` (lva#365 P4c-3): Die Recherche nimmt den Kontext des Projekts hinzu. Den liest das
  * Versandtor frisch, ebenso Klassen und Modell; die Oberflaeche bestimmt davon nichts. Der Lauf haelt
@@ -2437,7 +2436,11 @@ async updateGateStatus() : Promise<Result<UpdateGateStatus, UpdateGateFehler>> {
     else return { status: "error", error: e  as any };
 }
 },
-async updateInstallBegin(version: string) : Promise<Result<null, UpdateGateFehler>> {
+/**
+ * Reserviert die Installation. Das Ergebnis ist die Kennung dieses Versuchs:
+ * Installieren und Aufgeben muessen sie nennen.
+ */
+async updateInstallBegin(version: string) : Promise<Result<number, UpdateGateFehler>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("update_install_begin", { version }) };
 } catch (e) {
@@ -2446,19 +2449,50 @@ async updateInstallBegin(version: string) : Promise<Result<null, UpdateGateFehle
 }
 },
 /**
- * Unmittelbar vor plugin-updater.install: ab hier keine automatische Freigabe.
+ * Signatur des ueber `check` gefundenen Pakets. Sie steht fuer genau dessen Bytes:
+ * Die Oberflaeche merkt sie sich zum angezeigten Angebot (lva#1382).
  */
-async updateInstallCommit(version: string) : Promise<Result<null, UpdateGateFehler>> {
+async updateAngebot(rid: number) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("update_install_commit", { version }) };
+    return { status: "ok", data: await TAURI_INVOKE("update_angebot", { rid }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async updateInstallAbort() : Promise<Result<null, UpdateGateFehler>> {
+/**
+ * Laedt das ueber `check` gefundene Update `rid`, wenn es noch das bestaetigte
+ * `angebot` (Signatur) ist. Ergebnis ist die Kennung des Pakets, der Fortschritt
+ * kommt als `lv-update-progress`.
+ */
+async updateDownload(rid: number, angebot: string) : Promise<Result<number, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("update_install_abort") };
+    return { status: "ok", data: await TAURI_INVOKE("update_download", { rid, angebot }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Installiert das Paket der bestaetigten `version` unter der Reservierung `versuch`. Unter Windows beendet der
+ * Installer die App. Das Ende der Installation loest die Sperre selbst; scheitert
+ * der Aufruf vorher, gibt die Oberflaeche ihre Reservierung auf.
+ */
+async updateInstallRun(rid: number, paket: number, versuch: number, version: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_install_run", { rid, paket, versuch, version }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Gibt die eigene Reservierung auf, die nicht zur Installation fuehrte. Eine
+ * laufende Installation gibt nur ihr eigenes Ende frei.
+ */
+async updateInstallAbort(versuch: number) : Promise<Result<null, UpdateGateFehler>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_install_abort", { versuch }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -2498,6 +2532,13 @@ async updateSpaeter(version: string, bis: number) : Promise<Result<null, string>
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Nummer des Versuchs, der noch läuft, sonst `null`: Dann bleibt die App offen und
+ * die Oberfläche löst ihre Sperren, auch wenn `app-quit-released` verloren ging.
+ */
+async quitAttempt() : Promise<number | null> {
+    return await TAURI_INVOKE("quit_attempt");
 },
 async changeAppendTrailingSpaceSetting(enabled: boolean) : Promise<Result<null, string>> {
     try {
@@ -4731,9 +4772,10 @@ async meetingNotesApplyInstruction(documentId: string, instruction: string) : Pr
  * Speichert eine handbearbeitete Fassung in die bestehende Version.
  * `expected_updated_at` ist der Stempel, den die Oberflaeche geladen hat;
  * weicht er ab (zweites Fenster, neuer Lauf), scheitert der Aufruf mit
- * `stale_document`. Liefert den neuen Stempel.
+ * `stale_document`. Liefert das gespeicherte Dokument mit neuem Stempel und
+ * den endgueltigen IDs neuer Eintraege.
  */
-async meetingNotesUpdateEnhanced(documentId: string, notes: EnhancedNotes, expectedUpdatedAt: number) : Promise<Result<number, string>> {
+async meetingNotesUpdateEnhanced(documentId: string, notes: EnhancedNotes, expectedUpdatedAt: number) : Promise<Result<MeetingDocument, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("meeting_notes_update_enhanced", { documentId, notes, expectedUpdatedAt }) };
 } catch (e) {
@@ -5019,9 +5061,20 @@ async voiceCallInterfaceUtterance(conversationId: string, answerId: string, mode
  * Mit `teile` gelten Grenzen (höchstens 4096 Stücke, höchstens 64 KiB Text); eine Überschreitung ist ein Fehler
  * ohne Textinhalt, noch vor Anmeldung und Synthese.
  */
-async voiceCallSynthesize(text: string, requestId: string | null, teile: AusspracheTeil[] | null) : Promise<Result<string, string>> {
+async voiceCallSynthesize(text: string, requestId: string | null, teile: AusspracheTeil[] | null, conversationId: string | null, sentenceIndex: number | null, bookId: string | null) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("voice_call_synthesize", { text, requestId, teile }) };
+    return { status: "ok", data: await TAURI_INVOKE("voice_call_synthesize", { text, requestId, teile, conversationId, sentenceIndex, bookId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Hörprobe im Assistenteneditor außerhalb eines Gesprächs.
+ */
+async voiceCallHoerprobe(text: string, requestId: string) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("voice_call_hoerprobe", { text, requestId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -7140,9 +7193,9 @@ async changeMeetingPrepPrefetchSetting(enabled: boolean) : Promise<Result<null, 
     else return { status: "error", error: e  as any };
 }
 },
-async ttsSpeakText(text: string) : Promise<Result<null, string>> {
+async ttsSpeakText(text: string, herkunft: VorleseHerkunft) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_speak_text", { text }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_speak_text", { text, herkunft }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -7246,9 +7299,9 @@ async ttsServerKill() : Promise<Result<string, string>> {
  * Text uebersetzen, ohne ihn abzuspielen. Zwischengespeichert je Text und
  * Sprache; laeuft der Fish-Server, rechnet die Uebersetzung auf der CPU.
  */
-async ttsTranslate(text: string, targetLang: string) : Promise<Result<string, string>> {
+async ttsTranslate(text: string, targetLang: string, pageId: string | null) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_translate", { text, targetLang }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_translate", { text, targetLang, pageId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -7289,9 +7342,9 @@ async readerLiveCancel(sessionId: string, epoch: number) : Promise<boolean> {
  * Live-Zieltext sprechen; wartet bei fehlenden Sätzen. A2b wählt vorher die Zielstimme.
  * Der Aufruf endet am Quellende oder bei Abbruch. Offsets: UTF-16 im Original.
  */
-async ttsLiveSpeak(request: LiveSpeechRequest) : Promise<Result<null, string>> {
+async ttsLiveSpeak(request: LiveSpeechRequest, herkunft: VorleseHerkunft) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_live_speak", { request }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_live_speak", { request, herkunft }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -8130,9 +8183,9 @@ async ttsServerStop() : Promise<Result<null, string>> {
  * Ab einem Satz vorlesen (`only_one`: nur diesen). `char_offset` ist der
  * UTF-16-freie Zeichen-Offset im Text -- das Frontend rechnet ihn um.
  */
-async ttsSpeakTextFrom(text: string, charOffset: number, onlyOne: boolean) : Promise<Result<null, string>> {
+async ttsSpeakTextFrom(text: string, charOffset: number, onlyOne: boolean, herkunft: VorleseHerkunft) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_speak_text_from", { text, charOffset, onlyOne }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_speak_text_from", { text, charOffset, onlyOne, herkunft }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -8144,9 +8197,9 @@ async ttsSpeakTextFrom(text: string, charOffset: number, onlyOne: boolean) : Pro
  * setzen damit "ab Satz n fortsetzen" um, wenn eine andere Wiedergabe die
  * globale Sitzung ersetzt hat.
  */
-async ttsSpeakTextAt(text: string, sentenceIndex: number) : Promise<Result<null, string>> {
+async ttsSpeakTextAt(text: string, sentenceIndex: number, herkunft: VorleseHerkunft) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_speak_text_at", { text, sentenceIndex }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_speak_text_at", { text, sentenceIndex, herkunft }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -8156,9 +8209,9 @@ async ttsSpeakTextAt(text: string, sentenceIndex: number) : Promise<Result<null,
  * Geaenderte Saetze vorab erzeugen (Cache fuellen), ohne Wiedergabe.
  * Kehrt sofort zurueck; Fortschritt kommt ueber `tts-prewarm-progress`.
  */
-async ttsPrewarm(text: string) : Promise<Result<null, string>> {
+async ttsPrewarm(text: string, herkunft: VorleseHerkunft) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_prewarm", { text }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_prewarm", { text, herkunft }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -8176,9 +8229,9 @@ async ttsPrewarmCancel() : Promise<Result<null, string>> {
  * Anlauf fuer den naechsten Buchteil (lva#150): die ersten Saetze still
  * vorberechnen. Kehrt sofort zurueck.
  */
-async ttsPrefetchHead(text: string) : Promise<Result<null, string>> {
+async ttsPrefetchHead(text: string, herkunft: VorleseHerkunft) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_prefetch_head", { text }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_prefetch_head", { text, herkunft }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -8954,6 +9007,17 @@ async libraryCoverFromAudio(id: string) : Promise<Result<LibraryBook, string>> {
 }
 },
 /**
+ * Vorschaubild für die WebView, ausschließlich über die numerische Cover-ID.
+ */
+async libraryCoverPreview(coverId: number, id: string | null) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("library_cover_preview", { coverId, id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Dialog „Cover ändern“ geschlossen: zwischengelegte Vorschau wegräumen.
  */
 async libraryCoverPreviewClear(id: string) : Promise<Result<null, string>> {
@@ -9297,9 +9361,9 @@ async ttsVoicechangeFile(wavPath: string) : Promise<Result<string, string>> {
  * Rueckgabe: der Pfad, der TATSAECHLICH entsteht. Das Format bestimmt die
  * Einstellung `tts_export_format`, nicht die Endung des Zielpfads.
  */
-async ttsSpeakToFile(text: string, outPath: string) : Promise<Result<string, string>> {
+async ttsSpeakToFile(text: string, outPath: string, herkunft: VorleseHerkunft) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_speak_to_file", { text, outPath }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_speak_to_file", { text, outPath, herkunft }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -13385,7 +13449,11 @@ shared: boolean }
  * „das Strengste gewinnt“ zu `min`.
  */
 export type GrantMode = "off" | "ask" | "allow"
-export type Grund = "Diktat" | "Besprechung" | "Vorlesen" | "Anruf"
+export type Grund = "Diktat" | "Besprechung" | "Vorlesen" | "Anruf" | 
+/**
+ * Die App wird gerade beendet, kein Manager-Zustand (nicht in `GRUENDE`).
+ */
+"Beenden"
 /**
  * Ein Kanalzustand fuer die Oberflaeche (`MeetingEvent::Health`).
  * `Recovered` nimmt die Bedingung des Kanals zurueck; `VadUnavailable` und
@@ -17267,8 +17335,16 @@ server_up: boolean }
 export type TuneRequest = { a: string; b: string | null; weight: number; character: number; label: string }
 export type TypingTool = "auto" | "wtype" | "kwtype" | "dotool" | "ydotool" | "xdotool"
 export type Uebernahme = { text: string | null; aufbereitung: Aufbereitung; warnung: string | null }
-export type UpdateGateFehler = { code: "belegt"; grund: Grund } | { code: "update_laeuft" } | { code: "nicht_verfuegbar" }
-export type UpdateGateStatus = { belegt: boolean; installation: boolean; grund?: Grund | null }
+export type UpdateGateFehler = { code: "belegt"; grund: Grund } | { code: "update_laeuft" } | 
+/**
+ * Die Reservierung gehoert einem anderen Versuch.
+ */
+{ code: "anderer_versuch" } | { code: "nicht_verfuegbar" }
+export type UpdateGateStatus = { belegt: boolean; installation: boolean; grund?: Grund | null; 
+/**
+ * Kennung einer Reservierung, die noch nicht installiert. Nur sie laesst sich aufgeben.
+ */
+reserviert?: number | null }
 export type UpdateSpaeter = { version: string; bis: number }
 export type UpdateVerlauf = { spaeter: UpdateSpaeter | null; aktualisiert_auf: string | null }
 /**
@@ -17489,6 +17565,11 @@ size_mb: number }
  * Ergebnis von [`vorlage_anlegen`].
  */
 export type VorlageErgebnis = { template_id: string; meeting_id: string; abschnitte: number }
+/**
+ * Pflichtangabe für jeden Vorleseauftrag. Fehlende Gesprächskennungen
+ * werden als leere Zeichenketten übergeben und lassen nur lokale Stimmen zu.
+ */
+export type VorleseHerkunft = { seite: { page_id: string } } | { recherche: { recherche_id: string } } | { gespraech: { conversation_id: string; request_id: string } } | "frei"
 export type Vorschlag = { nr: number; start: number; ende: number; ortszeit?: Ortszeit | null }
 /**
  * Warum die wartenden Dateien nicht beginnen.

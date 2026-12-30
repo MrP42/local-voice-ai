@@ -53,6 +53,7 @@ export interface BookSideOptions {
 }
 
 export interface BookSide extends ChatSide {
+  readonly bookId: string;
   /** Kennung der laufenden Anfrage, falls eine läuft. */
   activeRequestId(): string | null;
   /** Laufende Anfrage abbrechen (Bereichswechsel, Esc). */
@@ -233,6 +234,7 @@ export function createBookSide(
   };
 
   return {
+    bookId: ctx.bookId,
     async chat(requestId, messages, onSentence) {
       const question =
         [...messages]

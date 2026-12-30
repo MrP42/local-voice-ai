@@ -111,6 +111,7 @@ pub async fn translate_on(
                 log::warn!("Ollama (CPU) lieferte leere Uebersetzung — versuche den ueblichen Weg");
             }
             Ok(None) => log::warn!("Ollama (CPU) ohne Inhalt — versuche den ueblichen Weg"),
+            Err(e) if crate::llm_versand::ist_gesperrt_text(&e) => return Err(e),
             Err(e) => {
                 log::warn!("Ollama (CPU) nicht erreichbar ({e}) — versuche den ueblichen Weg")
             }
@@ -144,6 +145,7 @@ pub async fn translate_on(
             }
             None => Err("Übersetzungsantwort ohne Inhalt".into()),
         },
+        Err(e) if crate::llm_versand::ist_gesperrt_text(&e) => Err(e),
         Err(e) => Err(format!("Übersetzung fehlgeschlagen: {e}")),
     };
     // Ein lokales Ollama-Modell sofort wieder entladen — der Speicher gehört

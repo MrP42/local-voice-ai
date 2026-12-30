@@ -72,7 +72,6 @@ impl Schutz {
         Self::default()
     }
 
-    #[cfg(test)]
     pub fn ist_leer(&self) -> bool {
         self.0.is_empty()
     }

@@ -46,7 +46,8 @@ pub fn service_error_of_youtube(e: &YoutubeError) -> ServiceError {
     match e {
         YoutubeError::Cancelled => ServiceError::Cancelled,
         // Etwas, das der Nutzer erst aendern muss, oder was nie gelingt.
-        YoutubeError::PrivateOff
+        YoutubeError::LocalOnly
+        | YoutubeError::PrivateOff
         | YoutubeError::ToolMissing
         | YoutubeError::ToolOutdated
         | YoutubeError::NoSubtitles

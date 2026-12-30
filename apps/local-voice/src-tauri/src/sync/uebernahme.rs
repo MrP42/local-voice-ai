@@ -619,6 +619,7 @@ fn anlass_von(art: Art) -> &'static str {
 /// Sichern (Phase `entscheidung` → `gesichert`) und umsetzen (`gesichert` → `umgesetzt`),
 /// unter Seiten- und Bibliothekssperre. Gibt die entfernten Fortschrittsschlüssel zurück.
 fn sichern_und_umsetzen(app: &AppHandle, j: &mut Journal) -> Result<Vec<String>, String> {
+    let _schutz = crate::projekte::versandschutz::bibliothek()?;
     let d = data(app)?;
     let _bibliothek = crate::library::sync_lock();
     let _seiten = pages::lock();
@@ -1272,6 +1273,7 @@ fn wiederherstellen_ausfuehren(
     app: &AppHandle,
     j: &mut Journal,
 ) -> Result<kern::Wiederhergestellt, String> {
+    let _schutz = crate::projekte::versandschutz::bibliothek()?;
     let d = data(app)?;
     let name = j.sicherung.clone().ok_or("Journal ohne Sicherung")?;
     let _bibliothek = crate::library::sync_lock();

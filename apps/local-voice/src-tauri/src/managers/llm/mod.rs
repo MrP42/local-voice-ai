@@ -305,7 +305,7 @@ async fn server_busy(server: &LocalLlmServer) -> bool {
     let Some(port) = server.status().port else {
         return false;
     };
-    let Ok(client) = reqwest::Client::builder()
+    let Ok(client) = crate::llm_client::lokaler_client()
         .timeout(std::time::Duration::from_secs(2))
         .build()
     else {

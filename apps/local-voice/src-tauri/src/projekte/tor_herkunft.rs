@@ -1,4 +1,4 @@
-//! Antwortregister des Versandtors (lva#365 P4c-1, Entscheidung E2).
+//! Register für Nutzerfragen und Antworten des Versandtors (lva#365 P4c-1, Entscheidung E2).
 //!
 //! Der Verlauf eines Projektgesprächs kommt bei jedem Turn als Text vom Frontend. Der Kern sieht ihm nicht
 //! an, aus welchem Projektinhalt eine frühere Antwort stammt. Darum trägt das Tor jede **freigegebene**
@@ -6,7 +6,7 @@
 //! bleibt nur im Verlauf, wenn alle ihre Quellen noch gelten. Unbekannte Antworten gelten als entzogen.
 //!
 //! Datei `projekte/ki-herkunft.json` (gerätelokal, unter Unix mit Rechten 0600):
-//! - Je Antwort ein gesalzenes Merkmal (`HMAC-SHA256(salz, normalisierter Text)`), nie Klartext, Titel
+//! - Je Text ein gesalzenes Merkmal (`HMAC-SHA256(salz, normalisierter Text)`), nie Klartext, Titel
 //!   oder Namen. Das Salz gilt je Datei und kommt vom Zufallsgenerator des Betriebssystems.
 //! - Schreiben atomar (eigene Temp-Datei, fsync, Umbenennen) und unter einer Prozess-Sperre. Ein Fehler
 //!   beim Schreiben lässt die bestehende Datei unverändert.
@@ -44,11 +44,15 @@ fn sperren() -> std::sync::MutexGuard<'static, ()> {
     SPERRE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Herkunft einer freigegebenen Antwort.
+/// Herkunft eines Texts. Alte Einträge bezeichnen ausschließlich Antworten.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Eintrag {
     pub gespraech: String,
     pub merkmal: String,
+    #[serde(default)]
+    pub frage: bool,
+    #[serde(default = "alte_antwort")]
+    pub antwort: bool,
     pub projekt: String,
     pub stand: String,
     /// Marken `eintrag:<id>#<h32>` der gelieferten Projektinhalte, vereinigt mit denen der im Verlauf
@@ -64,7 +68,11 @@ pub struct Eintrag {
     pub zeit: i64,
 }
 
-/// Angaben zu einer neu freigegebenen Antwort. Besitzend, damit der Aufruf in `spawn_blocking` laufen
+fn alte_antwort() -> bool {
+    true
+}
+
+/// Angaben zu einem neuen Text. Besitzend, damit der Aufruf in `spawn_blocking` laufen
 /// kann.
 #[derive(Debug, Clone)]
 pub struct Neu {
@@ -316,6 +324,15 @@ impl Register {
     /// Gibt es die Antwort in diesem Gespräch schon, wird ihre Herkunft vereinigt und ihre Klasse zum
     /// Maximum.
     pub fn eintragen(&self, n: Neu) -> Result<(), String> {
+        self.eintragen_als(n, false)
+    }
+
+    /// Die Frage bleibt auch bei Abbruch bekannt. Beide Rollen teilen sich das Klassenmaximum.
+    pub fn frage_eintragen(&self, n: Neu) -> Result<(), String> {
+        self.eintragen_als(n, true)
+    }
+
+    fn eintragen_als(&self, n: Neu, ist_frage: bool) -> Result<(), String> {
         let _g = sperren();
         let mut d = self.zum_aendern()?;
         let m = merkmal(&d.salz, &n.antwort);
@@ -326,7 +343,11 @@ impl Register {
         d.eintraege = rest;
         let (mut inhalte, mut ablage) = (n.inhalte, n.ablage);
         let (mut klasse_projekt, mut klasse_ablage) = (n.klasse_projekt, n.klasse_ablage);
+        let mut frage = ist_frage;
+        let mut antwort = !ist_frage;
         for a in alt {
+            frage |= a.frage;
+            antwort |= a.antwort;
             inhalte = vereinigt(inhalte, a.inhalte);
             ablage = vereinigt(ablage, a.ablage);
             klasse_projekt = klasse_projekt.max(a.klasse_projekt);
@@ -335,6 +356,8 @@ impl Register {
         d.eintraege.push(Eintrag {
             gespraech: n.gespraech,
             merkmal: m,
+            frage,
+            antwort,
             projekt: n.projekt,
             stand: n.stand,
             inhalte: vereinigt(inhalte, Vec::new()),
@@ -355,9 +378,8 @@ impl Register {
         self.entfernen(|e| e.gespraech == gespraech)
     }
 
-    /// Entfernt den Eintrag dieser Antwort in diesem Gespräch (Abbruch nach dem Eintragen). Liefert ihre
-    /// Zahl. Wurde die Antwort mit einem früheren, gleichlautenden Eintrag zusammengeführt, geht auch
-    /// dieser verloren: Die Antwort gilt dann im Verlauf als unbekannt und wird verworfen (fail-closed).
+    /// Nimmt die Antwort bei Abbruch zurück. Eine gleichlautende Frage behält die höchste Klasse
+    /// und alle Marken. Die Antwort gilt auch bei früheren gleichlautenden Antworten als unbekannt.
     pub fn antwort_vergessen(&self, gespraech: &str, antwort: &str) -> Result<usize, String> {
         let _g = sperren();
         let mut d = match lesen_roh(&self.ordner) {
@@ -366,10 +388,15 @@ impl Register {
             Roh::Unlesbar => return Err(UNLESBAR.into()),
         };
         let m = merkmal(&d.salz, antwort);
-        let vorher = d.eintraege.len();
-        d.eintraege
-            .retain(|e| !(e.gespraech == gespraech && e.merkmal == m));
-        let entfernt = vorher - d.eintraege.len();
+        let mut entfernt = 0;
+        d.eintraege.retain_mut(|e| {
+            if e.gespraech != gespraech || e.merkmal != m || !e.antwort {
+                return true;
+            }
+            entfernt += 1;
+            e.antwort = false;
+            e.frage
+        });
         if entfernt > 0 {
             schreiben(&self.ordner, &d)?;
         }
@@ -507,7 +534,7 @@ mod tests {
         let d = tmp();
         let r = Register::neu(d.path());
         // Direkt über die Datei füllen: MAX_EINTRAEGE Schreibvorgänge wären zu langsam.
-        r.eintragen(neu("g1", "erste", "prj_a")).unwrap();
+        r.frage_eintragen(neu("g1", "erste", "prj_a")).unwrap();
         let mut datei: Datei =
             serde_json::from_slice(&fs::read(d.path().join(DATEI)).unwrap()).unwrap();
         let vorlage = datei.eintraege[0].clone();
@@ -517,14 +544,38 @@ mod tests {
             datei.eintraege.push(e);
         }
         fs::write(d.path().join(DATEI), serde_json::to_vec(&datei).unwrap()).unwrap();
-        r.eintragen(neu("g1", "neueste", "prj_a")).unwrap();
+        r.frage_eintragen(neu("g1", "neueste", "prj_a")).unwrap();
         let b = r.laden().unwrap();
         assert_eq!(b.anzahl(), MAX_EINTRAEGE);
-        assert!(b.finden("g1", "neueste").is_some());
+        assert!(b.finden("g1", "neueste").unwrap().frage);
         assert!(
             b.finden("g1", "erste").is_none(),
             "älteste fällt zuerst heraus"
         );
+    }
+
+    #[test]
+    fn gleichlautende_frage_und_antwort_teilen_die_hoechste_klasse() {
+        let d = tmp();
+        let r = Register::neu(d.path());
+        let mut a = neu("g1", "Gleicher Text", "prj_a");
+        a.klasse_projekt = Klasse::Personal;
+        a.inhalte = vec!["eintrag:a".into()];
+        r.eintragen(a).unwrap();
+        r.frage_eintragen(neu("g1", "Gleicher  Text", "prj_a"))
+            .unwrap();
+        let b = r.laden().unwrap();
+        assert_eq!(b.anzahl(), 1);
+        let e = b.finden("g1", "Gleicher Text").unwrap();
+        assert!(e.frage && e.antwort);
+        assert_eq!(e.klasse_projekt, Klasse::Personal);
+        assert_eq!(e.inhalte, ["eintrag:a"]);
+        assert_eq!(r.antwort_vergessen("g1", "Gleicher Text").unwrap(), 1);
+        let b = r.laden().unwrap();
+        let e = b.finden("g1", "Gleicher Text").unwrap();
+        assert!(e.frage && !e.antwort);
+        assert_eq!(e.klasse_projekt, Klasse::Personal);
+        assert_eq!(r.gespraech_vergessen("g1").unwrap(), 1);
     }
 
     #[test]
