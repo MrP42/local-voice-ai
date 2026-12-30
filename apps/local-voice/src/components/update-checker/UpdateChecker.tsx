@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { check } from "@tauri-apps/plugin-updater";
@@ -18,8 +18,10 @@ import { useUpdatePolling } from "./useUpdatePolling";
 import {
   beginUpdateInstallation,
   downloadUpdate,
+  offeneFreigabe,
+  pruefeOffeneFreigabe,
   releaseUpdateInstallation,
-  retryPendingRelease,
+  sucheVerwaisteReservierung,
 } from "./updateInstallation";
 import { compareVersions, promptDue } from "./updatePolicy";
 
@@ -105,10 +107,33 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
   const settingsLoaded = !isLoading && settings !== null;
   const updateChecksEnabled = settings?.update_checks_enabled ?? false;
 
+  // Bleibt stehen, bis die Reservierung gelöst ist: solange startet keine Aufnahme (lva#1377).
+  // Die Meldung trägt deren Kennung, eine neuere hat eine andere.
+  const freigabeOffen = useSyncExternalStore(offeneFreigabe.abonnieren, offeneFreigabe.lesen);
+  useEffect(() => {
+    if (freigabeOffen === null) return;
+    toast.error(t("footer.releaseFailed.title"), {
+      id: `lv-update-release-${freigabeOffen}`,
+      duration: Infinity,
+      description: t("footer.releaseFailed.description"),
+      action: {
+        label: t("footer.releaseFailed.retry"),
+        onClick: (event) => {
+          // Sonst schließt der Klick die Meldung auch dann, wenn es wieder scheitert.
+          event.preventDefault();
+          void releaseUpdateInstallation(freigabeOffen);
+        },
+      },
+    });
+  }, [freigabeOffen, t]);
+  useEffect(() => {
+    if (freigabeOffen === null) return;
+    return () => void toast.dismiss(`lv-update-release-${freigabeOffen}`);
+  }, [freigabeOffen]);
+
   const upToDateTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
   const isManualCheckRef = useRef(false);
   const groesseBekanntRef = useRef(false);
-  const freigabeMeldungRef = useRef<string | null>(null);
 
   useEffect(() => {
     installAbort.current = new AbortController();
@@ -117,8 +142,11 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
     const unlisten = listen<{ belegt: boolean }>("lv-update-gate", ({ payload }) => {
       revision++;
       if (alive) setGateBelegt(payload.belegt);
+      void pruefeOffeneFreigabe();
     });
+    const suche = new AbortController();
     void unlisten.then(async () => {
+      void sucheVerwaisteReservierung(suche.signal);
       const seen = revision;
       const status = await commands.updateGateStatus().catch(() => null);
       if (alive && seen === revision) setGateBelegt(status?.status !== "ok" || (status.data?.belegt ?? true));
@@ -133,6 +161,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
     }).catch(() => setVerlauf(null));
     return () => {
       alive = false;
+      suche.abort();
       installAbort.current.abort();
       void unlisten.then((fn) => fn());
     };
@@ -292,40 +321,13 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
     });
   };
 
-  /** Bleibt stehen, bis die Sperre gelöst ist: solange startet keine Aufnahme. */
-  const meldeFreigabe = (frei: boolean) => {
-    // Nur die gezeigte Meldung schließen, jede mit eigener Kennung: sonner
-    // schließt erst im nächsten Bild und träfe sonst eine gleich folgende.
-    if (frei) {
-      if (freigabeMeldungRef.current) toast.dismiss(freigabeMeldungRef.current);
-      freigabeMeldungRef.current = null;
-      return;
-    }
-    freigabeMeldungRef.current ??= crypto.randomUUID();
-    toast.error(t("footer.releaseFailed.title"), {
-      id: freigabeMeldungRef.current,
-      duration: Infinity,
-      description: t("footer.releaseFailed.description"),
-      action: {
-        label: t("footer.releaseFailed.retry"),
-        onClick: (event) => {
-          // Sonst schließt der Klick die Meldung auch dann, wenn es wieder scheitert.
-          event.preventDefault();
-          void retryPendingRelease().then(meldeFreigabe);
-        },
-      },
-    });
-  };
-
   const installLocalUpdate = async () => {
     if (!localUpdate || selbstupdateGesperrt || installingRef.current) return;
     installingRef.current = true;
-    let ownsGate = false;
+    let versuch: number | null = null;
     try {
       setIsInstalling(true);
-      await beginUpdateInstallation(localUpdate.version, installAbort.current.signal);
-      ownsGate = true;
-      meldeFreigabe(true);
+      versuch = await beginUpdateInstallation(localUpdate.version, installAbort.current.signal);
       if (installAbort.current.signal.aborted) throw new Error("update_abgebrochen");
       const result = await commands.localUpdateInstall(localUpdate.path);
       if (result.status === "error") {
@@ -338,7 +340,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
       if (!installAbort.current.signal.aborted)
         meldeInstallationFehler(() => void installLocalUpdateRef.current());
     } finally {
-      if (ownsGate) meldeFreigabe(await releaseUpdateInstallation());
+      if (versuch !== null) await releaseUpdateInstallation(versuch);
       installingRef.current = false;
       setIsInstalling(false);
     }
@@ -355,7 +357,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
     setDownloadProgress(0);
     groesseBekanntRef.current = false;
 
-    let ownsGate = false;
+    let versuch: number | null = null;
     let candidate: Awaited<ReturnType<typeof check>> = null;
     let paket: Resource | null = null;
     try {
@@ -391,21 +393,20 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
       // Herunterladen darf während einer Aufnahme laufen, Installieren beendet
       // die App: erst nach dem Ende der Aufnahme (lva#869).
       setInstallPhase("warten");
-      await beginUpdateInstallation(update.version, installAbort.current.signal);
-      ownsGate = true;
-      meldeFreigabe(true);
+      versuch = await beginUpdateInstallation(update.version, installAbort.current.signal);
       setInstallPhase("installieren");
       if (installAbort.current.signal.aborted) throw new Error("update_abgebrochen");
       // Ab hier gehört die Sperre dem Kern: er löst sie, wenn die Installation endet.
       const installed = await commands.updateInstallRun(
         update.rid,
         paket.rid,
+        versuch,
         update.version,
       );
       if (installed.status === "error") throw new Error(installed.error);
       await relaunch();
     } catch {
-      if (ownsGate) meldeFreigabe(await releaseUpdateInstallation());
+      if (versuch !== null) await releaseUpdateInstallation(versuch);
       console.error("Failed to install update");
       if (!installAbort.current.signal.aborted)
         meldeInstallationFehler(() => void installUpdateRef.current(confirmedVersion));

@@ -21,49 +21,126 @@ export async function downloadUpdate(
   }
 }
 
-/** Eine Freigabe der Installationssperre ist gescheitert und steht noch aus. */
-let freigabeOffen = false;
-let freigabe: Promise<boolean> | null = null;
+/** So lange wartet ein Freigabeversuch höchstens auf den Kern. */
+const FREIGABE_FRIST_MS = 5_000;
+/** Nach dem Laden: So lange darf eine fremde Reservierung bestehen, ohne dass sie auffällt. */
+const FREMDE_FRIST_MS = 3_000;
 
-const freigeben = async (): Promise<boolean> => {
+const warte = (ms: number) =>
+  new Promise<null>((resolve) => {
+    setTimeout(resolve, ms, null);
+  });
+
+/** Ergebnis oder `null` bei Fehler und nach Ablauf der Frist. */
+const mitFrist = <T>(antwort: Promise<T>): Promise<T | null> =>
+  Promise.race([antwort.catch(() => null), warte(FREIGABE_FRIST_MS)]);
+
+/** Kennung der Reservierung, deren Freigabe aussteht (lva#1377). */
+let offen: number | null = null;
+const beobachter = new Set<() => void>();
+const freigaben = new Map<number, Promise<boolean>>();
+let eigene: number | null = null;
+
+const setzeOffen = (versuch: number | null) => {
+  if (offen === versuch) return;
+  offen = versuch;
+  beobachter.forEach((melde) => melde());
+};
+/** Betrifft nur diese Kennung: eine späte Antwort ändert nichts an einer neueren. */
+const erledigt = (versuch: number) => {
+  if (offen === versuch) setzeOffen(null);
+};
+
+/** Für `useSyncExternalStore`: die Reservierung, vor der gewarnt werden muss. */
+export const offeneFreigabe = {
+  abonnieren: (melde: () => void) => {
+    beobachter.add(melde);
+    return () => void beobachter.delete(melde);
+  },
+  lesen: () => offen,
+};
+
+/** Reservierung laut Kern; `undefined`, wenn er nicht antwortet. */
+const reserviert = async (): Promise<number | null | undefined> => {
+  const status = await mitFrist(commands.updateGateStatus());
+  return status?.status === "ok" ? (status.data.reserviert ?? null) : undefined;
+};
+
+const freigeben = async (versuch: number): Promise<boolean> => {
   // Ein zweiter Versuch sofort: ein einzelner Aussetzer soll niemanden aufhalten.
-  for (let versuch = 0; versuch < 2; versuch++) {
-    const result = await commands.updateInstallAbort().catch(() => null);
-    if (result?.status === "ok") {
-      freigabeOffen = false;
+  for (let i = 0; i < 2; i++) {
+    const result = await mitFrist(commands.updateInstallAbort(versuch));
+    if (
+      result?.status === "ok" ||
+      // Abgelaufen und neu vergeben, oder ihr Installer läuft und löst sie selbst.
+      result?.error.code === "anderer_versuch" ||
+      result?.error.code === "update_laeuft"
+    ) {
+      erledigt(versuch);
       return true;
     }
   }
+  // Vielleicht kam nur die Antwort nicht an.
+  const stand = await reserviert();
+  if (stand !== undefined && stand !== versuch) {
+    erledigt(versuch);
+    return true;
+  }
   console.error("update_release_failed");
-  freigabeOffen = true;
+  setzeOffen(versuch);
   return false;
 };
 
 /**
- * Installationssperre im Kern lösen und das Ergebnis prüfen (lva#1377). `false`:
- * sie besteht noch, Aufnahme, Vorlesen und Anruf bleiben gesperrt.
+ * Eigene Reservierung aufgeben und das Ergebnis prüfen. `false`: sie besteht noch, Aufnahme,
+ * Vorlesen und Anruf bleiben gesperrt, und `offeneFreigabe` nennt sie.
  */
-export function releaseUpdateInstallation(): Promise<boolean> {
-  freigabe ??= freigeben().finally(() => {
-    freigabe = null;
-  });
-  return freigabe;
+export function releaseUpdateInstallation(versuch: number): Promise<boolean> {
+  let laufend = freigaben.get(versuch);
+  if (!laufend) {
+    laufend = freigeben(versuch).finally(() => freigaben.delete(versuch));
+    freigaben.set(versuch, laufend);
+  }
+  return laufend;
 }
 
-/** Wie oben, aber nur, wenn eine Freigabe aussteht: nie die Sperre einer neuen Installation. */
-export const retryPendingRelease = async (): Promise<boolean> =>
-  !freigabeOffen || releaseUpdateInstallation();
+/** Nach jeder Änderung der Sperre: Die Warnung endet, wenn der Kern sie nicht mehr kennt. */
+export async function pruefeOffeneFreigabe(): Promise<void> {
+  const versuch = offen;
+  if (versuch === null) return;
+  const stand = await reserviert();
+  if (stand !== undefined && stand !== versuch) erledigt(versuch);
+}
 
-/** Listener zuerst, dann atomar versuchen: auch ein fruehes Frei-Event geht nicht verloren. */
+/** Nach dem Laden der Seite: eine Reservierung, die niemand mehr weiterführt, sichtbar machen. */
+export async function sucheVerwaisteReservierung(
+  signal: AbortSignal,
+): Promise<void> {
+  const versuch = await reserviert();
+  if (!versuch) return;
+  // Ein zweites Fenster reserviert unmittelbar vor dem Installieren: das ist gleich vorbei.
+  await warte(FREMDE_FRIST_MS);
+  if (signal.aborted || versuch === eigene) return;
+  if ((await reserviert()) === versuch && !signal.aborted) setzeOffen(versuch);
+}
+
+/** Ergebnis ist die Kennung der Reservierung. Listener zuerst, dann atomar versuchen: auch ein fruehes Frei-Event geht nicht verloren. */
 export async function beginUpdateInstallation(
   version: string,
   signal: AbortSignal,
-): Promise<void> {
-  if (!(await retryPendingRelease())) throw new Error("update_freigabe");
-  return waitForUpdateGate(
+): Promise<number> {
+  if (offen !== null && !(await releaseUpdateInstallation(offen))) {
+    throw new Error("update_freigabe");
+  }
+  let versuch = 0;
+  await waitForUpdateGate(
     async () => {
       const result = await commands.updateInstallBegin(version);
-      if (result.status === "ok") return "ok";
+      if (result.status === "ok") {
+        versuch = result.data;
+        eigene = versuch;
+        return "ok";
+      }
       if (result.error.code !== "belegt") throw new Error(result.error.code);
       return "belegt";
     },
@@ -73,4 +150,5 @@ export async function beginUpdateInstallation(
       }),
     signal,
   );
+  return versuch;
 }

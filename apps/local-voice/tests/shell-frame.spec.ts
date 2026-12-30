@@ -24,7 +24,9 @@ async function setup(page: Page, theme: "light" | "dark") {
       __LV_ONLINE_VERSION?: string;
       __LV_INSTALL_FAIL?: boolean;
       __LV_DOWNLOAD_FAIL?: boolean;
-      __LV_ABORT_FAIL?: boolean;
+      /** Freigabe: Fehler, keine Antwort oder erst auf `__antworte()`. */
+      __LV_ABORT?: "fehler" | "stumm" | "spaet";
+      __antworte?: () => void;
       __LV_UPDATED?: string;
       __lvEmit: (event: string, payload: unknown) => void;
     };
@@ -35,6 +37,45 @@ async function setup(page: Page, theme: "light" | "dark") {
         }
       }
     };
+    // Die Sperre wie `Gate` in update_gate.rs, je Versuch eine Kennung. Sie übersteht wie der Kern
+    // ein Neuladen der Seite. `kern` spricht auch für ein zweites Fenster.
+    type Tor = { zuletzt: number; inst: { versuch: number; version: string; bestaetigt: boolean } | null };
+    const tor = {
+      lies: (): Tor => JSON.parse(sessionStorage.getItem("test.tor") ?? '{"zuletzt":0,"inst":null}'),
+      setze: (neu: Partial<Tor>) => {
+        sessionStorage.setItem("test.tor", JSON.stringify({ ...tor.lies(), ...neu }));
+        updateState.__lvEmit("lv-update-gate", kern.status());
+      },
+    };
+    const kern = {
+      status: () => {
+        const { inst } = tor.lies();
+        return { belegt: !!inst || (updateState.__LV_REC ?? false), installation: !!inst, reserviert: inst && !inst.bestaetigt ? inst.versuch : undefined };
+      },
+      /** Beginn einer Aufnahme: `false`, solange die Sperre besteht. */
+      aufnahme: () => !tor.lies().inst,
+      begin: (version: string) => {
+        if (updateState.__LV_REC) throw { code: "belegt", grund: "Diktat" };
+        const { zuletzt, inst } = tor.lies();
+        if (inst) throw { code: "update_laeuft" };
+        tor.setze({ zuletzt: zuletzt + 1, inst: { versuch: zuletzt + 1, version, bestaetigt: false } });
+        return zuletzt + 1;
+      },
+      bestaetigen: (versuch: number, version: string) => {
+        const { inst } = tor.lies();
+        if (inst?.versuch !== versuch || inst.version !== version || inst.bestaetigt) throw "update_sperre";
+        tor.setze({ inst: { ...inst, bestaetigt: true } });
+      },
+      aufgeben: (versuch: number) => {
+        const { inst } = tor.lies();
+        if (inst && inst.versuch !== versuch) throw { code: "anderer_versuch" };
+        if (inst?.bestaetigt) throw { code: "update_laeuft" };
+        tor.setze({ inst: null });
+      },
+      /** Ende des Installers oder Ablauf der zehn Minuten. */
+      frei: () => tor.setze({ inst: null }),
+    };
+    Object.assign(window, { __kern: kern });
     const settings: Record<string, unknown> = {
       onboarding_completed: true,
       app_language: "de",
@@ -85,7 +126,7 @@ async function setup(page: Page, theme: "light" | "dark") {
             return id;
           }
           if (cmd === "plugin:event|unlisten") { listeners.delete(args?.eventId as number); return null; }
-          if (cmd === "update_gate_status") return { belegt: updateState.__LV_REC ?? false };
+          if (cmd === "update_gate_status") return kern.status();
           if (cmd === "update_verlauf") return { spaeter: JSON.parse(localStorage.getItem("test.update_spaeter") ?? "null"), aktualisiert_auf: updateState.__LV_UPDATED ?? null };
           if (cmd === "update_spaeter") {
             localStorage.setItem("test.update_spaeter", JSON.stringify(args));
@@ -93,11 +134,17 @@ async function setup(page: Page, theme: "light" | "dark") {
           }
           if (cmd === "update_install_begin") {
             calls.push([cmd, args]);
-            if (updateState.__LV_REC) throw { code: "belegt", grund: "Diktat" };
+            return kern.begin(args?.version as string);
+          }
+          if (cmd === "update_install_abort") {
+            calls.push([cmd, args]);
+            if (updateState.__LV_ABORT === "fehler") throw { code: "nicht_verfuegbar" };
+            if (updateState.__LV_ABORT === "stumm") return new Promise(() => {});
+            kern.aufgeben(args?.versuch as number);
+            if (updateState.__LV_ABORT === "spaet") return new Promise((antwort) => { updateState.__antworte = () => antwort(null); });
             return null;
           }
-          if (cmd === "update_install_abort" && updateState.__LV_ABORT_FAIL) { calls.push([cmd, args]); throw { code: "nicht_verfuegbar" }; }
-          if (cmd === "update_install_abort" || cmd === "plugin:process|restart") { calls.push([cmd, args]); return null; }
+          if (cmd === "plugin:process|restart") { calls.push([cmd, args]); return null; }
           if (cmd === "plugin:updater|check") {
             calls.push([cmd, args]);
             return updateState.__LV_ONLINE_VERSION ? { rid: 1, currentVersion: "0.21.30", version: updateState.__LV_ONLINE_VERSION, body: "- Synthetische Aenderung", rawJson: {} } : null;
@@ -111,7 +158,12 @@ async function setup(page: Page, theme: "light" | "dark") {
           // Wie im Kern: bestätigen, installieren und danach in jedem Fall die Sperre lösen.
           if (cmd === "update_install_run") {
             calls.push([cmd, args]);
-            if (updateState.__LV_INSTALL_FAIL) throw "update_install";
+            kern.bestaetigen(args?.versuch as number, args?.version as string);
+            try {
+              if (updateState.__LV_INSTALL_FAIL) throw "update_install";
+            } finally {
+              kern.frei();
+            }
             return null;
           }
           if (cmd === "get_selected_model") return "";
@@ -138,6 +190,10 @@ async function setup(page: Page, theme: "light" | "dark") {
     });
   }, theme);
 }
+
+/** Lässt die Sperre im Kern eine Aufnahme zu? */
+const aufnahmeMoeglich = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __kern: { aufnahme: () => boolean } }).__kern.aufnahme());
 
 const callsOf = (page: Page) =>
   page.evaluate(() => (window as unknown as { __calls: [string, unknown][] }).__calls);
@@ -663,10 +719,11 @@ for (const fail of [false, true]) {
     expect(calls.lastIndexOf("update_install_begin")).toBeLessThan(calls.indexOf("update_install_run"));
     // Bestätigen, Installieren und Lösen der Sperre ist ein einziger Kernaufruf (lva#1375).
     expect((await callsOf(page)).filter(([c]) => c === "update_install_run")).toEqual([
-      ["update_install_run", { rid: 1, paket: 2, version: "0.31.0" }],
+      ["update_install_run", { rid: 1, paket: 2, versuch: 1, version: "0.31.0" }],
     ]);
     expect(calls.filter((c) => c.startsWith("plugin:updater|") && c !== "plugin:updater|check")).toEqual([]);
     expect(calls.includes("plugin:process|restart")).toBe(!fail);
+    if (fail) await expect.poll(() => aufnahmeMoeglich(page)).toBe(true);
   });
 }
 
@@ -720,48 +777,172 @@ test("Update: Downloadfehler zeigt Toast, Erneut versuchen startet genau eine In
   expect(calls2.filter((c) => c === "update_install_run")).toHaveLength(1);
 });
 
-// lva#1377: Eine gescheiterte Freigabe blieb unbemerkt, und bis zum Neustart startete keine Aufnahme mehr.
-for (const weg of ["online", "lokal"] as const) {
-  test(`Update (${weg}): gescheiterte Freigabe bleibt sichtbar und lässt sich ohne Neustart nachholen`, async ({ page }) => {
-    await setup(page, "light");
-    if (weg === "lokal") await angebot(page);
-    await page.addInitScript((online) => {
-      Object.assign(window, { __LV_ABORT_FAIL: true, ...(online && { __LV_ONLINE: true, __LV_ONLINE_VERSION: "0.31.0", __LV_INSTALL_FAIL: true }) });
-    }, weg === "online");
-    await page.goto("/");
-    await page.getByTestId("update-install").click();
-    const loesen = page.getByRole("button", { name: "Sperre lösen" });
-    const anzahl = async (cmd: string) => (await callsOf(page)).filter(([c]) => c === cmd).length;
-    await expect(loesen).toBeVisible();
-    const vorher = await anzahl("update_install_abort");
-    // Wieder gescheitert: die Meldung bleibt stehen.
-    await loesen.click();
-    await expect.poll(() => anzahl("update_install_abort")).toBeGreaterThan(vorher);
-    await page.waitForTimeout(500);
-    await expect(loesen).toBeVisible();
-    const zuletzt = await anzahl("update_install_abort");
-    await page.evaluate(() => { Object.assign(window, { __LV_ABORT_FAIL: false }); });
-    await loesen.click();
-    await expect(loesen).toHaveCount(0);
-    expect(await anzahl("update_install_abort")).toBe(zuletzt + 1);
-    expect(await anzahl("update_install_begin")).toBe(1);
-  });
+// lva#1377: Eine gescheiterte Freigabe blieb unbemerkt, solange startete keine Aufnahme. Die Sperre
+// entsteht hier wie im Kern; `kern` spielt auch das zweite Fenster und den Ablauf der Frist.
+type Kern = {
+  aufnahme: () => boolean;
+  status: () => { reserviert?: number };
+  begin: (version: string) => number;
+  bestaetigen: (versuch: number, version: string) => void;
+  aufgeben: (versuch: number) => void;
+  frei: () => void;
+};
+type Fenster = { __kern: Kern; __LV_ABORT?: string; __antworte: () => void };
+const reserviert = (page: Page) => page.evaluate(() => (window as unknown as Fenster).__kern.status().reserviert ?? null);
+const freigabeAntwort = (page: Page, art?: string) => page.evaluate((art) => { (window as unknown as Fenster).__LV_ABORT = art; }, art);
+const abbrueche = async (page: Page) =>
+  (await callsOf(page)).filter(([c]) => c === "update_install_abort").map(([, args]) => (args as { versuch: number }).versuch);
+const loesen = (page: Page) => page.getByRole("button", { name: "Sperre lösen" });
+
+/** Der lokale Weg: reserviert, zeigt den Ordner und gibt wieder auf. `art` bestimmt, wie das scheitert. */
+async function haengendeSperre(page: Page, art: "fehler" | "stumm") {
+  await setup(page, "light");
+  await angebot(page);
+  await page.goto("/");
+  await freigabeAntwort(page, art);
+  await page.getByTestId("update-install").click();
+  await expect(loesen(page)).toBeVisible({ timeout: 20_000 });
+  expect(await reserviert(page)).toBe(1);
+  expect(await aufnahmeMoeglich(page)).toBe(false);
 }
 
-test("Update: ein neuer Versuch löst zuerst die hängende Sperre", async ({ page }) => {
+test("Update: gescheiterte Freigabe bleibt sichtbar und lässt sich ohne Neustart nachholen", async ({ page }) => {
+  await haengendeSperre(page, "fehler");
+  expect(await abbrueche(page)).toEqual([1, 1]);
+  // Wieder gescheitert: die Meldung bleibt stehen.
+  await loesen(page).click();
+  await expect.poll(() => abbrueche(page)).toEqual([1, 1, 1, 1]);
+  await page.waitForTimeout(500);
+  await expect(loesen(page)).toBeVisible();
+  expect(await aufnahmeMoeglich(page)).toBe(false);
+  await freigabeAntwort(page);
+  await loesen(page).click();
+  await expect(loesen(page)).toHaveCount(0);
+  expect(await abbrueche(page)).toEqual([1, 1, 1, 1, 1]);
+  expect(await aufnahmeMoeglich(page)).toBe(true);
+});
+
+test("Update: ein einzelner Aussetzer der Freigabe löst sich von selbst", async ({ page }) => {
   await setup(page, "light");
-  await page.addInitScript(() => { Object.assign(window, { __LV_ONLINE: true, __LV_ONLINE_VERSION: "0.31.0", __LV_INSTALL_FAIL: true, __LV_ABORT_FAIL: true }); });
+  await angebot(page);
   await page.goto("/");
+  await freigabeAntwort(page, "stumm");
   await page.getByTestId("update-install").click();
-  const loesen = page.getByRole("button", { name: "Sperre lösen" });
-  await expect(loesen).toBeVisible();
+  await expect.poll(() => abbrueche(page)).toEqual([1]);
+  await freigabeAntwort(page);
+  await expect.poll(() => abbrueche(page), { timeout: 10_000 }).toEqual([1, 1]);
+  await expect.poll(() => aufnahmeMoeglich(page)).toBe(true);
+  await expect(loesen(page)).toHaveCount(0);
+});
+
+test("Update: bleibt die Antwort des Kerns aus, endet jeder Freigabeversuch nach einer Frist", async ({ page }) => {
+  await haengendeSperre(page, "stumm");
+  expect(await abbrueche(page)).toEqual([1, 1]);
+  await freigabeAntwort(page);
+  await loesen(page).click();
+  await expect(loesen(page)).toHaveCount(0);
+  expect(await aufnahmeMoeglich(page)).toBe(true);
+});
+
+test("Update: läuft die Reservierung im Kern ab, verschwindet die Meldung", async ({ page }) => {
+  await haengendeSperre(page, "fehler");
+  await page.evaluate(() => (window as unknown as Fenster).__kern.frei());
+  await expect(loesen(page)).toHaveCount(0);
+  expect(await aufnahmeMoeglich(page)).toBe(true);
+});
+
+test("Update: zwei Fenster, die alte Kennung trifft nie die Installation des anderen", async ({ page }) => {
+  await haengendeSperre(page, "fehler");
+  // Die alte Sperre läuft ab, Fenster B reserviert und installiert. Die Meldung an dieses Fenster geht verloren.
+  await page.evaluate(() => {
+    sessionStorage.setItem("test.tor", JSON.stringify({ zuletzt: 2, inst: { versuch: 2, version: "0.31.0", bestaetigt: false } }));
+    (window as unknown as Fenster).__LV_ABORT = undefined;
+  });
+  await loesen(page).click();
+  await expect(loesen(page)).toHaveCount(0);
+  expect((await abbrueche(page)).at(-1)).toBe(1);
+  expect(await reserviert(page)).toBe(2);
+  // Auch die laufende Installation bleibt geschützt, mit fremder wie mit eigener Kennung.
+  const abgewiesen = await page.evaluate(() => {
+    const { __kern: kern } = window as unknown as Fenster;
+    kern.bestaetigen(2, "0.31.0");
+    return [1, 2].map((versuch) => {
+      try {
+        kern.aufgeben(versuch);
+        return "gelöst";
+      } catch (e) {
+        return (e as { code: string }).code;
+      }
+    });
+  });
+  expect(abgewiesen).toEqual(["anderer_versuch", "update_laeuft"]);
+  expect(await aufnahmeMoeglich(page)).toBe(false);
+});
+
+test("Update: eine späte Antwort schließt keine neuere Meldung", async ({ page }) => {
+  await haengendeSperre(page, "fehler");
+  await freigabeAntwort(page, "spaet");
+  await loesen(page).click();
+  // Der Kern hat gelöst, nur die Antwort fehlt noch. Seine Meldung schließt die alte Warnung.
+  await expect(loesen(page)).toHaveCount(0);
+  await freigabeAntwort(page, "fehler");
+  await page.getByTestId("footer-version").click();
+  await page.getByTestId("update-install").click();
+  await expect(loesen(page)).toBeVisible();
+  expect(await reserviert(page)).toBe(2);
+  await page.evaluate(() => (window as unknown as Fenster).__antworte());
+  await page.waitForTimeout(500);
+  await expect(loesen(page)).toBeVisible();
+  await freigabeAntwort(page);
+  await loesen(page).click();
+  await expect(loesen(page)).toHaveCount(0);
+  expect((await abbrueche(page)).at(-1)).toBe(2);
+  expect(await aufnahmeMoeglich(page)).toBe(true);
+});
+
+test("Update: nach dem Neuladen erscheint die Warnung wieder und löst die alte Reservierung", async ({ page }) => {
+  await haengendeSperre(page, "fehler");
+  await page.reload();
+  await expect(loesen(page)).toBeVisible({ timeout: 10_000 });
+  await loesen(page).click();
+  await expect(loesen(page)).toHaveCount(0);
+  expect(await abbrueche(page)).toEqual([1]);
+  expect(await aufnahmeMoeglich(page)).toBe(true);
+});
+
+test("Update: nach dem Neuladen keine Warnung, wenn nichts oder ein Installer läuft", async ({ page }) => {
+  await setup(page, "light");
+  await page.goto("/");
+  await expect(page.getByTestId("footer-version")).toBeVisible();
+  await page.evaluate(() => {
+    const { __kern: kern } = window as unknown as Fenster;
+    kern.bestaetigen(kern.begin("0.31.0"), "0.31.0");
+  });
+  await page.reload();
+  await expect(page.getByTestId("footer-version")).toBeVisible();
+  await page.waitForTimeout(4_000);
+  await expect(loesen(page)).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as Fenster).__kern.frei());
+  await page.reload();
+  await expect(page.getByTestId("footer-version")).toBeVisible();
+  await page.waitForTimeout(4_000);
+  await expect(loesen(page)).toHaveCount(0);
+  expect(await abbrueche(page)).toEqual([]);
+});
+
+test("Update: ein neuer Versuch löst zuerst die hängende Sperre", async ({ page }) => {
+  await haengendeSperre(page, "fehler");
+  await freigabeAntwort(page);
   const vorher = (await callsOf(page)).length;
-  await page.evaluate(() => { Object.assign(window, { __LV_INSTALL_FAIL: false, __LV_ABORT_FAIL: false }); });
-  await page.locator("[data-sonner-toast]").getByRole("button", { name: "Erneut versuchen" }).click();
-  await expect.poll(async () => (await callsOf(page)).some(([c]) => c === "plugin:process|restart")).toBe(true);
-  const danach = (await callsOf(page)).slice(vorher).map(([c]) => c).filter((c) => c.startsWith("update_install"));
-  expect(danach).toEqual(["update_install_abort", "update_install_begin", "update_install_run"]);
-  await expect(loesen).toHaveCount(0);
+  await page.getByTestId("footer-version").click();
+  await page.getByTestId("update-install").click();
+  await expect.poll(async () => (await callsOf(page)).slice(vorher).filter(([c]) => c.startsWith("update_install")).map(([c, args]) => [c, (args as { versuch?: number }).versuch])).toEqual([
+    ["update_install_abort", 1],
+    ["update_install_begin", undefined],
+    ["update_install_abort", 2],
+  ]);
+  await expect(loesen(page)).toHaveCount(0);
+  expect(await aufnahmeMoeglich(page)).toBe(true);
 });
 
 test("Update H3: geaenderte Version verlangt neue Bestaetigung", async ({ page }) => {
