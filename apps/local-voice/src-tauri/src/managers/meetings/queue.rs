@@ -647,28 +647,108 @@ pub enum RemoveOutcome {
     NotInQueue,
 }
 
+/// lva#1280: Versuche der Buchsteuerung bei belegter Datenbank (zusammen
+/// hoechstens rund 0,2 s Wartezeit, nie unter der State-Sperre).
+const CONTROL_BUSY_ATTEMPTS: u32 = 8;
+const CONTROL_BUSY_FIRST_DELAY: Duration = Duration::from_millis(2);
+const CONTROL_BUSY_MAX_DELAY: Duration = Duration::from_millis(64);
+
+#[cfg(test)]
+thread_local! {
+    /// Testhaken: laeuft einmal in der Wartezeit zwischen zwei Versuchen.
+    static BETWEEN_CONTROL_ATTEMPTS: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Begrenzt wiederholen, solange ein Versuch an belegter Datenbank scheitert, bevor
+/// er etwas gespeichert hat. Gewartet wird ohne gehaltene State-Sperre.
+fn busy_retry<T>(mut attempt: impl FnMut() -> Result<T, ControlFailure>) -> Result<T, String> {
+    let mut delay = CONTROL_BUSY_FIRST_DELAY;
+    let mut n = 1;
+    loop {
+        match attempt() {
+            Ok(v) => return Ok(v),
+            Err(ControlFailure::Busy(_)) if n < CONTROL_BUSY_ATTEMPTS => {
+                std::thread::sleep(delay);
+                #[cfg(test)]
+                BETWEEN_CONTROL_ATTEMPTS.with(|hook| hook.borrow_mut().take().map(|f| f()));
+                delay = (delay * 2).min(CONTROL_BUSY_MAX_DELAY);
+                n += 1;
+            }
+            Err(ControlFailure::Busy(e)) | Err(ControlFailure::Other(e)) => return Err(e),
+        }
+    }
+}
+
+/// `Busy` nur, solange nichts gespeichert ist: dann darf wiederholt werden.
+enum ControlFailure {
+    Busy(String),
+    Other(String),
+}
+
+impl ControlFailure {
+    fn from_store(e: anyhow::Error) -> Self {
+        if super::dsp::is_busy_error(&e) {
+            Self::Busy(e.to_string())
+        } else {
+            Self::Other(e.to_string())
+        }
+    }
+}
+
 impl ImportQueue {
     /// Buchsteuerung unter derselben Sperre wie Claim/Start. Die Persistenz
     /// gilt schon, wenn der JobHandle waehrend Prepare noch nicht existiert.
+    ///
+    /// lva#1280: Die Sperre nimmt nur nicht wartende SQLite-Versuche. Trifft
+    /// der Klick den Hintergrundtakt (`queue_prune`), ist die Datenbank kurz
+    /// belegt. Vor dem Commit ist dann nichts gespeichert; der Versuch wird
+    /// begrenzt wiederholt, die Wartezeit liegt ausserhalb der Sperre.
     pub fn control_audiobooks(
         &self,
         ids: &[String],
         state: &str,
         keep: bool,
     ) -> Result<(), String> {
+        let mut seen = None;
+        busy_retry(|| self.control_audiobooks_once(ids, state, keep, &mut seen))
+    }
+
+    /// `seen` haelt den Steuerstand des ersten Versuchs. Jede Aenderung an
+    /// `desired_state` und `generation` laeuft hier unter der State-Sperre und
+    /// zaehlt `control_version` noch in derselben Sperre hoch. Hat in der
+    /// Wartezeit eine andere Steuerung gespeichert, war sie die spaetere
+    /// Entscheidung: die Wiederholung schreibt dann nichts.
+    fn control_audiobooks_once(
+        &self,
+        ids: &[String],
+        state: &str,
+        keep: bool,
+        seen: &mut Option<u64>,
+    ) -> Result<(), ControlFailure> {
         let mut st = self.inner.lock();
+        match *seen {
+            Some(version) if version != st.control_version => {
+                return Err(ControlFailure::Other("audiobook_control_changed".into()));
+            }
+            Some(_) => {}
+            None => *seen = Some(st.control_version),
+        }
         let store = self.inner.deps.store.nonblocking();
         for id in ids {
-            if super::rerun_state::read(&store, id)?.is_some() {
-                return Err("partial_rerun".into());
+            if super::rerun_state::read_checked(&store, id)
+                .map_err(ControlFailure::from_store)?
+                .is_some()
+            {
+                return Err(ControlFailure::Other("partial_rerun".into()));
             }
             if state == "running" && st.running.contains_key(id) {
                 let failed = store
                     .get_meeting(id)
-                    .map_err(|e| e.to_string())?
+                    .map_err(ControlFailure::from_store)?
                     .is_some_and(|m| matches!(m.status.as_str(), "failed" | "cancelled"));
                 if failed {
-                    return Err("job_stopping".into());
+                    return Err(ControlFailure::Other("job_stopping".into()));
                 }
             }
         }
@@ -681,7 +761,7 @@ impl ImportQueue {
                         .is_some_and(|run| run.stop_requested.load(Ordering::Acquire))
             })
         {
-            return Err("job_stopping".into());
+            return Err(ControlFailure::Other("job_stopping".into()));
         }
         store
             .audiobook_set_state_active(
@@ -690,7 +770,7 @@ impl ImportQueue {
                 keep,
                 &st.running.keys().cloned().collect::<Vec<_>>(),
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(ControlFailure::from_store)?;
         st.control_version = st.control_version.wrapping_add(1);
         for id in ids {
             match state {
@@ -701,13 +781,10 @@ impl ImportQueue {
                     let _ = self.inner.deps.jobs.resume(id);
                 }
                 "cancelled" => {
+                    // Nicht laufende Teile hat die Transaktion schon verworfen (lva#1402).
                     if let Some(run) = st.running.get(id) {
                         run.stop_requested.store(true, Ordering::Release);
                         let _ = self.inner.deps.jobs.stop(id);
-                    } else {
-                        store
-                            .audiobook_discard_cancelled(id)
-                            .map_err(|e| e.to_string())?;
                     }
                 }
                 _ => {}
@@ -847,15 +924,31 @@ impl ImportQueue {
     }
 
     /// Nimmt eine wartende Datei heraus oder stoppt die laufende.
+    ///
+    /// lva#1280: Das Herausnehmen schreibt unter derselben State-Sperre wie die
+    /// Buchsteuerung und zaehlt `control_version` mit. Eine aeltere Wiederholung
+    /// von [`Self::control_audiobooks`] reiht den Teil danach nicht wieder ein.
     pub fn remove(&self, meeting_id: &str) -> Result<RemoveOutcome, String> {
         let deps = &self.inner.deps;
-        let outcome = match deps
-            .store
-            .queue_cancel_waiting(meeting_id)
-            .map_err(|e| format!("queue_remove_failed: {e}"))?
-        {
+        let store = deps.store.nonblocking();
+        let cancelled = busy_retry(|| {
+            let mut st = self.inner.lock();
+            let outcome = store.queue_cancel_waiting(meeting_id).map_err(|e| {
+                let msg = format!("queue_remove_failed: {e}");
+                if super::dsp::is_busy_error(&e) {
+                    ControlFailure::Busy(msg)
+                } else {
+                    ControlFailure::Other(msg)
+                }
+            })?;
+            if matches!(outcome, CancelWaiting::Cancelled) {
+                st.control_version = st.control_version.wrapping_add(1);
+                st.clear_defer(meeting_id);
+            }
+            Ok(outcome)
+        })?;
+        let outcome = match cancelled {
             CancelWaiting::Cancelled => {
-                self.inner.lock().clear_defer(meeting_id);
                 (deps.state_event)(meeting_id, "cancelled");
                 RemoveOutcome::Cancelled
             }
@@ -2669,6 +2762,261 @@ mod tests {
             .control_audiobooks(&[book.clone()], "cancelled", false)
             .unwrap();
         assert!(r.store.audiobook_claim("book", &[(book, 0)]).is_err());
+    }
+
+    /// lva#1280: Der Klick trifft eine kurz belegte Datenbank (wie beim
+    /// Hintergrundtakt `queue_prune`). Er darf nicht verloren gehen.
+    #[test]
+    fn control_retries_briefly_busy_database_before_commit() {
+        let r = rig(RigOptions {
+            manual_ticks: true,
+            ..RigOptions::default()
+        });
+        r.recording.store(true, Ordering::SeqCst);
+        let book = r.add_part("synthetic", None);
+        let holder = r.store.get_connection().unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                held_rx.recv().unwrap();
+                std::thread::sleep(Duration::from_millis(20));
+                holder.execute_batch("COMMIT;").unwrap();
+            });
+            held_tx.send(()).unwrap();
+            r.queue
+                .control_audiobooks(&[book.clone()], "cancelled", false)
+                .unwrap();
+        });
+        assert_eq!(r.status(&book), "cancelled");
+        assert_eq!(
+            r.store
+                .audiobook_control(&book)
+                .unwrap()
+                .unwrap()
+                .desired_state,
+            "cancelled"
+        );
+    }
+
+    /// Codex 8216137497: Ein Fortsetzen trifft die belegte Datenbank, in
+    /// seiner Wartezeit speichert ein Abbruch. Die Wiederholung darf das Buch
+    /// nicht wieder auf "running" setzen.
+    fn resume_retry_after_cancel_in_the_wait(parts: usize) {
+        let r = rig(RigOptions {
+            manual_ticks: true,
+            ..RigOptions::default()
+        });
+        r.recording.store(true, Ordering::SeqCst);
+        let ids: Vec<String> = (0..parts)
+            .map(|i| r.add_part(&format!("synthetic{i}"), None))
+            .collect();
+        r.queue.control_audiobooks(&ids, "paused", true).unwrap();
+        let holder = r.store.get_connection().unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        let (waiting_tx, waiting_rx) = std::sync::mpsc::channel::<()>();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let resumed = std::thread::scope(|s| {
+            let worker = s.spawn(|| {
+                BETWEEN_CONTROL_ATTEMPTS.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move || {
+                        waiting_tx.send(()).unwrap();
+                        go_rx.recv().unwrap();
+                    }));
+                });
+                r.queue.control_audiobooks(&ids, "running", true)
+            });
+            waiting_rx.recv().unwrap();
+            holder.execute_batch("COMMIT;").unwrap();
+            r.queue
+                .control_audiobooks(&ids, "cancelled", false)
+                .unwrap();
+            go_tx.send(()).unwrap();
+            worker.join().unwrap()
+        });
+        assert_eq!(resumed.unwrap_err(), "audiobook_control_changed");
+        for id in &ids {
+            assert_eq!(
+                r.store
+                    .audiobook_control(id)
+                    .unwrap()
+                    .unwrap()
+                    .desired_state,
+                "cancelled"
+            );
+            assert_eq!(r.status(id), "cancelled");
+        }
+        assert!(r
+            .store
+            .queue_rows()
+            .unwrap()
+            .iter()
+            .all(|row| !ids.contains(&row.meeting_id)));
+    }
+
+    /// Codex zu b16446dd: Ein Entfernen aus der Warteschlange in der Wartezeit
+    /// zaehlt mit. Die aeltere Wiederholung reiht den Teil nicht wieder ein.
+    #[test]
+    fn retried_resume_keeps_a_removal_from_the_queue_in_the_wait() {
+        let r = rig(RigOptions {
+            manual_ticks: true,
+            ..RigOptions::default()
+        });
+        r.recording.store(true, Ordering::SeqCst);
+        let ids: Vec<String> = (0..2)
+            .map(|i| r.add_part(&format!("synthetic{i}"), None))
+            .collect();
+        r.queue.control_audiobooks(&ids, "paused", true).unwrap();
+        let waiting = |id: &String| {
+            r.store
+                .queue_rows()
+                .unwrap()
+                .iter()
+                .any(|row| &row.meeting_id == id && row.state == "waiting")
+        };
+        assert!(waiting(&ids[0]));
+        let holder = r.store.get_connection().unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        let (waiting_tx, waiting_rx) = std::sync::mpsc::channel::<()>();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let resumed = std::thread::scope(|s| {
+            let worker = s.spawn(|| {
+                BETWEEN_CONTROL_ATTEMPTS.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move || {
+                        waiting_tx.send(()).unwrap();
+                        go_rx.recv().unwrap();
+                    }));
+                });
+                r.queue.control_audiobooks(&ids, "running", true)
+            });
+            waiting_rx.recv().unwrap();
+            holder.execute_batch("COMMIT;").unwrap();
+            assert_eq!(r.queue.remove(&ids[0]).unwrap(), RemoveOutcome::Cancelled);
+            go_tx.send(()).unwrap();
+            worker.join().unwrap()
+        });
+        assert_eq!(resumed.unwrap_err(), "audiobook_control_changed");
+        assert!(!waiting(&ids[0]), "entfernter Teil wieder eingereiht");
+        assert_eq!(r.status(&ids[0]), "cancelled");
+    }
+
+    /// lva#1402: Verwerfen eines mehrteiligen Buchs ist mit dem Abbruch eine
+    /// Transaktion. Scheitert es an einem Teil, bleibt kein Teil halb verworfen
+    /// und kein Abbruch gespeichert; gelingt es, ist jeder Teil verworfen.
+    #[test]
+    fn discard_of_every_part_commits_with_the_cancel_or_not_at_all() {
+        let r = rig(RigOptions {
+            manual_ticks: true,
+            ..RigOptions::default()
+        });
+        r.recording.store(true, Ordering::SeqCst);
+        let ids: Vec<String> = (0..3)
+            .map(|i| r.add_part(&format!("synthetic{i}"), None))
+            .collect();
+        r.queue.control_audiobooks(&ids, "paused", true).unwrap();
+        let conn = r.store.get_connection().unwrap();
+        conn.execute("UPDATE audiobook_control SET next_sample = 160", [])
+            .unwrap();
+        let cursor = |id: &String| -> Option<i64> {
+            conn.query_row(
+                "SELECT next_sample FROM audiobook_control WHERE meeting_id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        let desired = |id: &String| {
+            r.store
+                .audiobook_control(id)
+                .unwrap()
+                .unwrap()
+                .desired_state
+        };
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER reject_discard BEFORE UPDATE OF next_sample ON audiobook_control
+             WHEN NEW.meeting_id = '{}' AND NEW.next_sample = 0
+             BEGIN SELECT RAISE(ABORT, 'synthetic'); END;",
+            ids[1]
+        ))
+        .unwrap();
+        assert!(r
+            .queue
+            .control_audiobooks(&ids, "cancelled", false)
+            .is_err());
+        for id in &ids {
+            assert_eq!(desired(id), "paused", "{id}");
+            assert_eq!(cursor(id), Some(160), "{id}");
+        }
+        conn.execute_batch("DROP TRIGGER reject_discard;").unwrap();
+        r.queue
+            .control_audiobooks(&ids, "cancelled", false)
+            .unwrap();
+        for id in &ids {
+            assert_eq!(desired(id), "cancelled", "{id}");
+            assert_eq!(cursor(id), Some(0), "{id}");
+            assert_eq!(r.status(id), "cancelled", "{id}");
+        }
+    }
+
+    #[test]
+    fn retried_resume_keeps_a_cancel_saved_in_the_wait() {
+        resume_retry_after_cancel_in_the_wait(1);
+    }
+
+    #[test]
+    fn retried_resume_keeps_a_cancel_saved_in_the_wait_for_every_part() {
+        resume_retry_after_cancel_in_the_wait(3);
+    }
+
+    /// Bleibt die Datenbank belegt, endet der Versuch begrenzt mit einem
+    /// Fehler, ohne etwas zu speichern und ohne die State-Sperre zu halten.
+    #[test]
+    fn control_gives_up_on_lasting_busy_without_holding_state() {
+        let r = rig(RigOptions {
+            manual_ticks: true,
+            ..RigOptions::default()
+        });
+        r.recording.store(true, Ordering::SeqCst);
+        let book = r.add_part("synthetic", None);
+        let before = r.status(&book);
+        let holder = r.store.get_connection().unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        let done = AtomicBool::new(false);
+        let mut free_while_waiting = false;
+        let started = Instant::now();
+        let result = std::thread::scope(|s| {
+            let worker = s.spawn(|| {
+                let out = r
+                    .queue
+                    .control_audiobooks(&[book.clone()], "cancelled", false);
+                done.store(true, Ordering::SeqCst);
+                out
+            });
+            while !done.load(Ordering::SeqCst) {
+                if r.queue.inner.state.try_lock().is_ok() {
+                    free_while_waiting = true;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            worker.join().unwrap()
+        });
+        assert!(result.unwrap_err().contains("locked"));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(free_while_waiting);
+        holder.execute_batch("ROLLBACK;").unwrap();
+        assert_eq!(r.status(&book), before);
+        assert_ne!(
+            r.store
+                .audiobook_control(&book)
+                .unwrap()
+                .unwrap()
+                .desired_state,
+            "cancelled"
+        );
+        r.queue
+            .control_audiobooks(&[book.clone()], "cancelled", false)
+            .unwrap();
+        assert_eq!(r.status(&book), "cancelled");
     }
 
     #[test]

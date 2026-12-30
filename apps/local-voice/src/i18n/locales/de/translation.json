@@ -10597,6 +10597,7 @@
       "done_other": "{{count}} Titel bereinigt."
     },
     "drm": "„{{name}}“ ist mit Audible-DRM geschützt und kann nicht importiert werden. Verwende eine DRM-freie Fassung (MP3, M4B).",
+    "resumeChanged": "Das Hörbuch wurde inzwischen geändert, etwa abgebrochen. Es wurde nichts neu gestartet; der aktuelle Stand ist geladen.",
     "addedParts": "„{{title}}“ mit {{count}} Teilen hinzugefügt.",
     "attachedParts": "{{count}} Teile an „{{title}}“ angehängt.",
     "addRest": "{{count}} weitere Dateien werden danach aufgenommen",
