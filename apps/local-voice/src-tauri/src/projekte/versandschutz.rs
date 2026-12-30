@@ -19,6 +19,8 @@ static APP: OnceLock<Option<AppHandle>> = OnceLock::new();
 // Auch die Kommandozeile braucht das Profil, bevor die Projektverwaltung startet.
 static PROFIL: OnceLock<(AppHandle, PathBuf)> = OnceLock::new();
 static PROFILSTAND: AtomicU64 = AtomicU64::new(0);
+static ONLINE_ABBRUCH: tokio::sync::Notify = tokio::sync::Notify::const_new();
+static ONLINE_LESER: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn profil_installieren(app: &AppHandle) {
     if let Ok(pfad) = crate::portable::resolve_app_data(app, crate::settings::SETTINGS_STORE_PATH) {
@@ -26,8 +28,26 @@ pub(crate) fn profil_installieren(app: &AppHandle) {
     }
 }
 
-pub(crate) fn profil_gewechselt() {
+pub(crate) fn profil_gewechselt() -> Result<RwLockWriteGuard<'static, ()>, String> {
     PROFILSTAND.fetch_add(1, Ordering::SeqCst);
+    ONLINE_ABBRUCH.notify_waiters();
+    synchron_schreiben()
+}
+
+// Nur Open Library weicht synchronen Schreibern. Die Sprachmodellwege
+// behalten ihre bisherige Sperre und ihre bisherigen Abbruchbedingungen.
+pub(crate) struct OnlineLeser;
+
+impl Drop for OnlineLeser {
+    fn drop(&mut self) {
+        ONLINE_LESER.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub(crate) fn online_leser() -> (OnlineLeser, impl std::future::Future<Output = ()>) {
+    let abbruch = ONLINE_ABBRUCH.notified();
+    ONLINE_LESER.fetch_add(1, Ordering::SeqCst);
+    (OnlineLeser, abbruch)
 }
 
 #[cfg(test)]
@@ -42,7 +62,7 @@ pub(crate) fn profilstand() -> Option<u64> {
     let stand = PROFILSTAND.load(Ordering::SeqCst);
     #[cfg(test)]
     if let Some(pfad) = TESTPROFIL.with(|p| p.borrow().clone()) {
-        return (!crate::mcp::read_ki_sperre(&pfad).ganz_gesperrt()).then_some(0);
+        return (!crate::mcp::read_ki_sperre(&pfad).ganz_gesperrt()).then_some(stand);
     }
     let Some((app, pfad)) = PROFIL.get() else {
         #[cfg(test)]
@@ -92,14 +112,28 @@ pub(crate) async fn bibliothek_schreiben() -> RwLockWriteGuard<'static, ()> {
     schreiben().await
 }
 
-/// Synchrone Dateibefehle nehmen die Sperre vor den Bibliotheks- und Seitensperren.
-/// Auf einem Laufzeitthread darf ein wartender Schreiber den Leser nicht blockieren.
-pub(crate) fn bibliothek() -> Result<RwLockWriteGuard<'static, ()>, String> {
-    let guard = if tokio::runtime::Handle::try_current().is_ok() {
-        SPERRE.try_write().map_err(|_| gesperrt().alte_textform())?
-    } else {
-        SPERRE.blocking_write()
+fn synchron_schreiben() -> Result<RwLockWriteGuard<'static, ()>, String> {
+    if let Ok(guard) = SPERRE.try_write() {
+        return Ok(guard);
+    }
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return Ok(SPERRE.blocking_write());
     };
+    if ONLINE_LESER.load(Ordering::SeqCst) != 0
+        && handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+    {
+        // Der Laufzeitthread muss die abgebrochenen Futures weiter ausführen können.
+        return Ok(tokio::task::block_in_place(|| SPERRE.blocking_write()));
+    }
+    SPERRE.try_write().map_err(|_| gesperrt().alte_textform())
+}
+
+/// Synchrone Dateibefehle nehmen die Sperre vor den Bibliotheks- und Seitensperren.
+pub(crate) fn bibliothek() -> Result<RwLockWriteGuard<'static, ()>, String> {
+    if ONLINE_LESER.load(Ordering::SeqCst) != 0 {
+        ONLINE_ABBRUCH.notify_waiters();
+    }
+    let guard = synchron_schreiben()?;
     FASSUNG.fetch_add(1, Ordering::Relaxed);
     Ok(guard)
 }

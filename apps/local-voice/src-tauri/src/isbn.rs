@@ -135,7 +135,7 @@ pub async fn isbn_lookup(isbn: String) -> Result<Option<IsbnBook>, String> {
     if !response.status().is_success() {
         return Err(format!("Open Library antwortete mit {}", response.status()));
     }
-    let body = response.text().await.map_err(|_| OFFLINE)?;
+    let body = response.text().await?;
     parse_open_library(&isbn, &body)
 }
 

@@ -3032,6 +3032,14 @@ pub(crate) fn schreiben_in(
     if let Some(e) = error {
         log::error!("{e}");
     }
+    let _profil = if art == Schreibart::Richtlinie
+        && kundenprofil_streng(alt.as_ref().and_then(|v| v.get(KEY_COMPLIANCE_PROFILE)))
+            != settings.compliance_profile
+    {
+        Some(crate::projekte::versandschutz::profil_gewechselt()?)
+    } else {
+        None
+    };
     // G9a-2 (Codex #583 Fixrunde 2): Richtlinie fuer KI-Clients zuerst in den Spiegel der
     // Besprechungsdatenbank. Weichen Spiegel und Datei ab, gibt der MCP-Server nichts aus;
     // unveraendert schreibt der Spiegel nichts. Eine Richtlinienaenderung ohne Spiegel unterbleibt.
@@ -3040,12 +3048,6 @@ pub(crate) fn schreiben_in(
         if art == Schreibart::Richtlinie {
             return Err(e);
         }
-    }
-    if art == Schreibart::Richtlinie
-        && kundenprofil_streng(alt.as_ref().and_then(|v| v.get(KEY_COMPLIANCE_PROFILE)))
-            != settings.compliance_profile
-    {
-        crate::projekte::versandschutz::profil_gewechselt();
     }
     // Erst speichern, dann die Version veroeffentlichen (Sperre haelt der Aufrufer; Reihenfolge der
     // Sperren: `app_context::berechtigung`).

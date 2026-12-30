@@ -1068,10 +1068,110 @@ use crate::projekte::versandschutz::{profilstand, Nachweis};
 const LOCAL_ONLY: &str = "library_online_blocked_local_only";
 const PROJECT: &str = "library_online_blocked_project";
 
+// Freie Metadatentreffer werden erst bei der Übernahme ins Buch gebunden.
+// Der Abdruck enthält keine lesbaren Suchwerte. Die Übernahme ist einmalig.
+struct CoverTreffer {
+    buch: Option<String>,
+    cover: i64,
+    uebernahme: Option<[u8; 32]>,
+}
+
+static TREFFER: Mutex<std::collections::VecDeque<CoverTreffer>> =
+    Mutex::new(std::collections::VecDeque::new());
+
+fn cover_merken(buch: Option<&str>, cover: i64, uebernahme: Option<[u8; 32]>) {
+    let mut treffer = TREFFER.lock().unwrap_or_else(|e| e.into_inner());
+    eintragen(&mut treffer, buch, cover, uebernahme);
+}
+
+fn eintragen(
+    treffer: &mut std::collections::VecDeque<CoverTreffer>,
+    buch: Option<&str>,
+    cover: i64,
+    uebernahme: Option<[u8; 32]>,
+) {
+    treffer.retain(|t| t.buch.as_deref() != buch || t.cover != cover || t.uebernahme != uebernahme);
+    if treffer.len() == 512 {
+        treffer.pop_front();
+    }
+    treffer.push_back(CoverTreffer {
+        buch: buch.map(str::to_owned),
+        cover,
+        uebernahme,
+    });
+}
+
+fn abdruck(titel: &str, autoren: &[String], isbn: Option<&str>) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(titel.len().to_le_bytes());
+    hash.update(titel.as_bytes());
+    hash.update(autoren.len().to_le_bytes());
+    for autor in autoren {
+        hash.update(autor.len().to_le_bytes());
+        hash.update(autor.as_bytes());
+    }
+    hash.update(isbn.unwrap_or_default().as_bytes());
+    hash.finalize().into()
+}
+
+fn trefferabdruck(hit: &MetadataCandidate) -> [u8; 32] {
+    abdruck(&hit.title, &hit.authors, hit.isbn.as_deref())
+}
+
+fn cover_uebernehmen(buch: &LibraryBook) {
+    if buch.metadata_source.as_deref() != Some("openlibrary") {
+        return;
+    }
+    // Der Metadaten-Dialog behält vorhandene Autoren und ISBN bei fehlenden Angaben.
+    let mut abdruecke = Vec::new();
+    for autoren in [buch.authors.as_slice(), &[]] {
+        for isbn in [buch.isbn.as_deref(), None] {
+            abdruecke.push(abdruck(&buch.title, autoren, isbn));
+        }
+    }
+    let mut treffer = TREFFER.lock().unwrap_or_else(|e| e.into_inner());
+    let mut uebernommen = Vec::new();
+    for t in treffer.iter_mut() {
+        if t.uebernahme.is_some_and(|a| abdruecke.contains(&a)) {
+            t.uebernahme = None;
+            uebernommen.push(t.cover);
+        }
+    }
+    for cover in uebernommen {
+        eintragen(&mut treffer, Some(&buch.id), cover, None);
+    }
+}
+
+fn cover_erlaubt(buch: Option<(&Path, &str)>, cover: i64) -> bool {
+    let id = buch.map(|(_, id)| id);
+    let bekannt = TREFFER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|t| t.buch.as_deref() == id && t.cover == cover);
+    let Some((dir, id)) = buch else {
+        return bekannt;
+    };
+    #[derive(Deserialize)]
+    struct Eintrag {
+        #[serde(flatten)]
+        buch: LibraryBook,
+        cover_id: Option<i64>,
+    }
+    let Some(eintrag) = std::fs::read(dir.join("buch.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Eintrag>(&raw).ok())
+    else {
+        return false;
+    };
+    eintrag.buch.id == id && (bekannt || eintrag.cover_id == Some(cover))
+}
+
 #[derive(Clone, Copy)]
 enum Herkunft<'a> {
     Frei,
-    Buch(&'a Path, &'a str),
+    Cover(Option<(&'a Path, &'a str)>, i64),
     Suche(&'a Path, &'a LibraryBook),
     Isbn(&'a Path, &'a str, &'a str),
 }
@@ -1092,8 +1192,8 @@ impl Herkunft<'_> {
         profilstand().ok_or(LOCAL_ONLY)?;
         let mut gebundene_isbn = false;
         let nachweis = match self {
-            Self::Frei => Nachweis::ohne(),
-            Self::Buch(_, id) => Nachweis::buch(id),
+            Self::Frei | Self::Cover(None, _) => Nachweis::ohne(),
+            Self::Cover(Some((_, id)), _) => Nachweis::buch(id),
             Self::Isbn(dir, id, isbn) => {
                 let nachweis = Nachweis::buch(id);
                 gebundene_isbn = isbn_passt(dir, id, isbn);
@@ -1105,13 +1205,17 @@ impl Herkunft<'_> {
             }
             Self::Suche(_, buch) => Nachweis::buch(&buch.id),
         };
+        #[cfg(test)]
+        if TESTDIENSTE.try_with(|_| ()).is_ok() {
+            std::future::pending::<()>().await;
+        }
         let ergebnis = nachweis.pruefen().await;
         profilstand().ok_or(LOCAL_ONLY)?;
         let guard = ergebnis.map_err(|_| PROJECT)?;
         // Die Anfrage muss noch zu genau den gespeicherten Suchwerten gehören.
         let gueltig = match self {
             Self::Frei => true,
-            Self::Buch(dir, id) => read_book(dir).is_some_and(|b| b.id == id),
+            Self::Cover(buch, cover) => cover_erlaubt(buch, cover),
             Self::Isbn(dir, id, isbn) if gebundene_isbn => isbn_passt(dir, id, isbn),
             Self::Isbn(dir, id, _) => read_book(dir).is_some_and(|b| b.id == id),
             Self::Suche(dir, buch) => read_book(dir).is_some_and(|b| {
@@ -1140,22 +1244,119 @@ fn ziel_erlaubt(url: &url::Url, cover: bool) -> bool {
     match (cover, url.host_str()) {
         (false, Some("openlibrary.org")) => true,
         (true, Some("covers.openlibrary.org")) => url.path().starts_with("/b/"),
-        (true, Some("archive.org")) => url.path().starts_with("/download/"),
+        (true, Some("archive.org")) => url
+            .path()
+            .strip_prefix("/download/")
+            .is_some_and(|pfad| !pfad.is_empty()),
         // Dorthin reicht archive.org weiter, der Rechnername wechselt (geprüft 30.12.2026).
-        (true, Some(host)) => host.ends_with(".us.archive.org"),
+        (true, Some(host)) => {
+            host.strip_prefix("ia")
+                .and_then(|s| s.strip_suffix(".us.archive.org"))
+                .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                && url.path() != "/"
+        }
         _ => false,
+    }
+}
+
+struct Zieldns;
+
+fn oeffentlich(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => {
+            let [a, b, ..] = ip.octets();
+            a != 0
+                && a < 224
+                && !(a == 100 && (64..=127).contains(&b))
+                && !ip.is_private()
+                && !ip.is_loopback()
+                && !ip.is_link_local()
+        }
+        std::net::IpAddr::V6(ip) => {
+            if let Some(v4) = ip.to_ipv4() {
+                return oeffentlich(v4.into());
+            }
+            // Nur globales Unicast, ohne 6to4 und Teredo.
+            let [a, b, ..] = ip.segments();
+            a & 0xe000 == 0x2000 && a != 0x2002 && (a, b) != (0x2001, 0)
+        }
+    }
+}
+
+fn gepruefte_adressen(
+    adressen: impl Iterator<Item = std::net::SocketAddr>,
+) -> std::io::Result<reqwest::dns::Addrs> {
+    let adressen: Vec<_> = adressen.collect();
+    if adressen.is_empty() || adressen.iter().any(|a| !oeffentlich(a.ip())) {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(Box::new(adressen.into_iter()))
+}
+
+impl reqwest::dns::Resolve for Zieldns {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let adressen = tokio::net::lookup_host((name.as_str(), 0)).await?;
+            Ok(gepruefte_adressen(adressen)?)
+        })
+    }
+}
+
+fn profil_pruefen(stand: u64) -> Result<(), String> {
+    if profilstand() == Some(stand) {
+        Ok(())
+    } else {
+        Err(LOCAL_ONLY.into())
+    }
+}
+
+async fn online<T>(
+    stand: u64,
+    auftrag: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    let mut timer = tokio::time::interval(std::time::Duration::from_millis(100));
+    tokio::pin!(auftrag);
+    loop {
+        tokio::select! {
+            biased;
+            _ = timer.tick() => profil_pruefen(stand)?,
+            result = &mut auftrag => {
+                profil_pruefen(stand)?;
+                return result;
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Antwort {
+    response: reqwest::Response,
+    stand: u64,
+}
+
+impl Antwort {
+    pub(crate) fn status(&self) -> reqwest::StatusCode {
+        self.response.status()
+    }
+
+    pub(crate) async fn text(self) -> Result<String, String> {
+        online(self.stand, async {
+            self.response.text().await.map_err(|_| OFFLINE.into())
+        })
+        .await
     }
 }
 
 #[cfg(test)]
 tokio::task_local! {
     pub(crate) static TESTZIEL: url::Url;
+    static TESTDIENSTE: ();
 }
 
 pub(crate) async fn open_library_get(
     adresse: &str,
     query: &[(&str, String)],
-) -> Result<reqwest::Response, String> {
+) -> Result<Antwort, String> {
     abruf(adresse, query, Herkunft::Frei).await
 }
 
@@ -1163,7 +1364,17 @@ async fn abruf(
     adresse: &str,
     query: &[(&str, String)],
     herkunft: Herkunft<'_>,
-) -> Result<reqwest::Response, String> {
+) -> Result<Antwort, String> {
+    let stand = profilstand().ok_or(LOCAL_ONLY)?;
+    online(stand, abruf_mit_profil(adresse, query, herkunft, stand)).await
+}
+
+async fn abruf_mit_profil(
+    adresse: &str,
+    query: &[(&str, String)],
+    herkunft: Herkunft<'_>,
+    stand: u64,
+) -> Result<Antwort, String> {
     let mut url = url::Url::parse(adresse).map_err(|_| OFFLINE)?;
     let cover = url.host_str() == Some("covers.openlibrary.org");
     if !query.is_empty() {
@@ -1174,7 +1385,7 @@ async fn abruf(
         if !ziel_erlaubt(&url, cover) {
             return Err(OFFLINE.into());
         }
-        profilstand().ok_or(LOCAL_ONLY)?;
+        profil_pruefen(stand)?;
         #[cfg(test)]
         let ziel = TESTZIEL
             .try_with(|base| {
@@ -1186,27 +1397,36 @@ async fn abruf(
             .unwrap_or_else(|_| url.clone());
         #[cfg(not(test))]
         let ziel = url.clone();
-        let builder = crate::netz::proxy::client_fuer(ziel.as_str())
-            .await
+        // Ein Proxy könnte den Zielnamen selbst und damit ungeprüft auflösen.
+        let builder = reqwest::Client::builder()
+            .no_proxy()
+            .dns_resolver(std::sync::Arc::new(Zieldns))
             .redirect(reqwest::redirect::Policy::none())
             .user_agent("LocalVoiceAI (Bibliothek; Metadaten und Cover)");
         let client = builder.build().map_err(|_| OFFLINE)?;
-        let guard = herkunft.pruefen().await?;
+        let (leser, abbruch) = crate::projekte::versandschutz::online_leser();
+        tokio::pin!(abbruch);
+        let guard = tokio::select! {
+            biased;
+            _ = &mut abbruch => return Err(PROJECT.into()),
+            ergebnis = herkunft.pruefen() => ergebnis?,
+        };
         let rest = frist
             .checked_duration_since(tokio::time::Instant::now())
             .ok_or(OFFLINE)?;
-        profilstand().ok_or(LOCAL_ONLY)?;
-        // Die Lesesperre hält Schreiber auf, deshalb höchstens fünf Sekunden bis zu den Headern.
-        let response = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            client.get(ziel).timeout(rest).send(),
-        )
-        .await
-        .map_err(|_| OFFLINE)?
-        .map_err(|_| OFFLINE)?;
+        let anfrage = client.get(ziel).timeout(rest);
+        profil_pruefen(stand)?;
+        let response = tokio::select! {
+            biased;
+            _ = &mut abbruch => return Err(PROJECT.into()),
+            ergebnis = tokio::time::timeout(std::time::Duration::from_secs(5), anfrage.send()) => {
+                ergebnis.map_err(|_| OFFLINE)?.map_err(|_| OFFLINE)?
+            }
+        };
         drop(guard);
+        drop(leser);
         if !response.status().is_redirection() {
-            return Ok(response);
+            return Ok(Antwort { response, stand });
         }
         if hop == 4 {
             break;
@@ -1216,6 +1436,18 @@ async fn abruf(
             .get(reqwest::header::LOCATION)
             .and_then(|v| v.to_str().ok())
             .ok_or(OFFLINE)?;
+        let roh = location.trim_start_matches(|c: char| c.is_ascii_whitespace());
+        let autoritaet = roh
+            .split_once("://")
+            .map(|(_, rest)| rest)
+            .or_else(|| roh.strip_prefix("//"));
+        if autoritaet.is_some_and(|s| {
+            s.split(['/', '?', '#'])
+                .next()
+                .is_some_and(|a| a.contains('@'))
+        }) {
+            return Err(OFFLINE.into());
+        }
         url = url.join(location).map_err(|_| OFFLINE)?;
     }
     Err(OFFLINE.into())
@@ -1547,7 +1779,9 @@ pub(crate) fn save_locked(app: AppHandle, book: LibraryBook) -> Result<LibraryBo
     seiten_einlagern(&root, &book.id);
     // Eigener Code: geschrieben, aber nicht wieder lesbar. Die Oberfläche räumt dann
     // nichts auf, was das Buch schon verweisen kann (lva#1284).
-    read_book(&dir).ok_or_else(|| SAVED_UNREADABLE.into())
+    let saved = read_book(&dir).ok_or(SAVED_UNREADABLE)?;
+    cover_uebernehmen(&saved);
+    Ok(saved)
 }
 
 /// Fehlercode von `library_save`: geschrieben, aber gerade nicht wieder lesbar.
@@ -2053,7 +2287,13 @@ pub async fn library_metadata_search(
     author: String,
     isbn: Option<String>,
 ) -> Result<Vec<MetadataCandidate>, String> {
-    open_library_search(Herkunft::Frei, &title, &author, isbn.as_deref(), 8, 6).await
+    let hits = open_library_search(Herkunft::Frei, &title, &author, isbn.as_deref(), 8, 6).await?;
+    for hit in &hits {
+        if let Some(cover) = hit.cover_id {
+            cover_merken(None, cover, Some(trefferabdruck(hit)));
+        }
+    }
+    Ok(hits)
 }
 
 /// `search.json` abfragen: `fetch` Treffer holen, höchstens `keep` behalten.
@@ -2086,7 +2326,7 @@ async fn open_library_search(
     if !response.status().is_success() {
         return Err(format!("Open Library antwortete mit {}", response.status()));
     }
-    parse_search(&response.text().await.map_err(|_| OFFLINE)?, keep)
+    parse_search(&response.text().await?, keep)
 }
 
 fn valid_work_key(work_key: &str) -> bool {
@@ -2108,9 +2348,7 @@ pub async fn library_description(work_key: String) -> Result<Option<String>, Str
     if !response.status().is_success() {
         return Ok(None);
     }
-    Ok(parse_description(
-        &response.text().await.map_err(|_| OFFLINE)?,
-    ))
+    Ok(parse_description(&response.text().await?))
 }
 
 /// Vorschaubild für die WebView, ausschließlich über die numerische Cover-ID.
@@ -2121,21 +2359,29 @@ pub async fn library_cover_preview(
     cover_id: i64,
     id: Option<String>,
 ) -> Result<String, String> {
-    let dir = match id.as_deref() {
-        Some(id) => Some(book_dir(&library_root(&app)?, id).map_err(|_| PROJECT)?),
-        None => None,
-    };
-    let herkunft = match (dir.as_deref(), id.as_deref()) {
-        (Some(dir), Some(id)) => Herkunft::Buch(dir, id),
-        _ => Herkunft::Frei,
-    };
-    preview(cover_id, herkunft).await
+    vorschau_frist(async {
+        let dir = match id.as_deref() {
+            Some(id) => Some(book_dir(&library_root(&app)?, id).map_err(|_| PROJECT)?),
+            None => None,
+        };
+        preview(cover_id, dir.as_deref().zip(id.as_deref())).await
+    })
+    .await
 }
 
 /// Eine Trefferliste fragt viele Vorschauen auf einmal an; höchstens vier laden zugleich.
 static VORSCHAUEN: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
-async fn preview(cover_id: i64, herkunft: Herkunft<'_>) -> Result<String, String> {
+async fn vorschau_frist(
+    auftrag: impl std::future::Future<Output = Result<String, String>>,
+) -> Result<String, String> {
+    let stand = profilstand().ok_or(LOCAL_ONLY)?;
+    tokio::time::timeout(std::time::Duration::from_secs(20), online(stand, auftrag))
+        .await
+        .map_err(|_| OFFLINE)?
+}
+
+async fn preview(cover_id: i64, buch: Option<(&Path, &str)>) -> Result<String, String> {
     use base64::Engine;
     if cover_id <= 0 {
         return Err(OFFLINE.into());
@@ -2143,7 +2389,7 @@ async fn preview(cover_id: i64, herkunft: Herkunft<'_>) -> Result<String, String
     // Vor der Prüfung warten: Profil und Bestand gelten im Moment des Versands.
     let _platz = VORSCHAUEN.acquire().await.map_err(|_| OFFLINE)?;
     let url = format!("{OPEN_LIBRARY_COVERS}/id/{cover_id}-M.jpg?default=false");
-    let bytes = cover_bytes(&url, herkunft).await?;
+    let bytes = cover_bytes(&url, Herkunft::Cover(buch, cover_id)).await?;
     let mime = match image_ext(&bytes) {
         Some("jpg") => "image/jpeg",
         Some("png") => "image/png",
@@ -2166,12 +2412,16 @@ async fn cover_bytes(url: &str, herkunft: Herkunft<'_>) -> Result<Vec<u8>, Strin
         return Err("Für diese Ausgabe gibt es kein Cover.".into());
     }
     if response
+        .response
         .content_length()
         .is_some_and(|n| n > MAX_COVER_BYTES as u64)
     {
         return Err("Das Cover ist zu groß.".into());
     }
-    let mut response = response;
+    online(response.stand, bild_lesen(response.response)).await
+}
+
+async fn bild_lesen(mut response: reqwest::Response) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| OFFLINE)? {
         if bytes.len() + chunk.len() > MAX_COVER_BYTES {
@@ -2206,7 +2456,7 @@ async fn fetch_cover(
     let (url, herkunft) = match (cover_id.filter(|c| *c > 0), isbn.as_deref()) {
         (Some(c), _) => (
             format!("{OPEN_LIBRARY_COVERS}/id/{c}-L.jpg"),
-            Herkunft::Buch(dir, id),
+            Herkunft::Cover(Some((dir, id)), c),
         ),
         (None, Some(i)) => (
             format!("{OPEN_LIBRARY_COVERS}/isbn/{i}-L.jpg?default=false"),
@@ -2450,16 +2700,20 @@ async fn online_candidates(
     if let Some(work) = hits.iter().find_map(|c| c.work_key.clone()) {
         let url = format!("https://openlibrary.org{work}/editions.json");
         match abruf(&url, &[("limit", "40".into())], herkunft).await {
-            Ok(response) if response.status().is_success() => {
-                if let Ok(body) = response.text().await {
-                    out.extend(parse_edition_covers(&body));
-                }
-            }
+            Ok(response) if response.status().is_success() => match response.text().await {
+                Ok(body) => out.extend(parse_edition_covers(&body)),
+                Err(e) if e == LOCAL_ONLY => return Err(e),
+                Err(_) => {}
+            },
             Err(e) if e == LOCAL_ONLY || e == PROJECT => return Err(e),
             _ => {}
         }
     }
-    Ok(dedupe_covers(out))
+    let out = dedupe_covers(out);
+    for cover in out.iter().filter_map(|c| c.cover_id) {
+        cover_merken(Some(&book.id), cover, None);
+    }
+    Ok(out)
 }
 
 /// Das in die Hördatei eingebettete Cover übernehmen.
@@ -4912,10 +5166,368 @@ mod online_tests {
     use crate::managers::youtube::test_support::{delayed, json_ok, serve, Seen};
     use crate::projekte::tests_p4::versandumgebung;
     use crate::projekte::versandschutz::{testprofil, TESTBESTAND};
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::oneshot;
     use wai_projekte::Klasse;
 
     const ISBN: &str = "9783161484100";
     const HIT: &str = r#"{"docs":[{"key":"/works/OL1W","title":"B","cover_i":7}]}"#;
+    // Die Tests teilen sich die vier Plätze und die prozessweite Versandsperre.
+    static ONLINE_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    // Der Server hält die Verbindung bis zum Abbruch offen. Die Barriere
+    // liegt hinter dem vollständigen Request, optional mitten im Antwortkörper.
+    async fn haenger(teil: &'static [u8]) -> (url::Url, Seen, oneshot::Receiver<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Seen::default();
+        let log = seen.clone();
+        let (bereit, angekommen) = oneshot::channel();
+        tokio::spawn(async move {
+            let mut bereit = Some(bereit);
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(sock.read_u8().await.unwrap());
+                }
+                log.lock()
+                    .unwrap()
+                    .push(String::from_utf8(request).unwrap());
+                if let Some(bereit) = bereit.take() {
+                    sock.write_all(teil).await.unwrap();
+                    bereit.send(()).unwrap();
+                }
+                tokio::spawn(async move {
+                    let _ = sock.read_u8().await;
+                });
+            }
+        });
+        (base.parse().unwrap(), seen, angekommen)
+    }
+
+    fn profil(pfad: &Path, wert: &str) {
+        let roh = serde_json::json!({"settings":{"compliance_profile":wert}});
+        std::fs::write(pfad, roh.to_string()).unwrap();
+    }
+
+    async fn wechsel(pfad: PathBuf) {
+        tokio::task::spawn_blocking(move || {
+            let _guard = crate::projekte::versandschutz::profil_gewechselt().unwrap();
+            profil(&pfad, "local_only");
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn profilwechsel_vor_koepfen_und_nach_rueckkehr() {
+        let _test = ONLINE_TESTS.lock().await;
+        let (data, _meetings, dienst, _) = versandumgebung().await;
+        let pfad = data.path().join("profil.json");
+        profil(&pfad, "eu");
+        testprofil(&pfad);
+        let (base, seen, angekommen) = haenger(b"").await;
+        TESTBESTAND
+            .scope(
+                (dienst, data.path().to_owned()),
+                TESTZIEL.scope(base, async {
+                    let abruf = crate::isbn::isbn_lookup(ISBN.into());
+                    tokio::pin!(abruf);
+                    tokio::select! {
+                        signal = angekommen => signal.unwrap(),
+                        result = &mut abruf => panic!("{result:?}"),
+                    }
+                    tokio::time::pause();
+                    let (result, ()) = tokio::join!(&mut abruf, wechsel(pfad));
+                    assert_eq!(result.unwrap_err(), LOCAL_ONLY);
+                    assert_eq!(anzahl(&seen), 1);
+                    assert_eq!(
+                        crate::isbn::isbn_lookup(ISBN.into()).await.unwrap_err(),
+                        LOCAL_ONLY
+                    );
+                    assert_eq!(anzahl(&seen), 1);
+                }),
+            )
+            .await;
+    }
+
+    #[tokio::test]
+    async fn profilwechsel_mitten_im_koerper() {
+        let _test = ONLINE_TESTS.lock().await;
+        let (data, _meetings, dienst, _) = versandumgebung().await;
+        let pfad = data.path().join("profil.json");
+        profil(&pfad, "eu");
+        testprofil(&pfad);
+        let (base, seen, angekommen) =
+            haenger(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{").await;
+        TESTBESTAND
+            .scope(
+                (dienst, data.path().to_owned()),
+                TESTZIEL.scope(base, async {
+                    let antwort = open_library_get(OPEN_LIBRARY_SEARCH, &[]).await.unwrap();
+                    angekommen.await.unwrap();
+                    tokio::time::pause();
+                    let text = antwort.text();
+                    tokio::pin!(text);
+                    assert!(futures_util::poll!(&mut text).is_pending());
+                    wechsel(pfad).await;
+                    tokio::time::advance(Duration::from_millis(100)).await;
+                    assert_eq!(
+                        futures_util::poll!(&mut text),
+                        std::task::Poll::Ready(Err(LOCAL_ONLY.into()))
+                    );
+                    assert_eq!(anzahl(&seen), 1);
+                }),
+            )
+            .await;
+    }
+
+    #[tokio::test]
+    async fn volle_vorschau_und_gesamtfrist() {
+        let _test = ONLINE_TESTS.lock().await;
+        let data = tempfile::tempdir().unwrap();
+        let pfad = data.path().join("profil.json");
+        profil(&pfad, "eu");
+        testprofil(&pfad);
+        let (base, seen) = serve(vec![json_ok(HIT)]).await;
+        let _plaetze = VORSCHAUEN.acquire_many(4).await.unwrap();
+        tokio::time::pause();
+        TESTZIEL
+            .scope(base.parse().unwrap(), async {
+                let frist = vorschau_frist(preview(71, None));
+                tokio::pin!(frist);
+                assert!(futures_util::poll!(&mut frist).is_pending());
+                tokio::time::advance(Duration::from_secs(20)).await;
+                assert_eq!(frist.await.unwrap_err(), OFFLINE);
+                drop(_plaetze);
+                let _plaetze = VORSCHAUEN.acquire_many(4).await.unwrap();
+                let dienste = TESTDIENSTE.scope((), vorschau_frist(preview(71, None)));
+                tokio::pin!(dienste);
+                assert!(futures_util::poll!(&mut dienste).is_pending());
+                tokio::time::advance(Duration::from_secs(19)).await;
+                drop(_plaetze);
+                assert!(futures_util::poll!(&mut dienste).is_pending());
+                tokio::time::advance(Duration::from_secs(1)).await;
+                assert_eq!(dienste.await.unwrap_err(), OFFLINE);
+                let _plaetze = VORSCHAUEN.acquire_many(4).await.unwrap();
+                let wartend = vorschau_frist(preview(71, None));
+                tokio::pin!(wartend);
+                assert!(futures_util::poll!(&mut wartend).is_pending());
+                profil(&pfad, "local_only");
+                tokio::time::advance(Duration::from_millis(100)).await;
+                assert_eq!(wartend.await.unwrap_err(), LOCAL_ONLY);
+                assert_eq!(anzahl(&seen), 0);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn freie_treffer_erst_nach_metadatenuebernahme_gebunden() {
+        let _test = ONLINE_TESTS.lock().await;
+        let (data, _meetings, dienst, _) = versandumgebung().await;
+        let (dir, mut book) = buch(data.path());
+        let hit = r#"{"docs":[{"title":"Neues Buch","cover_i":914,"author_name":["A"]}]}"#;
+        let (base, seen) = serve(vec![json_ok(hit)]).await;
+        TESTBESTAND
+            .scope(
+                (dienst, data.path().to_owned()),
+                TESTZIEL.scope(base.parse().unwrap(), async {
+                    library_metadata_search("Neues Buch".into(), "A".into(), None)
+                        .await
+                        .unwrap();
+                    assert!(cover_erlaubt(None, 914));
+                    assert_eq!(
+                        fetch_cover(&dir, &book.id, Some(914), None)
+                            .await
+                            .unwrap_err(),
+                        PROJECT
+                    );
+                    book.title = "Neues Buch".into();
+                    book.authors = vec!["A".into()];
+                    book.metadata_source = Some("openlibrary".into());
+                    write_book(&dir, &book).unwrap();
+                    cover_uebernehmen(&book);
+                    assert!(cover_erlaubt(Some((&dir, &book.id)), 914));
+                    assert!(cover_erlaubt(None, 914));
+                    assert_eq!(anzahl(&seen), 1);
+                }),
+            )
+            .await;
+    }
+
+    #[test]
+    fn cover_speicher_verdraengt_aelteste_und_liest_bucheintrag() {
+        let mut treffer = std::collections::VecDeque::new();
+        for id in 1..=513 {
+            eintragen(&mut treffer, Some("book_1"), id, None);
+        }
+        assert_eq!(treffer.len(), 512);
+        assert_eq!(treffer.front().unwrap().cover, 2);
+        let data = tempfile::tempdir().unwrap();
+        let (dir, book) = buch(data.path());
+        let mut roh = serde_json::to_value(&book).unwrap();
+        roh["cover_id"] = 763.into();
+        std::fs::write(dir.join("buch.json"), roh.to_string()).unwrap();
+        assert!(cover_erlaubt(Some((&dir, &book.id)), 763));
+        assert!(!cover_erlaubt(Some((&dir, "book_2")), 763));
+    }
+
+    #[tokio::test]
+    async fn fremdes_freigegebenes_buch_erhaelt_kein_cover() {
+        let _test = ONLINE_TESTS.lock().await;
+        let (data, _meetings, dienst, _) = versandumgebung().await;
+        let (dir, book) = buch(data.path());
+        let mut fremd = book.clone();
+        fremd.id = "book_2".into();
+        fremd.text.as_mut().unwrap().page_id = "page_frei".into();
+        let ander = data.path().join("library/book_2");
+        write_book(&ander, &fremd).unwrap();
+        let frei = dienst
+            .anlegen("Frei", Klasse::Internal, false)
+            .await
+            .unwrap();
+        for seite in ["page_test", "page_frei"] {
+            dienst.seite_zuordnen(&frei.id, seite).await.unwrap();
+        }
+        let (base, seen) = serve(vec![json_ok(&HIT.replace("7", "813"))]).await;
+        TESTBESTAND
+            .scope(
+                (dienst, data.path().to_owned()),
+                TESTZIEL.scope(base.parse().unwrap(), async {
+                    online_candidates(&dir, &book, vec![]).await.unwrap();
+                    assert!(cover_erlaubt(Some((&dir, &book.id)), 813));
+                    let vorher = anzahl(&seen);
+                    assert_eq!(vorher, 3);
+                    assert_eq!(
+                        preview(813, Some((&ander, &fremd.id))).await.unwrap_err(),
+                        PROJECT
+                    );
+                    assert_eq!(
+                        fetch_cover(&ander, &fremd.id, Some(813), Some(ISBN))
+                            .await
+                            .unwrap_err(),
+                        PROJECT
+                    );
+                    assert_eq!(preview(813, None).await.unwrap_err(), PROJECT);
+                    assert_eq!(anzahl(&seen), vorher);
+                }),
+            )
+            .await;
+    }
+
+    #[tokio::test]
+    async fn seite_speichern_waehrend_cover_haengt() {
+        let _test = ONLINE_TESTS.lock().await;
+        let (data, _meetings, dienst, _) = versandumgebung().await;
+        let (dir, book) = buch(data.path());
+        let (base, seen, angekommen) = haenger(b"").await;
+        cover_merken(Some(&book.id), 992, None);
+        let datei = data.path().join("projects/page_test/state.json");
+        std::fs::create_dir_all(datei.parent().unwrap()).unwrap();
+        let abruf = TESTBESTAND.scope(
+            (dienst, data.path().to_owned()),
+            TESTZIEL.scope(base, preview(992, Some((&dir, &book.id)))),
+        );
+        tokio::pin!(abruf);
+        tokio::select! {
+            signal = angekommen => signal.unwrap(),
+            result = &mut abruf => panic!("{result:?}"),
+        }
+        tokio::time::pause();
+        let start = tokio::time::Instant::now();
+        let schreiber = tokio::task::spawn_blocking(move || {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let _schutz = crate::projekte::versandschutz::bibliothek().unwrap();
+                let _guard = crate::commands::pages::lock();
+                crate::commands::pages::write_atomic(&datei, b"{}").unwrap();
+                std::fs::read(datei).unwrap()
+            })
+        });
+        let (result, gespeichert) = tokio::join!(&mut abruf, schreiber);
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(result.unwrap_err(), PROJECT);
+        assert_eq!(gespeichert.unwrap().as_slice(), b"{}");
+        assert_eq!(anzahl(&seen), 1);
+    }
+
+    #[test]
+    fn dns_verwirft_gemischte_und_eingebettete_adressen() {
+        let adresse = |ip: &str| std::net::SocketAddr::new(ip.parse().unwrap(), 0);
+        let public = adresse("93.184.216.34");
+        for ip in [
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "127.0.0.1",
+            "169.254.1.2",
+            "::1",
+            "fc00::1",
+            "fe80::1",
+            "::ffff:192.168.1.1",
+            "::127.0.0.1",
+        ] {
+            assert!(
+                gepruefte_adressen([public, adresse(ip)].into_iter()).is_err(),
+                "{ip}"
+            );
+        }
+        let erlaubt = [public, adresse("2606:4700::1")];
+        assert_eq!(
+            gepruefte_adressen(erlaubt.into_iter())
+                .unwrap()
+                .collect::<Vec<_>>(),
+            erlaubt
+        );
+    }
+
+    #[tokio::test]
+    async fn dns_verbindet_nicht_mit_lokalem_server() {
+        use reqwest::dns::Resolve;
+        let (base, seen) = serve(vec![json_ok(HIT)]).await;
+        let url = url::Url::parse(&base).unwrap();
+        let name = url.host_str().unwrap().parse().unwrap();
+        assert!(Zieldns.resolve(name).await.is_err());
+        assert_eq!(anzahl(&seen), 0);
+    }
+
+    #[tokio::test]
+    async fn fremde_weiterleitungen_erreichen_keinen_zweiten_serveraufruf() {
+        let _test = ONLINE_TESTS.lock().await;
+        let (data, _meetings, dienst, _) = versandumgebung().await;
+        let ziele = [
+            "https://evilarchive.org/download/x",
+            "https://x.us.archive.org/x",
+            "https://ia1.us.archive.org.evil.org/x",
+            "https://ia1.us.archive.org:444/x",
+            "https://user@ia1.us.archive.org/x",
+            "https://archive.org/details/x",
+        ];
+        let antworten = ziele
+            .iter()
+            .map(|ziel| {
+                format!("HTTP/1.1 302 Found\r\nLocation: {ziel}\r\nContent-Length: 0\r\n\r\n")
+                    .into_bytes()
+            })
+            .collect();
+        let (base, seen) = serve::<Vec<u8>>(antworten).await;
+        cover_merken(None, 553, None);
+        TESTBESTAND
+            .scope(
+                (dienst, data.path().to_owned()),
+                TESTZIEL.scope(base.parse().unwrap(), async {
+                    for n in 1..=ziele.len() {
+                        assert_eq!(preview(553, None).await.unwrap_err(), OFFLINE);
+                        assert_eq!(anzahl(&seen), n);
+                    }
+                }),
+            )
+            .await;
+    }
 
     fn anzahl(seen: &Seen) -> usize {
         seen.lock().unwrap().len()
@@ -4984,12 +5596,13 @@ mod online_tests {
             fetch_cover(dir, id, None, Some(ISBN)).await.unwrap_err(),
             code
         );
-        assert_eq!(preview(7, Herkunft::Buch(dir, id)).await.unwrap_err(), code);
-        assert_eq!(preview(7, Herkunft::Frei).await.unwrap_err(), code);
+        assert_eq!(preview(7, Some((dir, id))).await.unwrap_err(), code);
+        assert_eq!(preview(7, None).await.unwrap_err(), code);
     }
 
     #[tokio::test]
     async fn profil_und_bestand_zaehlen_jeden_ausgang() {
+        let _test = ONLINE_TESTS.lock().await;
         let (data, _meetings, dienst, privat) = versandumgebung().await;
         let (dir, book) = buch(data.path());
         let profil = data.path().join("profil.json");
@@ -5058,6 +5671,7 @@ mod online_tests {
 
     #[tokio::test]
     async fn wechsel_vor_titelsuche_ausgaben_und_umleitung() {
+        let _test = ONLINE_TESTS.lock().await;
         let (data, _meetings, dienst, privat) = versandumgebung().await;
         let (dir, book) = buch(data.path());
         let redirect = b"HTTP/1.1 302 Found\r\nLocation: /search.json?limit=1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
@@ -5101,6 +5715,13 @@ mod online_tests {
             "https://ia600505.us.archive.org/view_archive.php?archive=/5/x.zip&file=7-M.jpg"
         ));
         for fremd in [
+            "https://evilarchive.org/download/x",
+            "https://x.us.archive.org/x",
+            "https://ia1.us.archive.org.evil.org/x",
+            "https://ia.us.archive.org/x",
+            "https://ia1.us.archive.org/",
+            "https://archive.org/download/",
+            "https://covers.openlibrary.org/details/x",
             "http://ia600505.us.archive.org/x.jpg",
             "https://ia600505.us.archive.org:8443/x.jpg",
             "https://us.archive.org.example.com/x.jpg",
@@ -5114,6 +5735,7 @@ mod online_tests {
 
     #[tokio::test]
     async fn cover_ziele_bildkopf_und_groesse() {
+        let _test = ONLINE_TESTS.lock().await;
         let (data, _meetings, dienst, _) = versandumgebung().await;
         let (dir, book) = buch(data.path());
         let (fremd, fremde_abrufe) = serve(vec![json_ok("{}")]).await;
@@ -5152,20 +5774,22 @@ mod online_tests {
                 (dienst, data.path().to_owned()),
                 TESTZIEL.scope(base.parse().unwrap(), async {
                     for id in [-1, 0] {
-                        assert!(preview(id, Herkunft::Frei).await.is_err());
+                        assert!(preview(id, None).await.is_err());
                     }
                     assert_eq!(anzahl(&seen), 0);
-                    assert!(preview(7, Herkunft::Frei).await.is_err());
-                    assert!(preview(7, Herkunft::Frei)
+                    cover_merken(None, 7, None);
+                    cover_merken(Some(&book.id), 7, None);
+                    assert!(preview(7, None).await.is_err());
+                    assert!(preview(7, None)
                         .await
                         .unwrap()
                         .starts_with("data:image/jpeg;"));
                     for _ in 0..2 {
-                        assert!(preview(7, Herkunft::Frei).await.is_err());
+                        assert!(preview(7, None).await.is_err());
                     }
                     assert_eq!(anzahl(&fremde_abrufe), 0);
                     for mime in ["jpeg", "png", "webp"] {
-                        let url = preview(7, Herkunft::Buch(&dir, &book.id)).await.unwrap();
+                        let url = preview(7, Some((&dir, &book.id))).await.unwrap();
                         assert!(url.starts_with(&format!("data:image/{mime};base64,")));
                     }
                     fetch_cover(&dir, &book.id, Some(7), None).await.unwrap();
