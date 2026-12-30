@@ -898,6 +898,12 @@ tokio::task_local! {
     pub(crate) static TESTBODY: (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 }
 
+/// Der Zähler gilt für den ganzen Testprozess, auch andere Tests erhöhen ihn.
+#[cfg(test)]
+pub(super) fn testfassung() -> u64 {
+    FASSUNG.load(Ordering::SeqCst)
+}
+
 #[cfg(test)]
 tokio::task_local! {
     pub(super) static TESTPAUSE: (u8, Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>);
