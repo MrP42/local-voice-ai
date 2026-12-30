@@ -1479,7 +1479,11 @@ async fn buchindex_sperrt_bei_beschaedigter_seitenkennung() {
     std::fs::create_dir_all(index_pfad.parent().unwrap()).unwrap();
     let index = |id: &str| {
         let seite = serde_json::json!({"id":id,"title":"S","created_ms":0,"updated_ms":0,"buch":"book_test"});
-        std::fs::write(&index_pfad, serde_json::json!({"pages":[seite]}).to_string()).unwrap();
+        std::fs::write(
+            &index_pfad,
+            serde_json::json!({"pages":[seite]}).to_string(),
+        )
+        .unwrap();
     };
     let buch = std::fs::read_to_string(&meta).unwrap();
     std::fs::write(&meta, buch.replace("\"page_test\"", "")).unwrap();
