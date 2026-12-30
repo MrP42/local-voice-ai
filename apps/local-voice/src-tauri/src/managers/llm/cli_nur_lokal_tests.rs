@@ -126,7 +126,9 @@ fn cli_testkind() {
 #[cfg(windows)]
 fn testkind(pfad: &Path) -> Command {
     let mut cmd = Command::new(std::env::current_exe().unwrap());
+    // PATH und SystemRoot braucht das Testprogramm selbst, sonst fehlt ihm transcribe.dll.
     cmd.env_clear()
+        .envs(["PATH", "SystemRoot"].into_iter().filter_map(|n| Some((n, std::env::var_os(n)?))))
         .env("LVA_CLI_TESTKIND", pfad)
         .current_dir(pfad.parent().unwrap())
         .args([
