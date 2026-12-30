@@ -1466,6 +1466,9 @@ const APP_TICK: Duration = Duration::from_secs(1);
 /// So lange wartet die App nach einer Engine, die sich nicht laden liess.
 const APP_COOLDOWN: Duration = Duration::from_secs(30);
 
+/// So lange wartet ein Import, bis eine kurze interne Reservierung seiner Besprechung endet.
+const RESERVATION_PATIENCE: Duration = Duration::from_secs(10);
+
 fn emit_state(app: &AppHandle, meeting_id: &str, status: &str) {
     let _ = (MeetingEvent::State {
         meeting_id: meeting_id.to_string(),
@@ -1506,8 +1509,16 @@ fn run_request(
 
     // Der Auftrag zuerst: waehrend eine eigene Engine laedt (Sekunden), zeigt die
     // Oberflaeche schon "Vorbereitung" statt einer Besprechung ohne Lebenszeichen.
-    let job: JobGuard = match job::global().try_start(&meeting_id, job::app_emit(app)) {
+    let job: JobGuard = match job::global().start_after_reservation(
+        &meeting_id,
+        job::app_emit(app),
+        RESERVATION_PATIENCE,
+    ) {
         Ok(job) => job,
+        // Nur kurz intern belegt (lva#1357): die Datei wartet wieder an ihrer Stelle.
+        Err(e @ job::JobError::Reserved) => {
+            return RunOutcome::Deferred(DeferReason::Slot, e.to_string());
+        }
         Err(e) => {
             emit_error(app, &meeting_id, "import_failed");
             return RunOutcome::Failed(e.to_string());
