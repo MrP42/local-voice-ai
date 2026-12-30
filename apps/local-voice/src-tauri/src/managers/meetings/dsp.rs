@@ -1766,7 +1766,7 @@ impl From<Vec<TimedSegment>> for LiveBlock {
 }
 
 /// Auch erweiterte SQLite-Codes und Fehler mit anyhow-Kontext erkennen.
-fn is_busy_error(error: &anyhow::Error) -> bool {
+pub(super) fn is_busy_error(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         matches!(
             cause.downcast_ref::<rusqlite::Error>(),

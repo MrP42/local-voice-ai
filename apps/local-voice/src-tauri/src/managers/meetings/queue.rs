@@ -647,28 +647,79 @@ pub enum RemoveOutcome {
     NotInQueue,
 }
 
+/// lva#1280: Versuche der Buchsteuerung bei belegter Datenbank (zusammen
+/// hoechstens rund 0,2 s Wartezeit, nie unter der State-Sperre).
+const CONTROL_BUSY_ATTEMPTS: u32 = 8;
+const CONTROL_BUSY_FIRST_DELAY: Duration = Duration::from_millis(2);
+const CONTROL_BUSY_MAX_DELAY: Duration = Duration::from_millis(64);
+
+/// `Busy` nur, solange nichts gespeichert ist: dann darf wiederholt werden.
+enum ControlFailure {
+    Busy(String),
+    Other(String),
+}
+
+impl ControlFailure {
+    fn from_store(e: anyhow::Error) -> Self {
+        if super::dsp::is_busy_error(&e) {
+            Self::Busy(e.to_string())
+        } else {
+            Self::Other(e.to_string())
+        }
+    }
+}
+
 impl ImportQueue {
     /// Buchsteuerung unter derselben Sperre wie Claim/Start. Die Persistenz
     /// gilt schon, wenn der JobHandle waehrend Prepare noch nicht existiert.
+    ///
+    /// lva#1280: Die Sperre nimmt nur nicht wartende SQLite-Versuche. Trifft
+    /// der Klick den Hintergrundtakt (`queue_prune`), ist die Datenbank kurz
+    /// belegt. Vor dem Commit ist dann nichts gespeichert; der Versuch wird
+    /// begrenzt wiederholt, die Wartezeit liegt ausserhalb der Sperre.
     pub fn control_audiobooks(
         &self,
         ids: &[String],
         state: &str,
         keep: bool,
     ) -> Result<(), String> {
+        let mut delay = CONTROL_BUSY_FIRST_DELAY;
+        let mut attempt = 1;
+        loop {
+            match self.control_audiobooks_once(ids, state, keep) {
+                Ok(()) => return Ok(()),
+                Err(ControlFailure::Busy(_)) if attempt < CONTROL_BUSY_ATTEMPTS => {
+                    std::thread::sleep(delay);
+                    delay = (delay * 2).min(CONTROL_BUSY_MAX_DELAY);
+                    attempt += 1;
+                }
+                Err(ControlFailure::Busy(e)) | Err(ControlFailure::Other(e)) => return Err(e),
+            }
+        }
+    }
+
+    fn control_audiobooks_once(
+        &self,
+        ids: &[String],
+        state: &str,
+        keep: bool,
+    ) -> Result<(), ControlFailure> {
         let mut st = self.inner.lock();
         let store = self.inner.deps.store.nonblocking();
         for id in ids {
-            if super::rerun_state::read(&store, id)?.is_some() {
-                return Err("partial_rerun".into());
+            if super::rerun_state::read_checked(&store, id)
+                .map_err(ControlFailure::from_store)?
+                .is_some()
+            {
+                return Err(ControlFailure::Other("partial_rerun".into()));
             }
             if state == "running" && st.running.contains_key(id) {
                 let failed = store
                     .get_meeting(id)
-                    .map_err(|e| e.to_string())?
+                    .map_err(ControlFailure::from_store)?
                     .is_some_and(|m| matches!(m.status.as_str(), "failed" | "cancelled"));
                 if failed {
-                    return Err("job_stopping".into());
+                    return Err(ControlFailure::Other("job_stopping".into()));
                 }
             }
         }
@@ -681,7 +732,7 @@ impl ImportQueue {
                         .is_some_and(|run| run.stop_requested.load(Ordering::Acquire))
             })
         {
-            return Err("job_stopping".into());
+            return Err(ControlFailure::Other("job_stopping".into()));
         }
         store
             .audiobook_set_state_active(
@@ -690,7 +741,7 @@ impl ImportQueue {
                 keep,
                 &st.running.keys().cloned().collect::<Vec<_>>(),
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(ControlFailure::from_store)?;
         st.control_version = st.control_version.wrapping_add(1);
         for id in ids {
             match state {
@@ -707,7 +758,7 @@ impl ImportQueue {
                     } else {
                         store
                             .audiobook_discard_cancelled(id)
-                            .map_err(|e| e.to_string())?;
+                            .map_err(|e| ControlFailure::Other(e.to_string()))?;
                     }
                 }
                 _ => {}
@@ -2669,6 +2720,92 @@ mod tests {
             .control_audiobooks(&[book.clone()], "cancelled", false)
             .unwrap();
         assert!(r.store.audiobook_claim("book", &[(book, 0)]).is_err());
+    }
+
+    /// lva#1280: Der Klick trifft eine kurz belegte Datenbank (wie beim
+    /// Hintergrundtakt `queue_prune`). Er darf nicht verloren gehen.
+    #[test]
+    fn control_retries_briefly_busy_database_before_commit() {
+        let r = rig(RigOptions {
+            manual_ticks: true,
+            ..RigOptions::default()
+        });
+        r.recording.store(true, Ordering::SeqCst);
+        let book = r.add_part("synthetic", None);
+        let holder = r.store.get_connection().unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                held_rx.recv().unwrap();
+                std::thread::sleep(Duration::from_millis(20));
+                holder.execute_batch("COMMIT;").unwrap();
+            });
+            held_tx.send(()).unwrap();
+            r.queue
+                .control_audiobooks(&[book.clone()], "cancelled", false)
+                .unwrap();
+        });
+        assert_eq!(r.status(&book), "cancelled");
+        assert_eq!(
+            r.store
+                .audiobook_control(&book)
+                .unwrap()
+                .unwrap()
+                .desired_state,
+            "cancelled"
+        );
+    }
+
+    /// Bleibt die Datenbank belegt, endet der Versuch begrenzt mit einem
+    /// Fehler, ohne etwas zu speichern und ohne die State-Sperre zu halten.
+    #[test]
+    fn control_gives_up_on_lasting_busy_without_holding_state() {
+        let r = rig(RigOptions {
+            manual_ticks: true,
+            ..RigOptions::default()
+        });
+        r.recording.store(true, Ordering::SeqCst);
+        let book = r.add_part("synthetic", None);
+        let before = r.status(&book);
+        let holder = r.store.get_connection().unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        let done = AtomicBool::new(false);
+        let mut free_while_waiting = false;
+        let started = Instant::now();
+        let result = std::thread::scope(|s| {
+            let worker = s.spawn(|| {
+                let out = r
+                    .queue
+                    .control_audiobooks(&[book.clone()], "cancelled", false);
+                done.store(true, Ordering::SeqCst);
+                out
+            });
+            while !done.load(Ordering::SeqCst) {
+                if r.queue.inner.state.try_lock().is_ok() {
+                    free_while_waiting = true;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            worker.join().unwrap()
+        });
+        assert!(result.unwrap_err().contains("locked"));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(free_while_waiting);
+        holder.execute_batch("ROLLBACK;").unwrap();
+        assert_eq!(r.status(&book), before);
+        assert_ne!(
+            r.store
+                .audiobook_control(&book)
+                .unwrap()
+                .unwrap()
+                .desired_state,
+            "cancelled"
+        );
+        r.queue
+            .control_audiobooks(&[book.clone()], "cancelled", false)
+            .unwrap();
+        assert_eq!(r.status(&book), "cancelled");
     }
 
     #[test]

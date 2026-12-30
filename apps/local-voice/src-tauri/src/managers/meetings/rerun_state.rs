@@ -158,18 +158,25 @@ impl Marker {
 // Lesen und Schreiben IN einer Transaktion
 // ---------------------------------------------------------------------------
 
+fn metadata_query(conn: &Connection, meeting_id: &str) -> rusqlite::Result<Option<Option<String>>> {
+    conn.query_row(
+        "SELECT metadata_json FROM meetings WHERE id = ?1 AND deleted_at IS NULL",
+        params![meeting_id],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
 fn metadata_tx(
     conn: &Connection,
     meeting_id: &str,
 ) -> Result<serde_json::Map<String, Value>, String> {
-    let current: Option<Option<String>> = conn
-        .query_row(
-            "SELECT metadata_json FROM meetings WHERE id = ?1 AND deleted_at IS NULL",
-            params![meeting_id],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|e| e.to_string())?;
+    metadata_parse(metadata_query(conn, meeting_id).map_err(|e| e.to_string())?)
+}
+
+fn metadata_parse(
+    current: Option<Option<String>>,
+) -> Result<serde_json::Map<String, Value>, String> {
     let Some(current) = current else {
         return Err("meeting_not_found".to_string());
     };
@@ -271,6 +278,16 @@ fn in_tx<T>(
 pub fn read(store: &MeetingStore, meeting_id: &str) -> Result<Option<Marker>, String> {
     let conn = store.get_connection().map_err(|e| e.to_string())?;
     read_tx(&conn, meeting_id)
+}
+
+/// Wie `read`, aber SQLite-Fehler bleiben als `rusqlite::Error` erkennbar
+/// (lva#1280: Busy beim Lesen ohne Wartezeit darf wiederholt werden).
+pub fn read_checked(store: &MeetingStore, meeting_id: &str) -> anyhow::Result<Option<Marker>> {
+    let conn = store.get_connection()?;
+    let map = metadata_parse(metadata_query(&conn, meeting_id)?).map_err(anyhow::Error::msg)?;
+    Ok(Marker::from_value(
+        &map.get(KEY).cloned().unwrap_or(Value::Null),
+    ))
 }
 
 /// Rohes Schreiben der Marke (nur Tests und Altbestand).
