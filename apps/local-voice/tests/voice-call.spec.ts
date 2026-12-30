@@ -6410,3 +6410,97 @@ test.describe("Seite Assistenten Abnahmebilder @screenshots", () => {
     await shoot("dark", { width: 390, height: 844 }, "dunkel-390");
   });
 });
+
+test.describe("Sichern vor dem Ende der App (lva#1367)", () => {
+  /** Stellt die Frage, wie `entsperren` sie nach einer gescheiterten Erkennung stellt. */
+  const frage = (page: Page, anzahl: number) =>
+    page.evaluate(async (anzahl) => {
+      const pfad = "/src/stores/voiceCallStore.ts";
+      const { useVoiceCallStore } = await import(/* @vite-ignore */ pfad);
+      const w = window as any;
+      w.__wahl = [];
+      const schliesst = (name: string) => () => {
+        w.__wahl.push(name);
+        useVoiceCallStore.setState({ aufnahmenFrage: null });
+      };
+      useVoiceCallStore.setState({
+        aufnahmenErkennen: async () => schliesst("erneut")(),
+        aufnahmenVerwerfen: schliesst("verwerfen"),
+        aufnahmenZurueck: schliesst("zurueck"),
+        aufnahmenFrage: { anzahl, laeuft: false },
+      });
+    }, anzahl);
+  const wahl = (page: Page) => page.evaluate(() => (window as any).__wahl);
+
+  for (const theme of ["light", "dark"] as const) {
+    test(`Nicht erkannter Beitrag: die Frage bietet drei Wege, Escape verwirft nicht (${theme})`, async ({
+      page,
+    }) => {
+      await install(page, theme);
+      await page.goto("/");
+      const dialog = page.getByRole("alertdialog");
+      for (const [name, erwartet] of [
+        ["Erneut erkennen", "erneut"],
+        ["Verwerfen", "verwerfen"],
+        ["Zurück", "zurueck"],
+      ]) {
+        await expect(page.locator("#root")).not.toBeEmpty();
+        await frage(page, 1);
+        await expect(dialog).toContainText(
+          "Die Aufnahme ist noch im Arbeitsspeicher.",
+        );
+        await dialog.getByRole("button", { name, exact: true }).click();
+        await expect(dialog).toHaveCount(0);
+        expect(await wahl(page)).toEqual([erwartet]);
+      }
+      await frage(page, 2);
+      await expect(dialog).toContainText("(2)");
+      const axe = await new AxeBuilder({ page })
+        .include("[role=alertdialog]")
+        .analyze();
+      expect(axe.violations.map((v) => v.id)).toEqual([]);
+      if (SHOTS)
+        await page.screenshot({
+          path: `${SHOTS}/aufnahmen-frage-${theme}.png`,
+        });
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      expect(await wahl(page)).toEqual(["zurueck"]);
+    });
+  }
+
+  test("Sperre: nichts ist bedienbar, danach steht der Fokus, wo er war", async ({
+    page,
+  }) => {
+    await install(page);
+    await page.goto("/");
+    const sperre = (name: "oberflaecheSperren" | "oberflaecheFreigeben") =>
+      page.evaluate(async (name) => {
+        const pfad = "/src/lib/sicherungssperre.ts";
+        (await import(/* @vite-ignore */ pfad))[name]();
+      }, name);
+    const knopf = page
+      .getByRole("navigation", { name: "Hauptnavigation" })
+      .getByRole("button")
+      .first();
+    await knopf.focus();
+    await knopf.evaluate((el) => {
+      (window as any).__klicks = 0;
+      el.addEventListener("click", () => (window as any).__klicks++);
+    });
+    const mitte = (await knopf.boundingBox())!;
+    const bedienen = async () => {
+      await page.mouse.click(mitte.x + 8, mitte.y + 8);
+      await page.keyboard.press("Enter");
+    };
+    await sperre("oberflaecheSperren");
+    await bedienen();
+    await page.keyboard.press("Tab");
+    expect(await page.evaluate(() => (window as any).__klicks)).toBe(0);
+    await sperre("oberflaecheFreigeben");
+    const aktiv = () => knopf.evaluate((el) => el === document.activeElement);
+    expect(await aktiv()).toBe(true);
+    await page.keyboard.press("Enter");
+    expect(await page.evaluate(() => (window as any).__klicks)).toBe(1);
+  });
+});

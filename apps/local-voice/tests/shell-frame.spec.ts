@@ -727,7 +727,7 @@ test("Update: ist das Gespräch nicht gesichert, wird nicht installiert, der Gru
     page.evaluate(async (wert) => {
       const pfad = "/src/stores/voiceCallStore.ts";
       const { useVoiceCallStore } = await import(/* @vite-ignore */ pfad);
-      useVoiceCallStore.setState({ vorBeenden: async () => wert });
+      useVoiceCallStore.setState({ sichern: async () => wert, gesichertAuflegen: () => wert });
     }, wert);
   await gesichert(false);
   await page.getByTestId("update-install").click();

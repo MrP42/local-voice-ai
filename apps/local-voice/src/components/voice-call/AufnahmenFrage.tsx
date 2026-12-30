@@ -22,6 +22,7 @@ export const AufnahmenFrage: React.FC = () => {
       description={t("voiceCall.aufnahmen.text")}
       closeLabel={t("voiceCall.aufnahmen.zurueck")}
       showCloseButton={false}
+      contentFades={false}
       onOpenChange={aufnahmenZurueck}
       footer={
         <>
