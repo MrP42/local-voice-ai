@@ -477,6 +477,15 @@ const wirkungMit = (id, regeln) =>
 
 const WOLFF = [regel("Wolff", "Wolf")];
 
+/** Ohne Ersetzung: kein `teile`. Gespräch, Satz und Buch gehen immer mit, damit der Kern das Netzprofil prüft (#1324). */
+const OHNE_TEILE = [
+  "bookId",
+  "conversationId",
+  "requestId",
+  "sentenceIndex",
+  "text",
+];
+
 test("Engine mit Regeln: `teile` gehen mit, Anzeige und Verlauf behalten den Originaltext", async () => {
   const t = neu(
     { voice_call_chat: chatSagt("Herr Wolff ruft an.", "Danach ist Ruhe.") },
@@ -510,7 +519,7 @@ test("Engine mit Regeln: `teile` gehen mit, Anzeige und Verlauf behalten den Ori
   assert.equal(t.log.errors.length, 0);
 });
 
-test("Engine ohne Assistent und mit „Alles“: die Aufrufe sind genau die von früher (kein `teile`)", async () => {
+test("Engine ohne Assistent und mit „Alles“: die Aufrufe tragen genau die Pflichtangaben (kein `teile`)", async () => {
   for (const auswahl of ["keiner", "alles"]) {
     const t = neu({ voice_call_chat: chatSagt("Herr Wolff ruft an. [Q1]") });
     if (auswahl === "alles") t.engine.setAssistent(null);
@@ -518,9 +527,10 @@ test("Engine ohne Assistent und mit „Alles“: die Aufrufe sind genau die von 
     await settle(20);
     assert.deepEqual(
       t.synthese().map((a) => Object.keys(a).sort()),
-      [["requestId", "text"]],
+      [OHNE_TEILE],
       auswahl,
     );
+    assert.equal(t.synthese()[0].bookId, null, auswahl);
     assert.equal(t.synthese()[0].text, "Herr Wolff ruft an.", auswahl);
   }
 });
@@ -608,14 +618,15 @@ test("Nachreichen (zweiter Aufrufer): dieselben Stücke und `teile`, Anzeige und
   assert.equal(t.log.errors.length, 0);
 });
 
-test("Nachreichen ohne Assistent: kein `teile`, der Aufruf wie früher", async () => {
+test("Nachreichen ohne Assistent: kein `teile`, nur die Pflichtangaben", async () => {
   const t = neu();
   t.engine.nachreichen(auftrag(["Herr Wolff ruft an. [Q1]"]));
   await settle(30);
   assert.deepEqual(
     t.synthese().map((a) => Object.keys(a).sort()),
-    [["requestId", "text"]],
+    [OHNE_TEILE],
   );
+  assert.equal(t.synthese()[0].bookId, null);
   assert.equal(t.synthese()[0].text, "Herr Wolff ruft an.");
 });
 
