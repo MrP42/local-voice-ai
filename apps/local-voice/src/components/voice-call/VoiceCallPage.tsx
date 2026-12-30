@@ -636,18 +636,13 @@ export const VoiceCallPage: React.FC = () => {
             }
             trailing={
               <>
-                {/* Codex lva#394 F2: Datenbereich bleibt ohne Öffnen sichtbar
-                    (schmal in einer eigenen Zeile darunter, siehe unten). */}
-                {!narrow && !imProjekt && <PermissionChip />}
+                {/* Codex lva#394 F2: Datenbereich bleibt ohne Öffnen sichtbar,
+                    in jeder Breite in dieser einen Zeile. */}
+                {!imProjekt && <PermissionChip />}
                 <ConversationOptions />
               </>
             }
           />
-          {narrow && !imProjekt && (
-            <div className="flex items-center px-2 border-b border-mid-gray/20 min-w-0">
-              <PermissionChip />
-            </div>
-          )}
           {raumId ? (
             <ProjektRaum key={raumId} projektId={raumId} />
           ) : (

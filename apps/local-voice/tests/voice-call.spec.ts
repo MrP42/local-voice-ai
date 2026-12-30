@@ -6411,3 +6411,104 @@ test.describe("Seite Assistenten Abnahmebilder @screenshots", () => {
     await shoot("dark", { width: 390, height: 844 }, "dunkel-390");
   });
 });
+
+// Frage von Patrick (30.12.2026): „warum ist die Leiste oben zweizeilig?“
+test.describe("Kopfzeile: eine Zeile in jeder Breite", () => {
+  const NUR_LOKAL = {
+    settings: LOCAL_SPEAKER,
+    config: { orchestration: { souveraenitaet: "nur_lokal" } },
+  };
+  const verlaufZu = (page: Page) =>
+    page.addInitScript(() => localStorage.setItem("voice-call.history-open", "0"));
+  const lage = (page: Page) =>
+    page.evaluate(() => {
+      const box = (el: Element | null) => {
+        const r = el!.getBoundingClientRect();
+        return {
+          l: r.left,
+          r: r.right,
+          mitte: (r.top + r.bottom) / 2,
+          w: r.width,
+        };
+      };
+      const kopf = document.querySelector('[data-testid="chat-kopfzeile"]')!;
+      return {
+        kopf: box(kopf),
+        chip: box(kopf.querySelector('[data-testid="permission-chip"]')),
+        modell: box(kopf.querySelector('[data-testid="model-picker"]')),
+        mehr: box(kopf.querySelector('[aria-label="Gesprächsoptionen"]')),
+      };
+    });
+
+  for (const verlauf of ["zu", "offen"] as const) {
+    test(`Datenschutzstufe steht lesbar neben „Mehr“, Verlauf ${verlauf}`, async ({
+      page,
+    }) => {
+      await install(page, "light", NUR_LOKAL);
+      if (verlauf === "zu") await verlaufZu(page);
+      await openPage(page);
+      const chip = permissionChip(page);
+      const breiten =
+        verlauf === "zu" ? [390, 480, 640, 819, 900, 1440] : [820, 1024, 1440];
+      for (const width of breiten) {
+        await page.setViewportSize({ width, height: 760 });
+        await expect(chip).toHaveCount(1);
+        await expect(chip.getByText("Nur lokal")).toBeVisible();
+        await expect(chip).toHaveAttribute(
+          "aria-label",
+          /Nur lokal · kein Wissen/,
+        );
+        const { kopf, chip: c, modell, mehr } = await lage(page);
+        expect(Math.abs(c.mitte - mehr.mitte), `${width}: Zeile`).toBeLessThan(
+          2,
+        );
+        expect(c.r, `${width}: vor „Mehr“`).toBeLessThanOrEqual(mehr.l);
+        expect(mehr.r, `${width}: nicht abgeschnitten`).toBeLessThanOrEqual(
+          kopf.r,
+        );
+        expect(modell.w, `${width}: Modellwahl`).toBeGreaterThanOrEqual(56);
+        expect(modell.r, `${width}: keine Überlappung`).toBeLessThanOrEqual(
+          c.l,
+        );
+      }
+    });
+  }
+
+  test("Schmal: per Tastatur bedienbar, Zahl der Bereiche bleibt sichtbar", async ({
+    page,
+  }) => {
+    await install(page, "light", NUR_LOKAL);
+    await page.setViewportSize({ width: 480, height: 760 });
+    await openPage(page);
+    const chip = permissionChip(page);
+    await chip.focus();
+    await page.keyboard.press("Enter");
+    await expect(
+      page.getByRole("menuitemradio", { name: "Nur lokal" }),
+    ).toBeVisible();
+    await page.getByRole("menuitemcheckbox", { name: "Diktate" }).click();
+    await page.keyboard.press("Escape");
+    await expect(chip).toBeFocused();
+    await expect(chip.locator("[data-kurz]")).toHaveAttribute(
+      "data-kurz",
+      " · 1",
+    );
+    await expect(chip).toHaveAttribute("aria-label", /Nur lokal · 1 Bereich/);
+  });
+
+  // Bilder für die Sichtprüfung (nur mit LV_KOPF_SHOTS=<Ordner>).
+  for (const theme of ["light", "dark"] as const)
+    for (const width of [390, 480, 810, 1280]) {
+      test(`Bild ${width} ${theme}`, async ({ page }) => {
+        const dir = process.env.LV_KOPF_SHOTS ?? "";
+        test.skip(!dir, "Nur mit LV_KOPF_SHOTS");
+        await install(page, theme, NUR_LOKAL);
+        await verlaufZu(page);
+        await page.setViewportSize({ width, height: 760 });
+        await openPage(page);
+        await page.screenshot({
+          path: join(dir, `kopfzeile-${width}-${theme}.png`),
+        });
+      });
+    }
+});

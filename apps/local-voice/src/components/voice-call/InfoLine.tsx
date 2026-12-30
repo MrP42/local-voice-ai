@@ -61,7 +61,12 @@ interface InfoLineProps {
   trailing?: React.ReactNode;
 }
 
-/** Genau eine Zeile: Status, Modell, erster Ton, Token, Kosten; Details hinter dem i. */
+/**
+ * Genau eine Zeile in jeder Breite: Status, Modell, erster Ton, Token, Kosten; Details hinter dem i.
+ * Wird es eng, weichen zuerst die Messwerte in der Mitte, dann der Statustext (der Punkt bleibt, vorgelesen wird
+ * er weiter), dann kürzt die Modellwahl. `trailing` wird nie abgeschnitten: dort steht die Datenschutzstufe.
+ * Gemessen wird die Kopfzeile selbst (`@container/kopf`), nicht das Fenster: der Verlauf nimmt ihr auch Platz.
+ */
 export const InfoLine: React.FC<InfoLineProps> = ({ leading, trailing }) => {
   const { t, i18n } = useTranslation();
   const state = useVoiceCallStore((s) => s.state);
@@ -87,132 +92,145 @@ export const InfoLine: React.FC<InfoLineProps> = ({ leading, trailing }) => {
   const model = ready?.llm || llm.label;
 
   return (
-    <div className="flex items-center gap-2.5 max-sm:gap-1 h-9 max-sm:h-[44px] px-2 sm:px-4 border-b border-mid-gray/20 text-xs text-text/85 whitespace-nowrap overflow-hidden">
-      {leading}
-      <Popover positioning="below-start" withArrow={false}>
-        <PopoverTrigger disableButtonEnhancement>
-          <button
-            type="button"
-            className="grid place-items-center w-7 h-7 max-sm:w-[44px] max-sm:h-[44px] rounded cursor-pointer hover:bg-mid-gray/15 text-text/85 hover:text-text shrink-0"
-            aria-label={t("voiceCall.info.open")}
-          >
-            <Info className="w-4 h-4" aria-hidden="true" />
-          </button>
-        </PopoverTrigger>
-        <PopoverSurface aria-label={t("voiceCall.info.title")}>
-          <div className="w-[min(420px,calc(100vw-48px))] text-[13px] whitespace-normal">
-            <h3 className="m-0 mb-1.5 text-sm font-semibold">
-              {t("voiceCall.info.title")}
-            </h3>
-            <p className="m-0">{t("voiceCall.description")}</p>
-            <ul className="my-1.5 ps-4">
-              <li>{t("voiceCall.info.tipInterrupt")}</li>
-              <li>{t("voiceCall.info.tipHeadset")}</li>
-              <li>{t("voiceCall.info.tipText")}</li>
-              <li>{t("voiceCall.info.tipMute")}</li>
-            </ul>
-            <table
-              className="w-full text-xs border-collapse mt-2"
-              aria-label={t("voiceCall.info.usageTable")}
+    <div className="@container/kopf shrink-0 border-b border-mid-gray/20">
+      <div
+        data-testid="chat-kopfzeile"
+        className="relative flex items-center gap-2.5 @max-[600px]/kopf:gap-1 h-9 max-sm:h-[44px] px-4 @max-[600px]/kopf:px-2 text-xs text-text/85 whitespace-nowrap overflow-hidden"
+      >
+        {leading}
+        <Popover positioning="below-start" withArrow={false}>
+          <PopoverTrigger disableButtonEnhancement>
+            <button
+              type="button"
+              className="grid place-items-center w-7 h-7 max-sm:w-[44px] max-sm:h-[44px] rounded cursor-pointer hover:bg-mid-gray/15 text-text/85 hover:text-text shrink-0"
+              aria-label={t("voiceCall.info.open")}
             >
-              <tbody>
-                {[
-                  [
-                    t("voiceCall.info.tokens"),
-                    `${num(usage.promptTokens)} / ${num(usage.completionTokens)}`,
-                  ],
-                  [t("voiceCall.info.cost"), costText.detail],
-                  [
-                    t("voiceCall.info.latency"),
-                    last
-                      ? t("voiceCall.latencyDetail", {
-                          stt: last.sttMs,
-                          llm: last.llmFirstMs,
-                          tts: last.ttsFirstMs,
-                        })
-                      : "–",
-                  ],
-                  [
-                    t("voiceCall.info.recognitionVoice"),
-                    `${stt ?? "–"} · ${voiceLabel}`,
-                  ],
-                ].map(([k, v]) => (
-                  <tr key={k} className="border-t border-mid-gray/20">
-                    <td className="py-1 pe-3">{k}</td>
-                    <td className="py-1 text-end text-text/85">{v}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </PopoverSurface>
-      </Popover>
+              <Info className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </PopoverTrigger>
+          <PopoverSurface aria-label={t("voiceCall.info.title")}>
+            <div className="w-[min(420px,calc(100vw-48px))] text-[13px] whitespace-normal">
+              <h3 className="m-0 mb-1.5 text-sm font-semibold">
+                {t("voiceCall.info.title")}
+              </h3>
+              <p className="m-0">{t("voiceCall.description")}</p>
+              <ul className="my-1.5 ps-4">
+                <li>{t("voiceCall.info.tipInterrupt")}</li>
+                <li>{t("voiceCall.info.tipHeadset")}</li>
+                <li>{t("voiceCall.info.tipText")}</li>
+                <li>{t("voiceCall.info.tipMute")}</li>
+              </ul>
+              <table
+                className="w-full text-xs border-collapse mt-2"
+                aria-label={t("voiceCall.info.usageTable")}
+              >
+                <tbody>
+                  {[
+                    [
+                      t("voiceCall.info.tokens"),
+                      `${num(usage.promptTokens)} / ${num(usage.completionTokens)}`,
+                    ],
+                    [t("voiceCall.info.cost"), costText.detail],
+                    [
+                      t("voiceCall.info.latency"),
+                      last
+                        ? t("voiceCall.latencyDetail", {
+                            stt: last.sttMs,
+                            llm: last.llmFirstMs,
+                            tts: last.ttsFirstMs,
+                          })
+                        : "–",
+                    ],
+                    [
+                      t("voiceCall.info.recognitionVoice"),
+                      `${stt ?? "–"} · ${voiceLabel}`,
+                    ],
+                  ].map(([k, v]) => (
+                    <tr key={k} className="border-t border-mid-gray/20">
+                      <td className="py-1 pe-3">{k}</td>
+                      <td className="py-1 text-end text-text/85">{v}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </PopoverSurface>
+        </Popover>
 
-      <span className="inline-flex items-center gap-1.5 shrink-0">
-        <span
-          className={`w-2 h-2 rounded-full ${DOT[state]}`}
-          aria-hidden="true"
-        />
-        <span role="status" aria-live="polite">
-          {t(`voiceCall.state.${state}`)}
-        </span>
-      </span>
-      {model && (
-        <>
-          <span className="w-px h-3.5 bg-mid-gray/30 shrink-0" />
-          <span className="truncate min-w-16" title={t("voiceCall.info.model")}>
-            {model}
-            {ready?.llm_local && !usage.anyCloud
-              ? ` · ${t("voiceCall.local")}`
-              : ""}
-          </span>
-        </>
-      )}
-      {last && (
-        <>
-          <span className="w-px h-3.5 bg-mid-gray/30 shrink-0 max-sm:hidden" />
+        <span className="inline-flex items-center gap-1.5 shrink-0">
           <span
-            className="shrink-0 max-sm:hidden"
-            title={t("voiceCall.latencyDetail", {
-              stt: last.sttMs,
-              llm: last.llmFirstMs,
-              tts: last.ttsFirstMs,
-            })}
-          >
-            {t("voiceCall.firstSound", {
-              last: sec(last.firstSoundMs),
-              median: sec(med),
-            })}
-          </span>
-        </>
-      )}
-      {total > 0 && (
-        <>
-          <span className="w-px h-3.5 bg-mid-gray/30 shrink-0 max-sm:hidden" />
+            className={`w-2 h-2 rounded-full ${DOT[state]}`}
+            aria-hidden="true"
+          />
           <span
-            className="shrink-0 tabular-nums max-sm:hidden"
-            title={t("voiceCall.info.tokensHint", {
-              input: num(usage.promptTokens),
-              output: num(usage.completionTokens),
-            })}
+            role="status"
+            aria-live="polite"
+            className="@max-[480px]/kopf:sr-only"
           >
-            {t("voiceCall.tokens", { count: num(total) })}
+            {t(`voiceCall.state.${state}`)}
           </span>
-        </>
-      )}
-      {costText.chip && (
-        <span
-          className={`shrink-0 inline-flex items-center h-5 px-1.5 rounded-full border text-[11px] max-sm:hidden ${
-            cost.kind === "usd"
-              ? "bg-logo-primary/15 border-transparent text-logo-primary"
-              : "bg-mid-gray/10 border-mid-gray/25"
-          }`}
-        >
-          {costText.chip}
         </span>
-      )}
-      <span className="flex-1 min-w-0" />
-      {trailing}
+        {/* Was nicht mehr passt, bricht in die abgeschnittene zweite Zeile um und verschwindet als Ganzes. */}
+        <span className="flex flex-1 flex-wrap content-start gap-x-2.5 min-w-0 h-full overflow-hidden @max-[600px]/kopf:*:hidden">
+          {model && (
+            <span className="inline-flex items-center gap-2.5 h-full max-w-full">
+              <span className="w-px h-3.5 bg-mid-gray/30 shrink-0" />
+              <span className="truncate" title={t("voiceCall.info.model")}>
+                {model}
+                {ready?.llm_local && !usage.anyCloud
+                  ? ` · ${t("voiceCall.local")}`
+                  : ""}
+              </span>
+            </span>
+          )}
+          {last && (
+            <span className="inline-flex items-center gap-2.5 h-full max-sm:hidden">
+              <span className="w-px h-3.5 bg-mid-gray/30 shrink-0" />
+              <span
+                className="shrink-0"
+                title={t("voiceCall.latencyDetail", {
+                  stt: last.sttMs,
+                  llm: last.llmFirstMs,
+                  tts: last.ttsFirstMs,
+                })}
+              >
+                {t("voiceCall.firstSound", {
+                  last: sec(last.firstSoundMs),
+                  median: sec(med),
+                })}
+              </span>
+            </span>
+          )}
+          {total > 0 && (
+            <span className="inline-flex items-center gap-2.5 h-full max-sm:hidden">
+              <span className="w-px h-3.5 bg-mid-gray/30 shrink-0" />
+              <span
+                className="shrink-0 tabular-nums"
+                title={t("voiceCall.info.tokensHint", {
+                  input: num(usage.promptTokens),
+                  output: num(usage.completionTokens),
+                })}
+              >
+                {t("voiceCall.tokens", { count: num(total) })}
+              </span>
+            </span>
+          )}
+          {costText.chip && (
+            <span className="inline-flex items-center h-full max-sm:hidden">
+              <span
+                className={`shrink-0 inline-flex items-center h-5 px-1.5 rounded-full border text-[11px] ${
+                  cost.kind === "usd"
+                    ? "bg-logo-primary/15 border-transparent text-logo-primary"
+                    : "bg-mid-gray/10 border-mid-gray/25"
+                }`}
+              >
+                {costText.chip}
+              </span>
+            </span>
+          )}
+        </span>
+        {trailing}
+      </div>
     </div>
   );
 };
