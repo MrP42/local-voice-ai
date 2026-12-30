@@ -1704,15 +1704,14 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       const nr = ++sicherung;
       // Vor dem ersten Warten: ab hier kommt nichts Neues mehr dazu.
       set({ sichert: true, aufnahmenFrage: null });
-      let abgelaufen = false;
+      if (get().textBusy) get().stopText();
       const abschluss = engine?.abschliessen();
       flushLines();
       const alles = async (): Promise<boolean> => {
         await Promise.allSettled([abschluss, ...annahmen]);
         // Der angenommene Text kommt gleich nach dem Assistenten.
         await new Promise((r) => setTimeout(r));
-        if (nr !== sicherung || abgelaufen) return false;
-        if (get().textBusy) get().stopText();
+        if (nr !== sicherung) return false;
         flushLines();
         if (ausstand.size > 0) await persistChain;
         return nr === sicherung && allesGesichert();
@@ -1722,12 +1721,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
         return await Promise.race([
           alles(),
           new Promise<boolean>((r) => {
-            frist = setTimeout(() => {
-              // Das Gespräch geht gleich weiter: was jetzt noch eintrifft, bricht keine Antwort mehr ab.
-              abgelaufen = true;
-              if (nr === sicherung) engine?.abschlussBeenden();
-              r(false);
-            }, BEENDEN_FRIST_MS);
+            frist = setTimeout(() => r(false), BEENDEN_FRIST_MS);
           }),
         ]);
       } finally {
