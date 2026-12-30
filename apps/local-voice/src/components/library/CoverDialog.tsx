@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { open as openFile } from "@tauri-apps/plugin-dialog";
-import { Check, ImageIcon, RotateCcw, Search } from "lucide-react";
+import { Check, Globe, ImageIcon, RotateCcw } from "lucide-react";
 import { commands, type CoverCandidate, type LibraryBook } from "@/bindings";
+import { useSettings } from "@/hooks/useSettings";
 import { assetUrl } from "@/lib/library/books";
 import { Dialog } from "../ui/Dialog";
 import { Button } from "../ui/Button";
@@ -14,6 +15,15 @@ type Choice =
   | { kind: "generated" }
   | { kind: "candidate"; candidate: CoverCandidate };
 
+/** Ablehnung der Netzsuche durch den Kern (gemeinsame Sperre aus lva#1334). */
+const ONLINE_GESPERRT = {
+  library_online_blocked_local_only: "localOnly",
+  library_online_blocked_project: "project",
+} as const;
+type Sperre = (typeof ONLINE_GESPERRT)[keyof typeof ONLINE_GESPERRT];
+const sperreAus = (error: string): Sperre | null =>
+  (ONLINE_GESPERRT as Record<string, Sperre>)[error.split(":")[0]] ?? null;
+
 const keyOf = (c: CoverCandidate) =>
   c.source === "audio" ? "audio" : `ol-${c.cover_id}`;
 
@@ -22,9 +32,10 @@ const keyOf = (c: CoverCandidate) =>
  * Bild und die Cover passender Ausgaben aus Open Library zur Auswahl. Dazu
  * ein eigenes Bild von der Platte und das generierte Cover.
  *
- * Lokal wird sofort gesucht. Open Library fragt der Dialog beim Öffnen
- * einmal an – das Öffnen ist der Knopfdruck, und der Hinweis sagt, was
- * hinausgeht (nur ISBN bzw. Titel und Autor).
+ * Lokal wird sofort gesucht. Open Library fragt der Dialog nur auf
+ * ausdrücklichen Klick an; vorher steht da, was hinausgeht und wohin.
+ * Mit dem Profil „Nur lokal“ ist die Suche gesperrt, ebenso wenn der Kern sie
+ * ablehnt (geschütztes Projekt, Codes in `ONLINE_GESPERRT`).
  */
 export const CoverDialog: React.FC<{
   book: LibraryBook | null;
@@ -33,6 +44,8 @@ export const CoverDialog: React.FC<{
   onChanged(book: LibraryBook): Promise<void> | void;
 }> = ({ book, onClose, onChanged }) => {
   const { t } = useTranslation();
+  const { getSetting } = useSettings();
+  const nurLokal = getSetting("compliance_profile") === "local_only";
   const [candidates, setCandidates] = useState<CoverCandidate[]>([]);
   const [state, setState] = useState<"idle" | "loading" | "done" | "error">(
     "idle",
@@ -41,26 +54,32 @@ export const CoverDialog: React.FC<{
   const [broken, setBroken] = useState<Set<string>>(new Set());
   const [choice, setChoice] = useState<Choice>({ kind: "current" });
   const [busy, setBusy] = useState(false);
+  // Netzsuche: erst nach Klick; `gesperrt` meldet der Kern.
+  const [online, setOnline] = useState(false);
+  const [gesperrt, setGesperrt] = useState<Sperre | null>(null);
   const ticket = useRef(0);
 
-  const search = async (id: string) => {
+  const search = async (id: string, netz: boolean) => {
     const mine = ++ticket.current;
     setState("loading");
     setError(null);
     setBroken(new Set());
-    // Erst lokal (schnell, ohne Netz), dann mit Open Library.
-    const local = await commands.libraryCoverCandidates(id, false);
+    const r = await commands.libraryCoverCandidates(id, netz);
     if (mine !== ticket.current) return;
-    if (local.status === "ok") setCandidates(local.data);
-    const all = await commands.libraryCoverCandidates(id, true);
-    if (mine !== ticket.current) return;
-    if (all.status === "ok") {
-      setCandidates(all.data);
+    if (r.status === "ok") {
+      setCandidates(r.data);
       setState("done");
-    } else {
-      setError(all.error);
-      setState("error");
+      if (netz) setOnline(true);
+      return;
     }
+    const sperre = netz ? sperreAus(r.error) : null;
+    if (sperre) {
+      setGesperrt(sperre);
+      setState("done");
+      return;
+    }
+    setError(r.error);
+    setState("error");
   };
 
   useEffect(() => {
@@ -68,12 +87,15 @@ export const CoverDialog: React.FC<{
     setBroken(new Set());
     setChoice({ kind: "current" });
     setBusy(false);
+    setOnline(false);
+    setGesperrt(null);
     if (!book) {
       ticket.current++;
       return;
     }
     const id = book.id;
-    void search(id);
+    // Beim Öffnen nur lokal (Hördatei); nichts geht ins Netz.
+    void search(id, false);
     // Beim Schließen die zwischengelegte Vorschau wegräumen.
     return () => {
       void commands.libraryCoverPreviewClear(id).catch(() => undefined);
@@ -84,6 +106,16 @@ export const CoverDialog: React.FC<{
   if (!book) return null;
 
   const visible = candidates.filter((c) => !broken.has(keyOf(c)));
+  const sperre: Sperre | null = nurLokal ? "localOnly" : gesperrt;
+  const isbn = book.isbn?.trim() || null;
+  const autoren = book.authors.join(", ");
+  const hinaus = [
+    t("library.cover.online.sendTitle", { title: book.title }),
+    autoren && t("library.cover.online.sendAuthors", { authors: autoren }),
+    isbn && t("library.cover.online.sendIsbn", { isbn }),
+  ]
+    .filter(Boolean)
+    .join(", ");
   const hasCover = book.cover_source !== "generated";
 
   const finish = async (
@@ -197,13 +229,17 @@ export const CoverDialog: React.FC<{
           </Button>
           <Button
             variant="ghost"
-            icon={<Search size={16} aria-hidden="true" />}
-            onClick={() => void search(book.id)}
-            disabled={busy || state === "loading"}
+            icon={<Globe size={16} aria-hidden="true" />}
+            onClick={() => void search(book.id, true)}
+            disabled={busy || state === "loading" || sperre != null}
+            aria-describedby="library-cover-online-hint"
+            data-testid="library-cover-online"
           >
-            {state === "loading"
+            {state === "loading" && online
               ? t("library.searching")
-              : t("library.cover.searchAgain")}
+              : online
+                ? t("library.cover.online.again")
+                : t("library.cover.online.search")}
           </Button>
           {hasCover && (
             <Button
@@ -219,7 +255,16 @@ export const CoverDialog: React.FC<{
             </Button>
           )}
         </div>
-        <p className="library-meta">{t("library.cover.privacy")}</p>
+        <p
+          id="library-cover-online-hint"
+          className="library-meta"
+          data-testid="library-cover-online-hint"
+          data-sperre={sperre ?? undefined}
+        >
+          {sperre
+            ? t(`library.cover.online.blocked.${sperre}`)
+            : t("library.cover.online.hint", { what: hinaus })}
+        </p>
         <p
           className="library-cover-pick__consequence"
           data-testid="library-cover-consequence"

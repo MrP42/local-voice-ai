@@ -397,6 +397,8 @@ test.beforeEach(async ({ page }) => {
           if (cmd === "library_metadata_search") return [];
           // Cover ändern: Vorschläge aus window.__coverCandidates.
           if (cmd === "library_cover_candidates") {
+            const sperre = (w as { __coverSperre?: string }).__coverSperre;
+            if (args?.online && sperre) throw sperre;
             const all = ((w as { __coverCandidates?: Record<string, unknown>[] })
               .__coverCandidates ?? []);
             return args?.online ? all : all.filter((c) => c.source === "audio");
@@ -4009,14 +4011,26 @@ test("Cover ändern: Hörbuch-Cover und mehrere Ausgaben zur Wahl, Übernehmen l
   await page.getByTestId("library-cover-book_rd").click();
   const dialog = page.getByTestId("library-cover-dialog");
   await expect(dialog).toBeVisible();
+  // Beim Öffnen nur lokal: Aktuell + Hörbuch, nichts geht ins Netz.
+  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(2);
+  await expect(dialog.getByRole("status")).toHaveText("1 Cover gefunden.");
+  expect((await calls(page, "library_cover_candidates")).map((a) => a.online)).toEqual([false]);
+  // Vor dem Klick steht da, was wohin geht.
+  await expect(page.getByTestId("library-cover-online-hint")).toHaveText(
+    "Gesucht wurde bisher nur im Hörbuch selbst. Auf Klick sucht die App bei Open Library " +
+      "(openlibrary.org, Internet Archive, USA); dorthin gehen dann der Titel „Rich Dad Poor Dad“, " +
+      "die Autoren „Robert T. Kiyosaki“. Ohne Klick verlässt nichts dieses Gerät.",
+  );
+  await page.getByTestId("library-cover-online").click();
   // Aktuell + Hörbuch + 5 Ausgaben; das kaputte Bild fällt weg.
   await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(7);
   await expect(dialog.locator('[data-cover="ol-999"]')).toHaveCount(0);
   await expect(dialog.locator('[data-cover="audio"]')).toContainText("Aus dem Hörbuch");
   await expect(dialog.getByRole("status")).toHaveText("6 Cover gefunden.");
-  // Online gesucht wird beim Öffnen genau einmal (dazu einmal lokal).
+  // Online gesucht wird genau einmal, und erst nach dem Klick.
   const asked = await calls(page, "library_cover_candidates");
   expect(asked.map((a) => a.online)).toEqual([false, true]);
+  await expect(page.getByTestId("library-cover-online")).toHaveText("Erneut bei Open Library suchen");
   await expect(page.getByTestId("library-cover-apply")).toBeDisabled();
   await dialog.locator('[data-cover="ol-5"]').click();
   await expect(dialog.locator('[data-cover="ol-5"]')).toHaveAttribute("aria-pressed", "true");
@@ -4030,6 +4044,53 @@ test("Cover ändern: Hörbuch-Cover und mehrere Ausgaben zur Wahl, Übernehmen l
   ]);
   await expect(page.getByText("Cover geändert.")).toBeVisible();
 });
+
+for (const fall of [
+  {
+    name: "Profil „Nur lokal“",
+    vorher: (w: Record<string, unknown>) => {
+      (w.__settings as Record<string, unknown>).compliance_profile = "local_only";
+    },
+    online: [false],
+    text: "Die Suche bei Open Library ist gesperrt, weil das Profil „Nur lokal“ eingestellt ist.",
+  },
+  {
+    name: "geschütztes Projekt (Kern lehnt ab)",
+    vorher: (w: Record<string, unknown>) => {
+      w.__coverSperre = "library_online_blocked_project";
+    },
+    online: [false, true],
+    text: "Die Suche bei Open Library ist für diesen Eintrag gesperrt, weil er zu einem geschützten Projekt gehört.",
+  },
+]) {
+  test(`Cover ändern: ${fall.name} sperrt die Suche bei Open Library mit Hinweis`, async ({ page }) => {
+    await page.addInitScript(`(${fall.vorher.toString()})(window)`);
+    await addBooks(page, [richDad()]);
+    await withCandidates(page);
+    await serveCovers(page);
+    await page.goto("/");
+    await page.getByTestId("library-more-book_rd").click();
+    await page.getByTestId("library-cover-book_rd").click();
+    const dialog = page.getByTestId("library-cover-dialog");
+    const knopf = page.getByTestId("library-cover-online");
+    if (fall.online.length > 1) await knopf.click();
+    await expect(page.getByTestId("library-cover-online-hint")).toContainText(fall.text);
+    await expect(page.getByTestId("library-cover-online-hint")).toContainText(
+      "Titel und Autoren bleiben auf diesem Gerät.",
+    );
+    await expect(knopf).toBeDisabled();
+    // Nur lokale Vorschläge, kein Fehler als Meldung.
+    await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(2);
+    await expect(dialog.getByRole("alert")).toHaveCount(0);
+    expect((await calls(page, "library_cover_candidates")).map((a) => a.online)).toEqual(
+      fall.online,
+    );
+    // Das Bild aus der Hördatei geht weiterhin.
+    await dialog.locator('[data-cover="audio"]').click();
+    await page.getByTestId("library-cover-apply").click();
+    await expect.poll(() => calls(page, "library_cover_from_audio")).toEqual([{ id: "book_rd" }]);
+  });
+}
 
 test("Cover ändern: das Bild aus dem Hörbuch übernehmen, eigenes Bild von der Platte", async ({
   page,
@@ -4073,6 +4134,7 @@ test("Produktseite: Klick aufs Cover öffnet die Auswahl, im dunklen Erscheinung
   await page.getByRole("button", { name: "„Rich Dad Poor Dad“: Details öffnen" }).click();
   await page.getByTestId("library-detail-cover").click();
   const dialog = page.getByTestId("library-cover-dialog");
+  await page.getByTestId("library-cover-online").click();
   await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(7);
   await dialog.locator('[data-cover="ol-1"]').click();
   await expect(page.getByTestId("library-cover-apply")).toBeEnabled();
@@ -4186,6 +4248,7 @@ test("390 px: Cover-Auswahl und Titelfeld ohne waagerechte Scrollleiste, Ziele �
   expect(pen.width).toBeGreaterThanOrEqual(44);
   await page.getByTestId("library-detail-cover").click();
   const dialog = page.getByTestId("library-cover-dialog");
+  await page.getByTestId("library-cover-online").click();
   // Aktuell + Generiert + Hörbuch + 5 Ausgaben.
   await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(8);
   await expect(page.getByTestId("library-cover-restore")).toBeVisible();

@@ -10317,7 +10317,18 @@
       "apply": "Apply",
       "fromFile": "Own image …",
       "searchAgain": "Search again",
-      "privacy": "Searches the audiobook itself and Open Library. Only the ISBN or title and author are sent.",
+      "online": {
+        "search": "Search Open Library",
+        "again": "Search Open Library again",
+        "hint": "So far only the audiobook itself was searched. On click the app searches Open Library (openlibrary.org, Internet Archive, USA); it then sends {{what}}. Without a click nothing leaves this device.",
+        "sendTitle": "the title \"{{title}}\"",
+        "sendAuthors": "the authors \"{{authors}}\"",
+        "sendIsbn": "the ISBN {{isbn}}",
+        "blocked": {
+          "localOnly": "Searching Open Library is blocked because the \"Local only\" profile is set. Title and authors stay on this device. Your own image or the one from the audio file still works.",
+          "project": "Searching Open Library is blocked for this entry because it belongs to a protected project. Title and authors stay on this device. Your own image or the one from the audio file still works."
+        }
+      },
       "choices": "Covers to choose from",
       "current": "Current",
       "fromAudio": "From the audiobook",

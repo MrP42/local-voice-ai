@@ -10317,7 +10317,18 @@
       "apply": "Übernehmen",
       "fromFile": "Eigenes Bild …",
       "searchAgain": "Erneut suchen",
-      "privacy": "Gesucht wird im Hörbuch selbst und bei Open Library. Hinaus gehen nur ISBN bzw. Titel und Autor.",
+      "online": {
+        "search": "Bei Open Library suchen",
+        "again": "Erneut bei Open Library suchen",
+        "hint": "Gesucht wurde bisher nur im Hörbuch selbst. Auf Klick sucht die App bei Open Library (openlibrary.org, Internet Archive, USA); dorthin gehen dann {{what}}. Ohne Klick verlässt nichts dieses Gerät.",
+        "sendTitle": "der Titel „{{title}}“",
+        "sendAuthors": "die Autoren „{{authors}}“",
+        "sendIsbn": "die ISBN {{isbn}}",
+        "blocked": {
+          "localOnly": "Die Suche bei Open Library ist gesperrt, weil das Profil „Nur lokal“ eingestellt ist. Titel und Autoren bleiben auf diesem Gerät. Ein eigenes Bild oder das Bild aus der Hördatei geht weiterhin.",
+          "project": "Die Suche bei Open Library ist für diesen Eintrag gesperrt, weil er zu einem geschützten Projekt gehört. Titel und Autoren bleiben auf diesem Gerät. Ein eigenes Bild oder das Bild aus der Hördatei geht weiterhin."
+        }
+      },
       "choices": "Cover zur Auswahl",
       "current": "Aktuell",
       "fromAudio": "Aus dem Hörbuch",
