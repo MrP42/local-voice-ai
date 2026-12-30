@@ -68,19 +68,44 @@ export const MetadataPicker: React.FC<{
   onSelect?(candidate: MetadataCandidate | null): void;
 }> = ({ title, authors, isbn, bookId = null, onApply, onSelect }) => {
   const { t } = useTranslation();
-  const [state, setState] = useState<
-    | { kind: "idle" }
-    | { kind: "loading" }
-    | { kind: "done"; hits: MetadataCandidate[] }
-    | { kind: "error"; message: string }
-  >({ kind: "idle" });
-  const [chosen, setChosen] = useState<number | null>(null);
   // Treffer und Auswahl gehören zu genau einem Buch, einer Suchanfrage und
-  // einem Regelwerk (lva#1384). Ändert sich eins davon, gelten sie nicht mehr:
-  // laufende Antworten verwerfen, Treffer und Auswahl entfernen.
+  // einem Regelwerk (lva#1384). Sie tragen ihre Bindung mit und gelten beim
+  // Zeichnen nur, solange sie zur aktuellen passt; nach jedem `await` wird sie
+  // erneut geprüft.
   const profil = useNetzprofil();
+  const bindung = JSON.stringify([
+    bookId,
+    title,
+    authors,
+    isbn ?? null,
+    profil ?? null,
+  ]);
+  const aktuell = useRef(bindung);
+  aktuell.current = bindung;
+  const [stand, setStand] = useState<
+    | { kind: "idle" }
+    | { kind: "loading"; fuer: string }
+    | {
+        kind: "done";
+        fuer: string;
+        lauf: number;
+        buch: string | null;
+        hits: MetadataCandidate[];
+      }
+    | { kind: "error"; fuer: string; message: string }
+  >({ kind: "idle" });
+  const [wahl, setWahl] = useState<{ fuer: string; i: number } | null>(null);
+  const wahlJetzt = useRef(wahl);
+  wahlJetzt.current = wahl;
   const lauf = useRef(0);
-  const anfrage = JSON.stringify([bookId, title, authors, isbn ?? null]);
+  const state =
+    stand.kind === "idle" || stand.fuer !== bindung
+      ? ({ kind: "idle" } as const)
+      : stand;
+  const chosen = wahl && wahl.fuer === bindung ? wahl.i : null;
+
+  // Andere Bindung: laufende Antworten verwerfen, die Auswahl beim Aufrufer
+  // zurücknehmen.
   const erste = useRef(true);
   useEffect(() => {
     if (erste.current) {
@@ -88,16 +113,17 @@ export const MetadataPicker: React.FC<{
       return;
     }
     lauf.current++;
-    setState({ kind: "idle" });
-    setChosen(null);
+    setStand({ kind: "idle" });
+    setWahl(null);
     onSelect?.(null);
-  }, [anfrage, profil]);
+  }, [bindung]);
 
   const search = async () => {
     const mine = ++lauf.current;
+    const fuer = bindung;
     const vorher = netzprofilJetzt();
-    setState({ kind: "loading" });
-    setChosen(null);
+    setStand({ kind: "loading", fuer });
+    setWahl(null);
     onSelect?.(null);
     const r = await commands.libraryMetadataSearch(
       title,
@@ -105,24 +131,44 @@ export const MetadataPicker: React.FC<{
       isbn ?? null,
     );
     // Inzwischen anderes Buch, andere Anfrage oder anderes Regelwerk: verwerfen.
-    if (mine !== lauf.current || netzprofilJetzt() !== vorher) return;
-    if (r.status === "error") setState({ kind: "error", message: r.error });
-    else setState({ kind: "done", hits: r.data });
+    if (
+      mine !== lauf.current ||
+      aktuell.current !== fuer ||
+      netzprofilJetzt() !== vorher
+    )
+      return;
+    if (r.status === "error")
+      setStand({ kind: "error", fuer, message: r.error });
+    else
+      setStand({ kind: "done", fuer, lauf: mine, buch: bookId, hits: r.data });
   };
 
   const choose = (i: number | null) => {
-    setChosen(i);
+    setWahl(i === null ? null : { fuer: bindung, i });
     if (state.kind === "done") onSelect?.(i === null ? null : state.hits[i]);
   };
 
   const apply = async () => {
     if (state.kind !== "done" || chosen === null) return;
     const c = state.hits[chosen];
+    const mine = lauf.current;
+    const fuer = bindung;
+    const gewaehlt = wahl;
+    const vorher = netzprofilJetzt();
     const description = c.work_key
       ? await commands
           .libraryDescription(c.work_key)
           .then((r) => (r.status === "ok" ? r.data : null))
       : null;
+    // Während des Wartens neu gesucht, anders gewählt, Buch, Anfrage oder
+    // Regelwerk gewechselt: nichts übernehmen.
+    if (
+      mine !== lauf.current ||
+      aktuell.current !== fuer ||
+      wahlJetzt.current !== gewaehlt ||
+      netzprofilJetzt() !== vorher
+    )
+      return;
     onApply(patchFrom(c, description), c.cover_id);
   };
 
@@ -171,9 +217,9 @@ export const MetadataPicker: React.FC<{
               {/* Kein direkter Bildabruf aus dem Netz (lva#1384): Der Kern
                   lädt die Vorschau geprüft und liefert sie als Daten. */}
               <CoverVorschau
-                key={`${lauf.current}-${i}`}
+                key={`${state.lauf}-${i}`}
                 coverId={c.cover_id}
-                bookId={bookId}
+                bookId={state.buch}
                 className="book-cover"
                 placeholderClassName="book-cover"
                 placeholderStyle={{ background: "var(--lib-line)" }}

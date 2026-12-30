@@ -404,6 +404,11 @@ test.beforeEach(async ({ page }) => {
             cmd === "llm_ps"
           )
             return [];
+          if (cmd === "library_description") {
+            if ((w as { __beschrHalten?: boolean }).__beschrHalten)
+              await new Promise((r) => ((w as { __beschrLos?: unknown }).__beschrLos = r));
+            return "Klappentext.";
+          }
           if (cmd === "library_metadata_search") {
             if ((w as { __metaHalten?: boolean }).__metaHalten)
               await new Promise((r) => ((w as { __metaLos?: unknown }).__metaLos = r));
@@ -4407,6 +4412,75 @@ test("Cover ändern: erneute Suche räumt alte Netztreffer, eine alte Vorschau e
   await expect
     .poll(async () => (await calls(page, "library_cover_preview")).filter((a) => a.coverId === 1).length)
     .toBeGreaterThan(vorher);
+});
+
+const META_HIT = (title: string, cover_id: number | null) => ({
+  title,
+  subtitle: null,
+  authors: ["Robert T. Kiyosaki"],
+  first_publish_year: 1997,
+  publisher: null,
+  isbn: null,
+  language: null,
+  pages: null,
+  cover_id,
+  work_key: `/works/${title}`,
+});
+
+test("Metadaten suchen: nach dem Buchwechsel zeigt schon das erste Bild keine alten Treffer, keine Vorschau mit fremder Kennung", async ({
+  page,
+}) => {
+  await addBooks(page, [richDad(), baseBook("book_b", "Anderes Buch", { authors: ["Bea Beispiel"] })]);
+  await page.addInitScript(
+    ({ png, hits }) => {
+      const w = window as unknown as { __vorschau: Record<string, string>; __metaHits: unknown[] };
+      w.__vorschau = { "41": png };
+      w.__metaHits = hits;
+    },
+    { png: PNG, hits: [META_HIT("A", 41)] },
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "„Rich Dad Poor Dad“: Details öffnen" }).click();
+  await page.getByRole("tab", { name: "Metadaten" }).click();
+  await page.getByTestId("library-detail").getByTestId("library-meta-search").click();
+  await expect(page.getByTestId("library-candidate-image")).toHaveCount(1);
+  await page.evaluate(async () => {
+    const m = await import("/src/lib/library/readerOrigin.ts");
+    m.requestLibraryBook("book_b");
+  });
+  await expect(
+    page.getByTestId("library-detail").getByRole("heading", { name: "Anderes Buch" }),
+  ).toBeVisible();
+  await page.waitForTimeout(300);
+  await expect(page.getByTestId("library-candidate")).toHaveCount(0);
+  const ids = (await calls(page, "library_cover_preview")).map((a) => a.id);
+  expect(ids.length).toBeGreaterThan(0);
+  expect(ids.filter((id) => id !== "book_rd")).toEqual([]);
+});
+
+test("Metadaten übernehmen: eine während des Klappentext-Abrufs verworfene Wahl wird nicht gespeichert", async ({
+  page,
+}) => {
+  await addBooks(page, [richDad()]);
+  await page.addInitScript((hits) => {
+    const w = window as unknown as { __metaHits: unknown[]; __beschrHalten: boolean };
+    w.__metaHits = hits;
+    w.__beschrHalten = true;
+  }, [META_HIT("A", null), META_HIT("B", null)]);
+  await page.goto("/");
+  await page.getByRole("button", { name: "„Rich Dad Poor Dad“: Details öffnen" }).click();
+  await page.getByRole("tab", { name: "Metadaten" }).click();
+  const detail = page.getByTestId("library-detail");
+  await detail.getByTestId("library-meta-search").click();
+  await expect(page.getByTestId("library-candidate")).toHaveCount(2);
+  await page.getByTestId("library-candidate").first().click();
+  await detail.getByRole("button", { name: "Übernehmen", exact: true }).click();
+  await expect.poll(async () => (await calls(page, "library_description")).length).toBe(1);
+  // Während der Klappentext lädt, wählt der Nutzer um.
+  await page.getByTestId("library-candidate").nth(1).click();
+  await page.evaluate(() => (window as unknown as { __beschrLos: () => void }).__beschrLos());
+  await page.waitForTimeout(300);
+  expect(await calls(page, "library_save")).toEqual([]);
 });
 
 test("Cover ändern: Antwort genau zwischen Beginn des Profilwechsels und dem nächsten Zeichnen wird verworfen", async ({

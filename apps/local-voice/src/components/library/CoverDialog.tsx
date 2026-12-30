@@ -78,6 +78,9 @@ export const CoverDialog: React.FC<{
   const [begonnen, setBegonnen] = useState(false);
   const [gesperrt, setGesperrt] = useState<Sperre | null>(null);
   const ticket = useRef(0);
+  // Für welches Buch der Dialog gerade offen ist (Prüfung nach `await`).
+  const offenFuer = useRef<string | null>(null);
+  offenFuer.current = book?.id ?? null;
   const onlineKnopf = useRef<HTMLButtonElement>(null);
   const hinweis = useRef<HTMLParagraphElement>(null);
 
@@ -221,12 +224,16 @@ export const CoverDialog: React.FC<{
     const c = choice.candidate;
     if (c.source === "audio")
       return void finish(() => commands.libraryCoverFromAudio(book.id));
+    // Netzbild nur bei geltendem, freiem Regelwerk (der Kern prüft zusätzlich).
+    const jetzt = netzprofilJetzt();
+    if (jetzt === undefined || jetzt === "local_only") return;
     return void finish(() =>
       commands.libraryCoverFetch(book.id, c.cover_id, c.isbn),
     );
   };
 
   const pickFile = async () => {
+    const fuer = book.id;
     const picked = await openFile({
       multiple: false,
       filters: [
@@ -237,7 +244,9 @@ export const CoverDialog: React.FC<{
       ],
     });
     if (typeof picked !== "string") return;
-    await finish(() => commands.libraryCoverFromFile(book.id, picked));
+    // Während der Dateiauswahl geschlossen oder anderes Buch: nichts tun.
+    if (offenFuer.current !== fuer) return;
+    await finish(() => commands.libraryCoverFromFile(fuer, picked));
   };
 
   const tile = (
