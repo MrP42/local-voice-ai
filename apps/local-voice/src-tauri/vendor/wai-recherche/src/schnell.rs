@@ -57,7 +57,7 @@ pub struct SchnellOptionen {
     pub max_treffer: usize,
     pub sprache: Option<String>,
     /// Haelt jeden Lauf mit Suchanfragen vor dem ersten Abruf an (`FreigabeNoetig`), unabhaengig von der
-    /// Klasse. Vorgabe `false`: Halt nur ab PERSONAL.
+    /// Klasse. Vorgabe `false`: kein Halt.
     pub freigabe_immer: bool,
 }
 
@@ -88,6 +88,20 @@ pub struct RechercheKontext {
     pub frage_klasse: Datenklasse,
     pub stuecke: Vec<Kontextstueck>,
     pub optionen: SchnellOptionen,
+}
+
+impl RechercheKontext {
+    /// Gemeinsame Klasse fuer Freigabe, Suche und Antwort, auch bei leerem Kontext.
+    pub fn wirksame_klasse(&self) -> Datenklasse {
+        let mut klasse = self.frage_klasse.max(Datenklasse::Internal);
+        for stueck in &self.stuecke {
+            klasse = klasse.max(stueck.data_class);
+            if stueck.special_category {
+                klasse = klasse.max(Datenklasse::Special);
+            }
+        }
+        klasse
+    }
 }
 
 impl std::fmt::Debug for RechercheKontext {
@@ -198,7 +212,9 @@ impl FreigabeToken {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Status {
     Fertig,
-    /// Lauf angehalten: ab PERSONAL braucht die Websuche eine ausdrueckliche Freigabe fuer genau diese Anfragen.
+    /// Die wirksame Klasse verbietet den Webzugriff auch mit Freigabe.
+    Klasse,
+    /// Lauf angehalten: ausdrueckliche Freigabe fuer genau diese Anfragen.
     FreigabeNoetig {
         anfragen: Vec<Anfrage>,
         token: FreigabeToken,
@@ -522,17 +538,7 @@ async fn lauf(
 ) -> Recherche {
     let opt = &kontext.optionen;
     let besonders = kontext.stuecke.iter().any(|s| s.special_category);
-    let mut klasse = kontext
-        .stuecke
-        .iter()
-        .map(|s| s.data_class)
-        .max()
-        .unwrap_or(Datenklasse::Internal)
-        .max(kontext.frage_klasse)
-        .max(Datenklasse::Internal);
-    if besonders {
-        klasse = klasse.max(Datenklasse::Special);
-    }
+    let klasse = kontext.wirksame_klasse();
     let bisher = vorgegeben
         .as_ref()
         .map(|(_, t)| t.verbraucht)
@@ -599,6 +605,22 @@ async fn lauf(
     };
     const MODELL_FEHLER: &str = "Modellaufruf fehlgeschlagen";
 
+    // Beide Einstiege, auch mit einem bereits ausgestellten Freigabetoken.
+    let gesperrt = |z: &BudgetZaehler| {
+        bauen(
+            z,
+            Vec::new(),
+            Vec::new(),
+            leer(),
+            Some(Abschluss::Cancelled),
+            Status::Klasse,
+            false,
+        )
+    };
+    if !klasse.web_erlaubt() {
+        return gesperrt(&z);
+    }
+
     // (a) Suchplan
     let plan: Vec<Anfrage> = match vorgegeben {
         Some((a, token)) => {
@@ -654,9 +676,7 @@ async fn lauf(
     };
     queries.extend(plan.iter().cloned());
 
-    // Freigabe: ab PERSONAL (oder mit `freigabe_immer`) darf nichts nach aussen, bevor die Person es fuer genau
-    // diese Anfragen erlaubt.
-    if (klasse >= Datenklasse::Personal || opt.freigabe_immer) && !freigabe && !queries.is_empty() {
+    if opt.freigabe_immer && !freigabe && !queries.is_empty() {
         let token = FreigabeToken {
             hash: anfragen_hash(&kontext.trace_id, frage, &queries),
             verbraucht: z.verbraucht(),
@@ -690,6 +710,7 @@ async fn lauf(
                         }
                     }
                 }
+                Err(RechercheFehler::Gesperrt) => return gesperrt(&z),
                 Err(RechercheFehler::BudgetErreicht(_)) => {
                     abschluss = Abschluss::Budget;
                     break;
@@ -707,6 +728,7 @@ async fn lauf(
             }
             let a = match abruf.abrufen_mit_budget(&t.url, &mut z).await {
                 Ok(a) => a,
+                Err(RechercheFehler::Gesperrt) => return gesperrt(&z),
                 Err(RechercheFehler::BudgetErreicht(_)) => {
                     abschluss = Abschluss::Budget;
                     break;

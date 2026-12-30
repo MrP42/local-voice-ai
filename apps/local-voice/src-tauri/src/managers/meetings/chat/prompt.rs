@@ -156,6 +156,22 @@ pub struct PromptInput<'a> {
     pub question: &'a str,
 }
 
+impl PromptInput<'_> {
+    pub(super) fn nachweis(&self) -> crate::projekte::versandschutz::Nachweis {
+        let ids = self
+            .excerpts
+            .iter()
+            .map(|ex| ex.meeting_id.clone())
+            .chain(self.cards.iter().map(|karte| karte.meeting.id.clone()));
+        let nachweis = crate::projekte::versandschutz::Nachweis::besprechungen(ids);
+        if self.history.trim().is_empty() && self.question.trim().is_empty() {
+            nachweis
+        } else {
+            nachweis.mit_freitext()
+        }
+    }
+}
+
 pub fn build_user_prompt(p: &PromptInput<'_>) -> String {
     let mut out = format!("Heute: {}\n", p.today);
     if let Some(pos) = p.live_position_ms {

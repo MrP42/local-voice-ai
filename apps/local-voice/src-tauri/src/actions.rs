@@ -449,6 +449,7 @@ async fn post_process_transcription(settings: &AppSettings, transcription: &str)
                 error!("LLM API response has no content");
                 return None;
             }
+            Err(e) if crate::llm_versand::ist_gesperrt_text(&e) => return None,
             Err(e) => {
                 warn!(
                     "Structured output failed for provider '{}': {}. Falling back to legacy mode.",

@@ -23,6 +23,7 @@ use crate::managers::integrations::model::Integration;
 use crate::managers::integrations::secrets;
 use crate::managers::meetings::recorder::MeetingRecorderManager;
 use crate::managers::meetings::store::{MeetingDocument, MeetingStore};
+#[cfg(not(test))]
 use crate::managers::tts::TtsManager;
 use crate::summarizer::SummaryOptions;
 
@@ -34,12 +35,24 @@ use super::knowledge::transcript::service_error_of_youtube;
 use super::toast;
 
 pub struct AppServicesImpl {
+    #[cfg(not(test))]
     app: AppHandle,
+    #[cfg(test)]
+    pub(crate) app: crate::managers::tts::attrappe::Zugang,
+}
+
+pub(crate) async fn audioauftrag<T>(lauf: impl std::future::Future<Output = T>) -> T {
+    crate::projekte::versandschutz::Nachweis::auftrag()
+        .mit_freitext()
+        .mit(lauf)
+        .await
 }
 
 impl AppServicesImpl {
     pub fn new(app: &AppHandle) -> Self {
-        Self { app: app.clone() }
+        Self {
+            app: app.clone().into(),
+        }
     }
 }
 
@@ -160,15 +173,21 @@ impl AppServices for AppServicesImpl {
         out: &Path,
         cancel: &dyn Fn() -> bool,
     ) -> Result<PathBuf, ServiceError> {
-        let tts = self
+        #[cfg(test)]
+        let manager = self.app.stimmen();
+        #[cfg(not(test))]
+        let manager = self
             .app
             .try_state::<Arc<TtsManager>>()
-            .map(|s| Arc::clone(&s))
-            .ok_or_else(|| {
-                ServiceError::NotAvailable("Die Sprachausgabe ist nicht bereit.".to_string())
-            })?;
+            .map(|s| s.inner().clone());
+        let tts = manager.ok_or_else(|| {
+            ServiceError::NotAvailable("Die Sprachausgabe ist nicht bereit.".to_string())
+        })?;
         let out_text = out.to_string_lossy().to_string();
-        let result = run_cancellable(cancel, tts.speak_to_file(text, &out_text));
+        let result = run_cancellable(
+            cancel,
+            audioauftrag(tts.speak_to_file(text, &out_text, None)),
+        );
         if result.is_none() {
             // Das Future ist gefallen; der Sprachserver soll auch aufhoeren.
             tts.cancel_export();

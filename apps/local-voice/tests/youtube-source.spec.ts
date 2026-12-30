@@ -216,6 +216,27 @@ test.describe("Link einfügen", () => {
     await expect(page.locator('[data-meeting-id="y-neu"]')).toHaveCount(0);
   });
 
+  test("Nur lokal: der Kern sperrt das Einfügen, die Meldung sagt warum (lva#1384)", async ({
+    page,
+  }) => {
+    await setup(page, { existing: false });
+    await page.evaluate(() => {
+      const w = window as any;
+      const inner = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
+        if (cmd === "youtube_add_source") throw "youtube_blocked_local_only";
+        return inner(cmd, args);
+      };
+    });
+    const dialog = await openDialog(page);
+    await dialog.getByTestId("yt-link-input").fill(LINK);
+    await dialog.getByTestId("yt-add").click();
+    await expect(dialog.getByTestId("yt-link-error")).toHaveText(
+      "YouTube ist gesperrt, weil das Regelwerk auf „Nur lokal“ steht: Es geht keine Anfrage an YouTube. Ändern lässt sich das in den Einstellungen unter „KI-Modelle & Anbieter“.",
+    );
+    await expect(page.locator('[data-meeting-id="y-neu"]')).toHaveCount(0);
+  });
+
   test("Strg+V mit einem YouTube-Link öffnet den Dialog, anderer Text nicht", async ({
     page,
   }) => {
@@ -396,6 +417,126 @@ test.describe("Player", () => {
     expect((await calls(page, "plugin:opener|open_url"))[0].args.url).toBe(
       `https://www.youtube.com/watch?v=${YT_ID}`,
     );
+  });
+
+  test("Nur lokal: Player und Zeitmarken bleiben gesperrt, mit Weg zu den Einstellungen", async ({
+    page,
+  }) => {
+    const { youtubeRequests } = await setup(page, { nurLokal: true });
+    await pickMeeting(page, YT_MEETING_ID);
+    await expect(page.getByTestId("yt-play")).toBeDisabled();
+    await expect(page.getByTestId("yt-hint")).toContainText("„Nur lokal“");
+    await page
+      .locator('[data-segment-index="0"] [data-act="seek"]')
+      .first()
+      .click();
+    await expect(page.getByTestId("yt-iframe")).toHaveCount(0);
+    expect(await playerCount(page)).toBe(0);
+    expect(youtubeRequests).toEqual([]);
+    await page.getByTestId("yt-open-rules").click();
+    await expect(page.locator("[data-compliance-profile]")).toBeVisible();
+  });
+
+  test("Wechsel auf Nur lokal baut den laufenden Player ab, der Rückweg startet nichts von selbst", async ({
+    page,
+  }) => {
+    await setup(page);
+    await pickMeeting(page, YT_MEETING_ID);
+    await page.getByTestId("yt-play").click();
+    const panel = page.getByTestId("yt-panel");
+    await expect(panel).toHaveAttribute("data-phase", "ready");
+    const profil = (wert: string) =>
+      page.evaluate(async (compliance_profile) => {
+        const w = window as any;
+        w.__settings.compliance_profile = compliance_profile;
+        const pfad = "/src/stores/settingsStore.ts";
+        const { useSettingsStore } = await import(pfad);
+        await useSettingsStore.getState().refreshSettings();
+      }, wert);
+    await profil("local_only");
+    await expect(page.getByTestId("yt-iframe")).toHaveCount(0);
+    await expect(panel).toHaveAttribute("data-phase", "idle");
+    await profil("eu");
+    await expect(page.getByTestId("yt-play")).toBeEnabled();
+    await expect(page.getByTestId("yt-iframe")).toHaveCount(0);
+  });
+
+  test("Profilwechsel: Der Player endet sofort und bleibt bei einem Lesefehler gesperrt", async ({
+    page,
+  }) => {
+    await setup(page);
+    await pickMeeting(page, YT_MEETING_ID);
+    await page.getByTestId("yt-play").click();
+    const panel = page.getByTestId("yt-panel");
+    await expect(panel).toHaveAttribute("data-phase", "ready");
+    // Der Kern antwortet erst auf Zuruf, danach scheitert das Neulesen einmal.
+    await page.evaluate(async () => {
+      const w = window as any;
+      const echt = w.__TAURI_INTERNALS__.invoke;
+      w.__leseFehler = true;
+      w.__TAURI_INTERNALS__.invoke = (cmd: string, args: any, o: any) => {
+        if (cmd === "compliance_set_profile")
+          return new Promise((r) => (w.__profilFertig = () => r(null)));
+        if (cmd === "get_app_settings" && w.__leseFehler)
+          return Promise.reject("kaputt");
+        return echt(cmd, args, o);
+      };
+      const pfad = "/src/stores/complianceStore.ts";
+      const { useComplianceStore } = await import(pfad);
+      w.__wechsel = () =>
+        (w.__wechselEnde = useComplianceStore.getState().setProfile("none"));
+      w.__wechsel();
+    });
+    await expect(page.getByTestId("yt-iframe")).toHaveCount(0);
+    await expect(page.getByTestId("yt-play")).toBeDisabled();
+    await expect(page.getByTestId("yt-hint")).toContainText("Regelwerk");
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__profilFertig();
+      return w.__wechselEnde;
+    });
+    await expect(page.getByTestId("yt-play")).toBeDisabled();
+    // Der nächste gelungene Wechsel gibt wieder frei, startet aber nichts.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__leseFehler = false;
+      w.__wechsel();
+      w.__profilFertig();
+      return w.__wechselEnde;
+    });
+    await expect(page.getByTestId("yt-play")).toBeEnabled();
+    await expect(page.getByTestId("yt-iframe")).toHaveCount(0);
+  });
+
+  test("Eine verspätete ältere Antwort hebt „Nur lokal“ nicht wieder auf", async ({
+    page,
+  }) => {
+    await setup(page);
+    await pickMeeting(page, YT_MEETING_ID);
+    await expect(page.getByTestId("yt-play")).toBeEnabled();
+    const profil = await page.evaluate(async () => {
+      const w = window as any;
+      const echt = w.__TAURI_INTERNALS__.invoke;
+      let spaet: (() => void) | null = null;
+      w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any, o: any) => {
+        if (cmd !== "get_app_settings" || spaet) return echt(cmd, args, o);
+        // Alter Stand, die Antwort kommt erst nach der neueren.
+        const alt = structuredClone(await echt(cmd, args, o));
+        return new Promise((r) => (spaet = () => r(alt)));
+      };
+      const pfad = "/src/stores/settingsStore.ts";
+      const { useSettingsStore } = await import(pfad);
+      const store = useSettingsStore.getState;
+      const alteLesung = store().refreshSettings();
+      while (!spaet) await new Promise((r) => setTimeout(r, 5));
+      w.__settings.compliance_profile = "local_only";
+      await store().refreshSettings();
+      (spaet as () => void)();
+      await alteLesung;
+      return store().settings.compliance_profile;
+    });
+    expect(profil).toBe("local_only");
+    await expect(page.getByTestId("yt-play")).toBeDisabled();
   });
 
   test("ein Klick auf ein Transkript-Segment ruft seekTo des Players", async ({

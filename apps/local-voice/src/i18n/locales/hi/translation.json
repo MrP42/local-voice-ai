@@ -1,6 +1,20 @@
 {
   "voiceCall": {
+    "aufnahmen": {
+      "titel": "बोली पहचानी नहीं गई",
+      "text": "यह बोला गया संदेश पहचाना नहीं जा सका। रिकॉर्डिंग अभी भी मेमोरी में है।",
+      "erneut": "फिर से पहचानें",
+      "zurueck": "वापस",
+      "verwerfen": "हटाएँ"
+    },
+    "speichern": {
+      "titel": "संदेश सहेजा नहीं गया",
+      "text": "बातचीत पूरी तरह सहेजी नहीं जा सकी। संदेश अभी भी मेमोरी में है।",
+      "erneut": "फिर से कोशिश करें",
+      "trotzdem": "सहेजे बिना कॉल समाप्त करें"
+    },
     "fehler": {
+      "beenden_offen": "बातचीत पूरी तरह सहेजी नहीं जा सकी। Local Voice खुला रहेगा।",
       "titel": "No answer",
       "cli_missing": "CLI is missing.",
       "cli_login": "CLI is not signed in.",

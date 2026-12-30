@@ -459,26 +459,14 @@ for (const [speech, background] of [[0.025, 0.008], [0.1, 0.009]]) {
 }
 
 test("Referenzpegel fällt auch ohne akzeptierte Sprache zeitbezogen ab", () => {
-  const original = console.debug;
-  const entries: Array<Record<string, unknown>> = [];
-  console.debug = (...args: unknown[]) => {
-    entries.push(args[1] as Record<string, unknown>);
-  };
-  try {
-    const taker = new TurnTaker({
-      ...new TurnTaker().config,
-      earlyEndMs: 4000,
-      endMs: 10000,
-      debug: true,
-    });
-    run(taker, [[500, 0.002], [1000, 0.5]]);
-    assert.deepEqual(kinds(taker.frame(5500, 0.002, false)), ["early_end"]);
-    const early = entries.find((entry) => entry.kind === "early_end");
-    assert.ok(early);
-    assert.ok(Math.abs(Number(early.speechLevel) - 0.25) < 0.000001);
-  } finally {
-    console.debug = original;
-  }
+  const taker = new TurnTaker({
+    ...new TurnTaker().config,
+    earlyEndMs: 4000,
+    endMs: 10000,
+  });
+  run(taker, [[500, 0.002], [1000, 0.5]]);
+  assert.deepEqual(kinds(taker.frame(5500, 0.002, false)), ["early_end"]);
+  assert.ok(Math.abs(taker["speechLevel"] - 0.25) < 0.000001);
 });
 
 test("alte benutzerdefinierte Pausen werden auf sichere Mindestwerte geklemmt", () => {
@@ -660,31 +648,15 @@ test("Verlaufsrücknahme lässt benachbarte Nutzer und unbekannte Kennungen steh
   assert.deepEqual(withoutTurnHistory(history, "unbekannt"), history);
 });
 
-test("Diagnose ist abschaltbar und enthält genau einen Eintrag je Ereignis", () => {
+test("Turn-Erkennung schreibt nichts auf die Konsole (lva#1265)", () => {
   const original = console.debug;
   const entries: unknown[][] = [];
   console.debug = (...args: unknown[]) => {
     entries.push(args);
   };
   try {
-    const plan: Array<[number, number]> = [
-      [500, 0.002], [1000, 0.1], [1400, 0.002],
-    ];
-    run(new TurnTaker(), plan);
+    run(new TurnTaker(), [[500, 0.002], [1000, 0.1], [1400, 0.002]]);
     assert.equal(entries.length, 0);
-    const ev = run(new TurnTaker({ ...new TurnTaker().config, debug: true }), plan);
-    assert.equal(entries.length, ev.length);
-    for (const [index, entry] of entries.entries()) {
-      assert.equal(entry[0], "[voice-call:turn]");
-      const data = entry[1] as Record<string, unknown>;
-      assert.deepEqual(Object.keys(data).sort(), [
-        "at", "frameAt", "kind", "lastSpeechAt", "noise", "rms", "speechLevel", "threshold",
-      ]);
-      assert.equal(data.kind, ev[index].kind);
-      for (const [key, value] of Object.entries(data)) {
-        if (key !== "kind") assert.equal(typeof value, "number");
-      }
-    }
   } finally {
     console.debug = original;
   }

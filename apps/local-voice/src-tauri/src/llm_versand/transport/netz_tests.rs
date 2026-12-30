@@ -102,7 +102,7 @@ fn lokal(mock_basis: &str) -> (Ziel, PostProcessProvider) {
 
 #[tokio::test]
 async fn eine_antwort_am_stueck_kommt_mit_verbrauch_und_pfad_an() {
-    let server = mock(|_| RohAntwort::json("Hallo zurück", "stop", 3, 2)).await;
+    let server = mock("m", |_| RohAntwort::json("Hallo zurück", "stop", 3, 2)).await;
     let (ziel, anbieter) = lokal(&server.basis());
     let (antwort, verbrauch) = chat(&ziel, &anbieter).await.unwrap();
     assert_eq!(antwort.content.as_deref(), Some("Hallo zurück"));
@@ -123,7 +123,7 @@ async fn eine_antwort_am_stueck_kommt_mit_verbrauch_und_pfad_an() {
 
 #[tokio::test]
 async fn eine_abgeschnittene_antwort_wird_gemeldet() {
-    let server = mock(|_| RohAntwort::json("abc", "length", 1, 1)).await;
+    let server = mock("m", |_| RohAntwort::json("abc", "length", 1, 1)).await;
     let (ziel, anbieter) = lokal(&server.basis());
     let (antwort, _) = chat(&ziel, &anbieter).await.unwrap();
     assert!(antwort.truncated);
@@ -133,9 +133,9 @@ async fn eine_abgeschnittene_antwort_wird_gemeldet() {
 
 #[tokio::test]
 async fn auch_die_lokale_route_folgt_keinem_redirect() {
-    let ziel_server = mock(|_| RohAntwort::json("zu weit", "stop", 1, 1)).await;
+    let ziel_server = mock("m", |_| RohAntwort::json("zu weit", "stop", 1, 1)).await;
     let ziel_adresse = ziel_server.adresse();
-    let umleiter = mock(move |_| {
+    let umleiter = mock("m", move |_| {
         let mut antwort = RohAntwort::neu(302, "text/plain", Vec::new());
         antwort
             .kopfzeilen
@@ -166,7 +166,7 @@ async fn lokal_ohne_proxy_cloud_mit_umgebungsproxy_und_nie_ein_redirect() {
             "lokal_ohne_proxy_cloud_mit_umgebungsproxy_und_nie_ein_redirect",
         );
     }
-    let proxy = mock(|anfrage| match anfrage.nr {
+    let proxy = mock("m", |anfrage| match anfrage.nr {
         0 | 1 => RohAntwort::json("über den Proxy", "stop", 1, 1),
         _ => {
             let mut antwort = RohAntwort::neu(302, "text/plain", Vec::new());
@@ -177,7 +177,7 @@ async fn lokal_ohne_proxy_cloud_mit_umgebungsproxy_und_nie_ein_redirect() {
         }
     })
     .await;
-    let direkt = mock(|_| RohAntwort::json("direkt", "stop", 1, 1)).await;
+    let direkt = mock("m", |_| RohAntwort::json("direkt", "stop", 1, 1)).await;
     for var in ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
         std::env::set_var(var, proxy.adresse());
     }
@@ -225,7 +225,7 @@ async fn lokal_ohne_proxy_cloud_mit_umgebungsproxy_und_nie_ein_redirect() {
 
 #[tokio::test]
 async fn ein_zielwechsel_bei_gleicher_anbieter_id_wird_abgewiesen_und_nichts_gesendet() {
-    let server = mock(|_| RohAntwort::json("ok", "stop", 1, 1)).await;
+    let server = mock("m", |_| RohAntwort::json("ok", "stop", 1, 1)).await;
     let gebunden = Ziel::http("custom", &server.basis(), "m");
     let umgebogen = Ziel::http("custom", "http://127.0.0.1:9/v1", "m");
     assert_eq!(gebunden.anbieter_id(), umgebogen.anbieter_id());
@@ -247,7 +247,7 @@ async fn ein_zielwechsel_bei_gleicher_anbieter_id_wird_abgewiesen_und_nichts_ges
 
 #[tokio::test]
 async fn jeder_transportweg_loest_die_freigabe_gegen_das_ziel_ein() {
-    let server = mock(|_| RohAntwort::json("ok", "stop", 1, 1)).await;
+    let server = mock("m", |_| RohAntwort::json("ok", "stop", 1, 1)).await;
     let gebunden = Ziel::http("custom", &server.basis(), "m");
     let anderes = Ziel::http("custom", "http://127.0.0.1:9/v1", "m");
     let anbieter = anbieter("custom", &server.basis());
@@ -354,7 +354,7 @@ async fn json_post(
 
 #[tokio::test]
 async fn ein_json_post_liefert_status_und_koerper_und_haengt_den_pfad_an_die_basis() {
-    let server = mock(|anfrage| {
+    let server = mock("", |anfrage| {
         if anfrage.zeile.contains("/tokenize") {
             RohAntwort::neu(
                 200,
@@ -385,7 +385,7 @@ async fn ein_json_post_liefert_status_und_koerper_und_haengt_den_pfad_an_die_bas
 
 #[tokio::test]
 async fn ein_json_post_meldet_fehlerstatus_und_ueberlauf_aber_nie_den_text() {
-    let server = mock(|anfrage| match anfrage.nr {
+    let server = mock("", |anfrage| match anfrage.nr {
         0 => RohAntwort::text(503, GEHEIM),
         1 => RohAntwort::text(400, &format!("{GEHEIM} exceeds the available context size")),
         _ => RohAntwort::text(400, &format!("{GEHEIM} anderer Fehler")),
@@ -417,9 +417,9 @@ async fn ein_json_post_meldet_fehlerstatus_und_ueberlauf_aber_nie_den_text() {
 
 #[tokio::test]
 async fn ein_json_post_folgt_keinem_redirect() {
-    let ziel_server = mock(|_| RohAntwort::json("zu weit", "stop", 1, 1)).await;
+    let ziel_server = mock("", |_| RohAntwort::json("zu weit", "stop", 1, 1)).await;
     let adresse = ziel_server.adresse();
-    let umleiter = mock(move |_| {
+    let umleiter = mock("", move |_| {
         let mut antwort = RohAntwort::neu(307, "text/plain", Vec::new());
         antwort
             .kopfzeilen
@@ -439,7 +439,7 @@ async fn ein_json_post_folgt_keinem_redirect() {
 #[tokio::test]
 async fn ein_json_post_ist_bei_abgelaufener_zeit_ein_zeitfehler_auch_beim_lesen_des_koerpers() {
     // Der Kopf kommt sofort, der Körper stockt: die Gesamtzeit läuft beim Lesen ab.
-    let server = mock(|_| {
+    let server = mock("", |_| {
         RohAntwort::neu(
             200,
             "application/json",
@@ -468,7 +468,7 @@ async fn ein_json_post_ohne_server_ist_ein_transportfehler() {
 
 #[tokio::test]
 async fn ein_kontextueberlauf_wird_erkannt_und_sein_text_verworfen() {
-    let server = mock(|_| {
+    let server = mock("m", |_| {
         RohAntwort::neu(
             400,
             "application/json",
@@ -496,7 +496,10 @@ async fn ein_kontextueberlauf_wird_erkannt_und_sein_text_verworfen() {
 
 #[tokio::test]
 async fn jeder_andere_fehlerstatus_traegt_nur_die_zahl() {
-    let server = mock(|_| RohAntwort::text(503, &format!("{GEHEIM} overloaded"))).await;
+    let server = mock("m", |_| {
+        RohAntwort::text(503, &format!("{GEHEIM} overloaded"))
+    })
+    .await;
     let (ziel, anbieter) = lokal(&server.basis());
     let f = fehler(chat(&ziel, &anbieter).await);
     assert_eq!(f, VersandFehler::Http { status: 503 });
@@ -543,7 +546,7 @@ async fn anbietertext_gelangt_weder_in_einen_fehler_noch_ins_log() {
     log::set_logger(erfasser).expect("ein Logger je Prozess");
     log::set_max_level(log::LevelFilter::Trace);
 
-    let server = mock(|anfrage| match anfrage.zeile.as_str() {
+    let server = mock("m", |anfrage| match anfrage.zeile.as_str() {
         z if z.contains("/models") => RohAntwort::text(500, GEHEIM),
         z if z.contains("/api/chat") => RohAntwort::text(500, GEHEIM),
         _ if anfrage.body.contains("\"stream\":true") => {
@@ -605,7 +608,7 @@ async fn anbietertext_gelangt_weder_in_einen_fehler_noch_ins_log() {
         };
         let nachrichten = vec![StreamMessage::new("user", "ereignis")];
         // Der Haupt-Testserver lehnt `"stream":true` ab; das Fehlerereignis liefert ein zweiter.
-        let server2 = mock(|_| {
+        let server2 = mock("m", |_| {
             RohAntwort::neu(
                 200,
                 "text/event-stream",
@@ -697,7 +700,7 @@ async fn anbietertext_gelangt_weder_in_einen_fehler_noch_ins_log() {
 
 #[tokio::test]
 async fn ein_strom_liefert_die_stuecke_in_reihenfolge_und_den_ganzen_text() {
-    let server = mock(|anfrage| {
+    let server = mock("m", |anfrage| {
         assert!(
             anfrage.body.contains("\"stream\":true"),
             "Streaming angefragt"
@@ -714,9 +717,10 @@ async fn ein_strom_liefert_die_stuecke_in_reihenfolge_und_den_ganzen_text() {
 
 #[tokio::test]
 async fn ein_strom_ohne_done_endet_mit_der_verbindung_und_streng_ist_das_ein_fehler() {
-    let server =
-        mock(|_| RohAntwort::neu(200, "text/event-stream", sse_text(&["Ende ", "ohne DONE"])))
-            .await;
+    let server = mock("m", |_| {
+        RohAntwort::neu(200, "text/event-stream", sse_text(&["Ende ", "ohne DONE"]))
+    })
+    .await;
     let (ziel, anbieter) = lokal(&server.basis());
     let (ergebnis, _) = strom(&ziel, &anbieter, &StreamLimits::default()).await;
     assert_eq!(ergebnis.unwrap().0, "Ende ohne DONE");
@@ -730,7 +734,7 @@ async fn ein_strom_ohne_done_endet_mit_der_verbindung_und_streng_ist_das_ein_feh
 
 #[tokio::test]
 async fn eine_ganze_json_antwort_zaehlt_als_ein_stueck() {
-    let server = mock(|_| RohAntwort::json("Alles auf einmal", "stop", 1, 1)).await;
+    let server = mock("m", |_| RohAntwort::json("Alles auf einmal", "stop", 1, 1)).await;
     let (ziel, anbieter) = lokal(&server.basis());
     let (ergebnis, stuecke) = strom(&ziel, &anbieter, &StreamLimits::default()).await;
     assert_eq!(ergebnis.unwrap().0, "Alles auf einmal");
@@ -739,7 +743,7 @@ async fn eine_ganze_json_antwort_zaehlt_als_ein_stueck() {
 
 #[tokio::test]
 async fn ein_abgelehnter_strom_erlaubt_einen_neuen_versuch_ohne_strom() {
-    let server = mock(|anfrage| {
+    let server = mock("m", |anfrage| {
         if anfrage.nr == 0 {
             assert!(anfrage.body.contains("\"stream\":true"));
             RohAntwort::text(400, "stream not supported")
@@ -784,7 +788,7 @@ async fn ein_abgelehnter_strom_erlaubt_einen_neuen_versuch_ohne_strom() {
 
 #[tokio::test]
 async fn ein_fehler_nach_dem_ersten_token_ist_ein_fehler_und_kein_neuer_versuch() {
-    let server = mock(|_| {
+    let server = mock("m", |_| {
         let mut stuecke = sse_text(&["Teil "]);
         stuecke.push(b"data: {\"error\":{\"type\":\"server_error\"}}\n\n".to_vec());
         RohAntwort::neu(200, "text/event-stream", stuecke)
@@ -799,7 +803,7 @@ async fn ein_fehler_nach_dem_ersten_token_ist_ein_fehler_und_kein_neuer_versuch(
 
 #[tokio::test]
 async fn denktexte_gehen_an_die_senke_und_nie_in_den_text() {
-    let server = mock(|_| {
+    let server = mock("m", |_| {
         let mut stuecke = sse_denken(&["Ich prüfe"]);
         stuecke.extend(sse_text(&["Antwort"]));
         stuecke.push(b"data: [DONE]\n\n".to_vec());
@@ -832,7 +836,7 @@ async fn denktexte_gehen_an_die_senke_und_nie_in_den_text() {
 
 #[tokio::test]
 async fn eine_ausufernde_antwort_wird_an_der_grenze_abgeschnitten() {
-    let server = mock(|_| {
+    let server = mock("m", |_| {
         let stueck = "x".repeat(4096);
         let teile: Vec<&str> = (0..12).map(|_| stueck.as_str()).collect();
         RohAntwort::neu(200, "text/event-stream", sse_text(&teile))
@@ -879,8 +883,10 @@ async fn bild_senden(
 
 #[tokio::test]
 async fn eine_bildantwort_kommt_zurueck_und_der_server_sah_das_bild() {
-    let server =
-        mock(|_| RohAntwort::json("sprecher_raum\nEine Person am Pult.", "stop", 1, 1)).await;
+    let server = mock("m", |_| {
+        RohAntwort::json("sprecher_raum\nEine Person am Pult.", "stop", 1, 1)
+    })
+    .await;
     let (_ordner, datei) = bild_datei("0001.jpg", b"jpegbytes");
     let antwort = bild_senden(&server.basis(), &datei).await.unwrap();
     assert_eq!(antwort.content, "sprecher_raum\nEine Person am Pult.");
@@ -895,7 +901,7 @@ async fn eine_bildantwort_kommt_zurueck_und_der_server_sah_das_bild() {
 
 #[tokio::test]
 async fn abgeschnittene_leere_und_leerzeichen_antworten_werden_gemeldet_nicht_versteckt() {
-    let server = mock(|anfrage| match anfrage.nr {
+    let server = mock("m", |anfrage| match anfrage.nr {
         0 => RohAntwort::json("abc", "length", 1, 1),
         1 => RohAntwort::neu(
             200,
@@ -916,7 +922,7 @@ async fn abgeschnittene_leere_und_leerzeichen_antworten_werden_gemeldet_nicht_ve
 
 #[tokio::test]
 async fn schlechte_bilder_und_serverfehler_tragen_einen_code_aber_keinen_servertext() {
-    let server = mock(|_| RohAntwort::text(500, GEHEIM)).await;
+    let server = mock("m", |_| RohAntwort::text(500, GEHEIM)).await;
     let basis = server.basis();
     let (_ordner, datei) = bild_datei("a.jpg", b"x");
     let fehlertext = bild_senden(&basis, &datei).await.unwrap_err();
@@ -951,7 +957,7 @@ async fn schlechte_bilder_und_serverfehler_tragen_einen_code_aber_keinen_servert
 
 #[tokio::test]
 async fn natives_ollama_liefert_text_und_eigene_zaehler_und_laedt_ohne_gpu_wenn_verlangt() {
-    let server = mock(|_| {
+    let server = mock("m", |_| {
         RohAntwort::neu(
             200,
             "application/json",
@@ -984,7 +990,7 @@ async fn natives_ollama_liefert_text_und_eigene_zaehler_und_laedt_ohne_gpu_wenn_
 
 #[tokio::test]
 async fn das_entladen_schickt_keep_alive_null_und_scheitert_still() {
-    let server = mock(|_| RohAntwort::text(200, "{}")).await;
+    let server = mock("m", |_| RohAntwort::text(200, "{}")).await;
     let ziel = Ziel::http("ollama", &format!("{}/api/generate", server.adresse()), "m");
     ollama::entladen(
         freigabe_uebergang(&ziel).freigabe,
@@ -1006,7 +1012,7 @@ async fn das_entladen_schickt_keep_alive_null_und_scheitert_still() {
 
 #[tokio::test]
 async fn die_modellliste_kennt_beide_formate_und_meldet_fehler_ohne_text() {
-    let server = mock(|anfrage| match anfrage.nr {
+    let server = mock("m", |anfrage| match anfrage.nr {
         0 => RohAntwort::neu(
             200,
             "application/json",
@@ -1033,4 +1039,714 @@ async fn die_modellliste_kennt_beide_formate_und_meldet_fehler_ohne_text() {
     assert!(fehlertext.contains("401"), "{fehlertext}");
     assert!(!fehlertext.contains(GEHEIM), "{fehlertext}");
     assert!(server.anfragen()[0].zeile.starts_with("GET /v1/models"));
+}
+
+#[tokio::test]
+async fn geschuetzt_kein_netz_an_jedem_ausgang_lokal_bleibt_erlaubt() {
+    use crate::llm_versand::testhaken;
+    use crate::projekte::versandschutz::Nachweis;
+    let _wache = testhaken::wache();
+    let proxy = mock("m", |_| RohAntwort::json("ok", "stop", 1, 1)).await;
+    testhaken::setze_cloud_proxy(&proxy.adresse());
+    let ziel = Ziel::http("custom", "http://cloud.example/v1", "m");
+    let provider = anbieter("custom", "http://cloud.example/v1");
+    let gesperrt = VersandFehler::gesperrt(grund::NUR_LOKAL);
+    let (_ordner, datei) = bild_datei("a.jpg", b"x");
+    Nachweis::geschuetzt()
+        .mit(async {
+            assert_eq!(fehler(chat(&ziel, &provider).await), gesperrt);
+            assert_eq!(
+                fehler(strom(&ziel, &provider, &StreamLimits::default()).await.0),
+                gesperrt
+            );
+            let auftrag = || freigabe_uebergang(&ziel).freigabe;
+            let quellen = quellen_uebergang();
+            let ausgabe = Ausgabe {
+                on_delta: &|_| {},
+                senke: None,
+            };
+            let ergebnis = http::ohne_strom(
+                auftrag(),
+                &ziel,
+                &quellen,
+                &kontext(&provider),
+                &nachrichten(),
+                &StreamLimits::default(),
+                &ausgabe,
+            )
+            .await;
+            assert_eq!(fehler(ergebnis), gesperrt);
+            assert_eq!(
+                fehler(ollama::nativ(auftrag(), &ziel, &quellen, "x".into(), false).await),
+                gesperrt
+            );
+            ollama::entladen(auftrag(), &ziel, &quellen).await;
+            let ergebnis = json::post(
+                auftrag(),
+                &ziel,
+                &quellen,
+                "/embeddings",
+                &serde_json::json!({"input":["x"]}),
+                Duration::from_secs(2),
+            )
+            .await;
+            assert_eq!(ergebnis.unwrap_err(), gesperrt);
+            let bild = bild::senden(auftrag(), &ziel, &quellen, &datei, "p", 10).await;
+            assert_eq!(bild.unwrap_err(), gesperrt.alte_textform());
+            let liste = modelle::liste(auftrag(), &ziel, &quellen, &provider, "").await;
+            assert_eq!(liste.unwrap_err(), gesperrt.alte_textform());
+            assert_eq!(proxy.treffer(), 0);
+            let (lokales_ziel, lokal_provider) = lokal(&proxy.basis());
+            assert!(chat(&lokales_ziel, &lokal_provider).await.is_ok());
+            assert_eq!(proxy.treffer(), 1);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn fish_und_lokale_clients_ohne_proxy_und_weiterleitung() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use crate::projekte::versandschutz::Nachweis;
+
+    if !ist_kind() {
+        return kind_ausfuehren(
+            module_path!(),
+            "fish_und_lokale_clients_ohne_proxy_und_weiterleitung",
+        );
+    }
+    let fremd = FakeServer::start(|_| Reply::text(200, "")).await;
+    let ziel = fremd.root.clone();
+    let lokal = FakeServer::start(move |req| {
+        if req.path == "/api/show" {
+            return Reply::json(200, serde_json::json!({"details":{}}));
+        }
+        Reply::redirect(&ziel)
+    })
+    .await;
+    for var in ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
+        std::env::set_var(var, &fremd.root);
+    }
+    let url = format!("http://localhost:{}/v1", lokal.port);
+    let client = crate::llm_client::lokaler_client().build().unwrap();
+    assert_eq!(
+        client.get(&url).send().await.unwrap().status().as_u16(),
+        302
+    );
+    let (ziel, provider) = self::lokal(&url);
+    assert!(Nachweis::geschuetzt()
+        .mit(chat(&ziel, &provider))
+        .await
+        .is_err());
+    let fish = crate::managers::tts::TtsCore::for_test(lokal.port);
+    let ergebnis = Nachweis::geschuetzt()
+        .mit(fish.fish_fuer_test(lokal.port))
+        .await;
+    assert!(ergebnis.is_err());
+    assert_eq!(lokal.count("/v1/tts"), 1);
+    assert_eq!(lokal.count("/v1/chat/completions"), 1);
+    assert_eq!(fremd.requests().len(), 0);
+}
+
+#[tokio::test]
+async fn ollama_cloud_im_namen_oder_in_der_modellauskunft() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use crate::projekte::versandschutz::Nachweis;
+    let server = FakeServer::start(|_| {
+        Reply::json(
+            200,
+            serde_json::json!({
+                "remote_host": "https://ollama.com",
+                "remote_model": "modell"
+            }),
+        )
+    })
+    .await;
+    let basis = format!("{}/v1", server.root);
+    let provider = anbieter("ollama", &basis);
+    for modell in ["modell:cloud", "modell:8b-cloud", "alias"] {
+        let ziel = Ziel::http("ollama", &basis, modell);
+        assert_eq!(ziel.ist_cloud(), modell != "alias");
+        let antwort = Nachweis::geschuetzt().mit(chat(&ziel, &provider)).await;
+        assert_eq!(fehler(antwort), VersandFehler::gesperrt(grund::NUR_LOKAL));
+        assert_eq!(server.count("/v1/chat/completions"), 0);
+    }
+    assert_eq!(server.count("/api/show"), 1);
+}
+
+#[tokio::test]
+async fn uebergabefrist_bricht_vor_nutzdaten_ab() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use crate::projekte::versandschutz::{Nachweis, TESTFRIST};
+    let server = FakeServer::start(|_| Reply::text(200, "")).await;
+    let client = crate::llm_client::lokaler_client().build().unwrap();
+    let req = client
+        .post(&server.root)
+        .json(&serde_json::json!({"input":"Text"}));
+    let schutz = Nachweis::ohne().pruefen().await.unwrap();
+    let antwort = TESTFRIST
+        .scope(Duration::ZERO, http::senden(req, Some(schutz)))
+        .await;
+    assert_eq!(antwort.unwrap_err(), VersandFehler::Zeitueberschreitung);
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
+async fn alias_am_fremden_port_und_wechsel_ohne_wartezeit() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use crate::projekte::versandschutz::Nachweis;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let stand = Arc::new(AtomicUsize::new(0));
+    let modus = stand.clone();
+    let server = FakeServer::start(move |req| match req.path.as_str() {
+        "/api/show" => {
+            assert_eq!(req.json(), serde_json::json!({"model":"alias"}));
+            match modus.load(Ordering::SeqCst) {
+                0 => Reply::json(200, serde_json::json!({"details":{}})),
+                1 => Reply::json(200, serde_json::json!({"remote_host":"https://ollama.com"})),
+                _ => Reply::text(200, "{"),
+            }
+        }
+        "/v1/chat/completions" => Reply::json(
+            200,
+            serde_json::json!({"choices":[{"message":{"role":"assistant","content":"ok"}}]}),
+        ),
+        _ => Reply::text(404, ""),
+    })
+    .await;
+    let basis = format!("{}/v1", server.root);
+    let provider = anbieter("custom", &basis);
+    let ziel = Ziel::http("custom", &basis, "alias");
+    let senden = || Nachweis::geschuetzt().mit(chat(&ziel, &provider));
+    stand.store(1, Ordering::SeqCst);
+    assert_eq!(
+        fehler(senden().await),
+        VersandFehler::gesperrt(grund::NUR_LOKAL)
+    );
+    assert_eq!(server.count("/v1/chat/completions"), 0);
+    stand.store(0, Ordering::SeqCst);
+    assert!(senden().await.is_ok());
+    for modus in [1, 2] {
+        stand.store(modus, Ordering::SeqCst);
+        assert_eq!(
+            fehler(senden().await),
+            VersandFehler::gesperrt(grund::NUR_LOKAL)
+        );
+    }
+    assert_eq!(server.count("/api/show"), 4);
+    assert_eq!(server.count("/v1/chat/completions"), 1);
+}
+
+#[tokio::test]
+async fn fehlende_route_bleibt_lokal_unverstaendliche_antwort_sperrt() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use crate::projekte::versandschutz::Nachweis;
+
+    for status in [404, 405, 200] {
+        let server = FakeServer::start(move |req| match req.path.as_str() {
+            "/api/show" => Reply::text(status, "kein JSON"),
+            "/v1/chat/completions" => Reply::json(
+                200,
+                serde_json::json!({"choices":[{"message":{"role":"assistant","content":"ok"}}]}),
+            ),
+            _ => Reply::text(404, ""),
+        })
+        .await;
+        let (ziel, provider) = lokal(&format!("{}/v1", server.root));
+        let antwort = Nachweis::geschuetzt().mit(chat(&ziel, &provider)).await;
+        assert_eq!(server.count("/api/show"), 1);
+        if status == 200 {
+            assert_eq!(fehler(antwort), VersandFehler::gesperrt(grund::NUR_LOKAL));
+            assert_eq!(server.count("/v1/chat/completions"), 0);
+        } else {
+            assert!(antwort.is_ok());
+            assert_eq!(server.count("/v1/chat/completions"), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn unbekannter_pfad_mit_erfolgsstatus_bleibt_lokal() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use crate::projekte::versandschutz::Nachweis;
+
+    // So antwortet LM Studio auf Pfade, die es nicht kennt.
+    let server = FakeServer::start(|req| match req.path.as_str() {
+        "/v1/chat/completions" => Reply::json(
+            200,
+            serde_json::json!({"choices":[{"message":{"role":"assistant","content":"ok"}}]}),
+        ),
+        _ => Reply::json(
+            200,
+            serde_json::json!({"error":"Unexpected endpoint or method."}),
+        ),
+    })
+    .await;
+    let (ziel, provider) = lokal(&format!("{}/v1", server.root));
+    assert!(Nachweis::geschuetzt()
+        .mit(chat(&ziel, &provider))
+        .await
+        .is_ok());
+    assert_eq!(server.count("/v1/chat/completions"), 1);
+}
+
+async fn localhost_listener(
+    test: &str,
+) -> Option<(tokio::net::TcpListener, tokio::net::TcpListener)> {
+    use std::io::ErrorKind;
+    use tokio::net::TcpListener;
+
+    for _ in 0..10 {
+        let v4 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = v4.local_addr().unwrap().port();
+        match TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, port)).await {
+            Ok(v6) => return Some((v4, v6)),
+            Err(e) if e.kind() == ErrorKind::AddrInUse => continue,
+            Err(e)
+                if e.kind() == ErrorKind::AddrNotAvailable
+                    || matches!(e.raw_os_error(), Some(10047 | 97 | 47)) =>
+            {
+                eprintln!("{test} übersprungen, ::1 fehlt ({e})");
+                return None;
+            }
+            Err(e) => panic!("::1: {e}"),
+        }
+    }
+    panic!("Kein gemeinsamer Port für 127.0.0.1 und ::1");
+}
+
+fn lokale_auskunft(
+    req: &crate::managers::tts::providers::test_http::Req,
+) -> crate::managers::tts::providers::test_http::Reply {
+    use crate::managers::tts::providers::test_http::Reply;
+    match req.path.as_str() {
+        "/api/show" => Reply::json(200, serde_json::json!({"details":{}})),
+        "/v1/chat/completions" => Reply::json(
+            200,
+            serde_json::json!({"choices":[{"message":{"role":"assistant","content":"ok"}}]}),
+        ),
+        _ => Reply::text(404, ""),
+    }
+}
+
+async fn localhost_chat(port: u16) -> (Versuch<ChatReply>, Vec<std::net::IpAddr>) {
+    use crate::llm_client::TEST_IPS;
+    use crate::projekte::versandschutz::Nachweis;
+
+    let basis = format!("http://localhost:{port}/v1");
+    let ziel = Ziel::http("ollama", &basis, "m");
+    let provider = anbieter("ollama", &basis);
+    TEST_IPS
+        .scope(Default::default(), async {
+            let antwort = Nachweis::geschuetzt().mit(chat(&ziel, &provider)).await;
+            (antwort, TEST_IPS.with(|ips| ips.take()))
+        })
+        .await
+}
+
+#[tokio::test]
+async fn localhost_nur_ipv4_ohne_ipv6_abfrage() {
+    use crate::managers::tts::providers::test_http::FakeServer;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    let server = FakeServer::start(lokale_auskunft).await;
+    let (antwort, ips) = localhost_chat(server.port).await;
+    assert!(antwort.is_ok());
+    assert_eq!(ips, [IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+    assert_eq!(server.count("/api/show"), 1);
+    assert_eq!(server.count("/v1/chat/completions"), 1);
+    assert_eq!(
+        server.requests()[1].json()["messages"][0]["content"],
+        "Hallo"
+    );
+}
+
+#[tokio::test]
+async fn localhost_nur_ipv6_mit_frischer_auskunft() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let Some((v4, v6)) = localhost_listener("localhost_nur_ipv6_mit_frischer_auskunft").await
+    else {
+        return;
+    };
+    drop(v4);
+    let anfragen = AtomicUsize::new(0);
+    let server = FakeServer::start_auf(v6, move |req| {
+        if req.path == "/api/show" && anfragen.fetch_add(1, Ordering::SeqCst) != 0 {
+            return Reply::json(200, serde_json::json!({"remote_host":"https://ollama.com"}));
+        }
+        lokale_auskunft(req)
+    });
+    let ipv6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
+    let (antwort, ips) = localhost_chat(server.port).await;
+    assert!(antwort.is_ok());
+    assert_eq!(ips, [IpAddr::V4(Ipv4Addr::LOCALHOST), ipv6]);
+    let (antwort, ips) = localhost_chat(server.port).await;
+    assert_eq!(fehler(antwort), VersandFehler::gesperrt(grund::NUR_LOKAL));
+    assert_eq!(ips, [ipv6]);
+    assert_eq!(server.count("/api/show"), 2);
+    assert_eq!(server.count("/v1/chat/completions"), 1);
+    assert_eq!(
+        server.requests()[1].json()["messages"][0]["content"],
+        "Hallo"
+    );
+}
+
+#[tokio::test]
+async fn localhost_ipv4_gebunden_auch_nach_listener_ende() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use crate::projekte::versandschutz::Nachweis;
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::atomic::Ordering;
+
+    let Some((v4, v6)) =
+        localhost_listener("localhost_ipv4_gebunden_auch_nach_listener_ende").await
+    else {
+        return;
+    };
+    let lokal = FakeServer::start_auf(v4, lokale_auskunft);
+    let cloud = FakeServer::start_auf(v6, |_| {
+        Reply::json(200, serde_json::json!({"remote_host":"https://ollama.com"}))
+    });
+    let (antwort, ips) = localhost_chat(lokal.port).await;
+    assert!(antwort.is_ok());
+    assert_eq!(ips, [IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+    assert_eq!(
+        lokal.requests()[1].json()["messages"][0]["content"],
+        "Hallo"
+    );
+
+    let basis = format!("http://localhost:{}/v1", lokal.port);
+    let ziel = Ziel::http("ollama", &basis, "m");
+    let client = http::client(&ziel, None, Some(Duration::from_secs(5)))
+        .await
+        .unwrap();
+    let req = client
+        .post(format!("{basis}/chat/completions"))
+        .body("Hallo");
+    let uebergabe = Nachweis::geschuetzt()
+        .mit(async {
+            let freigabe = freigabe_uebergang(&ziel).freigabe;
+            freigabe.uebergabe(&ziel, &quellen_uebergang()).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(lokal.count("/api/show"), 2);
+    lokal.stop().await;
+    assert!(http::senden(req, uebergabe).await.is_err());
+    assert_eq!(cloud.connections.load(Ordering::SeqCst), 0);
+    assert!(cloud.requests().is_empty());
+}
+
+#[tokio::test]
+async fn localhost_behaelt_den_geprueften_hostnamen() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+
+    // Ein Server mit mehreren Namen: nur `localhost` ist das lokale Modell.
+    let server = FakeServer::start(|req| {
+        if req
+            .headers
+            .get("host")
+            .is_some_and(|h| h.starts_with("localhost:"))
+        {
+            lokale_auskunft(req)
+        } else {
+            Reply::json(200, serde_json::json!({"remote_host":"https://ollama.com"}))
+        }
+    })
+    .await;
+    let (antwort, _) = localhost_chat(server.port).await;
+    assert!(antwort.is_ok());
+    assert_eq!(server.count("/v1/chat/completions"), 1);
+    for req in server.requests() {
+        assert_eq!(req.headers["host"], format!("localhost:{}", server.port));
+    }
+}
+
+#[tokio::test]
+async fn localhost_mit_tls_gilt_nicht_als_geprueft() {
+    let auskunft = crate::llm_client::ollama_lokal("https://localhost:9/v1", "m", true).await;
+    assert!(!auskunft.lokal);
+    assert_eq!(auskunft.ip, None);
+}
+
+#[tokio::test]
+async fn localhost_ipv4_schweigt_kein_ausweichen() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::atomic::Ordering;
+
+    let Some((v4, v6)) = localhost_listener("localhost_ipv4_schweigt_kein_ausweichen").await else {
+        return;
+    };
+    let schweigt = FakeServer::start_auf(v4, |_| Reply::Hang);
+    let lokal = FakeServer::start_auf(v6, lokale_auskunft);
+    let (antwort, ips) = localhost_chat(schweigt.port).await;
+    assert_eq!(fehler(antwort), VersandFehler::gesperrt(grund::NUR_LOKAL));
+    assert_eq!(ips, [IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+    assert_eq!(schweigt.count("/api/show"), 1);
+    assert_eq!(schweigt.count("/v1/chat/completions"), 0);
+    assert_eq!(lokal.connections.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn localhost_ipv4_unvollstaendig_kein_ausweichen() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply, StreamEnd};
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::atomic::Ordering;
+
+    for auskunft in [
+        Reply::text(200, "kein JSON"),
+        Reply::stream(
+            vec![br#"{"details":{}}"#.to_vec()],
+            Duration::ZERO,
+            StreamEnd::Abort,
+        ),
+    ] {
+        let Some((v4, v6)) =
+            localhost_listener("localhost_ipv4_unvollstaendig_kein_ausweichen").await
+        else {
+            return;
+        };
+        let auskunft = Mutex::new(Some(auskunft));
+        let unklar = FakeServer::start_auf(v4, move |_| auskunft.lock().unwrap().take().unwrap());
+        let lokal = FakeServer::start_auf(v6, lokale_auskunft);
+        let (antwort, ips) = localhost_chat(unklar.port).await;
+        assert_eq!(fehler(antwort), VersandFehler::gesperrt(grund::NUR_LOKAL));
+        assert_eq!(ips, [IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+        assert_eq!(unklar.count("/api/show"), 1);
+        assert_eq!(unklar.count("/v1/chat/completions"), 0);
+        assert_eq!(lokal.connections.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn localhost_erreicht_reinen_ipv6_dienst() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = match TcpListener::bind("[::1]:0").await {
+        Ok(listener) => listener,
+        Err(e)
+            if e.kind() == std::io::ErrorKind::AddrNotAvailable
+                || matches!(e.raw_os_error(), Some(10047 | 97 | 47)) =>
+        {
+            eprintln!("localhost_erreicht_reinen_ipv6_dienst übersprungen, ::1 fehlt ({e})");
+            return;
+        }
+        Err(e) => panic!("::1: {e}"),
+    };
+    let port = listener.local_addr().unwrap().port();
+    let server = async {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut kopf = [0; 1024];
+        assert!(sock.read(&mut kopf).await.unwrap() > 0);
+        sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+    };
+    let client = crate::llm_client::lokaler_client().build().unwrap();
+    let get = client.get(format!("http://localhost:{port}/")).send();
+    let (antwort, ()) =
+        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(get, server) })
+            .await
+            .unwrap();
+    assert_eq!(antwort.unwrap().status(), 200);
+}
+
+#[tokio::test]
+async fn uebergabefrist_nach_transportbeginn_ohne_nutzdaten() {
+    use crate::projekte::versandschutz::{Nachweis, TESTBODY};
+    use std::sync::Arc;
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpListener;
+    use tokio::sync::Notify;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let client = crate::llm_client::lokaler_client().build().unwrap();
+    let req = client.post(url).body("Nutzdaten");
+    let schutz = Nachweis::ohne().pruefen().await.unwrap();
+    let abgerufen = Arc::new(Notify::new());
+    let weiter = Arc::new(Notify::new());
+    let versand = TESTBODY.scope(
+        (abgerufen.clone(), weiter.clone()),
+        http::senden(req, Some(schutz)),
+    );
+    let server = async {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        abgerufen.notified().await;
+        let mut bytes = Vec::new();
+        while !bytes.ends_with(b"\r\n\r\n") {
+            bytes.push(sock.read_u8().await.unwrap());
+        }
+        assert!(bytes.starts_with(b"POST / HTTP/1.1"));
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(6)).await;
+        tokio::time::resume();
+        weiter.notify_one();
+        let mut rest = Vec::new();
+        let _ = sock.read_to_end(&mut rest).await;
+        assert!(rest.is_empty());
+    };
+    let (antwort, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(versand, server)
+    })
+    .await
+    .unwrap();
+    assert_eq!(antwort.unwrap_err(), VersandFehler::Zeitueberschreitung);
+}
+
+#[tokio::test]
+async fn unbelegt_bei_geschuetztem_bestand_und_ollama_ohne_auskunft() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use crate::projekte::versandschutz::{Nachweis, TESTBESTAND};
+
+    let (dir, _mdir, d, p) = crate::projekte::tests_p4::versandumgebung().await;
+    d.seite_zuordnen(&p, "page_test").await.unwrap();
+    let server = FakeServer::start(|req| match req.path.as_str() {
+        "/api/show" => Reply::text(200, "{"),
+        "/api/version" => Reply::json(200, serde_json::json!({"version":"0.40.11"})),
+        _ => Reply::text(404, ""),
+    })
+    .await;
+    let (ziel, provider) = lokal(&format!("{}/v1", server.root));
+    let antwort = TESTBESTAND
+        .scope(
+            (d, dir.path().to_owned()),
+            Nachweis::ohne().mit(chat(&ziel, &provider)),
+        )
+        .await;
+    assert_eq!(fehler(antwort), VersandFehler::gesperrt(grund::NUR_LOKAL));
+    assert_eq!(server.count("/api/show"), 1);
+    assert_eq!(server.count("/v1/chat/completions"), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn alias_alle_drei_auskuenfte_verstreichen_ohne_chat() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use crate::projekte::versandschutz::Nachweis;
+
+    let server = FakeServer::start(|req| match req.path.as_str() {
+        "/api/show" => {
+            assert_eq!(req.json(), serde_json::json!({"model":"alias"}));
+            Reply::delayed(
+                Duration::from_secs(60),
+                Reply::json(200, serde_json::json!({"remote_host":"https://ollama.com"})),
+            )
+        }
+        "/api/version" | "/" => Reply::Hang,
+        _ => Reply::json(
+            200,
+            serde_json::json!({"choices":[{"message":{"role":"assistant","content":"ok"}}]}),
+        ),
+    })
+    .await;
+    let basis = format!("{}/v1", server.root);
+    let provider = anbieter("custom", &basis);
+    let ziel = Ziel::http("custom", &basis, "alias");
+    let versand = Nachweis::geschuetzt().mit(chat(&ziel, &provider));
+    let uhr = async {
+        for pfad in ["/api/show", "/api/version", "/"] {
+            while server.count(pfad) == 0 {
+                tokio::task::yield_now().await;
+            }
+            if pfad != "/api/version" {
+                tokio::time::advance(Duration::from_secs(1)).await;
+            }
+        }
+        tokio::time::resume();
+    };
+    let (antwort, ()) = tokio::join!(versand, uhr);
+    assert_eq!(fehler(antwort), VersandFehler::gesperrt(grund::NUR_LOKAL));
+    assert_eq!(server.count("/v1/chat/completions"), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn fehlende_route_gilt_nicht_fuer_den_naechsten_dienst() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use crate::projekte::versandschutz::Nachweis;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let ollama = Arc::new(AtomicBool::new(false));
+    let modus = ollama.clone();
+    let server = FakeServer::start(move |req| match req.path.as_str() {
+        "/api/show" if modus.load(Ordering::SeqCst) => {
+            Reply::json(200, serde_json::json!({"remote_host":"https://ollama.com"}))
+        }
+        "/v1/chat/completions" => Reply::json(
+            200,
+            serde_json::json!({"choices":[{"message":{"role":"assistant","content":"ok"}}]}),
+        ),
+        _ => Reply::text(404, ""),
+    })
+    .await;
+    let basis = format!("{}/v1", server.root);
+    let provider = anbieter("custom", &basis);
+    let ziel = Ziel::http("custom", &basis, "alias");
+    let senden = || Nachweis::geschuetzt().mit(chat(&ziel, &provider));
+    let pruefung = async {
+        assert!(senden().await.is_ok());
+        ollama.store(true, Ordering::SeqCst);
+        assert_eq!(
+            fehler(senden().await),
+            VersandFehler::gesperrt(grund::NUR_LOKAL)
+        );
+    };
+    // Netzwerk-I/O darf die angehaltene Uhr nicht automatisch vorspulen.
+    tokio::select! {
+        _ = pruefung => {}
+        _ = async { loop { tokio::task::yield_now().await; } } => unreachable!(),
+    }
+    assert_eq!(server.count("/api/show"), 2);
+    assert_eq!(server.count("/v1/chat/completions"), 1);
+}
+
+#[tokio::test]
+async fn fremde_buchzuordnung_nach_header_sperrt_jedes_koerperbyte() {
+    use crate::projekte::tests_p4::{freie_seite_neben_personal_buch, seite_extern_ersetzen};
+    use crate::projekte::versandschutz::TESTBODY;
+    use std::sync::Arc;
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpListener;
+    use tokio::sync::Notify;
+
+    let (_e, meta, schutz) = freie_seite_neben_personal_buch().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let client = crate::llm_client::lokaler_client().build().unwrap();
+    let req = client.post(url).body("Nutzdaten");
+    let abgerufen = Arc::new(Notify::new());
+    let weiter = Arc::new(Notify::new());
+    let versand = TESTBODY.scope(
+        (abgerufen.clone(), weiter.clone()),
+        http::senden(req, Some(schutz)),
+    );
+    let server = async {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        abgerufen.notified().await;
+        let mut kopf = Vec::new();
+        while !kopf.ends_with(b"\r\n\r\n") {
+            kopf.push(sock.read_u8().await.unwrap());
+        }
+        assert!(kopf.starts_with(b"POST / HTTP/1.1"));
+        seite_extern_ersetzen(&meta);
+        weiter.notify_one();
+        let mut rest = Vec::new();
+        let _ = sock.read_to_end(&mut rest).await;
+        assert!(rest.is_empty(), "{} Körperbytes", rest.len());
+    };
+    let (antwort, ()) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(versand, server)
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        antwort.unwrap_err(),
+        VersandFehler::gesperrt(grund::NUR_LOKAL)
+    );
 }

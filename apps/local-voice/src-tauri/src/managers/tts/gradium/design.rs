@@ -408,6 +408,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn gradium_entwurf_hoerprobe_und_uebernahme_ohne_anfrage() {
+        use crate::projekte::versandschutz::Nachweis;
+        let fake = FakeServer::start(server_handler()).await;
+        let c = client(Config::for_fake(&fake));
+        let cancel = flag();
+        Nachweis::geschuetzt()
+            .mit(async {
+                assert!(c.design_candidates(&job(), &cancel).await.is_err());
+                assert!(c.audition("vox_emb_a", "Text", &cancel).await.is_err());
+                assert!(c
+                    .convert_candidate("vox_emb_a", "Name", "Text", &cancel)
+                    .await
+                    .is_err());
+                assert!(c.delete_voice("vox_uid_1", &cancel).await.is_err());
+                assert!(fake.requests().is_empty());
+            })
+            .await;
+    }
+
+    #[tokio::test]
     async fn eingaben_werden_vor_dem_netz_geprueft() {
         let fake = FakeServer::start(server_handler()).await;
         let c = client(Config::for_fake(&fake));

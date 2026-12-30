@@ -3,9 +3,17 @@ export const CAPTURE_RATE = 16000;
 export const FRAME_SAMPLES = 320;
 export const floatToPcm16Base64 = (): string => "";
 export const rms = (): number => 0;
-export const startCapture = async (): Promise<{ stop: () => void }> => ({
-  stop: () => undefined,
-});
+type Aufnahme = { stop: () => void };
+/** Test: `globalThis.__aufnahme` ersetzt das Mikrofon (bekommt `onFrame`, darf sich mit dem Öffnen Zeit lassen). */
+export const startCapture = async (
+  _ctx: unknown,
+  opts: { onFrame: (f: Float32Array) => void },
+): Promise<Aufnahme> => {
+  const { __aufnahme } = globalThis as unknown as {
+    __aufnahme?: (onFrame: (f: Float32Array) => void) => Promise<Aufnahme>;
+  };
+  return __aufnahme ? __aufnahme(opts.onFrame) : { stop: () => undefined };
+};
 
 interface Stueck {
   onEnd?: () => void;

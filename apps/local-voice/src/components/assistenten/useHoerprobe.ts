@@ -1,6 +1,6 @@
 /**
  * Hörprobe im Editor (lva#556, G2 Teil 2): `HoerprobeBesitzer` (geprüfte Logik in `voice-call/profil/hoerprobe.ts`) an die
- * vorhandene Sprachausgabe des Gesprächs gehängt (`voice_call_synthesize`: die Stimme aus den Einstellungen) und an ein
+ * vorhandene Sprachausgabe des Gesprächs gehängt (`voice_call_hoerprobe`: die Stimme aus den Einstellungen) und an ein
  * Audioelement. Es gibt EINE Hörprobe für die ganze Seite: alle Knöpfe teilen sich den Besitzer, ein zweiter Start stoppt den
  * ersten, und `voice_call_cancel` bricht eine noch laufende Synthese wirklich ab (die Anfrage-Id geht mit). Läuft ein
  * Gespräch, gibt es keine Hörprobe; beginnt eines, endet alles (auch die Stimmenvorschau).
@@ -20,7 +20,7 @@ const abhaengig: HoerprobeAbhaengig = {
   gespraechLaeuft: () => useVoiceCallStore.getState().state !== "idle",
   async synthese(text, anfrage) {
     // Ohne `teile`: die Hörprobe spricht den Text, wie er im Editor steht, ohne die Ausspracheregeln des Profils.
-    const antwort = await commands.voiceCallSynthesize(text, anfrage, null);
+    const antwort = await commands.voiceCallHoerprobe(text, anfrage);
     if (antwort.status === "error") throw new Error(antwort.error);
     return antwort.data;
   },
