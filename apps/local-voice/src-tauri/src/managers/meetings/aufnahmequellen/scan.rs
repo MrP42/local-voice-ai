@@ -112,6 +112,8 @@ pub(super) struct Eintrag {
     pub groesse: u64,
     pub zeit: i64,
     pub nur_online: bool,
+    /// Weder Groesse noch Zeit sind lesbar.
+    pub unbekannt: bool,
 }
 
 impl Eintrag {
@@ -138,16 +140,16 @@ pub(super) fn eintraege(q: &Quelle) -> Result<Vec<Eintrag>> {
                 return ControlFlow::Continue(());
             }
             let pfad = dir.pfad().join(name);
-            if let Some(r) = e.roh.or_else(|| eintrag::roh(&pfad).ok()) {
-                if r.ist_datei() {
-                    liste.push(Eintrag {
-                        name: name.to_string(),
-                        pfad: pfad.to_string_lossy().into_owned(),
-                        groesse: r.groesse,
-                        zeit: r.zeit,
-                        nur_online: folder::entry_state(&r) == EntryState::CloudOnly,
-                    });
-                }
+            let r = e.roh.or_else(|| eintrag::roh(&pfad).ok());
+            if r.is_none_or(|r| r.ist_datei()) {
+                liste.push(Eintrag {
+                    name: name.to_string(),
+                    pfad: pfad.to_string_lossy().into_owned(),
+                    groesse: r.map_or(0, |r| r.groesse),
+                    zeit: r.map_or(0, |r| r.zeit),
+                    nur_online: r.is_some_and(|r| folder::entry_state(&r) == EntryState::CloudOnly),
+                    unbekannt: r.is_none(),
+                });
             }
             ControlFlow::Continue(())
         })
@@ -239,7 +241,7 @@ pub(crate) fn zugaenglich(p: &Path) -> Result<()> {
     roh(p).map(|_| ())
 }
 
-fn art() -> OeffnenArt {
+pub(super) fn art() -> OeffnenArt {
     OeffnenArt {
         folgen: false,
         teilen: 1 | 4,
@@ -253,37 +255,69 @@ fn kennung(p: &Path) -> Result<(u64, u64)> {
 }
 
 pub(super) fn oeffnen(p: &Path) -> Result<File> {
-    roh(p)?;
-    eltern(p)?
+    let r = roh(p)?;
+    offen(p, r).map(|(f, _)| f)
+}
+
+/// Oeffnet die Datei, die unter `p` mit den Eigenschaften `r` gesehen wurde, ohne einer Verknuepfung
+/// zu folgen. Kennung, Groesse und Zeit sind am Handle verglichen, bevor jemand daraus liest.
+pub(super) fn offen(p: &Path, r: Roh) -> Result<(File, (u64, u64))> {
+    if roh(p)? != r {
+        return Err("bestand_geaendert".into());
+    }
+    let id = kennung(p)?;
+    let f = eltern(p)?
         .datei_oeffnen(
             p.file_name().ok_or("nicht_lesbar")?,
             art(),
             eintrag::reparse_urteil,
         )
-        .map_err(fehler)
+        .map_err(fehler)?;
+    let gleich = || -> std::io::Result<bool> {
+        let m = f.metadata()?;
+        Ok(eintrag::datei_id(&f, p)? == id
+            && m.is_file()
+            && m.len() == r.groesse
+            && folder::mtime_ms(&m) == r.zeit)
+    };
+    if gleich().map_err(|_| "nicht_lesbar")? {
+        Ok((f, id))
+    } else {
+        Err("bestand_geaendert".into())
+    }
 }
 
-pub(super) fn hash(p: &Path, r: Roh, abbruch: &dyn Fn() -> bool) -> Result<String> {
-    if roh(p)? != r {
-        return Err("nicht_lesbar".into());
+/// Liegt unter `p` nach dem Lesen noch dieselbe, unveraenderte Datei?
+pub(super) fn unveraendert(p: &Path, r: Roh, id: (u64, u64)) -> Result<()> {
+    if roh(p)? == r && kennung(p)? == id {
+        Ok(())
+    } else {
+        Err("bestand_geaendert".into())
     }
-    let id = kennung(p)?;
-    let dir = eltern(p)?;
+}
+
+/// Misst den Inhalt und liefert das Handle, aus dem er stammt.
+fn messen_offen(p: &Path, r: Roh, abbruch: &dyn Fn() -> bool) -> Result<(String, File)> {
+    let (f, id) = offen(p, r)?;
     let grenzen = HashGrenzen {
         max_bytes: folder::MAX_HASH_BYTES,
         frist: folder::HASH_FRIST,
         abbruch,
     };
-    let h = folder::hash_in(&dir, p.file_name().ok_or("nicht_lesbar")?, &grenzen);
-    // Auch nach einem Fehler die aktuelle Platzhalter-Eigenschaft auswerten.
-    if roh(p)? != r {
-        return Err("nicht_lesbar".into());
-    }
+    let leser = f.try_clone().map_err(|_| "nicht_lesbar")?;
+    let h = folder::hash_aus(leser, &grenzen, p);
+    // Auch nach einem Fehler zuerst: ist die Datei inzwischen nur noch online?
+    unveraendert(p, r, id)?;
     let h = h.map_err(|e| fehler(OeffnenFehler::Io(e)))?;
-    if h.id != id || h.id != kennung(p)? || h.size != r.groesse || h.mtime_ms != r.zeit {
-        return Err("nicht_lesbar".into());
+    if h.id != id || h.size != r.groesse || h.mtime_ms != r.zeit {
+        return Err("bestand_geaendert".into());
     }
-    Ok(h.hash)
+    Ok((h.hash, f))
+}
+
+#[cfg(test)]
+pub(super) fn hash(p: &Path, r: Roh, abbruch: &dyn Fn() -> bool) -> Result<String> {
+    messen_offen(p, r, abbruch).map(|(sha, _)| sha)
 }
 
 struct Alt {
@@ -412,9 +446,15 @@ fn beurteilen(a: &mut Aufnahme, bekannt: &Bekannt) {
     }
 }
 
-fn messen(job: &Auftrag, pfad: &Path, r: Roh, fertig: usize, gesamt: usize) -> Result<String> {
+fn messen(
+    job: &Auftrag,
+    pfad: &Path,
+    r: Roh,
+    fertig: usize,
+    gesamt: usize,
+) -> Result<(String, File)> {
     let n = Cell::new(0);
-    hash(pfad, r, &|| {
+    messen_offen(pfad, r, &|| {
         let block = n.get();
         if block % 16 == 0 {
             job.melden("hash", fertig, gesamt, block);
@@ -431,7 +471,7 @@ pub(super) fn pruefsumme(job: &Auftrag, p: &Path, fertig: usize, gesamt: usize) 
     if _sperre.fehlt() {
         return Err("nicht_lesbar".into());
     }
-    messen(job, p, r, fertig, gesamt)
+    messen(job, p, r, fertig, gesamt).map(|(sha, _)| sha)
 }
 
 fn lesen(
@@ -457,10 +497,9 @@ fn lesen(
     if _sperre.fehlt() {
         return Err("nicht_lesbar".into());
     }
-    let sha = messen(job, p, r, fertig, gesamt)?;
-    let mut f = oeffnen(p)?;
+    let (sha, mut f) = messen(job, p, r, fertig, gesamt)?;
     let (zeit, dauer) = media::lesen(&mut f);
-    if roh(p)? != r || eintrag::datei_id(&f, p).map_err(|_| "nicht_lesbar")? != kennung(p)? {
+    if roh(p)? != r {
         return Err("nicht_lesbar".into());
     }
     if let Some(ms) = zeit {
@@ -473,7 +512,7 @@ fn lesen(
     Ok(())
 }
 
-/// SHA-256 eines Namens oder Pfads: wiedererkennbar, ohne ihn zu speichern.
+/// SHA-256 eines Textes: wiedererkennbar, ohne ihn zu speichern.
 pub(super) fn fingerabdruck(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
@@ -508,6 +547,11 @@ pub(super) fn bestand(
     for (i, (pfad, quelle)) in kandidaten.into_iter().enumerate() {
         job.pruefen()?;
         let mut a = neu(pfad, quelle);
+        // Was im privaten Ordner liegt, ist keine Aufnahme des Nutzers.
+        if loeschen::im_privaten(store, Path::new(&a.pfad))?.is_some() {
+            ausgabe.push(a);
+            continue;
+        }
         let vor = &beobachtet[&a.pfad];
         if let Err(code) = lesen(&mut a, job, vor, seit.elapsed(), i, gesamt) {
             if code == "nur_online" {

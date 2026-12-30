@@ -1,7 +1,7 @@
 use crate::managers::meetings::{
     aufnahmequellen::{
         self as quellen, Auftrag, Auswahl, AutoStand, Automatik, Bestand, Ordnerbestaetigung,
-        Quelle,
+        Quelle, Rest,
     },
     queue::ImportQueue,
     recorder::MeetingRecorderManager,
@@ -74,6 +74,49 @@ pub async fn meeting_sources_auto_set(
     .await?;
     wecken();
     Ok(quelle)
+}
+
+/// Dateien im privaten Ordner, ueber die der Nutzer entscheiden muss.
+#[tauri::command]
+#[specta::specta]
+pub async fn meeting_sources_leftovers(
+    app: AppHandle,
+    auftrag: String,
+) -> Result<Vec<Rest>, String> {
+    let job = Auftrag::neu(auftrag, Some(app.clone()))?;
+    mit_speicher(app, move |store| quellen::reste(store, &job)).await
+}
+
+/// Antwort des Nutzers: diese Restdatei loeschen oder behalten.
+#[tauri::command]
+#[specta::specta]
+pub async fn meeting_sources_leftover_resolve(
+    app: AppHandle,
+    auftrag: String,
+    pfad: String,
+    loeschen: bool,
+) -> Result<(), String> {
+    let job = Auftrag::neu(auftrag, Some(app.clone()))?;
+    mit_speicher(app, move |store| {
+        quellen::rest_klaeren(store, &job, &pfad, loeschen)
+    })
+    .await
+}
+
+/// Neue Kopie fuer ein Gespraech, dessen Kopie fehlt, aus einer Datei mit demselben Inhalt.
+#[tauri::command]
+#[specta::specta]
+pub async fn meeting_sources_copy_renew(
+    app: AppHandle,
+    auftrag: String,
+    pfad: String,
+    quelle: String,
+) -> Result<(), String> {
+    let job = Auftrag::neu(auftrag, Some(app.clone()))?;
+    mit_speicher(app, move |store| {
+        quellen::kopie_erneuern(store, &job, &pfad, &quelle)
+    })
+    .await
 }
 
 /// Beruht die Einwilligung dieses Gespraechs auf der dauerhaften Bestaetigung fuer einen Ordner?

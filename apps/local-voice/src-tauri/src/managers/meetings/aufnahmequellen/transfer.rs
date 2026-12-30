@@ -1,7 +1,7 @@
-use super::loeschen::{self, Leser};
+use super::loeschen::{self, Kopie, Leser, Schritt};
 use super::storage;
 use super::{scan, Aufnahme, Auftrag, Auswahl, MeetingStore, Result, Zustand};
-use crate::ablage::eintrag;
+use crate::ablage::eintrag::{self, Ordner};
 use crate::managers::meetings::{parts, queue, queue_store::ImportVorlage};
 use crate::managers::workflows::trigger::folder::MAX_HASH_BYTES;
 use sha2::{Digest, Sha256};
@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use ulid::Ulid;
 
 pub fn alle(
@@ -23,8 +24,8 @@ pub fn alle(
     let quellen = storage::quellen(store, ids)?;
     let kandidaten = scan::ordner(&quellen, job)?;
     let projekte = quellen
-        .into_iter()
-        .map(|q| (q.id, q.projekt_id))
+        .iter()
+        .map(|q| (q.id.clone(), q.projekt_id.clone()))
         .collect::<HashMap<_, _>>();
     let mut neu = Vec::new();
     for a in scan::bestand(store, job, kandidaten)? {
@@ -48,7 +49,7 @@ pub fn alle(
         neu,
         false,
         chrono::Utc::now().timestamp(),
-        &|_| Ok(()),
+        &|tx| storage::unveraendert(tx, &quellen),
     )
 }
 
@@ -116,60 +117,99 @@ pub(super) struct Neu {
     pub metadaten: Option<serde_json::Value>,
 }
 
-/// Eingetragene Kopien dieses Imports. Sie verschwinden wieder, solange kein Gespraech sie
-/// uebernommen hat; nach einem Absturz erledigt das `loeschen::aufraeumen` anhand der Eintraege.
+/// Kopien dieses Imports. Sie verschwinden wieder, solange kein Gespraech sie uebernommen hat; nach
+/// einem Absturz erledigt das `loeschen::aufraeumen` anhand der Eintraege.
 pub(crate) struct Kopien<'a> {
     store: &'a MeetingStore,
-    privat: PathBuf,
+    dir: Arc<Ordner>,
     pfade: Vec<String>,
     leser: Vec<Leser>,
 }
 
+/// Eine leere, eingetragene Kopie.
+struct Leer {
+    pfad: PathBuf,
+    datei: File,
+    file_id: String,
+}
+
 impl<'a> Kopien<'a> {
-    fn neu(store: &'a MeetingStore) -> Result<Self> {
+    pub(super) fn neu(store: &'a MeetingStore) -> Result<Self> {
         let privat = loeschen::ordner(store)?;
-        if let Err(e) = std::fs::create_dir(&privat) {
+        #[allow(unused_mut)]
+        let mut neu = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut neu, 0o700);
+        if let Err(e) = neu.create(&privat) {
             if e.kind() != ErrorKind::AlreadyExists {
                 return Err("kopie".into());
             }
         }
-        scan::verzeichnis(&privat)?;
         Ok(Self {
             store,
-            privat,
+            dir: scan::verzeichnis(&privat)?,
             pfade: Vec::new(),
             leser: Vec::new(),
         })
     }
 
-    /// Erst der Eintrag, dann die Datei: was wir anlegen, ist immer als unseres erkennbar.
-    fn anlegen(&mut self, sha: &str, quelle: &Path) -> Result<(String, File)> {
+    /// Erst die Datei, dann ihr Eintrag mit ihrer Kennung, dann der Inhalt. Eingetragen ist so nur,
+    /// was es gibt und von uns stammt. Endet die App vor dem Eintrag, bleibt eine leere Datei.
+    fn anlegen(&mut self, sha: &str, quelle: &Path) -> Result<Leer> {
         let ext = quelle
             .extension()
             .and_then(|x| x.to_str())
             .ok_or("nicht_lesbar")?;
-        let ziel = self
-            .privat
-            .join(format!("{}.{}", Ulid::new(), ext.to_ascii_lowercase()));
-        let pfad = ziel.to_str().ok_or("kopie")?.to_owned();
-        self.leser.push(Leser::neu(&ziel));
-        let conn = storage::verbindung(self.store)?;
-        storage::ausfuehren(
-            &conn,
-            "INSERT INTO import_copies (path, sha256, state) VALUES (?1, ?2, 'writing')",
-            [&pfad, sha],
-        )?;
-        match File::options().write(true).create_new(true).open(&ziel) {
-            Ok(datei) => {
-                self.pfade.push(pfad.clone());
-                Ok((pfad, datei))
-            }
-            Err(_) => {
-                // Nicht von uns angelegt: den Eintrag zuruecknehmen, ohne eine Datei anzufassen.
-                storage::ausfuehren(&conn, "DELETE FROM import_copies WHERE path = ?1", [&pfad])?;
-                Err("kopie".into())
-            }
+        self.anlegen_als(
+            &format!("{}.{}", Ulid::new(), ext.to_ascii_lowercase()),
+            sha,
+        )
+    }
+
+    /// Kopiert `quelle`, sofern sie genau den Inhalt `sha` hat.
+    pub(super) fn uebernehmen(
+        &mut self,
+        job: &Auftrag,
+        quelle: &Path,
+        sha: &str,
+    ) -> Result<String> {
+        scan::roh(quelle)?;
+        let mut neu = self.anlegen(sha, quelle)?;
+        let geschrieben = uebertragen(quelle, &mut neu.datei, u64::MAX, &mut |block| {
+            job.melden("kopie", 0, 1, block);
+            job.pruefen()
+        })?;
+        if geschrieben != sha {
+            return Err("inhalt_anders".into());
         }
+        Ok(neu.pfad.to_str().ok_or("kopie")?.to_owned())
+    }
+
+    fn anlegen_als(&mut self, name: &str, sha: &str) -> Result<Leer> {
+        let pfad = self.dir.pfad().join(name);
+        let text = pfad.to_str().ok_or("kopie")?;
+        let datei = self.dir.anlegen(name.as_ref()).map_err(|_| "kopie")?;
+        let file_id = loeschen::kennung(&datei)?;
+        self.leser.push(Leser::neu(&pfad));
+        let eingetragen = storage::verbindung(self.store).and_then(|conn| {
+            storage::ausfuehren(
+                &conn,
+                "INSERT INTO import_copies (path, file_id, sha256, state)
+                 VALUES (?1, ?2, ?3, 'writing')",
+                [text, &file_id, sha],
+            )
+        });
+        if let Err(e) = eingetragen {
+            drop(datei);
+            let _ = self.dir.loeschen(name.as_ref(), &file_id);
+            return Err(e);
+        }
+        self.pfade.push(text.to_owned());
+        Ok(Leer {
+            pfad,
+            datei,
+            file_id,
+        })
     }
 }
 
@@ -183,40 +223,54 @@ impl Drop for Kopien<'_> {
 /// Was ein Dekoder oeffnen darf: eine Kopie der App oder, bei jeder anderen Datei, eine private
 /// Kopie fuer die Dauer des Laufs. Nie den Pfad des Nutzers, der seit der Pruefung ausgetauscht
 /// sein kann.
-pub(crate) enum Zugang<'a> {
-    Eigene(PathBuf, Leser),
-    Leihweise(Kopien<'a>),
+pub(crate) struct Zugang<'a> {
+    pfad: PathBuf,
+    // Zuerst: solange das Handle offen ist, laesst sich die Kopie nicht loeschen.
+    _kopie: Kopie,
+    _leihweise: Option<Kopien<'a>>,
 }
 
 impl Zugang<'_> {
     pub fn pfad(&self) -> &Path {
-        match self {
-            Self::Eigene(pfad, _) => pfad,
-            Self::Leihweise(kopien) => Path::new(&kopien.pfade[0]),
-        }
+        &self.pfad
     }
 }
 
 pub(crate) fn zugang<'a>(
     store: &'a MeetingStore,
     quelle: &Path,
-    abbruch: &dyn Fn() -> bool,
+    schritt: Schritt,
 ) -> Result<Zugang<'a>> {
-    if let Some(leser) = loeschen::lesen(store, quelle)? {
-        return Ok(Zugang::Eigene(quelle.to_path_buf(), leser));
+    if let Some(kopie) = loeschen::lesen(store, quelle, schritt)? {
+        return Ok(Zugang {
+            pfad: quelle.to_path_buf(),
+            _kopie: kopie,
+            _leihweise: None,
+        });
     }
     // Vor dem Anlegen: was nicht lesbar ist, hinterlaesst nichts.
-    scan::roh(quelle)?;
+    let gesamt = scan::roh(quelle)?.groesse;
     let mut kopien = Kopien::neu(store)?;
-    let (_, mut ziel) = kopien.anlegen("", quelle)?;
-    uebertragen(quelle, &mut ziel, u64::MAX, &mut |_| {
-        if abbruch() {
+    let Leer {
+        pfad,
+        mut datei,
+        file_id,
+    } = kopien.anlegen("", quelle)?;
+    uebertragen(quelle, &mut datei, u64::MAX, &mut |block| {
+        if schritt(gesamt.min(block << 20), gesamt) {
             Err("abgebrochen".into())
         } else {
             Ok(())
         }
     })?;
-    Ok(Zugang::Leihweise(kopien))
+    drop(datei);
+    let name = pfad.file_name().ok_or("kopie")?;
+    let kopie = loeschen::halten(&kopien.dir, name, &file_id, Leser::neu(&pfad))?;
+    Ok(Zugang {
+        pfad,
+        _kopie: kopie,
+        _leihweise: Some(kopien),
+    })
 }
 
 /// Kopiert ueber das gepruefte Handle und liefert den SHA-256 der geschriebenen Bytes.
@@ -231,7 +285,7 @@ fn uebertragen(
         return Err("nicht_lesbar".into());
     }
     let r = scan::roh(p)?;
-    let mut f = scan::oeffnen(p)?;
+    let (mut f, id) = scan::offen(p, r)?;
     let mut sha = Sha256::new();
     let mut buf = vec![0; 1024 * 1024];
     let mut gelesen = 0u64;
@@ -254,9 +308,10 @@ fn uebertragen(
         sha.update(&buf[..n]);
         neu.write_all(&buf[..n]).map_err(|_| "kopie")?;
     }
-    if gelesen != r.groesse || scan::roh(p)? != r {
+    if gelesen != r.groesse {
         return Err("bestand_geaendert".into());
     }
+    scan::unveraendert(p, r, id)?;
     neu.sync_all().map_err(|_| "kopie")?;
     Ok(format!("{:x}", sha.finalize()))
 }
@@ -272,8 +327,8 @@ fn kopie(
 ) -> Result<String> {
     let p = Path::new(&a.pfad);
     let sha = a.sha256.as_deref().ok_or("bestand_geaendert")?;
-    let (pfad, mut neu) = kopien.anlegen(sha, p)?;
-    let geschrieben = uebertragen(p, &mut neu, MAX_HASH_BYTES, &mut |block| {
+    let mut neu = kopien.anlegen(sha, p)?;
+    let geschrieben = uebertragen(p, &mut neu.datei, MAX_HASH_BYTES, &mut |block| {
         if block % 16 == 15 {
             job.melden("kopie", fertig, gesamt, block + 1);
         }
@@ -282,7 +337,7 @@ fn kopie(
     if geschrieben != sha {
         return Err("bestand_geaendert".into());
     }
-    Ok(pfad)
+    Ok(neu.pfad.to_str().ok_or("kopie")?.to_owned())
 }
 
 /// `freigabe` prueft in der Schreibtransaktion, in der auch Gespraeche und Auftraege entstehen.

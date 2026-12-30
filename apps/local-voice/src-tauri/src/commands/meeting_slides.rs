@@ -168,7 +168,7 @@ fn execute(
     let handle = Arc::clone(job.handle());
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         // lva#1344: ffmpeg liest nur eine Kopie der App; sie bleibt, solange der Lauf sie braucht.
-        let video = aufnahmequellen::zugang(store, video, &|| handle.is_stopped()).map_err(|_| {
+        let video = aufnahmequellen::zugang(store, video, &|_, _| handle.is_stopped()).map_err(|_| {
             if handle.is_stopped() {
                 SlideError::Cancelled
             } else {

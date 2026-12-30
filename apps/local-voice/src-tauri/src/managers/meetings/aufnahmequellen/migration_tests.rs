@@ -162,10 +162,11 @@ fn widerruf_und_tonloeschung_lassen_nur_den_hash() {
     for (id, name) in [("ALT", "a.wav"), ("WARTET", "b.wav")] {
         let datei = ordner.join(name);
         std::fs::write(&datei, "Ton").unwrap();
+        let kennung = super::loeschen::kennung(&std::fs::File::open(&datei).unwrap()).unwrap();
         conn.execute(
-            "INSERT INTO import_copies (path, sha256, meeting_id, state)
-             VALUES (?1, ?2, ?3, 'kept')",
-            [datei.to_str().unwrap(), name, id],
+            "INSERT INTO import_copies (path, sha256, meeting_id, state, file_id)
+             VALUES (?1, ?2, ?3, 'kept', ?4)",
+            [datei.to_str().unwrap(), name, id, &kennung],
         )
         .unwrap();
     }

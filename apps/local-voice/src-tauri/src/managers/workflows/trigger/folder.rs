@@ -103,7 +103,7 @@ pub const MAX_ENTRIES: usize = 500;
 /// So viele Dateien hasht ein Scan je Ablauf hoechstens.
 pub const MAX_HASH_PER_SCAN: usize = 2;
 /// Leseblock beim Hashen.
-const HASH_BLOCK: usize = 1024 * 1024;
+pub const HASH_BLOCK: usize = 1024 * 1024;
 /// So viele Verzeichniseintraege sieht ein Scan hoechstens je Ordner an (ueber alle Takte eines Umlaufs,
 /// lva#507 Befund 4): mehr werden nie aufgezaehlt, der Ordner wird gemeldet.
 pub const MAX_VERZEICHNIS: usize = 100_000;
@@ -399,6 +399,14 @@ pub struct HashGrenzen<'a> {
     pub abbruch: &'a dyn Fn() -> bool,
 }
 
+/// Änderungszeit in Millisekunden, wie [`Hashed`] sie meldet.
+pub fn mtime_ms(meta: &fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
 fn grenze_erreicht(was: &'static str) -> std::io::Error {
     std::io::Error::other(was)
 }
@@ -413,7 +421,11 @@ fn grenze_erreicht(was: &'static str) -> std::io::Error {
 /// gesunder Datentraeger kehrt in Millisekunden zurueck, Frist und Abbruch greifen dann spaetestens nach
 /// einem Block. Der Abbruch beim Beenden der App haengt an `WorkflowHub::shutdown` ([`State::abbrechen`]).
 /// `pfad` ist nur fuer die Test-Naht der Kennung.
-fn hash_aus(mut file: fs::File, g: &HashGrenzen<'_>, pfad: &Path) -> std::io::Result<Hashed> {
+pub fn hash_aus(
+    mut file: fs::File,
+    g: &HashGrenzen<'_>,
+    pfad: &Path,
+) -> std::io::Result<Hashed> {
     let anfang = file.metadata()?.len();
     if anfang > g.max_bytes {
         return Err(grenze_erreicht("Datei zu groß zum Prüfen"));
@@ -450,11 +462,7 @@ fn hash_aus(mut file: fs::File, g: &HashGrenzen<'_>, pfad: &Path) -> std::io::Re
     Ok(Hashed {
         hash: format!("{:x}", hasher.finalize()),
         size: meta.len(),
-        mtime_ms: meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_millis() as i64),
+        mtime_ms: mtime_ms(&meta),
         id,
     })
 }

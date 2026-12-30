@@ -220,8 +220,8 @@ async fn import_audio_file(
     let status_store = Arc::clone(&store);
     let blocking_meeting_id = meeting_id.clone();
     let join_result = tauri::async_runtime::spawn_blocking(move || {
-        let abbruch = || job.handle().is_stopped();
-        let kopie = super::aufnahmequellen::zugang(&store, &path, &abbruch).inspect_err(|_| {
+        let schritt = |fertig, gesamt| job.handle().bytes(fertig, gesamt);
+        let kopie = super::aufnahmequellen::zugang(&store, &path, &schritt).inspect_err(|_| {
             mark_import_failed(&store, &blocking_meeting_id);
             emit_state(&app_owned, &blocking_meeting_id, "failed");
         })?;

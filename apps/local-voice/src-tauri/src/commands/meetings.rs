@@ -603,7 +603,6 @@ pub async fn meetings_import_audiobook_part(
         .to_str()
         .ok_or_else(|| "import_path_invalid".to_string())?
         .to_string();
-    zugaenglich(path.clone()).await?;
     let title = queue::part_title(&path, range);
     queue
         .enqueue_part(&title, &source, range)

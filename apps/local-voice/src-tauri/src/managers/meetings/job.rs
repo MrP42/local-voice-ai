@@ -617,6 +617,16 @@ impl JobHandle {
     }
 
     /// Die Groesse der laufenden Phase wird bekannt.
+    /// Fortschritt beim Pruefen und Kopieren einer Quelle, vor dem Dekodieren. `true`: gestoppt.
+    pub fn bytes(&self, fertig: u64, gesamt: u64) -> bool {
+        if fertig == 0 {
+            self.begin_phase(JobPhase::Prepare, gesamt);
+        } else {
+            self.advance(fertig);
+        }
+        self.is_stopped()
+    }
+
     pub fn set_total(&self, total: u64) {
         let now = Instant::now();
         let progress = {

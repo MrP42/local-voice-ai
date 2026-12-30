@@ -64,7 +64,7 @@ use std::io;
 use std::path::Path;
 
 mod ordner;
-pub use ordner::Ordner;
+pub use ordner::{Loeschung, Ordner};
 
 /// Verzeichnis (nur Windows liefert Attribute).
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -250,6 +250,27 @@ pub fn datei_id(f: &fs::File, p: &Path) -> io::Result<(u64, u64)> {
         return Ok(x);
     }
     system::id(f)
+}
+
+/// Kennung der geöffneten Datei, die einen Neustart übersteht und nach dem Löschen der Datei nicht
+/// wiederkehrt. Windows: Volume-Seriennummer und Datei-Index (NTFS zählt darin die Wiederverwendung mit).
+/// Unix: Inode und Anlagezeit; die Gerätenummer vergibt das System bei jedem Einhängen neu.
+pub fn bleibende_kennung(f: &fs::File) -> io::Result<String> {
+    #[cfg(windows)]
+    {
+        let (volume, index) = system::id(f)?;
+        Ok(format!("{volume:x}:{index:x}"))
+    }
+    #[cfg(not(windows))]
+    {
+        let (_, inode) = system::id(f)?;
+        let angelegt = f
+            .metadata()?
+            .created()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io::Error::other)?;
+        Ok(format!("{inode:x}:{:x}", angelegt.as_nanos()))
+    }
 }
 
 /// Wie [`oeffnen_ohne_abruf`] öffnet.

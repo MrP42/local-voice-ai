@@ -3596,6 +3596,39 @@ async meetingSourcesAutoStatus() : Promise<AutoStand[]> {
     return await TAURI_INVOKE("meeting_sources_auto_status");
 },
 /**
+ * Dateien im privaten Ordner, ueber die der Nutzer entscheiden muss.
+ */
+async meetingSourcesLeftovers(auftrag: string) : Promise<Result<Rest[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meeting_sources_leftovers", { auftrag }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Antwort des Nutzers: diese Restdatei loeschen oder behalten.
+ */
+async meetingSourcesLeftoverResolve(auftrag: string, pfad: string, loeschen: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meeting_sources_leftover_resolve", { auftrag, pfad, loeschen }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Neue Kopie fuer ein Gespraech, dessen Kopie fehlt, aus einer Datei mit demselben Inhalt.
+ */
+async meetingSourcesCopyRenew(auftrag: string, pfad: string, quelle: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meeting_sources_copy_renew", { auftrag, pfad, quelle }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Beruht die Einwilligung dieses Gespraechs auf der dauerhaften Bestaetigung fuer einen Ordner?
  */
 async meetingConsentBasis(meetingId: string) : Promise<Result<Ordnerbestaetigung | null, string>> {
@@ -11948,8 +11981,8 @@ nur_online: number;
  */
 nicht_lesbar: number;
 /**
- * Neue Aufnahmen, die der Nutzer selbst auswaehlen muss: vielleicht schon vorhanden, oder
- * ihr Format verraet nicht, ob sie vollstaendig sind.
+ * Aufnahmen, die der Nutzer selbst auswaehlen muss: vielleicht schon vorhanden, beim
+ * Einschalten nicht lesbar, oder ihr Format verraet nicht, ob sie vollstaendig sind.
  */
 von_hand: number; fehler: string | null }
 export type AutoSubmitKey = "enter" | "ctrl_enter" | "cmd_enter"
@@ -16340,6 +16373,28 @@ export type RelayModelInfo = { id: string; label: string; provider: string }
  * Einrichtungscode zum Anzeigen: Text (Rueckfall), QR-Bild (SVG) und Fristen.
  */
 export type RelayPairing = { code: string; qr_svg: string; code_expires_at_ms: number; grant_expires_at_ms: number }
+export type Rest = { pfad: string; name: string; groesse: number | null; art: Restart;
+/**
+ * Titel des Gespraechs, dem die Kopie fehlt.
+ */
+titel: string | null }
+export type Restart =
+/**
+ * Gehoert zu einem geloeschten Gespraech, der Inhalt stimmt: loeschen oder behalten.
+ */
+"loeschbar" |
+/**
+ * Der Inhalt ist ein anderer: die App loescht sie nicht.
+ */
+"geaendert" |
+/**
+ * Liess sich gerade nicht pruefen.
+ */
+"nicht_lesbar" |
+/**
+ * Die Kopie eines bestehenden Gespraechs fehlt oder ist eine andere.
+ */
+"kopie_fehlt"
 export type RichtlinienAusgabe = ({ keine_programm_downloads: boolean; kein_selbstupdate: boolean; kein_autostart: boolean; keine_tastatur_hooks: boolean; keine_besprechungserkennung: boolean; kein_systemton: boolean }) & { herkunft: Herkunft; durchgesetzt: string[] }
 /**
  * Rollen in der Besprechung (frei, Anzeigenamen).

@@ -7,6 +7,7 @@ mod loeschen;
 mod media;
 #[cfg(test)]
 mod migration_tests;
+mod reste;
 mod scan;
 mod storage;
 #[cfg(test)]
@@ -38,6 +39,9 @@ pub struct Quelle {
     pub automatisch: bool,
     pub ab_ms: Option<i64>,
     pub dauerbestaetigt_ms: Option<i64>,
+    /// Stand dieser Quelle (`schema.sql`). Bleibt in der App.
+    #[serde(skip)]
+    pub generation: i64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Type)]
@@ -219,6 +223,7 @@ impl Auftrag {
 
 pub use automatik::{auto_stand, automatik_setzen, AutoStand, Automatik};
 pub(crate) use loeschen::{kopien_loeschen, nach_loeschen, nachholen};
+pub use reste::{kopie_erneuern, rest_klaeren, reste, Rest};
 pub(crate) use scan::{gleicher_ordner, untertitel, zugaenglich};
 pub use storage::{entfernen, liste, speichern};
 pub(crate) use transfer::zugang;
@@ -244,6 +249,11 @@ pub fn ordnerbestaetigung(store: &MeetingStore, id: &str) -> Result<Option<Ordne
         .metadata_json(id)
         .map_err(|_| "datenbank")?
         .and_then(|m| serde_json::from_value(m.get(EINWILLIGUNG)?.clone()).ok()))
+}
+
+/// Liegt hier eine Kopie der App? Im Zweifel ja: dann gelten ihre Regeln.
+pub(crate) fn ist_kopie(store: &MeetingStore, pfad: &std::path::Path) -> bool {
+    loeschen::im_privaten(store, pfad).map_or(true, |dir| dir.is_some())
 }
 
 /// Einmal beim Start: Reste abgebrochener Importe und geloeschter Gespraeche.

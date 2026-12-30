@@ -1682,8 +1682,14 @@ fn run_request(
     let path = PathBuf::from(&source_path);
     // lva#1344: Dekoder lesen Gespraeche nur aus einer Kopie der App, nie ueber einen Pfad, der
     // inzwischen ins Netz, auf eine Verknuepfung oder einen Online-Platzhalter zeigen kann.
-    let kopie = (!audiobook)
-        .then(|| super::aufnahmequellen::zugang(store, &path, &|| job.handle().is_stopped()))
+    // Hoerbuecher (nur `meetings_import_audiobook_part`) liest ihr eigener Weg aus der Bibliothek.
+    let eigener_weg = audiobook && !super::aufnahmequellen::ist_kopie(store, &path);
+    let kopie = (!eigener_weg)
+        .then(|| {
+            super::aufnahmequellen::zugang(store, &path, &|fertig, gesamt| {
+                job.handle().bytes(fertig, gesamt)
+            })
+        })
         .transpose();
     let result = match &kopie {
         Ok(kopie) => {

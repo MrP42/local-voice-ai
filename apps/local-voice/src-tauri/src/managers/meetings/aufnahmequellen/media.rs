@@ -214,7 +214,11 @@ fn lesen_intern(f: &mut File) -> io::Result<Daten> {
 }
 
 pub(super) fn lesen(f: &mut File) -> Daten {
-    let (datum, dauer) = lesen_intern(f).unwrap_or_default();
+    // Das Handle kommt vom Messen und steht am Dateiende.
+    let (datum, dauer) = f
+        .rewind()
+        .and_then(|()| lesen_intern(f))
+        .unwrap_or_default();
     (
         datum.filter(|t| (0..=super::super::metadata::MAX_STARTED_AT * 1000).contains(t)),
         dauer,

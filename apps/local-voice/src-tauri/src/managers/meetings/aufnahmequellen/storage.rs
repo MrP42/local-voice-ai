@@ -1,8 +1,8 @@
 //! Quellen und Stand der Automatik in der Gespraeche-Datenbank (`schema.sql`).
 
-use super::{scan, MeetingStore, Quelle, Result};
+use super::{loeschen, scan, MeetingStore, Quelle, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 use ulid::Ulid;
 
@@ -48,9 +48,8 @@ pub(super) fn spalte(
 pub(super) struct Ausgang {
     /// SHA-256 der Inhalte.
     pub inhalte: HashSet<String>,
-    /// Damals nicht lesbar (nur online): unter dem SHA-256 des Namens Groesse und Zeit. Beim
-    /// ersten Lesen wandert der Inhalt nach `inhalte`.
-    pub ungelesen: HashMap<String, String>,
+    /// Damals nicht lesbar (nur online): `automatik::merkmal`. Welcher Inhalt es war, weiss niemand.
+    pub ungelesen: HashSet<String>,
 }
 
 fn gueltig(q: &Quelle) -> bool {
@@ -68,11 +67,12 @@ fn zeile(r: &Row) -> rusqlite::Result<Quelle> {
         automatisch: r.get(4)?,
         ab_ms: r.get(5)?,
         dauerbestaetigt_ms: r.get(6)?,
+        generation: r.get(7)?,
     })
 }
 
-const FELDER: &str = "SELECT id, path, name, project_id, auto, since_ms, confirmed_ms
-     FROM import_sources";
+const FELDER: &str = "SELECT id, path, name, project_id, auto, since_ms, confirmed_ms,
+     generation FROM import_sources";
 
 pub fn liste(store: &MeetingStore) -> Result<Vec<Quelle>> {
     let conn = verbindung(store)?;
@@ -106,7 +106,10 @@ pub fn speichern(store: &MeetingStore, quelle: Quelle) -> Result<Quelle> {
     if !gueltig(&quelle) {
         return Err("quelle_ungueltig".into());
     }
-    scan::verzeichnis(Path::new(&quelle.pfad))?;
+    let dir = scan::verzeichnis(Path::new(&quelle.pfad))?;
+    if loeschen::ist_privat(store, &dir)? {
+        return Err("quelle_ungueltig".into());
+    }
     schreiben(store, |tx| {
         let id = if quelle.id.is_empty() {
             let id = Ulid::new().to_string();
@@ -119,7 +122,8 @@ pub fn speichern(store: &MeetingStore, quelle: Quelle) -> Result<Quelle> {
         } else {
             // Die Automatik schaltet nur `automatik_setzen`; hier gilt der gespeicherte Stand,
             // und in einem anderen Ordner beginnt sie ausgeschaltet.
-            if eine(tx, &quelle.id)?.pfad != quelle.pfad {
+            let vorher = eine(tx, &quelle.id)?;
+            if vorher.pfad != quelle.pfad {
                 ausfuehren(
                     tx,
                     "UPDATE import_sources SET auto = 0, since_ms = NULL, confirmed_ms = NULL
@@ -130,8 +134,15 @@ pub fn speichern(store: &MeetingStore, quelle: Quelle) -> Result<Quelle> {
             }
             ausfuehren(
                 tx,
-                "UPDATE import_sources SET path = ?2, name = ?3, project_id = ?4 WHERE id = ?1",
-                params![quelle.id, quelle.pfad, quelle.name, quelle.projekt_id],
+                "UPDATE import_sources SET path = ?2, name = ?3, project_id = ?4,
+                     generation = generation + ?5 WHERE id = ?1",
+                params![
+                    quelle.id,
+                    quelle.pfad,
+                    quelle.name,
+                    quelle.projekt_id,
+                    vorher.pfad != quelle.pfad || vorher.projekt_id != quelle.projekt_id
+                ],
             )?;
             quelle.id.clone()
         };
@@ -149,14 +160,17 @@ pub fn entfernen(store: &MeetingStore, id: &str) -> Result<()> {
 }
 
 /// Schaltet die Automatik; `an` nennt den Ausgangsbestand und den Zeitpunkt der Bestaetigung.
+/// Einschalten gilt nur fuer den Stand `vorher`: was seitdem ausgeschaltet oder geaendert wurde,
+/// bleibt so. Ausschalten gilt immer.
 pub(super) fn schalten(
     store: &MeetingStore,
     vorher: &Quelle,
     an: Option<(&Ausgang, i64)>,
 ) -> Result<Quelle> {
     schreiben(store, |tx| {
-        if eine(tx, &vorher.id)?.pfad != vorher.pfad {
-            return Err("quelle_ungueltig".into());
+        let aktuell = eine(tx, &vorher.id)?;
+        if an.is_some() && aktuell.generation != vorher.generation {
+            return Err("abgebrochen".into());
         }
         match an {
             Some((ausgang, jetzt)) => {
@@ -164,7 +178,7 @@ pub(super) fn schalten(
                 // Jede Bestaetigung ist eine eigene, auch in derselben Millisekunde.
                 ausfuehren(
                     tx,
-                    "UPDATE import_sources SET auto = 1, since_ms = ?2,
+                    "UPDATE import_sources SET auto = 1, since_ms = ?2, generation = generation + 1,
                          confirmed_ms = max(?2, coalesce(confirmed_ms, 0) + 1) WHERE id = ?1",
                     params![vorher.id, jetzt],
                 )?;
@@ -172,7 +186,7 @@ pub(super) fn schalten(
             None => {
                 ausfuehren(
                     tx,
-                    "UPDATE import_sources SET auto = 0 WHERE id = ?1",
+                    "UPDATE import_sources SET auto = 0, generation = generation + 1 WHERE id = ?1",
                     [&vorher.id],
                 )?;
             }
@@ -181,19 +195,26 @@ pub(super) fn schalten(
     })
 }
 
-/// Gilt die Dauerbestaetigung, mit der `q` gelesen wurde, noch? In der Transaktion des Einreihens.
+/// Gelten Dauerbestaetigung, Ordner und Projekt, mit denen `q` gelesen wurde, noch? In der
+/// Transaktion des Einreihens.
 pub(super) fn freigegeben(conn: &Connection, q: &Quelle) -> Result<()> {
     match eine(conn, &q.id) {
-        Ok(jetzt)
-            if jetzt.automatisch
-                && jetzt.pfad == q.pfad
-                && jetzt.dauerbestaetigt_ms == q.dauerbestaetigt_ms =>
-        {
-            Ok(())
-        }
+        Ok(jetzt) if jetzt.automatisch && jetzt.generation == q.generation => Ok(()),
         Err(e) if e != "quelle_fehlt" => Err(e),
         _ => Err("ausgeschaltet".into()),
     }
+}
+
+/// Dasselbe fuer den Import von Hand: Ordner und Projekt jeder Quelle.
+pub(super) fn unveraendert(conn: &Connection, quellen: &[Quelle]) -> Result<()> {
+    for q in quellen {
+        match eine(conn, &q.id) {
+            Ok(jetzt) if jetzt.pfad == q.pfad && jetzt.projekt_id == q.projekt_id => {}
+            Err(e) if e != "quelle_fehlt" => return Err(e),
+            _ => return Err("bestand_geaendert".into()),
+        }
+    }
+    Ok(())
 }
 
 fn ausgang_setzen(conn: &Connection, id: &str, ausgang: &Ausgang) -> Result<()> {
@@ -211,11 +232,11 @@ fn ausgang_setzen(conn: &Connection, id: &str, ausgang: &Ausgang) -> Result<()> 
             [id, sha],
         )?;
     }
-    for (name, stand) in &ausgang.ungelesen {
+    for stand in &ausgang.ungelesen {
         ausfuehren(
             conn,
-            "INSERT INTO import_source_unread (source_id, name_hash, stamp) VALUES (?1, ?2, ?3)",
-            [id, name, stand],
+            "INSERT INTO import_source_unread (source_id, stamp) VALUES (?1, ?2)",
+            [id, stand],
         )?;
     }
     Ok(())
@@ -228,31 +249,13 @@ pub(super) fn ausgang(store: &MeetingStore, id: &str) -> Result<Ausgang> {
         "SELECT sha256 FROM import_source_known WHERE source_id = ?1",
         [id],
     )?;
-    let ungelesen = || -> rusqlite::Result<HashMap<String, String>> {
-        conn.prepare("SELECT name_hash, stamp FROM import_source_unread WHERE source_id = ?1")?
-            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect()
-    };
+    let ungelesen = spalte(
+        &conn,
+        "SELECT stamp FROM import_source_unread WHERE source_id = ?1",
+        [id],
+    )?;
     Ok(Ausgang {
         inhalte: inhalte.into_iter().collect(),
-        ungelesen: ungelesen().map_err(|_| "datenbank")?,
-    })
-}
-
-/// Eine beim Einschalten nicht lesbare Datei ist gelesen: ihr Inhalt gehoert zum Ausgangsbestand.
-pub(super) fn nachgelesen(store: &MeetingStore, id: &str, name: &str, sha: &str) -> Result<()> {
-    schreiben(store, |tx| {
-        ausfuehren(
-            tx,
-            "INSERT OR IGNORE INTO import_source_known (source_id, sha256)
-             SELECT source_id, ?3 FROM import_source_unread WHERE source_id = ?1 AND name_hash = ?2",
-            [id, name, sha],
-        )?;
-        ausfuehren(
-            tx,
-            "DELETE FROM import_source_unread WHERE source_id = ?1 AND name_hash = ?2",
-            [id, name],
-        )?;
-        Ok(())
+        ungelesen: ungelesen.into_iter().collect(),
     })
 }
