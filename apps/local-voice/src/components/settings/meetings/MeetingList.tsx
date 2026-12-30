@@ -48,6 +48,7 @@ import { isSettledStatus } from "./MeetingHeader";
 import { notifyMeetingsChanged, useMeetingsChanged } from "@/lib/meetingsBus";
 import type { BriefInfo } from "@/bindings";
 import { ProjectRow } from "./projects/ProjectRow";
+import { projectEditItems } from "./projects/projectMenu";
 import { ProjectFilter, activeFilterCount } from "./projects/ProjectFilter";
 import { NextUp } from "./projects/NextUp";
 import { groupByDay, projectColor, relativeDay } from "./projects/overviewModel";
@@ -264,7 +265,15 @@ export const MeetingList: React.FC<MeetingListProps> = ({
   const { folders, counts, selection } = projects;
   const [listOpen, setListOpen] = useState(true);
   const [creating, setCreating] = useState(false);
-  const [renamingId, setRenamingId] = useState<string | null>(null);
+  // Offene Umbenennung mit Nummer: ein spätes Ende schließt nur die eigene
+  // Eingabe, nicht eine inzwischen geöffnete andere (Codex 1337).
+  const [renaming, setRenaming] = useState<{ id: string; nr: number } | null>(
+    null,
+  );
+  const renameNr = useRef(0);
+  const renamingId = renaming?.id ?? null;
+  const setRenamingId = (id: string | null) =>
+    setRenaming(id ? { id, nr: ++renameNr.current } : null);
   const [projectMenu, setProjectMenu] = useState<{
     x: number;
     y: number;
@@ -1204,8 +1213,10 @@ export const MeetingList: React.FC<MeetingListProps> = ({
                     setRenamingId(folder.id);
                   }}
                   onCommit={async (name) => {
+                    const nr = renaming?.nr;
                     const failed = await projects.rename(folder.id, name);
-                    if (!failed) setRenamingId(null);
+                    if (!failed)
+                      setRenaming((cur) => (cur?.nr === nr ? null : cur));
                     return failed;
                   }}
                   onCancel={() => setRenamingId(null)}
@@ -1375,30 +1386,15 @@ export const MeetingList: React.FC<MeetingListProps> = ({
                   },
                 ]
               : []),
-            {
-              label: t("meetings.projects.rename"),
-              onSelect: () => {
+            ...projectEditItems(t, {
+              index: projectMenuIndex,
+              count: folders.length,
+              onRename: () => {
                 setCreating(false);
                 setRenamingId(projectMenuTarget.id);
               },
-            },
-            ...(projectMenuIndex > 0
-              ? [
-                  {
-                    label: t("meetings.projects.moveUp"),
-                    onSelect: () =>
-                      void projects.move(projectMenuTarget.id, -1),
-                  },
-                ]
-              : []),
-            ...(projectMenuIndex < folders.length - 1
-              ? [
-                  {
-                    label: t("meetings.projects.moveDown"),
-                    onSelect: () => void projects.move(projectMenuTarget.id, 1),
-                  },
-                ]
-              : []),
+              onMove: (dir) => void projects.move(projectMenuTarget.id, dir),
+            }),
             {
               label: t("meetings.projects.delete"),
               danger: true,

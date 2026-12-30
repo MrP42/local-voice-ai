@@ -351,6 +351,51 @@ impl Projektverzeichnis {
         self.projekt_lesen(p, id).await
     }
 
+    /// Nur Titel und Revisionsdaten ändern. Die Antwort noch in der Transaktion
+    /// lesen, damit ein Lesefehler den Schreibvorgang zurückrollt.
+    pub async fn projekt_titel_setzen(
+        &self,
+        p: &Principal,
+        id: &str,
+        erwartete_revision: i64,
+        erwartet: &str,
+        titel: &str,
+    ) -> Ergebnis<Projekt> {
+        self.schreibbar()?;
+        let m = mandant(p);
+        let mut tx = self.schreib_tx(&m, Some(id)).await?;
+        let alt = projekt_in_tx(&mut tx, &m, id).await?;
+        if alt.archived {
+            return Err(ProjektFehler::Archiviert);
+        }
+        if alt.revision != erwartete_revision || alt.title != erwartet {
+            return Err(ProjektFehler::RevisionKonflikt {
+                aktuell: alt.revision,
+            });
+        }
+        pruefe_felder(
+            Some(titel),
+            alt.goal.as_deref(),
+            alt.description.as_deref(),
+            alt.instructions.as_deref(),
+            alt.retention_days,
+        )?;
+        sqlx::query(
+            "UPDATE projekte SET title=?, revision=revision+1, updated_ms=?
+             WHERE mandant=? AND id=?",
+        )
+        .bind(titel)
+        .bind(jetzt_ms())
+        .bind(&m)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        let neu = projekt_in_tx(&mut tx, &m, id).await?;
+        tx.commit().await?;
+        self.melden("projekt.geaendert", id, None, None);
+        Ok(neu)
+    }
+
     pub async fn archivieren(
         &self,
         p: &Principal,

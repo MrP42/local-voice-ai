@@ -462,3 +462,363 @@ async fn fehlender_zettel_nimmt_die_sicherung_und_verliert_nichts() {
     assert_eq!(e.store.besprechungen_kurz().unwrap().len(), 1);
     assert_eq!(e.store.besprechungen_im_ordner(&o).unwrap(), [m]);
 }
+
+/// lva#1242: Umbenennen aus der Vorlesen-Leiste hält beide Seiten gleich, mit den Namensregeln aus
+/// „Gespräche“; Ordnerfarbe und bestätigte Anweisungen bleiben.
+#[tokio::test]
+async fn umbenennen_wirkt_auf_projekt_und_ordner_und_behaelt_farbe_und_bestaetigung() {
+    let e = env().await;
+    let ordner = e
+        .store
+        .folder_save(None, "Kunde Beta", Some("#498205"))
+        .unwrap();
+    e.projekte.gemeinsam_angleichen().await.unwrap();
+    let p = e.projekte.projekte().await.unwrap().remove(0);
+    let p = e
+        .projekte
+        .einstellungen(&p.id, "Kunde Beta", "Kurz antworten.", false, &p.revision)
+        .await
+        .unwrap();
+    assert!(p.instructions_confirmed);
+
+    let neu = e
+        .projekte
+        .umbenennen(&p.id, "  Kunde Delta ")
+        .await
+        .unwrap();
+    assert_eq!(neu.title, "Kunde Delta");
+    assert_eq!(neu.instructions.as_deref(), Some("Kurz antworten."));
+    assert!(neu.instructions_confirmed, "Umbenennen hebt nichts auf");
+    assert_eq!(
+        verweise(&e),
+        [("Kunde Delta".to_string(), Some(p.id.clone()))]
+    );
+    let f = e.store.folders_list().unwrap().remove(0);
+    assert_eq!((f.id, f.color.as_deref()), (ordner.id, Some("#498205")));
+    // Der Angleich legt danach nichts doppelt an.
+    assert!(!e.projekte.gemeinsam_angleichen().await.unwrap().geaendert());
+}
+
+#[tokio::test]
+async fn umbenennen_weist_vergebene_und_ungueltige_namen_ab_ohne_etwas_zu_aendern() {
+    let e = env().await;
+    e.store.folder_save(None, "Kunde Beta", None).unwrap();
+    e.store.folder_save(None, "Intern Gamma", None).unwrap();
+    e.projekte.gemeinsam_angleichen().await.unwrap();
+    // Ein Projekt ohne Ordner (schwächere Klasse) zählt als vergebener Name.
+    e.projekte
+        .anlegen("Lesekreis", Klasse::Internal, false)
+        .await
+        .unwrap();
+    let liste = e.projekte.projekte().await.unwrap();
+    let beta = liste.iter().find(|p| p.title == "Kunde Beta").unwrap();
+    let vorher = verweise(&e);
+    let zu_lang = "x".repeat(61);
+    for (name, code) in [
+        ("intern gamma", "folder_name_taken"),
+        ("LESEKREIS", "folder_name_taken"),
+        ("   ", "folder_name_invalid"),
+        (zu_lang.as_str(), "folder_name_invalid"),
+    ] {
+        let f = e.projekte.umbenennen(&beta.id, name).await.unwrap_err();
+        assert_eq!(f.code, code, "{name}");
+    }
+    assert_eq!(verweise(&e), vorher);
+    assert_eq!(
+        e.projekte.projekt(&beta.id).await.unwrap().title,
+        "Kunde Beta"
+    );
+}
+
+#[tokio::test]
+async fn umbenennen_ohne_ordner_aendert_nur_das_projekt() {
+    let e = env().await;
+    let p = e
+        .projekte
+        .anlegen("Lesekreis", Klasse::Internal, false)
+        .await
+        .unwrap();
+    let neu = e.projekte.umbenennen(&p.id, "Lesezirkel").await.unwrap();
+    assert_eq!(neu.title, "Lesezirkel");
+    assert!(verweise(&e).is_empty());
+}
+
+async fn namenspaar() -> (Env, String, String) {
+    let e = env().await;
+    let o = e.store.folder_save(None, "Alt", Some("#498205")).unwrap();
+    e.projekte.gemeinsam_angleichen().await.unwrap();
+    let p = e.projekte.projekte().await.unwrap().remove(0);
+    (e, p.id, o.id)
+}
+
+fn journal(e: &Env, id: &str) -> std::path::PathBuf {
+    e.dir.path().join(format!("umbenennung-{id}.json"))
+}
+
+async fn neu_oeffnen(e: &Env) -> ProjektDienst {
+    let quellen = Arc::new(ProdQuellen::neu(e.store.clone(), || Ok(Vec::new())));
+    let rstore = RechercheStore::open(e.dir.path().join("recherche.db"))
+        .await
+        .unwrap();
+    ProjektDienst::open(
+        e.dir.path().join("projekte.db"),
+        quellen,
+        rstore,
+        lokaler_principal(),
+    )
+    .await
+    .unwrap()
+    .with_ablage(e.dir.path())
+}
+
+async fn abbruch(e: &mut Env, id: &str, stelle: &'static str) {
+    e.projekte.umbenennungsschritt = Some(Box::new(move |schritt| {
+        if schritt == stelle {
+            return Err(super::Fehler::speicher("Abbruch"));
+        }
+        Ok(())
+    }));
+    assert!(e.projekte.umbenennen(id, "Neu").await.is_err());
+    assert!(journal(e, id).is_file());
+}
+
+#[tokio::test]
+async fn wiederanlauf_an_jeder_schreibgrenze() {
+    for (stelle, projekt, ordner) in [
+        ("journal", "Alt", "Alt"),
+        ("ordner", "Alt", "Neu"),
+        ("projekt", "Neu", "Neu"),
+    ] {
+        let (mut e, id, _) = namenspaar().await;
+        abbruch(&mut e, &id, stelle).await;
+        let p = e.projekte.projekt(&id).await.unwrap();
+        assert_eq!(p.title, projekt);
+        assert_eq!(verweise(&e)[0].0, ordner);
+        let d = neu_oeffnen(&e).await;
+        let danach = d.projekt(&id).await.unwrap();
+        assert_eq!(danach.title, "Neu");
+        let erwartet = if projekt == "Alt" {
+            p.revision + 1
+        } else {
+            p.revision
+        };
+        assert_eq!(danach.revision, erwartet);
+        assert_eq!(verweise(&e), [("Neu".into(), Some(id.clone()))]);
+        assert!(!journal(&e, &id).exists());
+        assert!(d.umbenennungskonflikte().await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn wiederanlauf_nur_ordner_fehlt() {
+    let (mut e, id, oid) = namenspaar().await;
+    abbruch(&mut e, &id, "projekt").await;
+    e.store.folder_save(Some(&oid), "Alt", None).unwrap();
+    let p = e.projekte.projekt(&id).await.unwrap();
+    let d = neu_oeffnen(&e).await;
+    assert_eq!(d.projekt(&id).await.unwrap().revision, p.revision);
+    assert_eq!(verweise(&e)[0].0, "Neu");
+    assert!(!journal(&e, &id).exists());
+}
+
+#[tokio::test]
+async fn beschaedigtes_journal_bleibt_ohne_schreibzugriff_sichtbar() {
+    for zerstoert in [true, false] {
+        let (mut e, id, _) = namenspaar().await;
+        abbruch(&mut e, &id, "journal").await;
+        let pfad = journal(&e, &id);
+        let roh = std::fs::read_to_string(&pfad).unwrap();
+        let kaputt = if zerstoert {
+            "{".to_owned()
+        } else {
+            roh.replace("Neu", "Falsch")
+        };
+        std::fs::write(&pfad, &kaputt).unwrap();
+        let d = neu_oeffnen(&e).await;
+        assert_eq!(d.projekt(&id).await.unwrap().title, "Alt");
+        assert_eq!(verweise(&e)[0].0, "Alt");
+        let k = d.umbenennungskonflikte().await.unwrap().remove(0);
+        assert!(k.beschaedigt);
+        assert_eq!(k.projekt_id, id);
+        assert!(k.alt.is_none() && k.neu.is_none());
+        assert!(d
+            .umbenennung_klaeren(&id, "Alt", "Alt", "Neu")
+            .await
+            .is_err());
+        assert_eq!(std::fs::read_to_string(pfad).unwrap(), kaputt);
+    }
+}
+
+#[tokio::test]
+async fn dritter_name_auf_jeder_seite_nur_mit_ausdruecklicher_wahl() {
+    for projekt in [true, false] {
+        let (mut e, id, oid) = namenspaar().await;
+        abbruch(&mut e, &id, "ordner").await;
+        let (p, o, ziel) = if projekt {
+            let rev = e.projekte.projekt(&id).await.unwrap().revision.to_string();
+            e.projekte
+                .einstellungen(&id, "Dritter", "", false, &rev)
+                .await
+                .unwrap();
+            ("Dritter", "Neu", "Alt")
+        } else {
+            e.store.folder_save(Some(&oid), "Dritter", None).unwrap();
+            ("Alt", "Dritter", "Neu")
+        };
+        let d = neu_oeffnen(&e).await;
+        assert_eq!(d.projekt(&id).await.unwrap().title, p);
+        assert_eq!(verweise(&e)[0].0, o);
+        let k = d.umbenennungskonflikte().await.unwrap().remove(0);
+        assert_eq!(k.projekt_id, id);
+        assert_eq!(k.projekt_name.as_deref(), Some(p));
+        assert_eq!(k.ordner_name.as_deref(), Some(o));
+        assert_eq!(k.alt.as_deref(), Some("Alt"));
+        assert_eq!(k.neu.as_deref(), Some("Neu"));
+        assert!(d.umbenennung_klaeren(&id, p, o, "Fremd").await.is_err());
+        assert!(d
+            .umbenennung_klaeren(&id, p, "Veraltet", ziel)
+            .await
+            .is_err());
+        d.umbenennung_klaeren(&id, p, o, ziel).await.unwrap();
+        assert_eq!(d.projekt(&id).await.unwrap().title, ziel);
+        assert_eq!(verweise(&e)[0].0, ziel);
+        assert!(!journal(&e, &id).exists());
+    }
+}
+
+fn projektfehler(e: &Env) {
+    let conn = rusqlite::Connection::open(e.dir.path().join("projekte.db")).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER fehler BEFORE UPDATE OF title ON projekte
+         BEGIN SELECT RAISE(ABORT, 'Testfehler'); END;",
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn projektfehler_nach_ordner_commit_nimmt_nur_namen_zurueck() {
+    let (mut e, id, oid) = namenspaar().await;
+    projektfehler(&e);
+    let store = e.store.clone();
+    e.projekte.umbenennungsschritt = Some(Box::new(move |schritt| {
+        if schritt == "ordner" {
+            assert_eq!(store.folders_list().unwrap()[0].name, "Neu");
+            store
+                .folder_save(Some(&oid), "Neu", Some("#334455"))
+                .unwrap();
+        }
+        Ok(())
+    }));
+    assert!(e.projekte.umbenennen(&id, "Neu").await.is_err());
+    assert_eq!(e.projekte.projekt(&id).await.unwrap().title, "Alt");
+    let o = e.store.folders_list().unwrap().remove(0);
+    assert_eq!(o.name, "Alt");
+    assert_eq!(o.color.as_deref(), Some("#334455"));
+    assert!(!journal(&e, &id).exists());
+}
+
+#[tokio::test]
+async fn gespraeche_wechsel_vor_ruecknahme_bleibt_konflikt() {
+    for verweis in [false, true] {
+        let (mut e, id, oid) = namenspaar().await;
+        projektfehler(&e);
+        let store = e.store.clone();
+        e.projekte.umbenennungsschritt = Some(Box::new(move |schritt| {
+            if schritt == "ordner" {
+                if verweis {
+                    store.ordner_projekt_setzen(&oid, None).unwrap();
+                } else {
+                    store
+                        .folder_save(Some(&oid), "Dritter", Some("#334455"))
+                        .unwrap();
+                }
+            }
+            Ok(())
+        }));
+        let err = e.projekte.umbenennen(&id, "Neu").await.unwrap_err();
+        assert_eq!(err.code, "projekte.conflict");
+        assert_eq!(e.projekte.projekt(&id).await.unwrap().title, "Alt");
+        let d = neu_oeffnen(&e).await;
+        assert_eq!(d.umbenennungskonflikte().await.unwrap().len(), 1);
+        ohne_zettel(&e);
+        d.gemeinsam_angleichen().await.unwrap();
+        assert_eq!(d.projekte().await.unwrap().len(), 1);
+        if verweis {
+            assert_eq!(verweise(&e), [("Neu".into(), None)]);
+        } else {
+            assert_eq!(verweise(&e), [("Dritter".into(), Some(id))]);
+            assert_eq!(
+                e.store.folders_list().unwrap()[0].color.as_deref(),
+                Some("#334455")
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn gespraeche_wechsel_vor_ordnerschreiben_verhindert_aenderung() {
+    for verweis in [false, true] {
+        let (mut e, id, oid) = namenspaar().await;
+        let store = e.store.clone();
+        e.projekte.umbenennungsschritt = Some(Box::new(move |schritt| {
+            if schritt == "journal" {
+                if verweis {
+                    store.ordner_projekt_setzen(&oid, None).unwrap();
+                } else {
+                    store
+                        .folder_save(Some(&oid), "Dritter", Some("#334455"))
+                        .unwrap();
+                }
+            }
+            Ok(())
+        }));
+        let err = e.projekte.umbenennen(&id, "Neu").await.unwrap_err();
+        assert_eq!(err.code, "projekte.conflict");
+        assert_eq!(e.projekte.projekt(&id).await.unwrap().title, "Alt");
+        let o = e.store.folders_list().unwrap().remove(0);
+        if verweis {
+            assert_eq!(o.name, "Alt");
+            assert!(o.projekt_id.is_none());
+        } else {
+            assert_eq!(o.name, "Dritter");
+            assert_eq!(o.color.as_deref(), Some("#334455"));
+        }
+        assert_eq!(e.projekte.umbenennungskonflikte().await.unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn farbwechsel_vor_ordnerschreiben_bleibt_erhalten() {
+    let (mut e, id, oid) = namenspaar().await;
+    let store = e.store.clone();
+    e.projekte.umbenennungsschritt = Some(Box::new(move |schritt| {
+        if schritt == "journal" {
+            store
+                .folder_save(Some(&oid), "Alt", Some("#334455"))
+                .unwrap();
+        }
+        Ok(())
+    }));
+    e.projekte.umbenennen(&id, "Neu").await.unwrap();
+    let o = e.store.folders_list().unwrap().remove(0);
+    assert_eq!(o.name, "Neu");
+    assert_eq!(o.color.as_deref(), Some("#334455"));
+}
+
+#[tokio::test]
+async fn archiviertes_projekt_schreibt_keinen_ordner() {
+    let (e, id, _) = namenspaar().await;
+    e.projekte.archivieren_fuer_test(&id).await.unwrap();
+    e.store
+        .get_connection()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER fehler BEFORE UPDATE ON meeting_folders
+         BEGIN SELECT RAISE(ABORT, 'Kein Ordnerschreiben erlaubt'); END;",
+        )
+        .unwrap();
+    let err = e.projekte.umbenennen(&id, "Neu").await.unwrap_err();
+    assert_eq!(err.code, "projekte.archived");
+    assert_eq!(verweise(&e)[0].0, "Alt");
+    assert!(!journal(&e, &id).exists());
+}

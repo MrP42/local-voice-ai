@@ -56,6 +56,14 @@ pub trait LvaQuellen: Send + Sync {
     fn ordner_anlegen(&self, _name: &str) -> Result<Option<String>, String> {
         Ok(None)
     }
+    /// Ändert nur den Namen bei passendem Verweis und erwartetem Namen.
+    fn ordner_umbenennen(
+        &self,
+        ordner_id: &str,
+        projekt_id: &str,
+        erwartet: &str,
+        name: &str,
+    ) -> Result<(), String>;
     /// Suite-Projekte, auf die die Ordner einer Besprechung zeigen.
     fn projekte_der_besprechung(&self, meeting_id: &str) -> Result<Vec<String>, String>;
     /// Alle Vorlesen-Seiten. `None`: Bestand nicht verfügbar; Seitenverweise bleiben dann
@@ -173,6 +181,18 @@ impl LvaQuellen for ProdQuellen {
             Err(e) if e.to_string() == "folder_name_taken" => Ok(None),
             Err(e) => Err(text(e)),
         }
+    }
+
+    fn ordner_umbenennen(
+        &self,
+        ordner_id: &str,
+        projekt_id: &str,
+        erwartet: &str,
+        name: &str,
+    ) -> Result<(), String> {
+        self.meetings
+            .ordner_name_setzen(ordner_id, projekt_id, erwartet, name)
+            .map_err(text)
     }
 
     fn projekte_der_besprechung(&self, meeting_id: &str) -> Result<Vec<String>, String> {

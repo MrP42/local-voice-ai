@@ -6,6 +6,7 @@
 use super::dateien::JournalLage;
 use super::dienst::{
     klasse_aus_text, EintragSicht, GefundeneDatei, LoeschErgebnis, SuiteProjekt, SyncBericht,
+    UmbenennungsKonflikt,
 };
 use super::dokument::{self, DokumentAuftrag, DokumentErgebnis, WegVersand};
 use super::kontext::{KontextForm, KontextUebersicht};
@@ -76,6 +77,54 @@ pub async fn projekt_einstellungen(
         .await?
         .projekte
         .einstellungen(&id, &titel, &anweisungen, web, &revision)
+        .await?)
+}
+
+/// Umbenennen aus den Seitenleisten (lva#1242). Namensfehler kommen als die Codes der
+/// Besprechungsordner (`folder_name_taken`, `folder_name_invalid`), damit die Oberfläche denselben
+/// Text zeigt wie in „Gespräche“.
+#[tauri::command]
+#[specta::specta]
+pub async fn projekt_umbenennen(
+    z: State<'_, ProjekteZustand>,
+    id: String,
+    titel: String,
+) -> Antwort<SuiteProjekt> {
+    z.dienste()
+        .await?
+        .projekte
+        .umbenennen(&id, &titel)
+        .await
+        .map_err(|e| {
+            if e.code.starts_with("folder_name_") {
+                e.code.to_string()
+            } else {
+                e.into()
+            }
+        })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn projekt_umbenennungskonflikte(
+    z: State<'_, ProjekteZustand>,
+) -> Antwort<Vec<UmbenennungsKonflikt>> {
+    Ok(z.dienste().await?.projekte.umbenennungskonflikte().await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn projekt_umbenennung_klaeren(
+    z: State<'_, ProjekteZustand>,
+    projekt_id: String,
+    projekt_name: String,
+    ordner_name: String,
+    name: String,
+) -> Antwort<()> {
+    Ok(z.dienste()
+        .await?
+        .projekte
+        .umbenennung_klaeren(&projekt_id, &projekt_name, &ordner_name, &name)
         .await?)
 }
 

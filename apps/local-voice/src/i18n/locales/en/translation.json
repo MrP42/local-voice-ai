@@ -2381,6 +2381,7 @@
       "searchClear": "Clear search",
       "hits": "Results",
       "openRoom": "Open project room",
+      "newPageHere": "New page here",
       "addToProject": "Add to “{{name}}”",
       "removeFromProject": "Remove from “{{name}}”",
       "noLoose": "No loose texts",
@@ -10826,6 +10827,23 @@
     }
   },
   "projekte": {
+    "umbenennung": {
+      "titel": "Rename not finished",
+      "verschieden": "The project is currently named “{{projekt}}”, its folder “{{ordner}}”.",
+      "gleich": "The project and its folder are both named “{{name}}”.",
+      "vermerk": "A rename from “{{alt}}” to “{{neu}}” is on record. Which name should apply?",
+      "kennung": "Project ID: {{id}}",
+      "alt": "Keep “{{name}}”",
+      "neu": "Use “{{name}}”",
+      "aendert": "Changes: {{was}}",
+      "aendertProjekt": "project “{{von}}” → “{{zu}}”",
+      "aendertOrdner": "folder “{{von}}” → “{{zu}}”",
+      "aendertNichts": "Changes no name, only finishes the rename.",
+      "verlust": "Note: “{{name}}” is not one of the recorded names and will be overwritten by either choice.",
+      "ladefehler": "Unfinished renames cannot be read right now. Choosing is locked until they load again.",
+      "erneut": "Load again",
+      "beschaedigt": "Renaming “{{name}}” was interrupted and cannot be finished here because its record is incomplete. The project and folder stay unchanged."
+    },
     "menu": {
       "suiteProjekt": "Suite project …"
     },
@@ -11076,6 +11094,8 @@
       "projekte.storage": "The project directory could not be read or written.",
       "projekte.not_found": "Not found.",
       "projekte.stand_veraltet": "The selection changed since it was displayed. Please reload.",
+      "projekte.archived": "The project is archived and cannot be changed.",
+      "projekte.quelle": "A source of the project (page, folder or context) could not be read or changed.",
       "projekt.dokument_eingabe": "The task or the name is missing or too long. Nothing was sent.",
       "projekt.dokument_leer": "The model returned no text. No draft was created.",
       "projekt.dokument_ablage": "The draft could not be created. No file was written."

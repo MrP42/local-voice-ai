@@ -1289,6 +1289,35 @@ export const TtsSettings = () => {
   );
   // lva#365 P1: Ordnerleiste (Alle, Buch-Ordner, Texte) über der Seitenliste.
   const readerFolders = useReaderFolders(pages, activePage, sectionActive);
+  // „Neue Seite hier“ (lva#1242). Erst zuordnen und die Projekte laden, dann
+  // öffnen: sonst folgt die Auswahl der noch losen Seite zu „Alle Texte“.
+  const newPageHere = useCallback(
+    async (key: string) => {
+      const created = await commands.pagesCreate("");
+      if (created.status !== "ok") {
+        toast.error(created.error);
+        return;
+      }
+      const projectId = projectIdOf(key);
+      if (projectId) {
+        try {
+          auspacken(
+            await commands.projektSeiteZuordnen(projectId, created.data.id),
+          );
+          meldeProjekte("projekte");
+          await readerFolders.reloadProjects();
+        } catch (e) {
+          toast.error(fehlerText(e, t));
+        }
+      }
+      readerFolders.setQuery("");
+      readerFolders.select(key, setActivePage, false);
+      await reloadPages();
+      setActivePage(created.data.id);
+      setMobileLevel("reader");
+    },
+    [readerFolders, reloadPages, setActivePage, t],
+  );
   // Seiten einem Projekt zuordnen oder daraus nehmen (Rechtsklick auf die
   // Seite), wie Besprechungen in „Gespräche“.
   const pageProjectMenu = useCallback(
@@ -5304,6 +5333,13 @@ export const TtsSettings = () => {
                   setMobileLevel("list");
                 }}
                 projekte={readerFolders.projekte}
+                movableProjects={readerFolders.movableProjects}
+                projectColorOf={readerFolders.projectColorOf}
+                onMoveProject={(id, dir) =>
+                  void readerFolders.moveProject(id, dir)
+                }
+                onRenameProject={readerFolders.renameProject}
+                onNewPageHere={(key) => void newPageHere(key)}
                 countOf={readerFolders.countOf}
                 query={readerFolders.query}
                 onQuery={readerFolders.setQuery}

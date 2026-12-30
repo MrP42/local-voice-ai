@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -218,12 +218,40 @@ export const PagesSidebar: React.FC<{
     }
   };
 
+  // Jede Eingabe ist ein eigener Vorgang (Codex 1337): Enter und das folgende
+  // blur speichern einmal, Escape speichert nicht, und ein spätes Ende schließt
+  // keine inzwischen neu geöffnete Eingabe.
+  const renameNr = useRef(0);
+  const renameEnde = useRef(0);
+  const startRename = (page: PageInfo) => {
+    renameNr.current += 1;
+    setEditingId(page.id);
+    setEditTitle(page.title);
+  };
+  const cancelRename = () => {
+    renameEnde.current = renameNr.current;
+    setEditingId(null);
+  };
+
+  // Nach Enter oder Escape zurück an die Zeile (sonst steht der Fokus im Nichts).
+  const focusRow = (id: string) =>
+    window.setTimeout(() => {
+      document
+        .querySelector<HTMLElement>(`[data-page-row="${id}"] [data-page-open]`)
+        ?.focus();
+    }, 0);
+
   const commitRename = async () => {
-    if (editingId && editTitle.trim()) {
-      await commands.pagesRename(editingId, editTitle.trim());
+    const nr = renameNr.current;
+    if (renameEnde.current === nr) return;
+    renameEnde.current = nr;
+    const title = editTitle.trim();
+    const before = pages.find((p) => p.id === editingId)?.title;
+    if (editingId && title && title !== before) {
+      await commands.pagesRename(editingId, title);
       onChanged();
     }
-    setEditingId(null);
+    if (renameNr.current === nr) setEditingId(null);
   };
 
   // Verschoben wird innerhalb der sichtbaren Liste: die Seite tauscht den Platz
@@ -280,7 +308,7 @@ export const PagesSidebar: React.FC<{
         <div
           key={page.id}
           data-page-row={page.id}
-          className={`tts-pages__list group relative flex items-center gap-1 rounded-md px-2 py-1.5 cursor-pointer transition-colors ${
+          className={`tts-pages__list group relative flex items-center gap-1 rounded-md px-2 py-1.5 cursor-pointer transition-colors has-[[data-page-open]:focus-visible]:ring-2 has-[[data-page-open]:focus-visible]:ring-inset has-[[data-page-open]:focus-visible]:ring-logo-primary/60 ${
             page.id === activeId
               ? "bg-logo-primary/15 text-text"
               : "text-text/70 hover:bg-mid-gray/15 hover:text-text"
@@ -289,10 +317,7 @@ export const PagesSidebar: React.FC<{
             onSelect(page.id);
             onOpened?.();
           }}
-          onDoubleClick={() => {
-            setEditingId(page.id);
-            setEditTitle(page.title);
-          }}
+          onDoubleClick={() => startRename(page)}
           onContextMenu={(event) =>
             rowMenu.open(event, [
               {
@@ -300,10 +325,7 @@ export const PagesSidebar: React.FC<{
                 label: t("tts.pages.rename"),
                 icon: Pencil,
                 testId: "page-menu-rename",
-                onSelect: () => {
-                  setEditingId(page.id);
-                  setEditTitle(page.title);
-                },
+                onSelect: () => startRename(page),
               },
               {
                 id: "up",
@@ -359,15 +381,34 @@ export const PagesSidebar: React.FC<{
               onChange={(e) => setEditTitle(e.target.value)}
               onBlur={() => void commitRename()}
               onKeyDown={(e) => {
-                if (e.key === "Enter") void commitRename();
-                if (e.key === "Escape") setEditingId(null);
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void commitRename().then(() => focusRow(page.id));
+                }
+                if (e.key === "Escape") {
+                  cancelRename();
+                  focusRow(page.id);
+                }
               }}
               onClick={(e) => e.stopPropagation()}
               className="w-full"
             />
           ) : (
             <>
-              <span className="flex-1 min-w-0">
+              {/* Die Schaltfläche macht die Zeile per Tastatur erreichbar;
+                  Klick und Doppelklick wirken an der Zeile. */}
+              <button
+                type="button"
+                data-page-open
+                aria-current={page.id === activeId ? "true" : undefined}
+                onKeyDown={(e) => {
+                  if (e.key === "F2") {
+                    e.preventDefault();
+                    startRename(page);
+                  }
+                }}
+                className="flex-1 min-w-0 cursor-pointer text-start focus-visible:outline-none"
+              >
                 <span className="flex items-center gap-1.5">
                   <span className="min-w-0 truncate text-sm">{page.title}</span>
                   {page.source && (
@@ -396,11 +437,11 @@ export const PagesSidebar: React.FC<{
                     {relativeTime(page.modified_ms ?? 0, i18n.language)}
                   </span>
                 )}
-              </span>
+              </button>
               {/* Schwebt über der Zeile statt Platz zu belegen: fünf Aktionen à
                       24 px würden in der schmalen Leiste Titel und Vorschau auf
                       wenige Zeichen zusammendrücken. */}
-              <span className="hidden group-hover:flex group-focus-within:flex items-center absolute end-1 top-1 rounded-md border border-mid-gray/20 bg-background shadow-sm">
+              <span className="hidden group-hover:flex group-has-[:focus-visible]:flex items-center absolute end-1 top-1 rounded-md border border-mid-gray/20 bg-background shadow-sm">
                 <button
                   type="button"
                   onClick={(e) => {
@@ -431,8 +472,7 @@ export const PagesSidebar: React.FC<{
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    setEditingId(page.id);
-                    setEditTitle(page.title);
+                    startRename(page);
                   }}
                   title={t("tts.pages.rename")}
                   aria-label={t("tts.pages.rename")}

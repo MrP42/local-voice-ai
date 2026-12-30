@@ -1216,6 +1216,57 @@ impl MeetingStore {
         })
     }
 
+    /// Nur den Namen ändern. Vergleich und Namensprüfung stehen unter derselben
+    /// Schreibsperre wie Speichern, Löschen und Ändern des Projektverweises.
+    pub(crate) fn ordner_name_setzen(
+        &self,
+        id: &str,
+        projekt_id: &str,
+        erwartet: &str,
+        name: &str,
+    ) -> Result<()> {
+        Self::ordner_name_pruefen(name)?;
+        let mut conn = self.get_connection()?;
+        let tx = Self::write_tx(&mut conn)?;
+        Self::ordner_name_frei(&tx, Some(id), name)?;
+        let n = tx.execute(
+            "UPDATE meeting_folders SET name = ?1
+             WHERE id = ?2 AND projekt_id = ?3 AND name = ?4 AND deleted_at IS NULL",
+            params![name, id, projekt_id, erwartet],
+        )?;
+        if n != 1 {
+            return Err(anyhow!("folder_conflict"));
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn ordner_name_pruefen(name: &str) -> Result<()> {
+        if name.trim() != name
+            || name.is_empty()
+            || name.chars().count() > 60
+            || name.chars().any(char::is_control)
+        {
+            return Err(anyhow!("folder_name_invalid"));
+        }
+        Ok(())
+    }
+
+    fn ordner_name_frei(conn: &Connection, id: Option<&str>, name: &str) -> Result<()> {
+        let wanted = name.to_lowercase();
+        let mut stmt =
+            conn.prepare("SELECT id, name FROM meeting_folders WHERE deleted_at IS NULL")?;
+        for row in stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })? {
+            let (other_id, other_name) = row?;
+            if Some(other_id.as_str()) != id && other_name.to_lowercase() == wanted {
+                return Err(anyhow!("folder_name_taken"));
+            }
+        }
+        Ok(())
+    }
+
     /// Legt einen Ordner an (`id = None`) oder benennt/faerbt einen um. Der
     /// Name ist getrimmt 1 bis 60 Zeichen ohne Steuerzeichen und unter den
     /// lebenden Ordnern eindeutig (ohne Beachtung der Gross-/Kleinschreibung):
@@ -1223,9 +1274,7 @@ impl MeetingStore {
     /// unbekannter oder geloeschter ID.
     pub fn folder_save(&self, id: Option<&str>, name: &str, color: Option<&str>) -> Result<Folder> {
         let name = name.trim();
-        if name.is_empty() || name.chars().count() > 60 || name.chars().any(char::is_control) {
-            return Err(anyhow!("folder_name_invalid"));
-        }
+        Self::ordner_name_pruefen(name)?;
         let color = color.map(str::trim).filter(|c| !c.is_empty());
         if color.is_some_and(|c| c.chars().count() > 32 || c.chars().any(char::is_control)) {
             return Err(anyhow!("folder_color_invalid"));
@@ -1234,19 +1283,7 @@ impl MeetingStore {
         let mut conn = self.get_connection()?;
         let tx = Self::write_tx(&mut conn)?;
 
-        let wanted = name.to_lowercase();
-        {
-            let mut stmt =
-                tx.prepare("SELECT id, name FROM meeting_folders WHERE deleted_at IS NULL")?;
-            for row in stmt.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })? {
-                let (other_id, other_name) = row?;
-                if Some(other_id.as_str()) != id && other_name.to_lowercase() == wanted {
-                    return Err(anyhow!("folder_name_taken"));
-                }
-            }
-        }
+        Self::ordner_name_frei(&tx, id, name)?;
         let folder_id = match id {
             None => {
                 let new_id = Ulid::new().to_string();

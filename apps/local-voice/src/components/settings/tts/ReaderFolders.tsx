@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Library, Plus, Search, X } from "lucide-react";
 import {
@@ -13,12 +13,15 @@ import { BookCover } from "../../library/BookCover";
 import { Select } from "../../ui/Select";
 import { ContextMenu } from "../meetings/search/FolderChips";
 import { ProjectRow } from "../meetings/projects/ProjectRow";
+import { UmbenennungsKonflikte } from "./UmbenennungsKonflikte";
+import { projectEditItems } from "../meetings/projects/projectMenu";
 import { relativeTime } from "./WorkspaceSidebars";
 import {
   FOLDER_ALL,
   FOLDER_NO_PROJECT,
   bookFolderKey,
   projectFolderKey,
+  projectIdOf,
   type PageFolders,
 } from "@/lib/reader/folders";
 
@@ -28,7 +31,8 @@ const NEW_PROJECT_CLASS = "PERSONAL";
 /**
  * Leiste im Vorlesen, aufgebaut wie in „Gespräche“: Suche, „Alle Texte“, Weg
  * zur Bibliothek, Projekte mit Zählern, „Ohne Projekt“, „Neues Projekt“ und
- * „Zuletzt“. Die Zeilen sind dieselbe Komponente wie dort (`ProjectRow`). Die
+ * „Zuletzt“. Die Zeilen sind dieselbe Komponente wie dort (`ProjectRow`), mit
+ * Umbenennen, Sortieren, Farbe und Kontextmenü (lva#1242). Die
  * Seiten der gewählten Zeile stehen aufgeklappt darunter (`list`), sofern die
  * Spalte breit genug ist; im Umbruch-Layout steht statt der Leiste eine
  * Auswahl und die Seiten folgen darunter.
@@ -42,6 +46,14 @@ export const ReaderFolders: React.FC<{
   selection: string;
   onSelect: (key: string) => void;
   projekte: SuiteProjekt[];
+  /** Sortierbare Projekte (mit Besprechungsordner) in ihrer Reihenfolge. */
+  movableProjects: string[];
+  projectColorOf: (projectId: string) => string | undefined;
+  onMoveProject: (projectId: string, direction: -1 | 1) => void;
+  /** `null` = gespeichert, sonst der Fehlertext. */
+  onRenameProject: (projectId: string, name: string) => Promise<string | null>;
+  /** „Neue Seite hier“ in der Zeile `key` (Projekt, „Alle“, „Ohne Projekt“). */
+  onNewPageHere: (key: string) => void;
   /** Zahl der Seiten einer Auswahl (dieselbe Abbildung wie die Liste). */
   countOf: (key: string) => number;
   query: string;
@@ -59,6 +71,11 @@ export const ReaderFolders: React.FC<{
   selection,
   onSelect,
   projekte,
+  movableProjects,
+  projectColorOf,
+  onMoveProject,
+  onRenameProject,
+  onNewPageHere,
   countOf,
   query,
   onQuery,
@@ -71,10 +88,26 @@ export const ReaderFolders: React.FC<{
 }) => {
   const { t, i18n } = useTranslation();
   const [creating, setCreating] = useState(false);
+  // Offene Umbenennung mit Nummer: ein spätes Ende schließt nur die eigene
+  // Eingabe, nicht eine inzwischen neu geöffnete derselben Zeile (Codex 1337).
+  const [renaming, setRenaming] = useState<{ id: string; nr: number } | null>(
+    null,
+  );
+  const renameNr = useRef(0);
+  const renamingId = renaming?.id ?? null;
+  const setRenamingId = (id: string | null) =>
+    setRenaming(id ? { id, nr: ++renameNr.current } : null);
   const [projectMenu, setProjectMenu] = useState<{
     x: number;
     y: number;
     project: SuiteProjekt;
+  } | null>(null);
+  // Menü der Zeilen „Alle Texte“ und „Ohne Projekt“ (nur „Neue Seite hier“).
+  const [plainMenu, setPlainMenu] = useState<{
+    x: number;
+    y: number;
+    key: string;
+    name: string;
   } | null>(null);
   const open = folders.books.find((f) => bookFolderKey(f.bookId) === selection);
   const openBook = open ? books.find((b) => b.id === open.bookId) : undefined;
@@ -97,10 +130,7 @@ export const ReaderFolders: React.FC<{
     key: string,
     kind: "all" | "project" | "none",
     name: string,
-    extra?: {
-      icon?: React.ReactNode;
-      onContextMenu?: (x: number, y: number) => void;
-    },
+    extra?: Partial<React.ComponentProps<typeof ProjectRow>>,
   ) => (
     <React.Fragment key={key}>
       <ProjectRow
@@ -112,14 +142,13 @@ export const ReaderFolders: React.FC<{
         selected={!searching && selection === key}
         open={listOpen && list != null}
         tall
-        icon={extra?.icon}
         dropTarget={false}
         dropActive={false}
         onActivate={() => {
           if (query) onQuery("");
           onSelect(key);
         }}
-        onContextMenu={extra?.onContextMenu}
+        {...extra}
       />
       {nested(key)}
     </React.Fragment>
@@ -180,6 +209,32 @@ export const ReaderFolders: React.FC<{
     </div>
   );
 
+  const startRename = (id: string) => {
+    setCreating(false);
+    setRenamingId(id);
+  };
+  // Der erste Klick wählt die Zeile; klappt dabei die Liste darüber zu, trifft
+  // der zweite Klick eines Doppelklicks etwas anderes. Er gilt trotzdem der
+  // zuerst angeklickten Projektzeile.
+  const clickedRow = useRef<string | null>(null);
+  const projectAt = (target: EventTarget) =>
+    projectIdOf(
+      (target as Element).closest<HTMLElement>("[data-project-id]")?.dataset
+        .projectId ?? "",
+    );
+  const moveOf = (id: string) =>
+    movableProjects.includes(id)
+      ? (direction: -1 | 1) => onMoveProject(id, direction)
+      : undefined;
+  const plain = (key: string, kind: "all" | "none", name: string) =>
+    row(key, kind, name, {
+      onContextMenu: (x, y) => setPlainMenu({ x, y, key, name }),
+    });
+  const newHere = (key: string) => ({
+    label: t("tts.folders.newPageHere"),
+    onSelect: () => onNewPageHere(key),
+  });
+
   const pageById = new Map(pages.map((p) => [p.id, p]));
   const recent = recentIds
     .map((id) => pageById.get(id))
@@ -192,7 +247,23 @@ export const ReaderFolders: React.FC<{
         aria-label={t("tts.folders.label")}
         data-testid="reader-folders"
         className="reader-folders__full space-y-0.5 pb-2 mb-1"
+        onClickCapture={(e) => {
+          if (e.detail === 1) clickedRow.current = projectAt(e.target);
+          else if (
+            e.detail > 1 &&
+            clickedRow.current &&
+            projectAt(e.target) !== clickedRow.current
+          )
+            e.stopPropagation();
+        }}
+        onDoubleClickCapture={(e) => {
+          const id = clickedRow.current;
+          if (!id || projectAt(e.target) === id) return;
+          e.stopPropagation();
+          startRename(id);
+        }}
       >
+        <UmbenennungsKonflikte />
         {list != null && (
           <div className="relative mb-1">
             <Search
@@ -240,7 +311,7 @@ export const ReaderFolders: React.FC<{
           </section>
         )}
 
-        {row(FOLDER_ALL, "all", t("tts.folders.allTexts"))}
+        {plain(FOLDER_ALL, "all", t("tts.folders.allTexts"))}
         <button
           type="button"
           onClick={toLibrary}
@@ -279,6 +350,18 @@ export const ReaderFolders: React.FC<{
         </h3>
         {projekte.map((p) =>
           row(projectFolderKey(p.id), "project", p.title, {
+            color: projectColorOf(p.id),
+            editing: renamingId === p.id,
+            onRenameStart: () => startRename(p.id),
+            onCommit: async (name) => {
+              const nr = renaming?.nr;
+              const failed = await onRenameProject(p.id, name);
+              // Nur diese Eingabe schließen, nicht eine inzwischen andere.
+              if (!failed) setRenaming((cur) => (cur?.nr === nr ? null : cur));
+              return failed;
+            },
+            onCancel: () => setRenamingId(null),
+            onMove: moveOf(p.id),
             onContextMenu: (x, y) => setProjectMenu({ x, y, project: p }),
           }),
         )}
@@ -311,11 +394,14 @@ export const ReaderFolders: React.FC<{
             onCancel={() => setCreating(false)}
           />
         )}
-        {row(FOLDER_NO_PROJECT, "none", t("tts.folders.noProject"))}
+        {plain(FOLDER_NO_PROJECT, "none", t("tts.folders.noProject"))}
         <button
           type="button"
           data-testid="reader-project-add"
-          onClick={() => setCreating(true)}
+          onClick={() => {
+            setRenamingId(null);
+            setCreating(true);
+          }}
           className="flex w-full min-h-[44px] items-center gap-1.5 rounded-lg px-2 text-start text-sm text-text/80 transition-colors hover:bg-mid-gray/10 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-logo-primary/60"
         >
           <span className="w-[14px] shrink-0" aria-hidden="true" />
@@ -367,14 +453,27 @@ export const ReaderFolders: React.FC<{
           label={projectMenu.project.title}
           onClose={() => setProjectMenu(null)}
           items={[
+            newHere(projectFolderKey(projectMenu.project.id)),
             {
               label: t("tts.folders.openRoom"),
-              onSelect: () => {
-                setProjectMenu(null);
-                oeffneProjekt(projectMenu.project.id);
-              },
+              onSelect: () => oeffneProjekt(projectMenu.project.id),
             },
+            ...projectEditItems(t, {
+              index: movableProjects.indexOf(projectMenu.project.id),
+              count: movableProjects.length,
+              onRename: () => startRename(projectMenu.project.id),
+              onMove: (dir) => onMoveProject(projectMenu.project.id, dir),
+            }),
           ]}
+        />
+      )}
+      {plainMenu && (
+        <ContextMenu
+          x={plainMenu.x}
+          y={plainMenu.y}
+          label={plainMenu.name}
+          onClose={() => setPlainMenu(null)}
+          items={[newHere(plainMenu.key)]}
         />
       )}
     </>

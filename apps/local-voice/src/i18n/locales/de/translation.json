@@ -2381,6 +2381,7 @@
       "searchClear": "Suche leeren",
       "hits": "Treffer",
       "openRoom": "Projektraum öffnen",
+      "newPageHere": "Neue Seite hier",
       "addToProject": "Zu „{{name}}“ hinzufügen",
       "removeFromProject": "Aus „{{name}}“ entfernen",
       "noLoose": "Keine losen Texte",
@@ -10826,6 +10827,23 @@
     }
   },
   "projekte": {
+    "umbenennung": {
+      "titel": "Umbenennung nicht abgeschlossen",
+      "verschieden": "Das Projekt heißt gerade „{{projekt}}“, sein Ordner „{{ordner}}“.",
+      "gleich": "Projekt und Ordner heißen beide „{{name}}“.",
+      "vermerk": "Vermerkt ist eine Umbenennung von „{{alt}}“ zu „{{neu}}“. Welcher Name soll gelten?",
+      "kennung": "Projektkennung: {{id}}",
+      "alt": "„{{name}}“ behalten",
+      "neu": "„{{name}}“ übernehmen",
+      "aendert": "Ändert: {{was}}",
+      "aendertProjekt": "Projekt „{{von}}“ → „{{zu}}“",
+      "aendertOrdner": "Ordner „{{von}}“ → „{{zu}}“",
+      "aendertNichts": "Ändert keinen Namen, schließt nur die Umbenennung ab.",
+      "verlust": "Achtung: „{{name}}“ ist keiner der vermerkten Namen und wird bei jeder Wahl überschrieben.",
+      "ladefehler": "Offene Umbenennungen lassen sich gerade nicht lesen. Die Wahl ist gesperrt, bis sie wieder geladen sind.",
+      "erneut": "Erneut laden",
+      "beschaedigt": "Die Umbenennung von „{{name}}“ wurde unterbrochen und lässt sich hier nicht abschließen, weil der Vermerk dazu unvollständig ist. Projekt und Ordner bleiben unverändert."
+    },
     "menu": {
       "suiteProjekt": "Suite-Projekt …"
     },
@@ -11076,6 +11094,8 @@
       "projekte.storage": "Das Projektverzeichnis konnte nicht gelesen oder geschrieben werden.",
       "projekte.not_found": "Nicht gefunden.",
       "projekte.stand_veraltet": "Die Auswahl hat sich seit der Anzeige geändert. Bitte neu laden.",
+      "projekte.archived": "Das Projekt ist archiviert und lässt sich nicht ändern.",
+      "projekte.quelle": "Eine Quelle des Projekts (Seite, Ordner oder Kontext) konnte nicht gelesen oder geändert werden.",
       "projekt.dokument_eingabe": "Auftrag oder Name fehlen oder sind zu lang. Es wurde nichts gesendet.",
       "projekt.dokument_leer": "Das Modell hat keinen Text geliefert. Es wurde kein Entwurf angelegt.",
       "projekt.dokument_ablage": "Der Entwurf konnte nicht angelegt werden. Es wurde keine Datei erstellt."
