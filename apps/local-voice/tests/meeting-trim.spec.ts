@@ -62,6 +62,14 @@ const installTrimMock = async (page: Page, theme: Theme = "light") => {
   }, theme);
 };
 
+/** Das Öffnen lädt den Datensatz genau einmal nach; danach wird gezählt. */
+const geladenBeimOeffnen = async (page: Page): Promise<number> => {
+  await expect
+    .poll(async () => (await calls(page, "meetings_get")).length)
+    .toBe(1);
+  return 1;
+};
+
 const openM2 = async (page: Page, width = 1366, height = 768) => {
   await openRecordings(page, width, height);
   await pickMeeting(page, "m2");
@@ -225,6 +233,7 @@ test.describe("Aufnahme zuschneiden", () => {
     page,
   }) => {
     await openM2(page);
+    const vorher = await geladenBeimOeffnen(page);
     await chooseMenu(page, "menu-trim");
     const dialog = page.getByTestId("trim-dialog");
     await expect(dialog).toBeVisible();
@@ -275,8 +284,8 @@ test.describe("Aufnahme zuschneiden", () => {
       .toBeGreaterThan(segmentCalls);
     await expect
       .poll(async () => (await calls(page, "meetings_get")).length)
-      .toBe(1);
-    expect((await calls(page, "meetings_get"))[0].args).toEqual({
+      .toBe(vorher + 1);
+    expect((await calls(page, "meetings_get")).at(-1)?.args).toEqual({
       meetingId: "m2",
     });
     expect(await calls(page, "meetings_list")).toHaveLength(listCalls);
@@ -317,6 +326,7 @@ test.describe("Aufnahme zuschneiden", () => {
     page,
   }) => {
     await openM2(page);
+    const vorher = await geladenBeimOeffnen(page);
     await page.evaluate(() => ((window as any).__getFail = "null"));
     await chooseMenu(page, "menu-trim");
     await setTime(page, "trim-range-start", "5:00");
@@ -334,7 +344,7 @@ test.describe("Aufnahme zuschneiden", () => {
     await failed.getByRole("button", { name: "Erneut laden" }).click();
     await expect(page.getByTestId("rec-player").locator("audio")).toHaveCount(1);
     await expect(page.getByTestId("rec-player")).toBeHidden();
-    expect((await calls(page, "meetings_get")).length).toBe(2);
+    expect((await calls(page, "meetings_get")).length).toBe(vorher + 2);
   });
 
   test("ein Fehler beim Laden (statt null) wird ebenso gemeldet", async ({

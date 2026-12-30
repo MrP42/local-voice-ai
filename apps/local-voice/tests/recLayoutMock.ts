@@ -400,6 +400,10 @@ export const installRecMock = async (
                 return w.__position;
               case "meetings_list":
                 return w.__meetings;
+              case "meetings_get":
+                return (
+                  w.__meetings.find((m: any) => m.id === args.meetingId) ?? null
+                );
               case "meetings_search":
                 return {
                   items: w.__meetings.map((m: any) => ({
@@ -522,9 +526,14 @@ export const pickMeeting = async (page: Page, id: string) => {
   if (!(await row.isVisible())) {
     // Mittel: Leiste mit Knopf; schmal: Knopf im Seitenkopf.
     const rail = page.getByTestId("sessions-expand");
-    await (
-      (await rail.count()) > 0 ? rail : page.getByTestId("sessions-open")
-    ).click();
+    const open =
+      (await rail.count()) > 0 ? rail : page.getByTestId("sessions-open");
+    if (await open.isVisible()) await open.click();
+  }
+  if (!(await row.isVisible())) {
+    // Bei geöffneter Besprechung zeigt die Leiste nur „Zuletzt“ (Y6, lva#1028):
+    // über „Alle Aufnahmen“ zurück in die Übersicht.
+    await page.locator('[data-project-id="all"]').click();
   }
   await row.click();
 };

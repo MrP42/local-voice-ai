@@ -815,6 +815,10 @@ test.describe("Barrierefreiheit", () => {
       name: "Sprache der Besprechung",
     });
     await expect(dialog).toBeVisible();
+    // Fluent blendet Farben über; axe erst nach Ende der Übergänge messen.
+    await page.waitForFunction(() =>
+      document.getAnimations().every((x) => x.playState !== "running"),
+    );
     expect(
       critical(
         await new AxeBuilder({ page })
