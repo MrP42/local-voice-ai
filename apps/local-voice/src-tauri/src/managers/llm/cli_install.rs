@@ -192,8 +192,10 @@ impl Quelle for Http {
                 .timeout(Duration::from_secs(180))
                 .user_agent("Local-Voice-CLI-Setup")
                 .build().map_err(|_| netzfehler(current.as_str()))?;
-            profil_pruefen(stand)?;
-            client.get(current.clone()).send().await.map_err(|_| netzfehler(current.as_str()))
+            crate::projekte::versandschutz::beginnen(stand, client.get(current.clone()).send())
+                .await
+                .ok_or(InstallFehler::Richtlinie)?
+                .map_err(|_| netzfehler(current.as_str()))
         }).await
     }
 }

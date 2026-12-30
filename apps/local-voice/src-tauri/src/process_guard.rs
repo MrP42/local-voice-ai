@@ -724,15 +724,15 @@ fn drain_listener_tree<H>(
 #[cfg(windows)]
 pub const CREATE_SUSPENDED: u32 = 0x0000_0004;
 
-/// Setzt die Threads eines mit [`CREATE_SUSPENDED`] gestarteten Prozesses
-/// fort (bei diesem Start genau der Hauptthread). `std::process::Child`
-/// gibt das Thread-Handle nicht heraus, darum über eine Thread-Momentaufnahme.
-/// Fehler, wenn kein Thread fortgesetzt werden konnte.
 #[cfg(all(test, windows))]
 thread_local! {
     pub(crate) static VOR_FREIGABE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
+/// Setzt die Threads eines mit [`CREATE_SUSPENDED`] gestarteten Prozesses
+/// fort (bei diesem Start genau der Hauptthread). `std::process::Child`
+/// gibt das Thread-Handle nicht heraus, darum über eine Thread-Momentaufnahme.
+/// Fehler, wenn kein Thread fortgesetzt werden konnte.
 #[cfg(windows)]
 pub fn resume_suspended(child: &std::process::Child) -> Result<(), String> {
     use windows::Win32::Foundation::CloseHandle;

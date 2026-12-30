@@ -85,6 +85,23 @@ pub(crate) async fn profil_abbruch(stand: u64) {
     }
 }
 
+/// Profilprüfung und Beginn der Netzanfrage unter derselben Sperre. Ein
+/// Profilwechsel liegt damit vor dem Beginn (keine Anfrage) oder danach, dann
+/// bricht `profil_abbruch` sie ab. Die Sperre gilt nur für den ersten Schritt.
+pub(crate) async fn beginnen<F: std::future::Future>(stand: u64, anfrage: F) -> Option<F::Output> {
+    tokio::pin!(anfrage);
+    let guard = lesen().await;
+    if profilstand() != Some(stand) {
+        return None;
+    }
+    let erster = futures_util::poll!(anfrage.as_mut());
+    drop(guard);
+    match erster {
+        std::task::Poll::Ready(wert) => Some(wert),
+        std::task::Poll::Pending => Some(anfrage.await),
+    }
+}
+
 // Bibliotheks- und CLI-Tests teilen die prozessweite Versandsperre.
 #[cfg(test)]
 pub(crate) static ONLINE_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -1103,6 +1120,54 @@ pub(super) fn testfassung() -> u64 {
 #[cfg(test)]
 tokio::task_local! {
     pub(super) static TESTPAUSE: (u8, Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>);
+}
+
+#[cfg(test)]
+mod beginn_tests {
+    use super::*;
+
+    fn umgebung(profil: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let pfad = dir.path().join("profil.json");
+        let inhalt = serde_json::json!({"settings": {"compliance_profile": profil}});
+        std::fs::write(&pfad, inhalt.to_string()).unwrap();
+        testprofil(&pfad);
+        dir
+    }
+
+    #[tokio::test]
+    async fn anfrage_beginnt_unter_der_profilsperre() {
+        let _test = ONLINE_TESTS.lock().await;
+        let _dir = umgebung("eu");
+        let mut schritt = 0;
+        let anfrage = std::future::poll_fn(|cx| {
+            schritt += 1;
+            if schritt == 1 {
+                assert!(SPERRE.try_write().is_err());
+                cx.waker().wake_by_ref();
+                return std::task::Poll::Pending;
+            }
+            std::task::Poll::Ready(())
+        });
+        let stand = profilstand().unwrap();
+        assert_eq!(beginnen(stand, anfrage).await, Some(()));
+        assert_eq!(schritt, 2);
+    }
+
+    #[tokio::test]
+    async fn wechsel_vor_beginn_startet_keine_anfrage() {
+        let _test = ONLINE_TESTS.lock().await;
+        let _dir = umgebung("eu");
+        let stand = profilstand().unwrap();
+        let wechsel = profil_gewechselt().await.unwrap();
+        let mut begonnen = false;
+        let anfrage = beginnen(stand, async { begonnen = true });
+        tokio::pin!(anfrage);
+        assert!(futures_util::poll!(anfrage.as_mut()).is_pending());
+        drop(wechsel);
+        assert_eq!(anfrage.await, None);
+        assert!(!begonnen);
+    }
 }
 
 #[cfg(test)]

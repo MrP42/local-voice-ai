@@ -1530,13 +1530,12 @@ pub(super) fn start_und_warten(
     cmd: Command,
     timeout: Duration,
 ) -> Result<std::process::Output, String> {
+    let mut cmd = cmd;
     #[cfg(windows)]
-    let cmd = {
+    {
         use std::os::windows::process::CommandExt;
-        let mut cmd = cmd;
         cmd.creation_flags(0x0800_0000 | crate::process_guard::CREATE_SUSPENDED);
-        cmd
-    };
+    }
     let (child, job) = start_wenn_erlaubt(NUR_LOKAL.to_string(), || {
         let mut child = cmd.spawn().map_err(|e| format!("cli_missing: {e}"))?;
         let job = crate::process_guard::ProcessGuard::attach_suspended(&mut child, None, 100)?;
