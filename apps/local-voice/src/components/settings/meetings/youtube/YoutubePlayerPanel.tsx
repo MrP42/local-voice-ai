@@ -12,7 +12,7 @@ import { ChevronDown, ChevronRight, ExternalLink, Play } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { YoutubeSource } from "@/bindings";
 import { usePersistentState } from "@/hooks/usePersistentState";
-import { useNetzprofil } from "@/hooks/useNetzprofil";
+import { netzprofilJetzt, useNetzprofil } from "@/hooks/useNetzprofil";
 import { openSettingsTab } from "@/lib/openSettingsTab";
 import { Button } from "../../../ui/Button";
 import {
@@ -85,8 +85,6 @@ export const YoutubePlayerPanel = forwardRef<YoutubePanelHandle, Props>(
     );
     const profil = useNetzprofil();
     const gesperrt = profil === undefined || profil === "local_only";
-    const gesperrtRef = useRef(gesperrt);
-    gesperrtRef.current = gesperrt;
     const open = openState === "open";
     const height = clampHeight(Number(heightText));
     const setHeight = useCallback(
@@ -198,7 +196,8 @@ export const YoutubePlayerPanel = forwardRef<YoutubePanelHandle, Props>(
         seek(ms: number) {
           // Ein Zeitsprung ist ein bewusster Klick: Bereich aufklappen, Player laden.
           if (!openRef.current) setOpenState("open");
-          if (gesperrtRef.current) return;
+          const jetzt = netzprofilJetzt();
+          if (jetzt === undefined || jetzt === "local_only") return;
           const player = playerRef.current;
           if (phaseRef.current === "ready" && player) {
             player.seekTo(ms / 1000, true);
