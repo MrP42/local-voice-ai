@@ -19,8 +19,7 @@ const PROFILES: ComplianceProfile[] = ["eu", "local_only", "none"];
  */
 export const ComplianceSettings: React.FC = () => {
   const { t } = useTranslation();
-  const { getSetting, refreshSettings, updateSetting, isUpdating } =
-    useSettings();
+  const { getSetting, updateSetting, isUpdating } = useSettings();
   const { setProfile, refresh } = useComplianceStore();
   const profile = (getSetting("compliance_profile") ??
     "eu") as ComplianceProfile;
@@ -50,10 +49,7 @@ export const ComplianceSettings: React.FC = () => {
             }))}
             isClearable={false}
             onChange={(value) => {
-              if (!value) return;
-              void setProfile(value as ComplianceProfile).then(() =>
-                refreshSettings(),
-              );
+              if (value) void setProfile(value as ComplianceProfile);
             }}
           />
         </div>

@@ -312,6 +312,7 @@ async function install(
             // Hörprobe im Editor: eine halbe Zehntelsekunde Stille als WAV. `__syntheseWarte`: jede Synthese bleibt
             // offen (`__synthesen`: { args, ok, nein }), bis der Test sie beendet oder `voice_call_cancel` sie mit
             // „abgebrochen“ abbricht, wie der Sprachdienst es tut.
+            case "voice_call_hoerprobe":
             case "voice_call_synthesize": {
               if (w.__syntheseFehler) throw w.__syntheseFehler;
               const stille = () => {
@@ -5177,9 +5178,9 @@ test.describe("Seite Assistenten (lva#556 Teil 2)", () => {
     const knopf = page.getByTestId("assistent-begruessung-hoeren");
     await knopf.click();
     await expect
-      .poll(async () => (await calls(page, "voice_call_synthesize")).length)
+      .poll(async () => (await calls(page, "voice_call_hoerprobe")).length)
       .toBe(1);
-    expect((await calls(page, "voice_call_synthesize"))[0].args.text).toBe(
+    expect((await calls(page, "voice_call_hoerprobe"))[0].args.text).toBe(
       "Hallo Welt.",
     );
     await expect(knopf).toContainText("Begrüßung anhören");
@@ -5193,9 +5194,9 @@ test.describe("Seite Assistenten (lva#556 Teil 2)", () => {
     await expect(knopf).toHaveAttribute("aria-disabled", "true");
   });
 
-  /** Die Anfragen der Synthese (`voice_call_synthesize`) und die Abbrüche (`voice_call_cancel`), jeweils mit ihrer Id. */
+  /** Die Anfragen der Synthese (`voice_call_hoerprobe`) und die Abbrüche (`voice_call_cancel`), jeweils mit ihrer Id. */
   const syntheseIds = async (page: Page) =>
-    (await calls(page, "voice_call_synthesize")).map(
+    (await calls(page, "voice_call_hoerprobe")).map(
       (c) => c.args.requestId as string,
     );
   const abbruchIds = async (page: Page) =>

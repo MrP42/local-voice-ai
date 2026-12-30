@@ -682,7 +682,7 @@ test("Vorlesen: Kennung und unveränderter Text der Recherche gehen an den Kern"
   const args = (await calls(page, "tts_speak_text"))[0].args as any;
   expect(args.text).toBe("Das *Netz* kostet 5 EUR/MWh.  Ohne Quelle: 1_000.");
   expect(args.herkunft).toEqual({
-    recherche: { recherche_id: expect.stringMatching(/^rc/) },
+    recherche: { recherche_id: "h1" },
   });
 });
 

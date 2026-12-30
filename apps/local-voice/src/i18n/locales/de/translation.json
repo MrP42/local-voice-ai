@@ -5906,6 +5906,7 @@
         "play": "Video abspielen",
         "privacy": "Beim Abspielen verbindet sich die App mit YouTube. Wiedergabe und Werbung bleiben unverändert.",
         "localOnly": "Das Video ist gesperrt, weil das Regelwerk auf „Nur lokal“ steht. Ändern lässt sich das in den Einstellungen unter „KI-Modelle & Anbieter“.",
+        "rulesUnknown": "Das Video ist gesperrt, bis feststeht, welches Regelwerk gilt.",
         "openRules": "Einstellungen öffnen",
         "loading": "Player wird geladen …",
         "retry": "Erneut versuchen",
