@@ -5235,13 +5235,16 @@ mod online_tests {
         std::fs::write(pfad, roh.to_string()).unwrap();
     }
 
+    // Wie der Hauptthread der App: außerhalb der Laufzeit, der Schreiber darf dort warten.
     async fn wechsel(pfad: PathBuf) {
-        tokio::task::spawn_blocking(move || {
-            let _guard = crate::projekte::versandschutz::profil_gewechselt().unwrap();
+        let (fertig, gewechselt) = oneshot::channel();
+        std::thread::spawn(move || {
+            let guard = crate::projekte::versandschutz::profil_gewechselt().unwrap();
             profil(&pfad, "local_only");
-        })
-        .await
-        .unwrap();
+            drop(guard);
+            let _ = fertig.send(());
+        });
+        gewechselt.await.unwrap();
     }
 
     #[tokio::test]
@@ -5262,7 +5265,6 @@ mod online_tests {
                         signal = angekommen => signal.unwrap(),
                         result = &mut abruf => panic!("{result:?}"),
                     }
-                    tokio::time::pause();
                     let (result, ()) = tokio::join!(&mut abruf, wechsel(pfad));
                     assert_eq!(result.unwrap_err(), LOCAL_ONLY);
                     assert_eq!(anzahl(&seen), 1);
