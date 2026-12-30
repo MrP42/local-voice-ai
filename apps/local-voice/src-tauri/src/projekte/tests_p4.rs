@@ -553,6 +553,16 @@ fn ohne_tor_kein_kontext_im_code() {
             if !betrifft_projekte {
                 continue;
             }
+            // Der Transport hat einen eigenen Typ gleichen Namens (Anbieterdaten, kein Projektinhalt).
+            // Ausgenommen ist nur diese eine Importzeile; ein Import aus `projekte` fiele weiter auf.
+            if rel == "llm_versand/transport/http.rs"
+                && zeile == "use super::{Ausgabe, Fehlschlag, Kontext, Versuch};"
+            {
+                let eltern = code_von(&dateien, "llm_versand/transport/mod.rs");
+                assert!(eltern.contains("struct Kontext<'a>"));
+                assert!(!eltern.contains("projekte::kontext"));
+                continue;
+            }
             assert!(
                 [
                     "projekte/dienst.rs",
@@ -691,9 +701,9 @@ fn allowlist_modellaufrufe_alle_wege_ueber_das_tor() {
             // Prompt und Beleg müssen aus derselben Eingabe stammen.
             if rel == "managers/meetings/chat/controller.rs" && verboten == "projekte::" {
                 let aufruf = rumpf(code, "call_llm");
-                // Text geteilt: Die Aufruferliste zählt sonst diese Datei als Nutzer der Fassade.
                 assert!(aufruf.contains("build_user_prompt(eingabe)"));
                 assert!(aufruf.contains("eingabe\n        .nachweis()"));
+                // Text geteilt: Die Aufruferliste zählt sonst diese Datei als Nutzer der Fassade.
                 assert!(aufruf.contains(concat!(
                     ".mit(crate::llm_versand::",
                     "uebergang::send_chat_completion_stream("
