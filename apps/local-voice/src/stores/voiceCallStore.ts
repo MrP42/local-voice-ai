@@ -618,6 +618,8 @@ interface OffeneAufnahme extends Aufnahme {
   zeile?: { id: number; text: string };
 }
 let aufnahmen: OffeneAufnahme[] = [];
+/** Zu welchem Gespräch die Frage nach nicht erkannten Aufnahmen gehört; `undefined`: zu allen (Ende der App). */
+let frageZiel: Target | undefined;
 type Antwort = "geklaert" | "trotzdem" | "zurueck";
 /** Wer die Antwort auf die offene Frage abwartet (Auflegen). */
 let nachFrage: ((antwort: Antwort) => void) | null = null;
@@ -643,17 +645,13 @@ const gleich = (a: Target | null, b: Target): boolean =>
 /** Wartet auf `arbeit`, höchstens `BEENDEN_FRIST_MS`; `null` nach Ablauf. */
 const mitFrist = async <T>(
   arbeit: Promise<T>,
-  beiAblauf?: () => void,
 ): Promise<T | null> => {
   let frist: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       arbeit,
       new Promise<null>((r) => {
-        frist = setTimeout(() => {
-          beiAblauf?.();
-          r(null);
-        }, BEENDEN_FRIST_MS);
+        frist = setTimeout(() => r(null), BEENDEN_FRIST_MS);
       }),
     ]);
   } finally {
@@ -1215,9 +1213,13 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
     enqueueUpdate(zeile.id, text, "complete");
   };
 
+  /** Nicht erkannte Aufnahmen, mit `t` nur die dieses Gesprächs. */
+  const aufnahmenVon = (t?: Target): OffeneAufnahme[] =>
+    aufnahmen.filter((a) => !t || gleich(a.t, t));
+
   /** Ist alles Gesagte und Abgeschickte gespeichert? Mit `t` nur, was zu diesem Gespräch gehört. */
   const allesGesichert = (t?: Target): boolean =>
-    aufnahmen.length === 0 &&
+    aufnahmenVon(t).length === 0 &&
     !engine?.erkennungOffen &&
     ![...annahmen.values()].some((a) => !t || gleich(a, t)) &&
     ![...ausstand.values()].some((a) => !t || gleich(a.t, t));
@@ -1239,35 +1241,28 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
    * zählt nur dieses Gespräch. Der Aufrufer hat gesperrt (`sichert`) und `nr` vergeben.
    */
   const abschluss = async (nr: number, t?: Target): Promise<boolean> => {
-    let abgelaufen = false;
+    if (get().textBusy) get().stopText();
     const ton = engine?.abschliessen();
     flushLines();
     const alles = async (): Promise<boolean> => {
       await Promise.allSettled([ton, annahmenAbwarten(t)]);
-      if (nr !== sicherung || abgelaufen) return false;
-      if (get().textBusy) get().stopText();
+      if (nr !== sicherung) return false;
       flushLines();
       if (!allesGesichert(t)) await persistChain;
       return nr === sicherung && allesGesichert(t);
     };
-    const gut = await mitFrist(alles(), () => {
-      // Das Gespräch geht vielleicht gleich weiter: was jetzt noch eintrifft, bricht keine Antwort mehr ab.
-      abgelaufen = true;
-      if (nr === sicherung) engine?.abschlussBeenden();
-    });
-    return gut === true;
+    return (await mitFrist(alles())) === true;
   };
 
-  /** Stellt eine Frage und wartet auf die Antwort. */
-  const fragen = (
-    frage: Pick<Partial<VoiceCallStore>, "aufnahmenFrage" | "speichernFrage">,
-  ): Promise<Antwort> =>
-    new Promise((r) => {
-      nachFrage = r;
-      set(frage);
-    });
+  /** Fragt nach nicht erkannten Aufnahmen (mit `t` nur dieses Gesprächs), falls es welche gibt. */
+  const nachAufnahmenFragen = (t?: Target): void => {
+    frageZiel = t;
+    const anzahl = aufnahmenVon(t).length;
+    set({ aufnahmenFrage: anzahl > 0 ? { anzahl, laeuft: false } : null });
+  };
   /** Die offene Frage ist beantwortet oder überholt. */
   const frageSchliessen = (antwort: Antwort): void => {
+    frageZiel = undefined;
     set({ aufnahmenFrage: null, speichernFrage: null });
     const weiter = nachFrage;
     nachFrage = null;
@@ -1280,16 +1275,12 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
    */
   const klaeren = async (nr: number, t: Target): Promise<boolean> => {
     for (;;) {
-      const antwort =
-        aufnahmen.length > 0
-          ? await fragen({
-              aufnahmenFrage: { anzahl: aufnahmen.length, laeuft: false },
-            })
-          : allesGesichert(t)
-            ? "trotzdem"
-            : await fragen({
-                speichernFrage: { laeuft: false, aufgelegt: false },
-              });
+      if (allesGesichert(t)) return true;
+      const antwort = await new Promise<Antwort>((r) => {
+        nachFrage = r;
+        if (aufnahmenVon(t).length > 0) nachAufnahmenFragen(t);
+        else set({ speichernFrage: { laeuft: false, aufgelegt: false } });
+      });
       if (antwort !== "geklaert") return antwort === "trotzdem";
       // Erneut Erkanntes wird gerade gespeichert.
       if (!allesGesichert(t)) await mitFrist(persistChain);
@@ -1300,33 +1291,47 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
   /**
    * Läuft ein Anruf, dann beenden (Auflegen, Wechsel des Gesprächs, Verlassen der Seite). Was gerade gesagt oder
    * abgeschickt ist, wird vorher gespeichert, ohne Antwort (lva#1376). Bleibt etwas offen, fragt die App; mit
-   * „Zurück“ läuft der Anruf weiter und das Ergebnis ist `false`. `sofort` legt ohne Frage auf. Gesperrt bleibt es,
-   * bis der Anruf ganz abgebaut ist.
+   * „Zurück“ läuft der Anruf weiter und das Ergebnis ist `false`. `sofort` legt ohne Frage auf und fragt danach nach
+   * nicht Erkanntem. Ein Anruf, der noch startet, bricht sofort ab; gesagt ist darin noch nichts. Gesperrt bleibt es
+   * in jedem Fall, bis der Anruf ganz abgebaut ist.
    */
   const endCall = async (sofort = false): Promise<boolean> => {
     const e = engine;
-    if (get().state === "idle") return true;
-    if (!e || get().state === "starting") {
-      await e?.stop();
-      return true;
-    }
+    if (!e || get().state === "idle") return true;
+    const startet = get().state === "starting";
     const nr = ++sicherung;
     const t = target;
     set({ sichert: true, aufnahmenFrage: null, speichernFrage: null });
-    await abschluss(nr, t);
-    if (nr === sicherung && e.erkennungOffen) await e.erkennungenAufgeben();
+    const gesichert = abschluss(nr, t);
+    if (startet) {
+      abgaenge++;
+      await Promise.all([gesichert, e.stop()]);
+    } else {
+      await gesichert;
+      if (nr === sicherung && e.erkennungOffen) await e.erkennungenAufgeben();
+    }
     // Hat inzwischen das Ende der App übernommen, legt es selbst auf oder lässt den Anruf laufen.
     if (nr !== sicherung) return false;
-    const weiter = sofort || (await klaeren(nr, t));
+    const weiter = startet || sofort || (await klaeren(nr, t));
     if (nr !== sicherung) return false;
-    if (weiter) {
+    if (weiter && !startet) {
       abgaenge++;
       await e.stop();
       if (nr !== sicherung) return false;
     }
-    get().entsperren();
-    if (!weiter) set({ aufnahmenFrage: null });
+    freigeben();
+    if (sofort) nachAufnahmenFragen(t);
     return weiter;
+  };
+
+  /** Hebt die Sperre auf; läuft der Anruf noch, geht er weiter. */
+  const freigeben = (): void => {
+    sicherung++;
+    set({ sichert: false });
+    engine?.weiterhoeren();
+    const warten = nachSperre;
+    nachSperre = [];
+    warten.forEach((weiter) => weiter());
   };
 
   /** Zustand für ein anderes (oder leeres) Gespräch zurücksetzen. */
@@ -1809,8 +1814,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
         if (ausstand.size === 0) set({ saveError: null });
       } catch (e) {
         set({ error: String(e) });
-        if (aufnahmen.length > 0 && !get().sichert)
-          set({ aufnahmenFrage: { anzahl: aufnahmen.length, laeuft: false } });
+        if (!get().sichert) nachAufnahmenFragen({ id, titled: false });
       }
       await loadConversations();
     },
@@ -1894,25 +1898,19 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
     },
 
     entsperren: () => {
-      sicherung++;
-      if (!get().sichert) return;
-      set({
-        sichert: false,
-        aufnahmenFrage:
-          aufnahmen.length > 0
-            ? { anzahl: aufnahmen.length, laeuft: false }
-            : null,
-      });
-      engine?.weiterhoeren();
-      const warten = nachSperre;
-      nachSperre = [];
-      warten.forEach((weiter) => weiter());
+      if (!get().sichert) {
+        sicherung++;
+        return;
+      }
+      freigeben();
+      nachAufnahmenFragen();
     },
 
     aufnahmenErkennen: async () => {
-      if (!get().aufnahmenFrage || get().aufnahmenFrage?.laeuft) return;
-      set({ aufnahmenFrage: { anzahl: aufnahmen.length, laeuft: true } });
-      for (const a of [...aufnahmen]) {
+      const frage = get().aufnahmenFrage;
+      if (!frage || frage.laeuft) return;
+      set({ aufnahmenFrage: { ...frage, laeuft: true } });
+      for (const a of aufnahmenVon(frageZiel)) {
         const text = await getEngine()
           .erkenneErneut(a)
           .catch(() => null);
@@ -1922,11 +1920,12 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
         if (text) aufnahmeUebernehmen(a, text);
       }
       if (!get().aufnahmenFrage) return;
-      if (aufnahmen.length === 0) frageSchliessen("geklaert");
-      else set({ aufnahmenFrage: { anzahl: aufnahmen.length, laeuft: false } });
+      if (aufnahmenVon(frageZiel).length === 0) frageSchliessen("geklaert");
+      else nachAufnahmenFragen(frageZiel);
     },
     aufnahmenVerwerfen: () => {
-      aufnahmen = [];
+      const weg = aufnahmenVon(frageZiel);
+      aufnahmen = aufnahmen.filter((a) => !weg.includes(a));
       frageSchliessen("geklaert");
     },
     aufnahmenZurueck: () => frageSchliessen("zurueck"),
@@ -1956,7 +1955,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       // ihn ab (der Start kann lange laden); sonst wird er verworfen. Nie zwei Starts.
       if (get().sichert) return;
       if (toggling) {
-        if (get().state === "starting") await engine?.stop();
+        if (get().state === "starting") await endCall();
         return;
       }
       if (get().switching) return;

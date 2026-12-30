@@ -478,8 +478,8 @@ interface Turn {
    */
   stueckTimer?: ReturnType<typeof setTimeout>;
   /**
-   * Die Wartegrenze (`stueckFrist`) hat den Schritt beendet, nicht der Nutzer. Eine Erkennung, die danach noch
-   * eintrifft, bleibt gültig (`aeusserungGilt`): ein Timeout überholt keine Äußerung.
+   * Die Wartegrenze (`stueckFrist`) oder `abschliessen` hat den Schritt beendet, nicht der Nutzer. Eine Erkennung,
+   * die danach noch eintrifft, bleibt gültig (`aeusserungGilt`): sie ist dadurch nicht überholt.
    */
   abgelaufen?: boolean;
   /**
@@ -672,18 +672,19 @@ export class VoiceCallEngine {
   /** Nummer des jüngsten `start()`. */
   private startGen = 0;
   private updateCallId: string | null = null;
-  /** Laufende Spracherkennungen; `gilt`: noch nicht überholt. */
+  /** Laufende Spracherkennungen; `gilt`: noch nicht überholt, `von`: ab welchem Frame der Ton erkannt wird. */
   private erkennungen = new Set<{
     lauf: Promise<string>;
     gilt: () => boolean;
     aufgeben: () => void;
+    von: number;
   }>();
   /** Das Gespräch wird abgeschlossen (`abschliessen`): kein neuer Ton, keine neue Antwort. */
   private schliesst = false;
   /** Zählt Abschlüsse: ein zurückgenommener darf nichts mehr beenden. */
   private abschluss = 0;
-  /** `abschliessen` hat die Wiedergabe angehalten. */
-  private abschlussPause = false;
+  /** Stand von `lage` beim letzten `abschliessen`. */
+  private abschlussLage = -1;
   private sentenceHandlers = new Map<string, (e: VoiceCallEvent) => void>();
   private muted = false;
   /** Laufende Text-Anfrage (Textmodus ohne Anruf). */
@@ -1113,7 +1114,11 @@ export class VoiceCallEngine {
    * Erkennt eine Äußerung. `gilt` sagt, ob sie noch zählt: scheitert eine gültige Erkennung, geht ihr Ton an
    * `onAufnahmeOffen`, eine überholte hinterlässt nichts.
    */
-  private erkenne(a: Aufnahme, gilt: () => boolean): Promise<string> {
+  private erkenne(
+    a: Aufnahme,
+    gilt: () => boolean,
+    von: number,
+  ): Promise<string> {
     let aufgeben!: () => void;
     const lauf = new Promise<string>((liefern, scheitern) => {
       aufgeben = () => scheitern(new Error("stt.aufgegeben"));
@@ -1121,7 +1126,7 @@ export class VoiceCallEngine {
         pcm16B64: floatToPcm16Base64(a.samples),
       }).then(liefern, scheitern);
     });
-    const eintrag = { lauf, gilt, aufgeben };
+    const eintrag = { lauf, gilt, aufgeben, von };
     this.erkennungen.add(eintrag);
     lauf.then(
       () => void this.erkennungen.delete(eintrag),
@@ -1148,6 +1153,18 @@ export class VoiceCallEngine {
     return [...this.erkennungen].filter((e) => e.gilt()).map((e) => e.lauf);
   }
 
+  /**
+   * Beginn des Tons, dessen Erkennung `abschliessen` überdauert hat: spricht der Nutzer danach weiter, deckt die neue
+   * Äußerung ihn mit ab. `Infinity`: nichts offen.
+   */
+  private offenVon(): number {
+    if (this.abschlussLage !== this.lage) return Infinity;
+    return Math.min(
+      Infinity,
+      ...[...this.erkennungen].filter((e) => e.gilt()).map((e) => e.von),
+    );
+  }
+
   /** Läuft noch eine Erkennung, deren Text fehlen würde? */
   get erkennungOffen(): boolean {
     return this.gueltigeErkennungen().length > 0;
@@ -1167,24 +1184,28 @@ export class VoiceCallEngine {
   async abschliessen(): Promise<void> {
     const nr = ++this.abschluss;
     this.schliesst = true;
-    // Zu hören ist ab sofort nichts mehr, auch wenn auf eine Erkennung noch gewartet wird.
-    if (this.player?.pause()) this.abschlussPause = true;
     this.aeusserungAbschliessen();
+    this.abschlussLage = this.lage;
+    // Die laufende Antwort endet sofort, soweit gehört, auch wenn auf eine Erkennung noch gewartet wird. Der Schritt,
+    // dessen eigene Äußerung noch erkannt wird, bleibt: er trägt den Beitrag.
+    this.cancelText(true);
+    const turn = this.turn;
+    if (turn && (turn.userText || !turn.fromSpeech)) {
+      // Wie bei der Wartegrenze: eine laufende Erkennung der Unterbrechung gilt weiter.
+      turn.abgelaufen = true;
+      this.cancelTurn(true);
+    }
+    this.held = null;
+    this.holdBusy = false;
+    this.player?.stop();
     while (this.erkennungOffen) {
       await Promise.allSettled(this.gueltigeErkennungen());
       // Zwischen Text und `onUser` liegen nur Microtasks.
       await new Promise((r) => setTimeout(r));
       if (nr !== this.abschluss) return;
     }
-    this.cancelText(true);
-    this.cancelTurn(true);
     this.beitraegeAbschliessen();
     if (this.inCall) this.setState("listening");
-  }
-
-  /** Die Frist ist um: ein noch wartendes `abschliessen` ändert nichts mehr. Es folgt `weiterhoeren()`. */
-  abschlussBeenden(): void {
-    this.abschluss++;
   }
 
   /** Nimmt `abschliessen` zurück: der Anruf geht weiter, das Mikrofon ist wieder so offen oder stumm wie zuvor. */
@@ -1192,13 +1213,7 @@ export class VoiceCallEngine {
     this.abschluss++;
     if (!this.schliesst) return;
     this.schliesst = false;
-    const pause = this.abschlussPause;
-    this.abschlussPause = false;
     if (!this.inCall) return;
-    if (pause && !this.held) {
-      this.player?.resume();
-      if (this.turn?.audible && !this.player?.active) this.playerLeer();
-    }
     this.zurueckInsGespraech();
     this.pruefeNachreichen();
   }
@@ -1432,7 +1447,6 @@ export class VoiceCallEngine {
     this.updateCallId = null;
     this.stopped = true;
     this.schliesst = false;
-    this.abschlussPause = false;
     this.abschluss++;
     this.vadFeed.stop();
     this.verwerfeAuftrag();
@@ -1475,6 +1489,7 @@ export class VoiceCallEngine {
       this.fortsetzung && this.frameIndex * 20 <= this.fortsetzung.until
         ? this.fortsetzung.startFrame
         : Infinity,
+      Math.max(this.offenVon(), this.frameIndex - MAX_UTTERANCE_FRAMES),
     );
     while (
       this.firstFrame < keepFrom - PREROLL_FRAMES &&
@@ -1528,11 +1543,12 @@ export class VoiceCallEngine {
     this.fortsetzungsTurn = null;
     // Spricht der Nutzer weiter, bevor die KI zu hören ist: Vorarbeit verwerfen,
     // die Äußerung beginnt wieder am alten Anfang (nichts geht verloren).
+    const offenVon = this.offenVon();
     this.lage++;
     this.ausserungRun++;
     let startFrame = Math.max(
       this.firstFrame,
-      Math.round(at / 20) - PREROLL_FRAMES,
+      Math.min(Math.round(at / 20) - PREROLL_FRAMES, offenVon),
     );
     if (this.held) {
       // Weitersprechen bei angehaltener Antwort: eine frühere Erkennung ist überholt, die
@@ -1733,9 +1749,7 @@ export class VoiceCallEngine {
     this.holdRun++;
     this.holdBusy = false;
     this.zaehleHaltezeit(turn);
-    // Während des Abschließens bleibt es still.
-    if (this.schliesst) this.abschlussPause = true;
-    else this.player?.resume();
+    this.player?.resume();
     // Setzt die Wiedergabe leer fort (nichts mehr zu spielen), gilt das wie ein Leerlauf des Players: der fertige
     // Schritt endet, sonst läuft die Wartezeit auf das nächste Stück von neuem. In der Pause war sie ausgesetzt, und
     // das Fortsetzen meldet nicht in jedem Fall einen Leerlauf (`resume` ohne `onIdle`).
@@ -1813,6 +1827,7 @@ export class VoiceCallEngine {
     const ergebnis: Promise<Erg> = this.erkenne(
       { samples, speechMs },
       gilt,
+      startFrame,
     ).then(
       (r): Erg => ({ text: typeof r === "string" ? r.trim() : "" }),
       (fehler): Erg => ({ fehler }),
@@ -2121,6 +2136,7 @@ export class VoiceCallEngine {
             ersetzt: alter?.nurVerlauf ? undefined : alter?.id,
           },
           () => !dead(),
+          startFrame,
         )
       ).trim();
       let text = prefix ? fuegeZusammen(prefix, erkannt) : erkannt;
@@ -2190,7 +2206,11 @@ export class VoiceCallEngine {
     let erkannt: string;
     try {
       erkannt = (
-        await this.erkenne({ samples, speechMs }, () => !ueberholt())
+        await this.erkenne(
+          { samples, speechMs },
+          () => !ueberholt(),
+          startFrame,
+        )
       ).trim();
     } catch {
       if (ueberholt()) return;
@@ -4050,8 +4070,8 @@ export class VoiceCallEngine {
     this.turn = null;
     if (this.held === turn) {
       this.held = null;
-      // Nach einem Widerruf gilt die laufende Erkennung weiter (`decideHeld`): sie ist ein neuer Beitrag.
-      if (!turn.entzogen) this.holdRun++;
+      // Nach einem Widerruf oder `abschliessen` gilt die laufende Erkennung weiter (`decideHeld`): sie ist ein neuer Beitrag.
+      if (!turn.entzogen && !turn.abgelaufen) this.holdRun++;
       this.holdBusy = false;
     }
     this.globalContext.discard(turn.id);

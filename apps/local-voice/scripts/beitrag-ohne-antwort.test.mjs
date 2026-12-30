@@ -1290,33 +1290,88 @@ for (const [name, laeuftWieder] of [
   ["angehaltene Antwort", false],
   ["Antwort, die nach der Haltefrist weiterläuft", true],
 ])
-  test(`App-Ende beim Unterbrechen (${name}): es ist sofort still und bleibt es; nach der Frist läuft die Antwort weiter`, async () => {
+  test(`App-Ende beim Unterbrechen (${name}): die Antwort bricht sofort ab, der Satz kommt nach der Frist genau einmal`, async () => {
     const haltefrist = TUNING.holdSttMaxMs;
     if (laeuftWieder) TUNING.holdSttMaxMs = 5;
     const uhr = beendenFristen();
     try {
       const { g, stt, player } = await unterbrochen();
       assert.equal(player.paused, !laeuftWieder);
-      // Die KI-Notizen hängen länger als das Gespräch: dazwischen darf nichts abbrechen.
       const ergebnis = S().sichern();
-      assert.equal(player.paused, true);
+      const abgebrochen = () => {
+        assert.equal(g.engine.turn, null);
+        assert.equal(player.active, false);
+        assert.ok(tauri.calls.some((c) => c.cmd === "voice_call_cancel"));
+      };
+      abgebrochen();
+      const antwort = () =>
+        S()
+          .lines.filter((l) => l.role === "assistant")
+          .map((l) => l.text);
+      const gehoert = antwort();
       await uhr.ablauf(7000);
-      assert.equal(await ergebnis, false);
-      await stt[0].liefern("mhm");
-      assert.equal(player.paused, true, "still, solange gesichert wird");
-      assert.ok(g.engine.turn, "die Antwort ist nicht abgebrochen");
+      assert.equal(await ergebnis, false, "die Erkennung ist noch offen");
+      // Die KI-Notizen brauchen länger: noch ist gesperrt.
+      await stt[0].liefern("Morgen regnet es bestimmt.");
+      abgebrochen();
       S().entsperren();
-      assert.equal(player.paused, false);
-      assert.equal(player.active, true);
-      assert.equal(S().state, "speaking");
+      await settle();
+      abgebrochen();
+      assert.equal(S().state, "listening");
+      assert.deepEqual(antwort(), gehoert, "die Antwort bleibt, wie sie war");
+      assert.deepEqual(
+        g.gespeichert().filter((t) => t.includes("Morgen")),
+        ["Morgen regnet es bestimmt."],
+      );
+      assert.equal(await gespraechSichern(), true);
     } finally {
       uhr.zurueck();
       TUNING.holdSttMaxMs = haltefrist;
+      S().entsperren();
       await S().stopCall();
     }
   });
 
-test("App-Ende, die Frist läuft ab, erst danach ist der Text im Gespräch: die laufende Textantwort bricht nicht ab", async () => {
+test("App-Ende beim Unterbrechen, ein Rückmeldelaut: kein Beitrag, die Antwort bleibt zu Ende", async () => {
+  const { g, stt, player } = await unterbrochen();
+  const ende = beenden(() => S().sichern());
+  await stt[0].liefern("mhm");
+  assert.equal(ende.ergebnis, true);
+  S().entsperren();
+  assert.equal(player.active, false);
+  assert.equal(g.gespeichert().includes("mhm"), false);
+  assert.deepEqual(g.gespeichert().slice(0, 1), ["Frage"]);
+  await S().stopCall();
+});
+
+test("App-Ende beim Unterbrechen, die Frist läuft ab, weitergesprochen: die neue Erkennung deckt den alten Ton mit ab", async () => {
+  const uhr = beendenFristen();
+  try {
+    const { g, stt } = await unterbrochen();
+    const ergebnis = S().sichern();
+    await uhr.ablauf(7000);
+    assert.equal(await ergebnis, false);
+    S().entsperren();
+    const beginn = () => [...g.engine.erkennungen].at(-1).von;
+    const alt = beginn();
+    g.ton(700, 0.1, 0.9);
+    g.ton(2500, 0, 0.01);
+    await settle();
+    assert.equal(stt.length, 2);
+    assert.equal(beginn(), alt);
+    await stt[1].liefern("Erst das und dann das.");
+    await stt[0].liefern("Erst das");
+    assert.deepEqual(
+      g.gespeichert().filter((t) => t.includes("Erst")),
+      ["Erst das und dann das."],
+    );
+  } finally {
+    uhr.zurueck();
+    await S().stopCall();
+  }
+});
+
+test("App-Ende während einer Textantwort: sie bricht sofort ab, auch wenn noch auf einen Text gewartet wird", async () => {
   const g = await gespraech();
   antwortet(g);
   void S().sendText("Frage");
@@ -1326,15 +1381,14 @@ test("App-Ende, die Frist läuft ab, erst danach ist der Text im Gespräch: die 
   const uhr = beendenFristen();
   try {
     const ergebnis = S().sichern();
+    assert.equal(S().textBusy, false);
+    assert.equal(g.engine?.textRun ?? null, null);
     await uhr.ablauf(7000);
     assert.equal(await ergebnis, false);
-    fertig();
-    await settle();
-    assert.equal(S().textBusy, true);
   } finally {
+    fertig();
     uhr.zurueck();
     S().entsperren();
-    S().stopText();
     await settle();
   }
 });
@@ -1735,7 +1789,7 @@ for (const [name, laeuftWieder] of [
       let weiter = 0;
       player.resume = () => void weiter++;
       void S().stopCall();
-      assert.equal(player.paused, true);
+      assert.equal(player.active, false);
       await stt[0].liefern("mhm");
       assert.equal(weiter, 0, "auch ein Rückmeldelaut setzt nichts fort");
       assert.equal(S().state, "idle");
@@ -1743,6 +1797,139 @@ for (const [name, laeuftWieder] of [
     } finally {
       TUNING.holdSttMaxMs = frist;
     }
+  });
+
+/** Der Anruf startet noch: der Audiokontext ist angelegt, sein Start hängt; auch das Schließen hängt bis `zu()`. */
+async function imStart() {
+  const g = await gespraech();
+  antwortet(g);
+  const echt = globalThis.AudioContext;
+  let zu;
+  let angelegt = false;
+  const geschlossen = new Promise((r) => (zu = r));
+  globalThis.AudioContext = class extends echt {
+    resume() {
+      angelegt = true;
+      return new Promise(() => {});
+    }
+    close() {
+      return geschlossen;
+    }
+  };
+  void S().startCall();
+  await settle();
+  globalThis.AudioContext = echt;
+  assert.equal(angelegt, true);
+  assert.equal(S().state, "starting");
+  return { g, zu: async () => (zu(), await settle()) };
+}
+for (const [name, { tun, bleibt }] of Object.entries(ABGAENGE))
+  test(`${name}, während der Anruf startet: gesperrt bis zum Abbau, ein wartender Text wird ohne Antwort gespeichert`, async () => {
+    const { g, zu } = await imStart();
+    let geladen;
+    const echt = useAssistentStore.getState().bereit;
+    useAssistentStore.setState({
+      bereit: () => new Promise((r) => (geladen = r)),
+    });
+    try {
+      void S().sendText("Angenommen");
+      let fertig = false;
+      void tun().then(() => (fertig = true));
+      assert.equal(S().sichert, true);
+      geladen();
+      await settle();
+      useAssistentStore.setState({ bereit: echt });
+      void S().openConversation("überholt");
+      void S().newConversation();
+      await settle();
+      assert.equal(fertig, false);
+      assert.equal(S().conversationId, g.id, "kein Wechsel vor dem Abbau");
+      await zu();
+      assert.equal(fertig, true);
+      assert.equal(S().sichert, false);
+      assert.equal(S().conversationId === g.id, !!bleibt);
+      assert.notEqual(S().conversationId, "überholt");
+      assert.deepEqual(g.gespeichert(), ["Angenommen"]);
+      assert.equal(g.anfragen.length, 0, "keine Antwort");
+    } finally {
+      useAssistentStore.setState({ bereit: echt });
+      await S().stopCall();
+    }
+  });
+
+test("Auflegen, während der Anruf startet, der Assistent lädt zu lange: der Text löst auch danach keine Antwort aus", async () => {
+  const { g, zu } = await imStart();
+  let geladen;
+  const echt = useAssistentStore.getState().bereit;
+  useAssistentStore.setState({
+    bereit: () => new Promise((r) => (geladen = r)),
+  });
+  const uhr = beendenFristen();
+  try {
+    void S().sendText("Angenommen");
+    void S().stopCall();
+    await zu();
+    assert.equal(S().sichert, true, "gewartet wird auf den Text");
+    await uhr.ablauf(7000);
+    assert.equal(S().sichert, false);
+    geladen();
+    await settle();
+    assert.deepEqual(g.gespeichert(), ["Angenommen"]);
+    assert.equal(g.anfragen.length, 0);
+  } finally {
+    uhr.zurueck();
+    useAssistentStore.setState({ bereit: echt });
+  }
+});
+
+/** Im Gespräch A ist eine Aufnahme nicht erkannt und bleibt offen; jetzt läuft ein Anruf in B. */
+async function offenInAnderem() {
+  const a = await imAnruf();
+  await a.sprich(ablehnen("stt"));
+  void S().leave();
+  await settle();
+  S().aufnahmenZurueck();
+  const b = `b${++lauf}`;
+  await S().openConversation(b);
+  await S().startCall();
+  // Der Versatz nach dem Neustart ist lva#1354.
+  a.engine.firstFrame = a.engine.frameIndex;
+  a.ton(1000, 0, 0.01);
+  assert.equal(S().conversationId, b);
+  return { a, b };
+}
+test("Auflegen, nur in einem anderen Gespräch ist eine Aufnahme offen: keine Frage, sie bleibt, das App-Ende wartet auf sie", async () => {
+  const { a } = await offenInAnderem();
+  await S().stopCall();
+  assert.equal(S().state, "idle");
+  assert.equal(S().aufnahmenFrage, null);
+  assert.equal(await gespraechSichern(), false);
+  assert.deepEqual(S().aufnahmenFrage, { anzahl: 1, laeuft: false });
+  tauri.handlers.voice_call_transcribe = () => "Aus dem ersten Gespräch";
+  await S().aufnahmenErkennen();
+  await settle();
+  assert.deepEqual(a.gespeichert(), ["Aus dem ersten Gespräch"]);
+  assert.equal(await gespraechSichern(), true);
+});
+
+for (const [name, tun] of [
+  ["Verwerfen", () => S().aufnahmenVerwerfen()],
+  ["Erneut erkennen", () => S().aufnahmenErkennen()],
+])
+  test(`Auflegen, in zwei Gesprächen sind Aufnahmen offen: „${name}“ betrifft nur das eigene`, async () => {
+    const { a } = await offenInAnderem();
+    await a.sprich(ablehnen("stt"));
+    void S().stopCall();
+    await settle();
+    assert.deepEqual(S().aufnahmenFrage, { anzahl: 1, laeuft: false });
+    tauri.handlers.voice_call_transcribe = () => "Aus dem zweiten Gespräch";
+    await tun();
+    await settle();
+    assert.equal(S().state, "idle");
+    assert.equal(S().aufnahmenFrage, null);
+    assert.deepEqual(a.gespeichert(), []);
+    assert.equal(await gespraechSichern(), false);
+    assert.equal(S().aufnahmenFrage.anzahl, 1);
   });
 
 test("Verlassen der Seite, die Erkennung antwortet nicht: aufgelegt wird, gefragt wird danach", async () => {
