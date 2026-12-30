@@ -17,8 +17,9 @@ import {
   type Fortschritt,
   type Quelle,
 } from "./api";
-import { ladeplan, planzahlen, vereinen, waehlbar } from "./plan";
+import { ankreuzbar, ladeplan, planzahlen, vereinen, waehlbar } from "./plan";
 
+type Auftragsart = "pruefen" | "vorab" | "laden";
 const LEER: Bestand = { aufnahmen: [], gruppen: [] };
 const letzterTeil = (pfad: string) =>
   pfad.split(/[\\/]/).filter(Boolean).pop() ?? pfad;
@@ -46,7 +47,7 @@ export function useImportCenter({
   const [gewaehlt, setGewaehlt] = useState<ReadonlySet<string>>(new Set());
   /** Vom Nutzer geänderte Gruppen; `null` = Vorschläge des Backends. */
   const [eigene, setEigene] = useState<string[][] | null>(null);
-  const [phase, setPhase] = useState<"pruefen" | "laden" | null>(null);
+  const [phase, setPhase] = useState<Auftragsart | null>(null);
   const [fortschritt, setFortschritt] = useState<Fortschritt | null>(null);
   const [fehler, setFehler] = useState<string | null>(null);
   const [geprueft, setGeprueft] = useState<Date | null>(null);
@@ -63,15 +64,22 @@ export function useImportCenter({
 
   const quellenRef = useRef<Quelle[]>([]);
   const dateienRef = useRef<string[]>([]);
+  /** Text, der nach dem Schließen den bisherigen Weg geht. */
+  const texteRef = useRef<string[]>([]);
+  const [texte, setTexte] = useState(0);
   const gesehen = useRef(new Set<string>());
+  /** Gerade ausdrücklich gewählte Dateien: ankreuzen, sobald sie geprüft sind. */
+  const wunsch = useRef(new Set<string>());
+  /** Zeilen, die der Nutzer schon als „Vermutlich vorhanden“ gesehen hat. */
+  const verdacht = useRef(new Set<string>());
   const kette = useRef<Promise<unknown>>(Promise.resolve());
-  const auftrag = useRef<{ id: string; art: "pruefen" | "laden" } | null>(null);
+  const auftrag = useRef<{ id: string; art: Auftragsart } | null>(null);
   const pruefNr = useRef(0);
   const tRef = useRef(t);
   tRef.current = t;
 
   const starten = useCallback(
-    <T>(art: "pruefen" | "laden", f: (id: string) => Promise<T>) => {
+    <T>(art: Auftragsart, f: (id: string) => Promise<T>) => {
       const lauf = kette.current.then(async () => {
         const id = crypto.randomUUID();
         auftrag.current = { id, art };
@@ -135,15 +143,31 @@ export function useImportCenter({
     }
     const neu = vereinen(teile);
     const frei = neu.aufnahmen.filter(waehlbar).map((a) => a.pfad);
-    const erstmals = frei.filter((p) => !gesehen.current.has(p));
+    // Liegt der gleiche Inhalt schon in einem Ordner, gilt der Wunsch dieser Zeile.
+    const gewuenscht = new Set(
+      [...wunsch.current].map((p) => neu.vertreter.get(p) ?? p),
+    );
+    wunsch.current.clear();
+    const erstmals = new Set(
+      frei.filter((p) => !gesehen.current.has(p) || gewuenscht.has(p)),
+    );
     erstmals.forEach((p) => gesehen.current.add(p));
+    const moeglich = neu.aufnahmen.filter(ankreuzbar).map((a) => a.pfad);
+    // Wird aus „Neu“ ein Verdacht, gilt das Häkchen nicht weiter: es war ein Vorschlag.
+    const behalten = new Set([...frei, ...verdacht.current]);
+    verdacht.current = new Set(moeglich.filter((p) => !frei.includes(p)));
     setGewaehlt(
-      (alt) => new Set(frei.filter((p) => alt.has(p) || erstmals.includes(p))),
+      (alt) =>
+        new Set(
+          moeglich.filter(
+            (p) => erstmals.has(p) || (alt.has(p) && behalten.has(p)),
+          ),
+        ),
     );
     setEigene(
       (alt) =>
         alt
-          ?.map((g) => g.filter((p) => frei.includes(p)))
+          ?.map((g) => g.filter((p) => moeglich.includes(p)))
           .filter((g) => g.length > 1) ?? null,
     );
     setBestand(neu);
@@ -195,16 +219,27 @@ export function useImportCenter({
     };
   }, [pruefen, quellenLaden]);
 
-  const oeffnen = useCallback(() => {
-    setOffen(true);
-    setZustimmung(false);
-    setFehler(null);
-    setProjekt(projectId);
-    if (auftrag.current) return;
-    void quellenLaden()
-      .then(pruefen)
-      .catch((e) => setFehler(fehlertext(e, tRef.current)));
-  }, [projectId, pruefen, quellenLaden]);
+  const zeigen = useCallback(
+    (dateien: string[]) => {
+      setOffen(true);
+      setZustimmung(false);
+      setFehler(null);
+      setProjekt(projectId);
+      dateienRef.current = dateien;
+      dateien.forEach((p) => wunsch.current.add(p));
+      if (dateien.length === 0 && auftrag.current) return;
+      void quellenLaden()
+        .then(pruefen)
+        .catch((e) => setFehler(fehlertext(e, tRef.current)));
+    },
+    [projectId, pruefen, quellenLaden],
+  );
+  const oeffnen = useCallback(() => zeigen([]), [zeigen]);
+
+  const zurueckstellen = (pfade: string[]) => {
+    texteRef.current = [...new Set([...texteRef.current, ...pfade])];
+    setTexte(texteRef.current.length);
+  };
 
   const schliessen = useCallback(() => {
     setOffen(false);
@@ -215,22 +250,76 @@ export function useImportCenter({
       dateienRef.current = [];
       void pruefen();
     }
-  }, [pruefen]);
+    const offeneTexte = texteRef.current;
+    texteRef.current = [];
+    setTexte(0);
+    if (offeneTexte.length > 0) onOther(offeneTexte);
+  }, [onOther, pruefen]);
 
   const hinzufuegen = useCallback(
     (pfade: string[]) => {
       if (pfade.length === 0) return;
-      if (pfade.some(isTextPath)) {
+      const medien = pfade.filter((p) => !isTextPath(p));
+      zurueckstellen(pfade.filter(isTextPath));
+      if (medien.length === 0) {
         schliessen();
-        onOther(pfade);
         return;
       }
-      dateienRef.current = [...new Set([...dateienRef.current, ...pfade])];
-      // Ausdrücklich gewählt: auch dann ankreuzen, wenn sie schon einmal dastand.
-      pfade.forEach((p) => gesehen.current.delete(p));
+      dateienRef.current = [...new Set([...dateienRef.current, ...medien])];
+      medien.forEach((p) => wunsch.current.add(p));
       void pruefen();
     },
-    [onOther, pruefen, schliessen],
+    [pruefen, schliessen],
+  );
+
+  /**
+   * Abgleich für Dateien, die an diesem Fenster vorbei kommen (Ziehen, Dateiauswahl).
+   * Ist etwas davon schon vorhanden, doppelt oder nur online, übernimmt dieses Fenster
+   * (`true`); sonst geht der bisherige Dialog weiter.
+   */
+  const uebernehmen = useCallback(
+    async (pfade: string[]): Promise<boolean> => {
+      const medien = pfade.filter((p) => !isTextPath(p));
+      if (medien.length === 0) return false;
+      // Die Dateien des Nutzers gehen einer Ordnerprüfung vor; sie läuft danach neu.
+      const unterbrochen = auftrag.current?.art === "pruefen";
+      if (unterbrochen) {
+        pruefNr.current += 1;
+        void quellenApi.abbrechen(auftrag.current!.id).catch(() => undefined);
+      }
+      let meldung: string | number | undefined;
+      const spaeter = setTimeout(() => {
+        meldung = toast.loading(tRef.current("meetings.importCenter.matching"));
+      }, 400);
+      let uebernimmt = false;
+      try {
+        const da = await starten("vorab", (id) =>
+          quellenApi.pruefen(id, medien),
+        );
+        const ungeprueft = da?.aufnahmen.some(
+          (a) => a.zustand === "nicht_lesbar",
+        );
+        uebernimmt =
+          !!da &&
+          (da.aufnahmen.length < new Set(medien).size ||
+            da.aufnahmen.some(
+              (a) => a.zustand !== "neu" && a.zustand !== "nicht_lesbar",
+            ));
+        if (ungeprueft && !uebernimmt)
+          toast.warning(tRef.current("meetings.importCenter.notMatched"));
+      } catch {
+        toast.warning(tRef.current("meetings.importCenter.notMatched"));
+      } finally {
+        clearTimeout(spaeter);
+        if (meldung !== undefined) toast.dismiss(meldung);
+      }
+      if (uebernimmt) {
+        zurueckstellen(pfade.filter(isTextPath));
+        zeigen(medien);
+      } else if (unterbrochen) void pruefen();
+      return uebernimmt;
+    },
+    [pruefen, starten, zeigen],
   );
 
   const dateienWaehlen = useCallback(async () => {
@@ -269,7 +358,11 @@ export function useImportCenter({
         einfuegen.text,
         true,
       );
-      if (projekt) await commands.meetingsSetFolders(id, [projekt]);
+      if (projekt) {
+        const zugeordnet = await commands.meetingsSetFolders(id, [projekt]);
+        if (zugeordnet.status === "error")
+          toast.error(t("meetings.importCenter.paste.projectFailed"));
+      }
       notifyMeetingsChanged();
       await gespraechOeffnen(id);
     } catch (e) {
@@ -403,7 +496,7 @@ export function useImportCenter({
         );
         ids.push(...neu);
         geladen += schritt.auswahl.length;
-        gespraeche += schritt.zusammen ? 1 : schritt.auswahl.length;
+        gespraeche += schritt.zusammen ? 1 : neu.length;
       } catch (e) {
         gescheitert = e;
         break;
@@ -463,6 +556,8 @@ export function useImportCenter({
     pruefen,
     abbrechen,
     hinzufuegen,
+    uebernehmen,
+    texte,
     dateienWaehlen,
     ausZwischenablage,
     einfuegen,

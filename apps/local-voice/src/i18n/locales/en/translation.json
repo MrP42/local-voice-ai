@@ -4963,6 +4963,10 @@
       "meetings_other": "{{count}} conversations",
       "queued": "In the queue: {{recordings}}, {{meetings}}.",
       "checking": "Checking recordings …",
+      "matching": "Comparing with existing conversations …",
+      "notMatched": "Could not check whether a conversation already exists for this.",
+      "textsLater_one": "{{count}} text file follows once this window is closed.",
+      "textsLater_other": "{{count}} text files follow once this window is closed.",
       "loading": "Loading recordings …",
       "progress": "{{done}} of {{total}}",
       "checkedAt": "Checked at {{time}}",
@@ -4990,7 +4994,7 @@
       "state": {
         "neu": "New",
         "vorhanden": "Already there",
-        "papierkorb": "In the trash",
+        "papierkorb": "Deleted earlier",
         "in_warteschlange": "Processing",
         "nur_online": "Online only",
         "nicht_lesbar": "Not readable",
@@ -5022,6 +5026,7 @@
         "consent": "Everyone involved agrees to this being processed.",
         "create": "Create conversation",
         "back": "Back",
+        "projectFailed": "The conversation was created but is not in any project.",
         "nothing": "The clipboard contains neither text nor files."
       },
       "auto": {
@@ -5752,6 +5757,7 @@
       "started": "Started",
       "duration": "Duration",
       "consent": "Consent confirmed",
+      "consentFolder": "{{date}}, standing confirmation for the folder “{{name}}”",
       "retentionUntil": "Audio deleted on",
       "segments": "Segments",
       "audioImport": "Recording",

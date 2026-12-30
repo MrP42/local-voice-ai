@@ -116,6 +116,8 @@ export function useMeetingImport(
   onCreated: (meeting: Meeting) => void,
   /** G1 (#70): ein gewaehlter LEERER Eintrag; die erste Datei fuellt ihn. */
   target: Meeting | null = null,
+  /** lva#1344: Abgleich vor dem Dialog; `true` = das Importfenster übernimmt. */
+  matchFirst?: (paths: string[]) => Promise<boolean>,
 ) {
   const { t } = useTranslation();
   const { projectId } = useSelectedProject();
@@ -123,6 +125,8 @@ export function useMeetingImport(
   projectRef.current = projectId;
   const targetRef = useRef(target);
   targetRef.current = target;
+  const matchRef = useRef(matchFirst);
+  matchRef.current = matchFirst;
   const createdRef = useRef(onCreated);
   createdRef.current = onCreated;
   const [request, setRequest] = useState<ImportRequest | null>(null);
@@ -134,6 +138,7 @@ export function useMeetingImport(
 
   /** Einwilligung einholen; das Projekt gilt so, wie es jetzt links gewaehlt ist. */
   const ask = useCallback(async (paths: string[]) => {
+    if (await matchRef.current?.(paths)) return;
     let id = projectRef.current;
     let name: string | null = null;
     if (id) {

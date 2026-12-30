@@ -4963,6 +4963,10 @@
       "meetings_other": "{{count}} Gespräche",
       "queued": "In der Warteschlange: {{recordings}}, {{meetings}}.",
       "checking": "Aufnahmen werden geprüft …",
+      "matching": "Abgleich mit vorhandenen Gesprächen …",
+      "notMatched": "Ob es davon schon ein Gespräch gibt, ließ sich nicht prüfen.",
+      "textsLater_one": "{{count}} Textdatei folgt, sobald dieses Fenster geschlossen ist.",
+      "textsLater_other": "{{count}} Textdateien folgen, sobald dieses Fenster geschlossen ist.",
       "loading": "Aufnahmen werden geladen …",
       "progress": "{{done}} von {{total}}",
       "checkedAt": "Geprüft um {{time}} Uhr",
@@ -4990,7 +4994,7 @@
       "state": {
         "neu": "Neu",
         "vorhanden": "Schon vorhanden",
-        "papierkorb": "Im Papierkorb",
+        "papierkorb": "Früher gelöscht",
         "in_warteschlange": "Wird verarbeitet",
         "nur_online": "Nur online",
         "nicht_lesbar": "Nicht lesbar",
@@ -5022,6 +5026,7 @@
         "consent": "Alle Beteiligten sind mit der Verarbeitung einverstanden.",
         "create": "Gespräch anlegen",
         "back": "Zurück",
+        "projectFailed": "Das Gespräch ist angelegt, liegt aber in keinem Projekt.",
         "nothing": "Die Zwischenablage enthält weder Text noch Dateien."
       },
       "auto": {
@@ -5752,6 +5757,7 @@
       "started": "Beginn",
       "duration": "Dauer",
       "consent": "Einwilligung bestätigt",
+      "consentFolder": "{{date}}, dauerhaft bestätigt für den Ordner „{{name}}“",
       "retentionUntil": "Audio wird gelöscht am",
       "segments": "Segmente",
       "audioImport": "Aufzeichnung",

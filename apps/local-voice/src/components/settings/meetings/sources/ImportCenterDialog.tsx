@@ -12,7 +12,7 @@ import { TabList } from "../../../ui/TabList";
 import { relativeDay } from "../projects/overviewModel";
 import { fehlertext, type Aufnahme, type Quelle } from "./api";
 import { AutomatikDialog } from "./AutomatikDialog";
-import { istOffen, nachTagen, waehlbar } from "./plan";
+import { ankreuzbar, istOffen, nachTagen, waehlbar } from "./plan";
 import type { ImportCenter } from "./useImportCenter";
 import "./importCenter.css";
 
@@ -35,7 +35,9 @@ export const ImportCenterDialog: React.FC<{
   const [einschalten, setEinschalten] = useState<Quelle | null>(null);
   const laedt = center.phase === "laden" || center.legtAn;
   const { einfuegen } = center;
-  const alleGewaehlt = center.neue > 0 && gewaehlt.size === center.neue;
+  const alleGewaehlt =
+    center.neue > 0 &&
+    aufnahmen.filter(waehlbar).every((a) => gewaehlt.has(a.pfad));
   const leer = quellen.length === 0 && aufnahmen.length === 0;
 
   const uhrzeit = (d: Date) =>
@@ -59,7 +61,7 @@ export const ImportCenterDialog: React.FC<{
   };
 
   const zeile = (a: Aufnahme) => {
-    const frei = waehlbar(a);
+    const frei = ankreuzbar(a);
     const angaben = [
       a.beginn_ms !== null && uhrzeit(new Date(a.beginn_ms)),
       a.dauer_ms !== null && dauer(a.dauer_ms),
@@ -244,6 +246,15 @@ export const ImportCenterDialog: React.FC<{
             data-testid="import-center-error"
           >
             {center.fehler}
+          </p>
+        )}
+        {center.texte > 0 && (
+          <p
+            role="status"
+            className="impc-meta"
+            data-testid="import-center-texts"
+          >
+            {k("textsLater", { count: center.texte })}
           </p>
         )}
 
@@ -512,7 +523,10 @@ export const ImportCenterDialog: React.FC<{
         quelle={einschalten}
         neue={
           aufnahmen.filter(
-            (a) => a.quelle_id === einschalten?.id && istOffen(a),
+            (a) =>
+              a.quelle_id === einschalten?.id &&
+              istOffen(a) &&
+              a.zustand !== "vermutlich_vorhanden",
           ).length
         }
         onClose={() => setEinschalten(null)}

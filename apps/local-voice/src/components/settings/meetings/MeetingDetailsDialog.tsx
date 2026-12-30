@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import type { Folder, Meeting, Participant } from "@/bindings";
+import {
+  commands,
+  type Folder,
+  type Meeting,
+  type Ordnerbestaetigung,
+  type Participant,
+} from "@/bindings";
 import type { LiveProgress } from "@/lib/meetingJobs";
 import { formatMeetingTimestamp } from "@/lib/meetingDate";
 import { useModelStore } from "@/stores/modelStore";
@@ -102,6 +108,27 @@ export const MeetingDetailsDialog: React.FC<MeetingDetailsDialogProps> = ({
   useEffect(() => {
     if (open && models.length === 0) void loadModels();
   }, [open, models.length, loadModels]);
+
+  // lva#1344: beruht die Einwilligung auf der Dauerbestätigung für einen Aufnahmeordner?
+  const [folderConsent, setFolderConsent] = useState<Ordnerbestaetigung | null>(
+    null,
+  );
+  const imported =
+    meeting.source === "import" && meeting.consent_confirmed_at !== null;
+  useEffect(() => {
+    setFolderConsent(null);
+    if (!open || !imported) return;
+    let stale = false;
+    void commands
+      .meetingConsentBasis(meeting.id)
+      .then((r) => {
+        if (!stale && r.status === "ok") setFolderConsent(r.data ?? null);
+      })
+      .catch(() => undefined);
+    return () => {
+      stale = true;
+    };
+  }, [open, imported, meeting.id]);
 
   const dateTime = (seconds: number) =>
     formatMeetingTimestamp(seconds, i18n.language, "full");
@@ -304,7 +331,12 @@ export const MeetingDetailsDialog: React.FC<MeetingDetailsDialogProps> = ({
           {
             key: "consent",
             label: t("meetings.meta.consent"),
-            value: dateTime(meeting.consent_confirmed_at),
+            value: folderConsent
+              ? t("meetings.meta.consentFolder", {
+                  date: dateTime(meeting.consent_confirmed_at),
+                  name: folderConsent.quelle_name,
+                })
+              : dateTime(meeting.consent_confirmed_at),
           },
         ]
       : []),

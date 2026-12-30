@@ -552,7 +552,7 @@ test("AK7: Datei auf die Arbeitsflaeche ziehen fuehrt in denselben Importweg und
   await expect(page.getByTestId("import-dialog")).toHaveCount(0);
 
   // Falsches Format: Hinweis, kein Dialog.
-  await dropAt(page, inside.x, inside.y, ["C:/Audio/Notizen.docx"]);
+  await dropAt(page, inside.x, inside.y, ["C:/Audio/Notizen.xlsx"]);
   await expect(
     page
       .locator("[data-sonner-toast]")

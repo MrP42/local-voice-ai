@@ -1,33 +1,57 @@
 import type { Aufnahme, Auswahl, Bestand } from "./api";
 
-/** Nur sicher neue Aufnahmen lassen sich laden (das Backend prüft erneut). */
+/** Sicher neu: von selbst angekreuzt und Teil von „Alle neuen auswählen“. */
 export const waehlbar = (a: Aufnahme): boolean =>
   a.zustand === "neu" && a.sha256 !== null && a.beginn_ms !== null;
 
-/** Reiter „Neu“: alles, was noch kein Gespräch ist. */
+/** Ein Verdacht sperrt nicht: wer die Aufnahme selbst ankreuzt, kann sie laden. */
+export const ankreuzbar = (a: Aufnahme): boolean =>
+  waehlbar(a) ||
+  (a.zustand === "vermutlich_vorhanden" &&
+    a.sha256 !== null &&
+    a.beginn_ms !== null);
+
+/** Reiter „Neu“: alles, was nicht sicher schon ein Gespräch ist. */
 export const istOffen = (a: Aufnahme): boolean =>
   a.zustand === "neu" ||
+  a.zustand === "vermutlich_vorhanden" ||
   a.zustand === "nur_online" ||
   a.zustand === "nicht_lesbar";
 
 const zeitfolge = (a: Aufnahme, b: Aufnahme) =>
   (a.beginn_ms ?? 0) - (b.beginn_ms ?? 0) || a.pfad.localeCompare(b.pfad);
 
-/** Ordner und einzeln gewählte Dateien zu einem Bestand (je Pfad einmal). */
-export function vereinen(teile: (Bestand | null)[]): Bestand {
+/**
+ * Ordner und einzeln gewählte Dateien zu einem Bestand: jeder Pfad und jeder Inhalt
+ * einmal. `vertreter` nennt zu einer weggelassenen Datei die gleiche in der Liste.
+ */
+export function vereinen(
+  teile: (Bestand | null)[],
+): Bestand & { vertreter: Map<string, string> } {
   const aufnahmen = new Map<string, Aufnahme>();
+  const jeInhalt = new Map<string, string>();
+  const vertreter = new Map<string, string>();
   const vergeben = new Set<string>();
   const gruppen: string[][] = [];
   for (const teil of teile) {
-    for (const a of teil?.aufnahmen ?? [])
-      if (!aufnahmen.has(a.pfad)) aufnahmen.set(a.pfad, a);
-    for (const g of teil?.gruppen ?? []) {
-      if (g.some((p) => vergeben.has(p))) continue;
+    for (const a of teil?.aufnahmen ?? []) {
+      if (aufnahmen.has(a.pfad)) continue;
+      const gleich = a.sha256 === null ? undefined : jeInhalt.get(a.sha256);
+      if (gleich !== undefined) {
+        vertreter.set(a.pfad, gleich);
+        continue;
+      }
+      if (a.sha256 !== null) jeInhalt.set(a.sha256, a.pfad);
+      aufnahmen.set(a.pfad, a);
+    }
+    for (const roh of teil?.gruppen ?? []) {
+      const g = [...new Set(roh.map((p) => vertreter.get(p) ?? p))];
+      if (g.length < 2 || g.some((p) => vergeben.has(p))) continue;
       g.forEach((p) => vergeben.add(p));
       gruppen.push(g);
     }
   }
-  return { aufnahmen: [...aufnahmen.values()], gruppen };
+  return { aufnahmen: [...aufnahmen.values()], gruppen, vertreter };
 }
 
 export interface Ladeschritt {
@@ -46,7 +70,7 @@ export function ladeplan(
 ): Ladeschritt[] {
   const offen = new Map(
     aufnahmen
-      .filter((a) => gewaehlt.has(a.pfad) && waehlbar(a))
+      .filter((a) => gewaehlt.has(a.pfad) && ankreuzbar(a))
       .sort(zeitfolge)
       .map((a) => [a.pfad, { pfad: a.pfad, sha256: a.sha256! }]),
   );

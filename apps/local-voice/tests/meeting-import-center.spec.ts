@@ -1,7 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { installRecMock, openRecordings } from "./recLayoutMock";
+import { installRecMock, openRecordings, pickMeeting } from "./recLayoutMock";
 
 // lva#1344 (U1): „Aufnahmen importieren“ gegen eine Attrappe der K1-Befehle.
 // Nur erfundene Daten. Bilder zusätzlich mit LV_1344_SHOTS=<Ordner>.
@@ -77,7 +77,8 @@ const install = async (
         if (
           !cmd.startsWith("meeting_sources_") &&
           cmd !== "meetings_clipboard_read" &&
-          cmd !== "meetings_import_text"
+          cmd !== "meetings_import_text" &&
+          cmd !== "meeting_consent_basis"
         )
           return inner(cmd, args);
         w.__calls.push({ cmd, args });
@@ -102,6 +103,8 @@ const install = async (
                 quelle_id: null,
                 pfad,
                 name: pfad.split("\\").pop(),
+                sha256: pfad.padEnd(64, "0"),
+                ...w.__geprueft?.[pfad],
               })),
               gruppen: [],
             };
@@ -127,6 +130,8 @@ const install = async (
             return w.__auto ?? [];
           case "meetings_clipboard_read":
             return w.__ablage;
+          case "meeting_consent_basis":
+            return w.__ordnerbestaetigung ?? null;
           case "meetings_import_text":
             return "m1";
           case "meeting_sources_cancel":
@@ -279,6 +284,115 @@ test("gewählte Dateien werden geprüft; Untertitel gehen den bisherigen Weg", a
   );
 });
 
+const DA = "C:\\Beispiel\\Abstimmung.m4a";
+const NEU = "C:\\Beispiel\\Interview.mp3";
+const TEXT = "C:\\Beispiel\\Notiz.txt";
+
+/** Dateien auf die Arbeitsfläche ziehen, wie es Tauri meldet. */
+const ziehen = async (page: Page, pfade: string[]) => {
+  const box = (await page
+    .locator("[data-rec-dropzone]")
+    .first()
+    .boundingBox())!;
+  await page.evaluate(
+    ([paths, x, y]) =>
+      (window as any).__emit("tauri://drag-drop", {
+        paths,
+        position: { x, y },
+      }),
+    [pfade, box.x + box.width / 2, box.y + box.height / 2] as const,
+  );
+};
+
+test("Hineinziehen bei geschlossenem Fenster: Vorhandenes wird erkannt", async ({
+  page,
+}) => {
+  await install(page, { quellen: false });
+  await openRecordings(page, 1440, 900);
+  await page.evaluate((pfad) => {
+    (window as any).__geprueft = {
+      [pfad]: { zustand: "vorhanden", meeting_id: "m1", titel: "Jour fixe" },
+    };
+  }, DA);
+  await ziehen(page, [DA, NEU, TEXT]);
+  await expect(page.getByTestId("import-center")).toBeVisible();
+  await expect(page.getByTestId("import-dialog")).toBeHidden();
+  await expect(
+    zeile(page, "Interview.mp3").getByRole("checkbox"),
+  ).toBeChecked();
+  await expect(page.getByTestId("import-center-texts")).toContainText(
+    "1 Textdatei folgt",
+  );
+  await page.getByRole("tab", { name: "Alle" }).click();
+  await expect(zeile(page, "Abstimmung")).toContainText("Schon vorhanden");
+  // Der Text geht nicht verloren: er folgt nach dem Schließen auf dem alten Weg.
+  await page.getByRole("button", { name: "Abbrechen", exact: true }).click();
+  await expect(page.getByTestId("import-dialog")).toContainText("Notiz.txt");
+  await expect(page.getByTestId("import-dialog")).not.toContainText(
+    "Interview.mp3",
+  );
+  expect(await aufrufe(page, "meetings_import_file")).toEqual([]);
+});
+
+test("Hineinziehen nur neuer Dateien führt in den bisherigen Dialog", async ({
+  page,
+}) => {
+  await install(page, { quellen: false });
+  await openRecordings(page, 1440, 900);
+  await ziehen(page, [NEU]);
+  await expect(page.getByTestId("import-dialog")).toContainText(
+    "Interview.mp3",
+  );
+  await expect(page.getByTestId("import-center")).toBeHidden();
+});
+
+test("gleicher Inhalt in Ordner und Datei steht einmal da und lädt einmal", async ({
+  page,
+}) => {
+  await install(page);
+  await openRecordings(page, 1440, 900);
+  await oeffnen(page);
+  await page.getByTestId("import-center-all").click();
+  await page.evaluate((pfad) => {
+    const w = window as any;
+    w.__geprueft = { [pfad]: { sha256: w.__aufnahmen[2].sha256 } };
+    w.__pick = [pfad];
+  }, NEU);
+  await page.getByTestId("import-center-files").click();
+  await expect(
+    zeile(page, "Gedanken Projektplan").getByRole("checkbox"),
+  ).toBeChecked();
+  await expect(zeile(page, "Interview.mp3")).toHaveCount(0);
+  const laden = page.getByTestId("import-center-load");
+  await expect(laden).toHaveText("1 Aufnahme laden");
+});
+
+test("ein Verdacht ist nicht vorgewählt, lässt sich aber ankreuzen", async ({
+  page,
+}) => {
+  await install(page);
+  await openRecordings(page, 1440, 900);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__aufnahmen = [
+      { ...w.__aufnahmen[2], zustand: "vermutlich_vorhanden", titel: "Plan" },
+    ];
+    w.__gruppen = [];
+  });
+  await oeffnen(page);
+  const kasten = zeile(page, "Gedanken").getByRole("checkbox");
+  await expect(zeile(page, "Gedanken")).toContainText("Vermutlich vorhanden");
+  await expect(kasten).not.toBeChecked();
+  await expect(page.getByTestId("import-center-all")).toBeDisabled();
+  await kasten.check();
+  await page.getByTestId("import-center-consent").check();
+  await page.getByTestId("import-center-load").click();
+  await expect(page.getByTestId("import-center")).toBeHidden();
+  expect(
+    (await aufrufe(page, "meeting_sources_import"))[0].auswahl,
+  ).toHaveLength(1);
+});
+
 test("Zwischenablage: Text wird ein Gespräch, kopierte Dateien werden geprüft", async ({
   page,
 }) => {
@@ -362,6 +476,23 @@ test("Automatik: einschalten nur mit Bestätigung, Stand sichtbar, ausschalten",
     { id: "q1", an: true, bestandLaden: true, bestaetigt: true },
     { id: "q1", an: false, bestandLaden: false, bestaetigt: false },
   ]);
+});
+
+test("Details nennen die Dauerbestätigung für den Ordner", async ({ page }) => {
+  await install(page);
+  await openRecordings(page, 1440, 900);
+  await page.evaluate(() => {
+    (window as any).__ordnerbestaetigung = {
+      quelle_id: "q1",
+      quelle_name: "iPhone",
+      bestaetigt_ms: 1,
+    };
+  });
+  await pickMeeting(page, "m2");
+  await page.getByTestId("date-chip").click();
+  await expect(page.getByTestId("details-consent")).toContainText(
+    "dauerhaft bestätigt für den Ordner „iPhone“",
+  );
 });
 
 for (const [theme, name] of [
