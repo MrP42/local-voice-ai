@@ -15,7 +15,12 @@ import { commands, type LocalUpdate } from "../../bindings";
 import { useFirmenrichtlinie } from "../../hooks/useFirmenrichtlinie";
 import { RELEASE_SEITE } from "../../lib/firmenrichtlinie";
 import { useUpdatePolling } from "./useUpdatePolling";
-import { beginUpdateInstallation, downloadUpdate } from "./updateInstallation";
+import {
+  beginUpdateInstallation,
+  downloadUpdate,
+  releaseUpdateInstallation,
+  retryPendingRelease,
+} from "./updateInstallation";
 import { compareVersions, promptDue } from "./updatePolicy";
 
 /** Wunsch aus dem Profilmenü ▸ Hilfe: jetzt nach Updates suchen. */
@@ -103,6 +108,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
   const upToDateTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
   const isManualCheckRef = useRef(false);
   const groesseBekanntRef = useRef(false);
+  const freigabeMeldungRef = useRef<string | null>(null);
 
   useEffect(() => {
     installAbort.current = new AbortController();
@@ -286,6 +292,31 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
     });
   };
 
+  /** Bleibt stehen, bis die Sperre gelöst ist: solange startet keine Aufnahme. */
+  const meldeFreigabe = (frei: boolean) => {
+    // Nur die gezeigte Meldung schließen, jede mit eigener Kennung: sonner
+    // schließt erst im nächsten Bild und träfe sonst eine gleich folgende.
+    if (frei) {
+      if (freigabeMeldungRef.current) toast.dismiss(freigabeMeldungRef.current);
+      freigabeMeldungRef.current = null;
+      return;
+    }
+    freigabeMeldungRef.current ??= crypto.randomUUID();
+    toast.error(t("footer.releaseFailed.title"), {
+      id: freigabeMeldungRef.current,
+      duration: Infinity,
+      description: t("footer.releaseFailed.description"),
+      action: {
+        label: t("footer.releaseFailed.retry"),
+        onClick: (event) => {
+          // Sonst schließt der Klick die Meldung auch dann, wenn es wieder scheitert.
+          event.preventDefault();
+          void retryPendingRelease().then(meldeFreigabe);
+        },
+      },
+    });
+  };
+
   const installLocalUpdate = async () => {
     if (!localUpdate || selbstupdateGesperrt || installingRef.current) return;
     installingRef.current = true;
@@ -294,6 +325,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
       setIsInstalling(true);
       await beginUpdateInstallation(localUpdate.version, installAbort.current.signal);
       ownsGate = true;
+      meldeFreigabe(true);
       if (installAbort.current.signal.aborted) throw new Error("update_abgebrochen");
       const result = await commands.localUpdateInstall(localUpdate.path);
       if (result.status === "error") {
@@ -306,7 +338,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
       if (!installAbort.current.signal.aborted)
         meldeInstallationFehler(() => void installLocalUpdateRef.current());
     } finally {
-      if (ownsGate) await commands.updateInstallAbort();
+      if (ownsGate) meldeFreigabe(await releaseUpdateInstallation());
       installingRef.current = false;
       setIsInstalling(false);
     }
@@ -361,6 +393,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
       setInstallPhase("warten");
       await beginUpdateInstallation(update.version, installAbort.current.signal);
       ownsGate = true;
+      meldeFreigabe(true);
       setInstallPhase("installieren");
       if (installAbort.current.signal.aborted) throw new Error("update_abgebrochen");
       // Ab hier gehört die Sperre dem Kern: er löst sie, wenn die Installation endet.
@@ -372,7 +405,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
       if (installed.status === "error") throw new Error(installed.error);
       await relaunch();
     } catch {
-      if (ownsGate) await commands.updateInstallAbort();
+      if (ownsGate) meldeFreigabe(await releaseUpdateInstallation());
       console.error("Failed to install update");
       if (!installAbort.current.signal.aborted)
         meldeInstallationFehler(() => void installUpdateRef.current(confirmedVersion));

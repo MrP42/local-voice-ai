@@ -21,11 +21,45 @@ export async function downloadUpdate(
   }
 }
 
+/** Eine Freigabe der Installationssperre ist gescheitert und steht noch aus. */
+let freigabeOffen = false;
+let freigabe: Promise<boolean> | null = null;
+
+const freigeben = async (): Promise<boolean> => {
+  // Ein zweiter Versuch sofort: ein einzelner Aussetzer soll niemanden aufhalten.
+  for (let versuch = 0; versuch < 2; versuch++) {
+    const result = await commands.updateInstallAbort().catch(() => null);
+    if (result?.status === "ok") {
+      freigabeOffen = false;
+      return true;
+    }
+  }
+  console.error("update_release_failed");
+  freigabeOffen = true;
+  return false;
+};
+
+/**
+ * Installationssperre im Kern lösen und das Ergebnis prüfen (lva#1377). `false`:
+ * sie besteht noch, Aufnahme, Vorlesen und Anruf bleiben gesperrt.
+ */
+export function releaseUpdateInstallation(): Promise<boolean> {
+  freigabe ??= freigeben().finally(() => {
+    freigabe = null;
+  });
+  return freigabe;
+}
+
+/** Wie oben, aber nur, wenn eine Freigabe aussteht: nie die Sperre einer neuen Installation. */
+export const retryPendingRelease = async (): Promise<boolean> =>
+  !freigabeOffen || releaseUpdateInstallation();
+
 /** Listener zuerst, dann atomar versuchen: auch ein fruehes Frei-Event geht nicht verloren. */
 export async function beginUpdateInstallation(
   version: string,
   signal: AbortSignal,
 ): Promise<void> {
+  if (!(await retryPendingRelease())) throw new Error("update_freigabe");
   return waitForUpdateGate(
     async () => {
       const result = await commands.updateInstallBegin(version);

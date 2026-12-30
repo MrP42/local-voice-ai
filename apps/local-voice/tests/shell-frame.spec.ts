@@ -24,6 +24,7 @@ async function setup(page: Page, theme: "light" | "dark") {
       __LV_ONLINE_VERSION?: string;
       __LV_INSTALL_FAIL?: boolean;
       __LV_DOWNLOAD_FAIL?: boolean;
+      __LV_ABORT_FAIL?: boolean;
       __LV_UPDATED?: string;
       __lvEmit: (event: string, payload: unknown) => void;
     };
@@ -95,6 +96,7 @@ async function setup(page: Page, theme: "light" | "dark") {
             if (updateState.__LV_REC) throw { code: "belegt", grund: "Diktat" };
             return null;
           }
+          if (cmd === "update_install_abort" && updateState.__LV_ABORT_FAIL) { calls.push([cmd, args]); throw { code: "nicht_verfuegbar" }; }
           if (cmd === "update_install_abort" || cmd === "plugin:process|restart") { calls.push([cmd, args]); return null; }
           if (cmd === "plugin:updater|check") {
             calls.push([cmd, args]);
@@ -716,6 +718,50 @@ test("Update: Downloadfehler zeigt Toast, Erneut versuchen startet genau eine In
   const calls2 = (await callsOf(page)).map(([c]) => c);
   expect(calls2.filter((c) => c === "update_download")).toHaveLength(2);
   expect(calls2.filter((c) => c === "update_install_run")).toHaveLength(1);
+});
+
+// lva#1377: Eine gescheiterte Freigabe blieb unbemerkt, und bis zum Neustart startete keine Aufnahme mehr.
+for (const weg of ["online", "lokal"] as const) {
+  test(`Update (${weg}): gescheiterte Freigabe bleibt sichtbar und lässt sich ohne Neustart nachholen`, async ({ page }) => {
+    await setup(page, "light");
+    if (weg === "lokal") await angebot(page);
+    await page.addInitScript((online) => {
+      Object.assign(window, { __LV_ABORT_FAIL: true, ...(online && { __LV_ONLINE: true, __LV_ONLINE_VERSION: "0.31.0", __LV_INSTALL_FAIL: true }) });
+    }, weg === "online");
+    await page.goto("/");
+    await page.getByTestId("update-install").click();
+    const loesen = page.getByRole("button", { name: "Sperre lösen" });
+    const anzahl = async (cmd: string) => (await callsOf(page)).filter(([c]) => c === cmd).length;
+    await expect(loesen).toBeVisible();
+    const vorher = await anzahl("update_install_abort");
+    // Wieder gescheitert: die Meldung bleibt stehen.
+    await loesen.click();
+    await expect.poll(() => anzahl("update_install_abort")).toBeGreaterThan(vorher);
+    await page.waitForTimeout(500);
+    await expect(loesen).toBeVisible();
+    const zuletzt = await anzahl("update_install_abort");
+    await page.evaluate(() => { Object.assign(window, { __LV_ABORT_FAIL: false }); });
+    await loesen.click();
+    await expect(loesen).toHaveCount(0);
+    expect(await anzahl("update_install_abort")).toBe(zuletzt + 1);
+    expect(await anzahl("update_install_begin")).toBe(1);
+  });
+}
+
+test("Update: ein neuer Versuch löst zuerst die hängende Sperre", async ({ page }) => {
+  await setup(page, "light");
+  await page.addInitScript(() => { Object.assign(window, { __LV_ONLINE: true, __LV_ONLINE_VERSION: "0.31.0", __LV_INSTALL_FAIL: true, __LV_ABORT_FAIL: true }); });
+  await page.goto("/");
+  await page.getByTestId("update-install").click();
+  const loesen = page.getByRole("button", { name: "Sperre lösen" });
+  await expect(loesen).toBeVisible();
+  const vorher = (await callsOf(page)).length;
+  await page.evaluate(() => { Object.assign(window, { __LV_INSTALL_FAIL: false, __LV_ABORT_FAIL: false }); });
+  await page.locator("[data-sonner-toast]").getByRole("button", { name: "Erneut versuchen" }).click();
+  await expect.poll(async () => (await callsOf(page)).some(([c]) => c === "plugin:process|restart")).toBe(true);
+  const danach = (await callsOf(page)).slice(vorher).map(([c]) => c).filter((c) => c.startsWith("update_install"));
+  expect(danach).toEqual(["update_install_abort", "update_install_begin", "update_install_run"]);
+  await expect(loesen).toHaveCount(0);
 });
 
 test("Update H3: geaenderte Version verlangt neue Bestaetigung", async ({ page }) => {
