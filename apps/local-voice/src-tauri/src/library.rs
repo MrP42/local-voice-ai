@@ -2132,11 +2132,16 @@ pub async fn library_cover_preview(
     preview(cover_id, herkunft).await
 }
 
+/// Eine Trefferliste fragt viele Vorschauen auf einmal an; höchstens vier laden zugleich.
+static VORSCHAUEN: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
 async fn preview(cover_id: i64, herkunft: Herkunft<'_>) -> Result<String, String> {
     use base64::Engine;
     if cover_id <= 0 {
         return Err(OFFLINE.into());
     }
+    // Vor der Prüfung warten: Profil und Bestand gelten im Moment des Versands.
+    let _platz = VORSCHAUEN.acquire().await.map_err(|_| OFFLINE)?;
     let url = format!("{OPEN_LIBRARY_COVERS}/id/{cover_id}-M.jpg?default=false");
     let bytes = cover_bytes(&url, herkunft).await?;
     let mime = match image_ext(&bytes) {
