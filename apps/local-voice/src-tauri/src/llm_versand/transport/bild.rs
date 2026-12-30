@@ -49,13 +49,16 @@ pub(in crate::llm_versand) async fn senden(
         .uebergabe(ziel, quellen)
         .await
         .map_err(|fehler| fehler.to_string())?;
-    let response = client
+    let req = client
         .post(format!("{}/chat/completions", basis.trim_end_matches('/')))
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("request_failed: {}", netzmeldung(e)))?;
-    drop(schutz);
+        .json(&body);
+    let response = crate::projekte::versandschutz::senden(
+        req,
+        schutz,
+        |e| format!("request_failed: {}", netzmeldung(e)),
+        crate::llm_versand::VersandFehler::Zeitueberschreitung.alte_textform(),
+    )
+    .await?;
     let status = response.status();
     if !status.is_success() {
         // Der Antworttext des Servers wird nicht gelesen und nicht weitergegeben.

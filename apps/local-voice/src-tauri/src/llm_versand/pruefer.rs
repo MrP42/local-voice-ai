@@ -192,6 +192,10 @@ impl Versandfreigabe {
     ) -> Result<Option<tokio::sync::RwLockReadGuard<'static, ()>>, VersandFehler> {
         self.bindung(ziel, quellen)?;
         if ziel.ist_lokal() {
+            if ziel.ollama_loopback() {
+                let basis = ziel.basis_url().ok_or(VersandFehler::Transport)?;
+                return self.nachweis.ollama(basis, ziel.modell()).await;
+            }
             return Ok(None);
         }
         self.nachweis.pruefen().await.map(Some)

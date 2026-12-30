@@ -37,9 +37,7 @@ impl LlamaCounter {
         if !crate::llm_versand::Ziel::http("llama", base_url, "").ist_lokal() {
             return None;
         }
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
+        let client = crate::llm_client::lokaler_client()
             .timeout(REQUEST_TIMEOUT)
             .build()
             .ok()?;

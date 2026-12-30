@@ -2354,3 +2354,50 @@ fn the_new_settings_default_to_off_and_survive_old_files() {
     let old: crate::settings::AppSettings = serde_json::from_value(json).unwrap();
     assert!(!old.book_talk_subscription_preview);
 }
+
+#[tokio::test]
+async fn buchgespraech_herkunftsmatrix_mit_freier_frage_und_verlauf() {
+    use crate::llm_versand::{testhaken, testhilfe};
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use crate::projekte::versandschutz::TESTBESTAND;
+    use wai_projekte::Klasse;
+
+    let _wache = testhaken::wache();
+    testhaken::setze_regelwerk(|_, _, _| Ok(()));
+    let server = FakeServer::start(|_| Reply::text(500, "")).await;
+    testhaken::setze_cloud_proxy(&server.root);
+    let provider = testhilfe::anbieter("custom", "http://cloud.example/v1");
+    let (dir, _mdir, d, projekt) = crate::projekte::tests_p4::versandumgebung().await;
+    let (alt, _) = Seitenbindung::test(Klasse::Internal);
+    d.seite_zuordnen(&projekt, "page_test").await.unwrap();
+    TESTBESTAND
+        .scope((d, dir.path().to_owned()), async {
+            for (fall, seite) in [
+                (
+                    "fehlend",
+                    Seitenbindung::test_mit_id("page_fehlt", Klasse::Internal).0,
+                ),
+                (
+                    "falsch",
+                    Seitenbindung::test_mit_id("page_frei", Klasse::Internal).0,
+                ),
+                ("veraltet", alt),
+            ] {
+                let modell = ProviderModel::new(
+                    provider.clone(),
+                    String::new(),
+                    "m".into(),
+                    8192,
+                    None,
+                    None,
+                    seite,
+                );
+                let antwort = modell
+                    .complete("System", "Verlauf und Frage".into(), &|_| {})
+                    .await;
+                assert!(antwort.is_err(), "{fall}");
+                assert!(server.requests().is_empty(), "{fall}");
+            }
+        })
+        .await;
+}

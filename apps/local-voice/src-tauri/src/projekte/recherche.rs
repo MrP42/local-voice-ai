@@ -1200,6 +1200,19 @@ impl RechercheDienst {
             ));
         };
         let pr = self.projekte.projekt(id).await.map_err(|_| {
+            // Sämtliche Halte dieses Projekts verlieren ihren Beleg. Die
+            // Scheine erst außerhalb der Sperre fallen lassen.
+            let mut entwertet = Vec::new();
+            if let Ok(mut offen) = self.offen.lock() {
+                let ids: Vec<_> = offen.iter()
+                    .filter(|(_, halt)| halt.suite_projekt.as_deref() == Some(id))
+                    .map(|(kennung, _)| kennung.clone())
+                    .collect();
+                for kennung in ids {
+                    entwertet.extend(offen.remove(&kennung));
+                }
+            }
+            drop(entwertet);
             abbruch(
                 "nicht_gefunden",
                 "Das verknüpfte Suite-Projekt wurde nicht gefunden. Die Recherche wurde nicht ausgeführt.",
@@ -1658,6 +1671,9 @@ impl RechercheDienst {
                     .remove(id)
                     .ok_or_else(nicht_gefunden)?;
                 return Ok(self.abgelehnt(id, &Abbruch::Klasse { code: CODE_KLASSE }));
+            }
+            Err(a) if a.code == "nicht_gefunden" => {
+                return Ok(self.kontext_geaendert(id, 0));
             }
             Err(a) => {
                 self.protokoll("lauf", id, "fehler", a.code, 0);

@@ -528,7 +528,9 @@ async fn warm_speaker(target: WarmTarget) -> Result<(), String> {
         WarmTarget::Ollama { url, model } => {
             crate::model_lifecycle::remember_ollama(&url, &model);
             let body = serde_json::json!({ "model": model, "keep_alive": OLLAMA_KEEP_ALIVE });
-            let resp = reqwest::Client::new()
+            let resp = crate::llm_client::lokaler_client()
+                .build()
+                .expect("Loopback-Client")
                 .post(&url)
                 .json(&body)
                 .send()

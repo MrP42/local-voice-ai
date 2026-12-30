@@ -1096,3 +1096,84 @@ async fn geschuetzt_kein_netz_an_jedem_ausgang_lokal_bleibt_erlaubt() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn fish_und_lokale_clients_ohne_proxy_und_weiterleitung() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use crate::projekte::versandschutz::Nachweis;
+
+    if !ist_kind() {
+        return kind_ausfuehren(
+            module_path!(),
+            "fish_und_lokale_clients_ohne_proxy_und_weiterleitung",
+        );
+    }
+    let fremd = FakeServer::start(|_| Reply::text(200, "")).await;
+    let ziel = fremd.root.clone();
+    let lokal = FakeServer::start(move |_| Reply::redirect(&ziel)).await;
+    for var in ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
+        std::env::set_var(var, &fremd.root);
+    }
+    let url = format!("http://localhost:{}/v1", lokal.port);
+    let client = crate::llm_client::lokaler_client().build().unwrap();
+    assert_eq!(
+        client.get(&url).send().await.unwrap().status().as_u16(),
+        302
+    );
+    let (ziel, provider) = self::lokal(&url);
+    assert!(Nachweis::geschuetzt()
+        .mit(chat(&ziel, &provider))
+        .await
+        .is_err());
+    let fish = crate::managers::tts::TtsCore::for_test(lokal.port);
+    let ergebnis = Nachweis::geschuetzt()
+        .mit(fish.fish_fuer_test(lokal.port))
+        .await;
+    assert!(ergebnis.is_err());
+    assert_eq!(lokal.count("/v1/tts"), 1);
+    assert_eq!(lokal.count("/v1/chat/completions"), 1);
+    assert_eq!(fremd.requests().len(), 0);
+}
+
+#[tokio::test]
+async fn ollama_cloud_im_namen_oder_in_der_modellauskunft() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use crate::projekte::versandschutz::Nachweis;
+    let server = FakeServer::start(|_| {
+        Reply::json(
+            200,
+            serde_json::json!({
+                "remote_host": "https://ollama.com",
+                "remote_model": "modell"
+            }),
+        )
+    })
+    .await;
+    let basis = format!("{}/v1", server.root);
+    let provider = anbieter("ollama", &basis);
+    for modell in ["modell:cloud", "modell:8b-cloud", "alias"] {
+        let ziel = Ziel::http("ollama", &basis, modell);
+        assert_eq!(ziel.ist_cloud(), modell != "alias");
+        let antwort = Nachweis::geschuetzt().mit(chat(&ziel, &provider)).await;
+        assert_eq!(fehler(antwort), VersandFehler::gesperrt(grund::NUR_LOKAL));
+        assert_eq!(server.count("/v1/chat/completions"), 0);
+    }
+    assert_eq!(server.count("/api/show"), 1);
+}
+
+#[tokio::test]
+async fn uebergabefrist_bricht_vor_nutzdaten_ab() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use crate::projekte::versandschutz::{Nachweis, TESTFRIST};
+    let server = FakeServer::start(|_| Reply::text(200, "")).await;
+    let client = crate::llm_client::lokaler_client().build().unwrap();
+    let req = client
+        .post(&server.root)
+        .json(&serde_json::json!({"input":"Text"}));
+    let schutz = Nachweis::ohne().pruefen().await.unwrap();
+    let antwort = TESTFRIST
+        .scope(Duration::ZERO, http::senden(req, Some(schutz)))
+        .await;
+    assert_eq!(antwort.unwrap_err(), VersandFehler::Zeitueberschreitung);
+    assert!(server.requests().is_empty());
+}

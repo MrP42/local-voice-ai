@@ -57,7 +57,10 @@ pub(in crate::llm_versand) async fn client(
     timeout: Option<Duration>,
 ) -> Result<reqwest::Client, VersandFehler> {
     let mut weg = Weg::Standard;
-    if !ziel.ist_lokal() {
+    if !ziel
+        .basis_url()
+        .is_some_and(crate::llm_client::is_loopback_url)
+    {
         #[cfg(not(test))]
         {
             weg = crate::netz::proxy::weg_fuer_async(basis(ziel)?).await;
@@ -78,14 +81,17 @@ pub(in crate::llm_versand) fn client_mit_weg(
     timeout: Option<Duration>,
     weg: &Weg,
 ) -> Result<reqwest::Client, VersandFehler> {
-    let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+    let mut builder = if ziel
+        .basis_url()
+        .is_some_and(crate::llm_client::is_loopback_url)
+    {
+        crate::llm_client::lokaler_client()
+    } else {
+        let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+        crate::netz::proxy::anwenden(builder, weg)
+    };
     if let Some(headers) = headers {
         builder = builder.default_headers(headers);
-    }
-    if ziel.ist_lokal() {
-        builder = builder.no_proxy();
-    } else {
-        builder = crate::netz::proxy::anwenden(builder, weg);
     }
     if let Some(timeout) = timeout {
         builder = builder.timeout(timeout);
@@ -115,6 +121,19 @@ pub(super) fn netzmeldung(fehler: reqwest::Error) -> String {
     } else {
         ausgabe.meldung
     }
+}
+
+pub(super) async fn senden(
+    anfrage: reqwest::RequestBuilder,
+    schutz: Option<tokio::sync::RwLockReadGuard<'static, ()>>,
+) -> Result<reqwest::Response, VersandFehler> {
+    crate::projekte::versandschutz::senden(
+        anfrage,
+        schutz,
+        |e| sendefehler(&e),
+        VersandFehler::Zeitueberschreitung,
+    )
+    .await
 }
 
 /// Senden gescheitert: Zeit abgelaufen oder keine Verbindung. Ohne den Text des Fehlers.
@@ -225,13 +244,7 @@ pub(in crate::llm_versand) async fn chat_mit_limit(
     };
 
     let schutz = freigabe.uebergabe(ziel, quellen).await?;
-    let response = client
-        .post(&url)
-        .json(&request_body)
-        .send()
-        .await
-        .map_err(|e| Fehlschlag::Fehler(sendefehler(&e)))?;
-    drop(schutz);
+    let response = senden(client.post(&url).json(&request_body), schutz).await?;
     if !response.status().is_success() {
         return Err(Fehlschlag::Fehler(statusfehler(response).await));
     }
@@ -304,13 +317,7 @@ pub(in crate::llm_versand) async fn strom(
     apply_limits(&mut body, is_ollama(ctx.anbieter), grenzen);
 
     let schutz = freigabe.uebergabe(ziel, quellen).await?;
-    let response = client
-        .post(&url)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| Fehlschlag::Fehler(sendefehler(&e)))?;
-    drop(schutz);
+    let response = senden(client.post(&url).json(&body), schutz).await?;
     let status = response.status();
     if !status.is_success() {
         log::info!(
@@ -425,13 +432,7 @@ pub(in crate::llm_versand) async fn ohne_strom(
     let mut body = stream_request_body(ziel.modell(), nachrichten, false, local);
     apply_limits(&mut body, is_ollama(ctx.anbieter), grenzen);
     let schutz = freigabe.uebergabe(ziel, quellen).await?;
-    let response = client
-        .post(&url)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| Fehlschlag::Fehler(sendefehler(&e)))?;
-    drop(schutz);
+    let response = senden(client.post(&url).json(&body), schutz).await?;
     if !response.status().is_success() {
         return Err(Fehlschlag::Fehler(statusfehler(response).await));
     }

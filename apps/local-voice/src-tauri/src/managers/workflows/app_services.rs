@@ -37,6 +37,13 @@ pub struct AppServicesImpl {
     app: AppHandle,
 }
 
+pub(crate) async fn audioauftrag<T>(lauf: impl std::future::Future<Output = T>) -> T {
+    crate::projekte::versandschutz::Nachweis::auftrag()
+        .mit_freitext()
+        .mit(lauf)
+        .await
+}
+
 impl AppServicesImpl {
     pub fn new(app: &AppHandle) -> Self {
         Self { app: app.clone() }
@@ -168,7 +175,10 @@ impl AppServices for AppServicesImpl {
                 ServiceError::NotAvailable("Die Sprachausgabe ist nicht bereit.".to_string())
             })?;
         let out_text = out.to_string_lossy().to_string();
-        let result = run_cancellable(cancel, tts.speak_to_file(text, &out_text, None));
+        let result = run_cancellable(
+            cancel,
+            audioauftrag(tts.speak_to_file(text, &out_text, None)),
+        );
         if result.is_none() {
             // Das Future ist gefallen; der Sprachserver soll auch aufhoeren.
             tts.cancel_export();

@@ -34,8 +34,13 @@ pub(in crate::llm_versand) async fn liste(
         .uebergabe(ziel, quellen)
         .await
         .map_err(|fehler| fehler.to_string())?;
-    let response = client.get(&url).send().await.map_err(netzmeldung)?;
-    drop(schutz);
+    let response = crate::projekte::versandschutz::senden(
+        client.get(&url),
+        schutz,
+        netzmeldung,
+        crate::llm_versand::VersandFehler::Zeitueberschreitung.alte_textform(),
+    )
+    .await?;
     antwort_lesen(response).await
 }
 

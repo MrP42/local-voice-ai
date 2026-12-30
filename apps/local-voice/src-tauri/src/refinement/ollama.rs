@@ -76,8 +76,7 @@ struct CandidateResponse {
 
 impl OllamaRefiner {
     pub(crate) fn new(settings: &AppSettings) -> Self {
-        let client = reqwest::Client::builder()
-            .no_proxy()
+        let client = crate::llm_client::lokaler_client()
             .connect_timeout(Duration::from_millis(750))
             .build()
             .ok();
@@ -177,6 +176,8 @@ impl OllamaRefiner {
 
     async fn generate(&self, model: &str, transcript: &str) -> Option<String> {
         let client = self.client.as_ref()?;
+        let nachweis = crate::projekte::versandschutz::Nachweis::auftrag();
+        let schutz = nachweis.ollama(&self.base_url, model).await.ok()?;
         crate::model_lifecycle::remember_ollama(&self.base_url, model);
         let request = GenerateRequest {
             model,
@@ -189,10 +190,10 @@ impl OllamaRefiner {
                 seed: REFINEMENT_SEED,
             },
         };
-        let response = client
+        let req = client
             .post(format!("{}/api/generate", self.base_url))
-            .json(&request)
-            .send()
+            .json(&request);
+        let response = crate::projekte::versandschutz::senden(req, schutz, |_| (), ())
             .await
             .ok()?;
         if !response.status().is_success() {

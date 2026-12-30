@@ -49,7 +49,7 @@ thread_local! {
 }
 
 /// Setzt beim Fallenlassen alle Haken dieses Threads zurück.
-pub(in crate::llm_versand) struct Wache;
+pub(crate) struct Wache;
 
 impl Drop for Wache {
     fn drop(&mut self) {
@@ -58,12 +58,12 @@ impl Drop for Wache {
 }
 
 /// Am Anfang eines Tests, der Haken setzt: `let _wache = testhaken::wache();`.
-pub(in crate::llm_versand) fn wache() -> Wache {
+pub(crate) fn wache() -> Wache {
     HAKEN.with(|haken| *haken.borrow_mut() = Haken::default());
     Wache
 }
 
-pub(in crate::llm_versand) fn setze_regelwerk(
+pub(crate) fn setze_regelwerk(
     haken: impl Fn(&'static str, &PostProcessProvider, &str) -> Result<(), String> + 'static,
 ) {
     HAKEN.with(|h| h.borrow_mut().regelwerk = Some(Rc::new(haken)));
@@ -83,7 +83,7 @@ pub(in crate::llm_versand) fn setze_aktualisierer(haken: impl Fn() -> bool + 'st
     HAKEN.with(|h| h.borrow_mut().aktualisierer = Some(Rc::new(haken)));
 }
 
-pub(in crate::llm_versand) fn setze_cloud_proxy(adresse: &str) {
+pub(crate) fn setze_cloud_proxy(adresse: &str) {
     HAKEN.with(|h| h.borrow_mut().cloud_proxy = Some(adresse.to_owned()));
 }
 

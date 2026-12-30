@@ -727,7 +727,8 @@ impl TalkModel for ProviderModel {
                 on_delta,
                 &limits,
             );
-            let call = self.seite.nachweis().mit(call);
+            // Jede Anfrage enthält die freie Frage und ggf. früheren Dialog.
+            let call = self.seite.nachweis().mit_freitext().mit(call);
             // Der CLI-Pfad gibt den Text erst nach der Prüfung an `on_delta`.
             if !self.switch_on() {
                 return Err(TalkError::new(CODE_CANCELLED));

@@ -411,7 +411,9 @@ impl TtsCore {
             generation: AtomicU64::new(0),
             cancelled: Mutex::new(Arc::new(AtomicBool::new(false))),
             last_used: Mutex::new(Instant::now()),
-            http: reqwest::Client::new(),
+            http: crate::llm_client::lokaler_client()
+                .build()
+                .expect("Loopback-Client"),
             player,
             seed: Mutex::new(42),
             max_chars: Mutex::new(5000),
@@ -693,10 +695,10 @@ impl TtsCore {
                 // Ein Anbieter hört auf das Abbruch-Flag auch mitten im Satz.
                 EngineImpl::Provider(p) => {
                     let synthese = p.synthesize_voiced(text, voice, cancel);
+                    let ergebnis = stimmnachweis(pruefung).mit(synthese).await;
                     if p.bleibt_auf_dem_rechner() {
-                        synthese.await
+                        ergebnis
                     } else {
-                        let ergebnis = stimmnachweis(pruefung).mit(synthese).await;
                         if let (Some(p), Err(e)) = (pruefung, &ergebnis) {
                             if e.starts_with(crate::projekte::tor::CODE_KLASSE) {
                                 p.sperren();
@@ -2007,6 +2009,11 @@ impl TtsCore {
     }
 
     #[cfg(test)]
+    pub(crate) async fn fish_fuer_test(&self, port: u16) -> Result<Vec<u8>, String> {
+        self.fetch_wav(port, 42, "Text", None).await
+    }
+
+    #[cfg(test)]
     pub fn for_test(port: u16) -> Self {
         let core = Self::new(Arc::new(player::CountingPlayer(std::sync::Mutex::new(0))));
         *core.port.lock().unwrap() = port;
@@ -2187,6 +2194,234 @@ impl std::io::Seek for SharedWavBuffer {
 enum ExportSink {
     File(hound::WavWriter<std::io::BufWriter<std::fs::File>>),
     Memory(hound::WavWriter<SharedWavBuffer>),
+}
+
+fn export_zwischen(out_path: &str) -> Result<tempfile::NamedTempFile, String> {
+    let dir = std::path::Path::new(out_path)
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    tempfile::NamedTempFile::new_in(dir).map_err(|e| format!("could not write {out_path}: {e}"))
+}
+
+fn audio_speichern(out_path: &str, bytes: &[u8]) -> Result<(), String> {
+    let mut zwischen = export_zwischen(out_path)?;
+    std::io::Write::write_all(&mut zwischen, bytes)
+        .map_err(|e| format!("could not write {out_path}: {e}"))?;
+    zwischen
+        .persist(out_path)
+        .map_err(|e| format!("could not write {out_path}: {}", e.error))?;
+    Ok(())
+}
+
+struct Exportauftrag<'a> {
+    manager: Option<&'a TtsManager>,
+    raw: &'a str,
+    utterances: &'a [Utterance],
+    out_path: &'a str,
+    pruefung: Option<&'a StimmPruefung>,
+    as_mp3: bool,
+    bitrate: u32,
+    engine_started: bool,
+    cancel: Arc<AtomicBool>,
+}
+
+struct ExportErgebnis {
+    seed: i64,
+    written: usize,
+    marks: Vec<(String, Option<String>, usize, usize)>,
+    last_spec: Option<hound::WavSpec>,
+}
+
+impl TtsCore {
+    async fn export_datei(&self, auftrag: Exportauftrag<'_>) -> Result<ExportErgebnis, String> {
+        let Exportauftrag {
+            manager,
+            raw,
+            utterances,
+            out_path,
+            pruefung,
+            as_mp3,
+            bitrate,
+            mut engine_started,
+            cancel,
+        } = auftrag;
+        let mut port = *self.port.lock().unwrap();
+        let seed = *self.seed.lock().unwrap();
+        let max_chars = *self.max_chars.lock().unwrap();
+        let total = utterances.len() as u32;
+        // Bei MP3 entsteht die WAV im Speicher und wird am Ende EINMAL
+        // kodiert; bei WAV (und dem als WAV behandelten Opus) läuft der Ton
+        // wie bisher direkt in die Datei.
+        let buffer = as_mp3.then(SharedWavBuffer::default);
+        let mut zwischen = export_zwischen(out_path)?;
+        let mut writer: Option<ExportSink> = None;
+        let mut written = 0usize;
+        // Noch nicht geschriebene Stille und die `spec`, mit der sie
+        // geschrieben werden muss (steht erst mit dem ersten Teilstueck fest).
+        let mut pending_silence_ms = 0u32;
+        let mut last_spec: Option<hound::WavSpec> = None;
+        // Lage jedes Satzes in der Datei, zunaechst in geschriebenen Werten:
+        // die Abtastrate steht erst mit dem ersten Teilstueck fest.
+        let mut marks: Vec<(String, Option<String>, usize, usize)> = Vec::new();
+        let flow = *self.flow.lock().unwrap();
+        let paragraphs = utterance_paragraph_ends(raw.trim(), utterances);
+        for (index, (sentence, voice)) in utterances.iter().enumerate() {
+            if cancel.load(Ordering::Acquire) {
+                if let Some(manager) = manager {
+                    manager.emit_export_progress(index as u32, total, true);
+                }
+                return Err("abgebrochen".to_string());
+            }
+            let Some(part) = protocol::prepare_text(sentence, max_chars) else {
+                continue;
+            };
+            let mut segment_start = None;
+            // Pausen werden vor `fetch_wav` herausgeloest: der Server sieht
+            // sie nie und kann sie deshalb auch nicht vorlesen. Die Stille
+            // schreiben wir selbst als Nullsamples in den Writer.
+            for speech_part in protocol::split_pauses(&part.text) {
+                let text = match speech_part {
+                    protocol::SpeechPart::Silence(ms) => {
+                        // Der Writer entsteht erst mit der `spec` des ersten
+                        // gesprochenen Stuecks — eine Pause davor wird
+                        // aufgehoben und gleich nach dem Anlegen geschrieben.
+                        pending_silence_ms += ms;
+                        continue;
+                    }
+                    protocol::SpeechPart::Speak(text) => text,
+                };
+                let bytes = match self
+                    .fetch_wav_geschuetzt(
+                        port,
+                        seed,
+                        &text,
+                        voice.as_deref(),
+                        Some(&cancel),
+                        &Schutz::leer(),
+                        pruefung,
+                    )
+                    .await
+                {
+                    Ok(bytes) => bytes,
+                    // Die Vorpruefung sagte "alles im Cache", der Abruf sagt
+                    // etwas anderes — ein verdraengter Eintrag, ein geleerter
+                    // Ordner. Dann eben doch starten, statt den Export mit
+                    // einem Fehler abzubrechen.
+                    Err(error)
+                        if !engine_started
+                            && !error.starts_with(crate::projekte::tor::CODE_KLASSE) =>
+                    {
+                        log::warn!(
+                            "export: Cache-Fehlschlag trotz Vorpruefung — Engine wird nachtraeglich gestartet"
+                        );
+                        let engine = self.engine_fuer(pruefung).await?;
+                        stimmnachweis(pruefung)
+                            .mit(manager.ok_or(error)?.ensure_engine(engine))
+                            .await?;
+                        engine_started = true;
+                        port = *self.port.lock().unwrap();
+                        self.fetch_wav_geschuetzt(
+                            port,
+                            seed,
+                            &text,
+                            voice.as_deref(),
+                            Some(&cancel),
+                            &Schutz::leer(),
+                            pruefung,
+                        )
+                        .await?
+                    }
+                    Err(error) => return Err(error),
+                };
+                // Dieselbe Aufbereitung wie beim Hoeren — die Datei soll
+                // klingen wie das, was man vorher gehoert hat.
+                let strength = *self.enhance.lock().unwrap();
+                let bytes = prepare_sentence_audio(bytes, strength, flow);
+                // Derselbe Ausgleich wie beim Hören: eine exportierte Datei
+                // mit wechselnden Stimmen soll nicht lauter und leiser werden.
+                let gain = self.playback_gain(voice.as_deref(), &bytes);
+                let mut reader = hound::WavReader::new(std::io::Cursor::new(bytes))
+                    .map_err(|e| format!("Teilstueck nicht lesbar: {e}"))?;
+                let spec = reader.spec();
+                if writer.is_none() {
+                    writer = Some(match &buffer {
+                        Some(buffer) => ExportSink::Memory(
+                            hound::WavWriter::new(buffer.clone(), spec)
+                                .map_err(|e| format!("could not write {out_path}: {e}"))?,
+                        ),
+                        None => ExportSink::File(
+                            hound::WavWriter::new(
+                                std::io::BufWriter::new(
+                                    zwischen
+                                        .as_file()
+                                        .try_clone()
+                                        .map_err(|e| format!("could not write {out_path}: {e}"))?,
+                                ),
+                                spec,
+                            )
+                            .map_err(|e| format!("could not write {out_path}: {e}"))?,
+                        ),
+                    });
+                }
+                let sink = writer.as_mut().expect("writer exists");
+                let start =
+                    sink.write_piece(&mut reader, gain, pending_silence_ms, &mut written)?;
+                pending_silence_ms = 0;
+                segment_start.get_or_insert(start);
+                last_spec = Some(spec);
+            }
+            marks.push((
+                sentence.clone(),
+                voice.clone(),
+                segment_start.unwrap_or(written),
+                written,
+            ));
+            // Absatzende: die Stille kommt vor das nächste Stück (oder ans
+            // Textende) und gehört damit nicht mehr zu diesem Satz.
+            if paragraphs.get(index).copied().unwrap_or(false) {
+                pending_silence_ms += paragraph_extra_ms(flow);
+            }
+            if let Some(manager) = manager {
+                manager.emit_export_progress(index as u32 + 1, total, false);
+            }
+        }
+        // Pause am Textende: mit der `spec` des letzten Teilstuecks.
+        if pending_silence_ms > 0 {
+            if let (Some(sink), Some(spec)) = (writer.as_mut(), last_spec) {
+                let count =
+                    silence_sample_count(pending_silence_ms, spec.sample_rate, spec.channels);
+                for _ in 0..count {
+                    sink.write_sample(0i16)
+                        .map_err(|e| format!("could not write {out_path}: {e}"))?;
+                    written += 1;
+                }
+            }
+        }
+        writer
+            .ok_or_else(|| "nichts zu schreiben".to_string())?
+            .finalize()
+            .map_err(|e| format!("could not finish {out_path}: {e}"))?;
+        if let Some(buffer) = buffer {
+            let mp3 = encode::wav_to_mp3(&buffer.take(), bitrate)?;
+            std::io::Write::write_all(&mut zwischen, &mp3)
+                .map_err(|e| format!("could not write {out_path}: {e}"))?;
+        }
+        let _slot = manager.map(|m| m.export_cancel.lock().unwrap());
+        if cancel.load(Ordering::Acquire) {
+            return Err("abgebrochen".to_string());
+        }
+        zwischen
+            .persist(out_path)
+            .map_err(|e| format!("could not write {out_path}: {}", e.error))?;
+        *self.last_used.lock().unwrap() = Instant::now();
+        Ok(ExportErgebnis {
+            seed,
+            written,
+            marks,
+            last_spec,
+        })
+    }
 }
 
 fn export_timing(
@@ -4616,7 +4851,7 @@ impl TtsManager {
         if !protocol::looks_like_audio(&audio, &format) {
             return Err(format!("TTS response is not valid {format} audio"));
         }
-        std::fs::write(out_path, &audio).map_err(|e| format!("could not write {out_path}: {e}"))?;
+        audio_speichern(out_path, &audio)?;
         *self.core.last_used.lock().unwrap() = Instant::now();
         Ok(audio.len())
     }
@@ -4740,7 +4975,7 @@ impl TtsManager {
             .core
             .fetch_wav(port, seed, &prepared.text, None)
             .await?;
-        std::fs::write(out_path, &wav).map_err(|e| format!("could not write {out_path}: {e}"))?;
+        audio_speichern(out_path, &wav)?;
         *self.core.last_used.lock().unwrap() = Instant::now();
         Ok(wav.len())
     }
@@ -5169,7 +5404,7 @@ impl TtsManager {
         // das Vorlesen seit jeher (`ensure_server_for`); nur der Export ging
         // bisher jedes Mal ueber die Engine.
         let engine = self.core.engine_fuer(pruefung).await?;
-        let mut engine_started = !self.export_fully_cached(&utterances, max_chars)
+        let engine_started = !self.export_fully_cached(&utterances, max_chars)
             || (pruefung.is_some() && !self.core.playback_cached(&engine, &utterances, 0));
         if engine_started {
             stimmnachweis(pruefung)
@@ -5179,9 +5414,6 @@ impl TtsManager {
             log::info!("export served entirely from cache — no engine needed");
         }
         self.bind_seed_voice().await;
-        let mut port = *self.core.port.lock().unwrap();
-        let seed = *self.core.seed.lock().unwrap();
-
         // Eigenes Abbruch-Flag je Lauf; ein neuer Export storniert den alten.
         let cancel = Arc::new(AtomicBool::new(false));
         {
@@ -5192,156 +5424,28 @@ impl TtsManager {
         let total = utterances.len() as u32;
         self.emit_export_progress(0, total, false);
 
-        // Bei MP3 entsteht die WAV im Speicher und wird am Ende EINMAL
-        // kodiert; bei WAV (und dem als WAV behandelten Opus) läuft der Ton
-        // wie bisher direkt in die Datei.
-        let buffer = as_mp3.then(SharedWavBuffer::default);
-        let mut writer: Option<ExportSink> = None;
-        let mut written = 0usize;
-        // Noch nicht geschriebene Stille und die `spec`, mit der sie
-        // geschrieben werden muss (steht erst mit dem ersten Teilstueck fest).
-        let mut pending_silence_ms = 0u32;
-        let mut last_spec: Option<hound::WavSpec> = None;
-        // Lage jedes Satzes in der Datei, zunaechst in geschriebenen Werten:
-        // die Abtastrate steht erst mit dem ersten Teilstueck fest.
-        let mut marks: Vec<(String, Option<String>, usize, usize)> = Vec::new();
-        let flow = *self.core.flow.lock().unwrap();
-        let paragraphs = utterance_paragraph_ends(raw.trim(), &utterances);
-        for (index, (sentence, voice)) in utterances.iter().enumerate() {
-            if cancel.load(Ordering::Acquire) {
-                // Halbe Datei ist schlimmer als keine: sie sieht fertig aus.
-                drop(writer);
-                let _ = std::fs::remove_file(out_path);
-                self.emit_export_progress(index as u32, total, true);
-                return Err("abgebrochen".to_string());
-            }
-            let Some(part) = protocol::prepare_text(sentence, max_chars) else {
-                continue;
-            };
-            let mut segment_start = None;
-            // Pausen werden vor `fetch_wav` herausgeloest: der Server sieht
-            // sie nie und kann sie deshalb auch nicht vorlesen. Die Stille
-            // schreiben wir selbst als Nullsamples in den Writer.
-            for speech_part in protocol::split_pauses(&part.text) {
-                let text = match speech_part {
-                    protocol::SpeechPart::Silence(ms) => {
-                        // Der Writer entsteht erst mit der `spec` des ersten
-                        // gesprochenen Stuecks — eine Pause davor wird
-                        // aufgehoben und gleich nach dem Anlegen geschrieben.
-                        pending_silence_ms += ms;
-                        continue;
-                    }
-                    protocol::SpeechPart::Speak(text) => text,
-                };
-                let bytes = match self
-                    .core
-                    .fetch_wav_geschuetzt(
-                        port,
-                        seed,
-                        &text,
-                        voice.as_deref(),
-                        Some(&cancel),
-                        &Schutz::leer(),
-                        pruefung,
-                    )
-                    .await
-                {
-                    Ok(bytes) => bytes,
-                    // Die Vorpruefung sagte "alles im Cache", der Abruf sagt
-                    // etwas anderes — ein verdraengter Eintrag, ein geleerter
-                    // Ordner. Dann eben doch starten, statt den Export mit
-                    // einem Fehler abzubrechen.
-                    Err(error)
-                        if !engine_started
-                            && !error.starts_with(crate::projekte::tor::CODE_KLASSE) =>
-                    {
-                        log::warn!(
-                            "export: Cache-Fehlschlag trotz Vorpruefung — Engine wird nachtraeglich gestartet"
-                        );
-                        let engine = self.core.engine_fuer(pruefung).await?;
-                        stimmnachweis(pruefung)
-                            .mit(self.ensure_engine(engine))
-                            .await?;
-                        engine_started = true;
-                        port = *self.core.port.lock().unwrap();
-                        self.core
-                            .fetch_wav_geschuetzt(
-                                port,
-                                seed,
-                                &text,
-                                voice.as_deref(),
-                                Some(&cancel),
-                                &Schutz::leer(),
-                                pruefung,
-                            )
-                            .await?
-                    }
-                    Err(error) => return Err(error),
-                };
-                // Dieselbe Aufbereitung wie beim Hoeren — die Datei soll
-                // klingen wie das, was man vorher gehoert hat.
-                let strength = *self.core.enhance.lock().unwrap();
-                let bytes = prepare_sentence_audio(bytes, strength, flow);
-                // Derselbe Ausgleich wie beim Hören: eine exportierte Datei
-                // mit wechselnden Stimmen soll nicht lauter und leiser werden.
-                let gain = self.core.playback_gain(voice.as_deref(), &bytes);
-                let mut reader = hound::WavReader::new(std::io::Cursor::new(bytes))
-                    .map_err(|e| format!("Teilstueck nicht lesbar: {e}"))?;
-                let spec = reader.spec();
-                if writer.is_none() {
-                    writer = Some(match &buffer {
-                        Some(buffer) => ExportSink::Memory(
-                            hound::WavWriter::new(buffer.clone(), spec)
-                                .map_err(|e| format!("could not write {out_path}: {e}"))?,
-                        ),
-                        None => ExportSink::File(
-                            hound::WavWriter::create(out_path, spec)
-                                .map_err(|e| format!("could not write {out_path}: {e}"))?,
-                        ),
-                    });
-                }
-                let sink = writer.as_mut().expect("writer exists");
-                let start =
-                    sink.write_piece(&mut reader, gain, pending_silence_ms, &mut written)?;
-                pending_silence_ms = 0;
-                segment_start.get_or_insert(start);
-                last_spec = Some(spec);
-            }
-            marks.push((
-                sentence.clone(),
-                self.note_voice(voice.as_deref()),
-                segment_start.unwrap_or(written),
-                written,
-            ));
-            // Absatzende: die Stille kommt vor das nächste Stück (oder ans
-            // Textende) und gehört damit nicht mehr zu diesem Satz.
-            if paragraphs.get(index).copied().unwrap_or(false) {
-                pending_silence_ms += paragraph_extra_ms(flow);
-            }
-            self.emit_export_progress(index as u32 + 1, total, false);
+        let ExportErgebnis {
+            seed,
+            written,
+            mut marks,
+            last_spec,
+        } = self
+            .core
+            .export_datei(Exportauftrag {
+                manager: Some(self),
+                raw,
+                utterances: &utterances,
+                out_path,
+                pruefung,
+                as_mp3,
+                bitrate,
+                engine_started,
+                cancel,
+            })
+            .await?;
+        for (_, voice, _, _) in &mut marks {
+            *voice = self.note_voice(voice.as_deref());
         }
-        // Pause am Textende: mit der `spec` des letzten Teilstuecks.
-        if pending_silence_ms > 0 {
-            if let (Some(sink), Some(spec)) = (writer.as_mut(), last_spec) {
-                let count =
-                    silence_sample_count(pending_silence_ms, spec.sample_rate, spec.channels);
-                for _ in 0..count {
-                    sink.write_sample(0i16)
-                        .map_err(|e| format!("could not write {out_path}: {e}"))?;
-                    written += 1;
-                }
-            }
-        }
-        writer
-            .ok_or_else(|| "nichts zu schreiben".to_string())?
-            .finalize()
-            .map_err(|e| format!("could not finish {out_path}: {e}"))?;
-        if let Some(buffer) = buffer {
-            let mp3 = encode::wav_to_mp3(&buffer.take(), bitrate)?;
-            std::fs::write(out_path, mp3)
-                .map_err(|e| format!("could not write {out_path}: {e}"))?;
-        }
-        *self.core.last_used.lock().unwrap() = Instant::now();
         // Herkunft neben die Aufnahme legen: aus welchem Text sie entstand
         // und wer sie gesprochen hat. Ohne das ist eine spaetere Korrektur
         // eine Suche im Gedaechtnis.
@@ -8605,6 +8709,92 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
                 "mock|B|Satz drei."
             ])
         );
+    }
+
+    #[tokio::test]
+    async fn kompletter_export_ersetzt_nur_nach_erfolg() {
+        use crate::projekte::versandschutz::TESTBESTAND;
+        use providers::{
+            policy::{license_fingerprint, LiveApprovals, TtsProvidersSettings},
+            test_http::{speech_reply, FakeServer},
+            OpenAiSpeechConfig, OpenAiSpeechProvider, TtsProvider,
+        };
+        use wai_projekte::Klasse;
+        for as_mp3 in [false, true] {
+            let (dir, _mdir, d, projekt) = crate::projekte::tests_p4::versandumgebung().await;
+            let name = if as_mp3 { "ziel.mp3" } else { "ziel.wav" };
+            let ziel = dir.path().join(name);
+            let out_path = ziel.to_str().unwrap();
+            let utterances = single_voice(vec!["Erster Satz.".into(), "Zweiter Satz.".into()]);
+            let server = FakeServer::start(|req| speech_reply(req, Duration::ZERO)).await;
+            let provider = OpenAiSpeechProvider::new(OpenAiSpeechConfig {
+                base_url: format!("{}/v1", server.root),
+                model: "test-modell-cloud".into(),
+                ..Default::default()
+            });
+            let id = provider.descriptor().id;
+            let mut settings = TtsProvidersSettings::default();
+            settings.set_enabled(&id, true);
+            settings.record_ack(
+                &id,
+                &license_fingerprint(&provider.descriptor(), &provider.use_subject()),
+                "2026-10-26T00:00:00Z",
+            );
+            let registry = Arc::new(providers::registry::ProviderRegistry::new());
+            registry.register(Arc::new(provider)).unwrap();
+            let engine = providers::pipeline::ProviderEngine::new(
+                registry,
+                &id,
+                None,
+                LiveApprovals::new(settings),
+            );
+            let core = test_core();
+            core.set_provider_engine(engine);
+            let export = |cancel| {
+                core.export_datei(Exportauftrag {
+                    manager: None,
+                    raw: "Erster Satz. Zweiter Satz.",
+                    utterances: &utterances,
+                    out_path,
+                    pruefung: None,
+                    as_mp3,
+                    bitrate: 128,
+                    engine_started: true,
+                    cancel,
+                })
+            };
+            let cancel = || Arc::new(AtomicBool::new(false));
+            let bestand = || std::fs::read_dir(dir.path()).unwrap().count();
+            std::fs::write(&ziel, b"alt").unwrap();
+            let vorher = bestand();
+            TESTBESTAND
+                .scope((d.clone(), dir.path().to_owned()), async {
+                    let ergebnis = export(cancel()).await.unwrap();
+                    assert!(ergebnis.written > 0);
+                    assert_eq!(ergebnis.marks.len(), 2);
+                    assert_ne!(std::fs::read(&ziel).unwrap().as_slice(), b"alt");
+                    assert_eq!(bestand(), vorher);
+                    std::fs::write(&ziel, b"alt").unwrap();
+                    let abbruch = Arc::new(AtomicBool::new(true));
+                    assert!(export(abbruch).await.is_err());
+                    assert_eq!(std::fs::read(&ziel).unwrap().as_slice(), b"alt");
+                    assert_eq!(bestand(), vorher);
+                    let (seite, _) =
+                        crate::projekte::zustand::Seitenbindung::test(Klasse::Internal);
+                    let nachweis = seite.nachweis();
+                    assert_eq!(server.count("/v1/audio/speech"), 2);
+                    *core.wav_cache.lock().unwrap() = WavCache::new();
+                    core.fetch_wav(8080, 42, "Erster Satz.", None)
+                        .await
+                        .unwrap();
+                    d.seite_zuordnen(&projekt, "page_test").await.unwrap();
+                    assert!(nachweis.mit(export(cancel())).await.is_err());
+                    assert_eq!(server.count("/v1/audio/speech"), 3);
+                    assert_eq!(std::fs::read(&ziel).unwrap().as_slice(), b"alt");
+                    assert_eq!(bestand(), vorher);
+                })
+                .await;
+        }
     }
 
     #[tokio::test]

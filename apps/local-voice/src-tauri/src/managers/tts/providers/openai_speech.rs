@@ -666,16 +666,13 @@ impl OpenAiSpeechProvider {
 
     fn build_setup(cfg: &OpenAiSpeechConfig, weg: &Weg) -> Result<Setup, TtsError> {
         let parsed = cfg.parse()?;
-        let mut builder = reqwest::Client::builder()
-            // Keine Umleitungen: der Text darf nur dorthin, wo die Konfiguration hinzeigt.
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(3));
-        if parsed.loopback {
-            // Lokale Server nie über einen Proxy ansprechen (der sähe den Text).
-            builder = builder.no_proxy();
+        let builder = if parsed.loopback {
+            crate::llm_client::lokaler_client()
         } else {
-            builder = anwenden(builder, weg);
+            let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+            anwenden(client, weg)
         }
+        .connect_timeout(Duration::from_secs(3));
         let client = builder
             .build()
             .map_err(|_| TtsError::backend("HTTP-Client nicht erstellbar"))?;
@@ -808,6 +805,20 @@ impl OpenAiSpeechProvider {
         Ok(req.header(AUTHORIZATION, value))
     }
 
+    async fn senden(
+        &self,
+        req: reqwest::RequestBuilder,
+        schutz: Option<tokio::sync::RwLockReadGuard<'static, ()>>,
+    ) -> Result<reqwest::Response, TtsError> {
+        crate::projekte::versandschutz::senden(
+            req,
+            schutz,
+            |e| self.send_error(e),
+            TtsError::network("Der Sprachserver antwortet nicht innerhalb der Frist"),
+        )
+        .await
+    }
+
     fn send_error(&self, e: reqwest::Error) -> TtsError {
         if e.is_timeout() {
             TtsError::network("Der Sprachserver antwortet nicht innerhalb der Frist")
@@ -858,8 +869,7 @@ impl OpenAiSpeechProvider {
             req = req.json(b);
         }
         let schutz = netzschutz(&self.setup()?.base).await?;
-        let mut resp = req.send().await.map_err(|e| self.send_error(e))?;
-        drop(schutz);
+        let mut resp = self.senden(req, schutz).await?;
         let status = resp.status().as_u16();
         let bytes = Self::read_limited(&mut resp, JSON_BODY_CAP).await?;
         Ok(HttpReply {
@@ -928,9 +938,27 @@ impl OpenAiSpeechProvider {
             body["voice"] = json!(v);
         }
         let req = self.with_auth(self.client().await?.post(&url).json(&body))?;
-        let schutz = netzschutz(&self.setup()?.base).await?;
-        let resp = req.send().await.map_err(|e| self.send_error(e))?;
-        drop(schutz);
+        let basis = &self.setup()?.base;
+        let modell = self.cfg.model.trim();
+        let mut schutz = netzschutz(basis).await?;
+        if schutz.is_none() {
+            let nachweis = crate::projekte::versandschutz::Nachweis::auftrag();
+            let ollama = self.cfg.id == super::ollama_speech::OLLAMA_ID || basis.contains(":11434");
+            if ollama {
+                schutz = nachweis
+                    .ollama(basis, modell)
+                    .await
+                    .map_err(|_| TtsError::netzstimme_gesperrt())?;
+            } else if crate::llm_client::cloud_modell(modell) {
+                schutz = Some(
+                    nachweis
+                        .pruefen()
+                        .await
+                        .map_err(|_| TtsError::netzstimme_gesperrt())?,
+                );
+            }
+        }
+        let resp = self.senden(req, schutz).await?;
         if !resp.status().is_success() {
             return Err(self.map_status(resp).await);
         }
@@ -1420,9 +1448,8 @@ mod tests {
     async fn openai_und_registry_sperren_clip_stream_und_stimmenliste() {
         use crate::projekte::versandschutz::Nachweis;
         let server = speech_server().await;
-        // Reservierte Adresse: Ohne Sperre käme ein Netzfehler, kein PrivacyBlocked.
         let fern = OpenAiSpeechConfig {
-            base_url: "http://sprachserver.invalid/v1".into(),
+            base_url: format!("{}/v1", server.root),
             allow_remote: true,
             ..cfg_for(&server)
         };
@@ -1430,33 +1457,37 @@ mod tests {
         let provider = OpenAiSpeechProvider::new(fern);
         let registry = super::super::registry::ProviderRegistry::new();
         registry.register(Arc::new(provider)).unwrap();
-        Nachweis::geschuetzt()
-            .mit(async {
-                let err = registry
-                    .synthesize(&id, "clip", "Text", &opts())
-                    .await
-                    .unwrap_err();
-                assert_eq!(err.kind, TtsErrorKind::PrivacyBlocked);
-                assert!(!err.retryable);
-                let (tx, _rx) = mpsc::channel(8);
-                let err = registry
-                    .stream_synthesize(&id, "stream", "Text", &pcm_opts(), tx)
-                    .await
-                    .unwrap_err();
-                assert_eq!(err.kind, TtsErrorKind::PrivacyBlocked);
-                let p = registry.get(&id).unwrap();
-                assert_eq!(
-                    p.list_voices(None).await.unwrap_err().kind,
-                    TtsErrorKind::PrivacyBlocked
-                );
-                assert!(!p.health_check().await.available);
-                let err = p
-                    .synthesize("Text", &opts(), &CancelToken::detached())
-                    .await
-                    .unwrap_err();
-                assert_eq!(err.kind, TtsErrorKind::PrivacyBlocked);
-            })
+        TESTSERVER_IM_NETZ
+            .scope(
+                (),
+                Nachweis::geschuetzt().mit(async {
+                    let err = registry
+                        .synthesize(&id, "clip", "Text", &opts())
+                        .await
+                        .unwrap_err();
+                    assert_eq!(err.kind, TtsErrorKind::PrivacyBlocked);
+                    assert!(!err.retryable);
+                    let (tx, _rx) = mpsc::channel(8);
+                    let err = registry
+                        .stream_synthesize(&id, "stream", "Text", &pcm_opts(), tx)
+                        .await
+                        .unwrap_err();
+                    assert_eq!(err.kind, TtsErrorKind::PrivacyBlocked);
+                    let p = registry.get(&id).unwrap();
+                    assert_eq!(
+                        p.list_voices(None).await.unwrap_err().kind,
+                        TtsErrorKind::PrivacyBlocked
+                    );
+                    assert!(!p.health_check().await.available);
+                    let err = p
+                        .synthesize("Text", &opts(), &CancelToken::detached())
+                        .await
+                        .unwrap_err();
+                    assert_eq!(err.kind, TtsErrorKind::PrivacyBlocked);
+                }),
+            )
             .await;
+        assert!(server.requests().is_empty());
         let lokal = super::super::registry::ProviderRegistry::new();
         let provider = OpenAiSpeechProvider::new(cfg_for(&server));
         lokal.register(Arc::new(provider)).unwrap();

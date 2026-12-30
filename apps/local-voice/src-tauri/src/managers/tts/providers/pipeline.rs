@@ -209,6 +209,7 @@ impl ProviderEngine {
     pub fn bleibt_auf_dem_rechner(&self) -> bool {
         self.is_local()
             || self.provider.is_some()
+                && !crate::llm_client::cloud_modell(&self.subject.model)
                 && self
                     .subject
                     .base_url

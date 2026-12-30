@@ -63,3 +63,17 @@ async fn vor_uebergabe() -> Result<Option<Schutz>, RechercheFehler> {
         Err(_) => Ok(None),
     }
 }
+
+/// Die GET-Anfragen dieser Version von reqwest haben keinen Nutzdatenstrom,
+/// der die Übernahme signalisieren könnte. Bei aktivem Schutz ist auch das
+/// Warten auf die Antwortheader begrenzt.
+async fn uebergabe<T>(lauf: impl std::future::Future<Output = T>) -> Result<T, RechercheFehler> {
+    let Some(schutz) = vor_uebergabe().await? else {
+        return Ok(lauf.await);
+    };
+    let ergebnis = tokio::time::timeout(std::time::Duration::from_secs(5), lauf)
+        .await
+        .map_err(|_| RechercheFehler::Zeitueberschreitung)?;
+    drop(schutz);
+    Ok(ergebnis)
+}

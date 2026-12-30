@@ -7,7 +7,7 @@
 //! Prüfung `contains("localhost")` ersetzt nichts mehr; das `Ziel` leitet die Art aus dem Host
 //! ab), und keine Antworttexte in Fehlern.
 
-use super::http::{client, sendefehler, statusfehler};
+use super::http::{client, senden, statusfehler};
 use super::{Fehlschlag, Versuch};
 use crate::llm_versand::fehler::VersandFehler;
 use crate::llm_versand::pruefer::Versandfreigabe;
@@ -39,13 +39,7 @@ pub(in crate::llm_versand) async fn nativ(
     let client = client(ziel, None, None).await?;
     crate::model_lifecycle::remember_ollama(url, ziel.modell());
     let schutz = freigabe.uebergabe(ziel, quellen).await?;
-    let response = client
-        .post(url)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| Fehlschlag::Fehler(sendefehler(&e)))?;
-    drop(schutz);
+    let response = senden(client.post(url).json(&body), schutz).await?;
     if !response.status().is_success() {
         return Err(Fehlschlag::Fehler(statusfehler(response).await));
     }
@@ -86,8 +80,7 @@ pub(in crate::llm_versand) async fn entladen(
     let Ok(schutz) = freigabe.uebergabe(ziel, quellen).await else {
         return;
     };
-    let antwort = client.post(url).json(&body).send().await;
-    drop(schutz);
+    let antwort = senden(client.post(url).json(&body), schutz).await;
     match antwort {
         Ok(resp) if resp.status().is_success() => {
             log::info!(
@@ -96,6 +89,6 @@ pub(in crate::llm_versand) async fn entladen(
             );
         }
         Ok(resp) => log::warn!("Ollama unload answered {}", resp.status()),
-        Err(e) => log::warn!("Ollama unload failed ({:?})", sendefehler(&e)),
+        Err(e) => log::warn!("Ollama unload failed ({:?})", e),
     }
 }

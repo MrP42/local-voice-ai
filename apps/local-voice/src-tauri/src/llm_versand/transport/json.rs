@@ -14,7 +14,7 @@
 
 use std::time::Duration;
 
-use super::http::{basis, client, ist_ueberlauf, koerper_anfang, sendefehler};
+use super::http::{basis, client, ist_ueberlauf, koerper_anfang};
 use crate::llm_versand::anfrage::JsonAntwort;
 use crate::llm_versand::fehler::VersandFehler;
 use crate::llm_versand::pruefer::Versandfreigabe;
@@ -51,8 +51,7 @@ pub(in crate::llm_versand) async fn post_mit_schluessel(
         anfrage = anfrage.bearer_auth(key);
     }
     let schutz = freigabe.uebergabe(ziel, quellen).await?;
-    let antwort = anfrage.send().await.map_err(|e| sendefehler(&e))?;
-    drop(schutz);
+    let antwort = super::http::senden(anfrage, schutz).await?;
     let status = antwort.status();
     if !status.is_success() {
         let koerper = koerper_anfang(antwort).await;

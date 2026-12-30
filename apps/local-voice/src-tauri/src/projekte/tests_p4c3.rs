@@ -1110,6 +1110,27 @@ async fn personal_oder_art9_nach_dem_halt_sperrt_auch_die_freigabe() {
 }
 
 #[tokio::test]
+async fn projektlesefehler_entwertet_wartenden_halt() {
+    let r = aufbau(Klasse::Internal).await;
+    r.e.ziele.setzen(ziel(true));
+    let id = r.halt().await;
+    let zweiter = r.halt().await;
+    r.e.dienst
+        .verzeichnis()
+        .projekt_loeschen(&lokaler_principal(), &r.p)
+        .await
+        .unwrap();
+    let a = r.senden(&id, &["a1"]).await.unwrap();
+    assert!(!a.halt_bleibt);
+    assert_eq!(r.dienst.offene_halte(), 0);
+    assert_eq!(r.e.tor.offene_laeufe(), 0);
+    assert!(r.senden(&id, &["a1"]).await.is_err());
+    assert!(r.senden(&zweiter, &["a1"]).await.is_err());
+    assert_eq!(r.suche.anzahl(), 0);
+    assert_eq!(r.abrufe.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
 async fn geaenderte_suchadresse_verbraucht_den_halt_ohne_versand() {
     let r = aufbau(Klasse::Internal).await;
     r.e.ziele.setzen(ziel(true));

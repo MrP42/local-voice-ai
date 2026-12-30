@@ -178,10 +178,10 @@ impl Sprache for AppSprache {
         let text = text.to_string();
         let stimme = stimme.map(str::to_string);
         let abbruch = abbruch.clone();
-        tauri::async_runtime::block_on(async move {
+        tauri::async_runtime::block_on(sprachauftrag(async move {
             tts.synthesize_wavs(&text, stimme.as_deref(), &abbruch)
                 .await
-        })
+        }))
         .map_err(|e| {
             // Nur die Art des Fehlers ins Log, nie sein Text: er könnte Inhalte enthalten.
             if e == crate::managers::tts::providers::pipeline::CANCELLED_MESSAGE {
@@ -191,6 +191,13 @@ impl Sprache for AppSprache {
             EngineFehler::fehlgeschlagen("Die Sprachausgabe ist fehlgeschlagen.")
         })
     }
+}
+
+pub(crate) async fn sprachauftrag<T>(lauf: impl std::future::Future<Output = T>) -> T {
+    crate::projekte::versandschutz::Nachweis::auftrag()
+        .mit_freitext()
+        .mit(lauf)
+        .await
 }
 
 fn jetzt_ms() -> i64 {

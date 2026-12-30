@@ -28,6 +28,14 @@ struct Env {
 async fn env() -> Env {
     let dir = tempfile::tempdir().unwrap();
     let (mdir, store) = tmp_store();
+    env_mit_store(dir, mdir, store).await
+}
+
+async fn env_mit_store(
+    dir: tempfile::TempDir,
+    mdir: tempfile::TempDir,
+    store: crate::managers::meetings::store::MeetingStore,
+) -> Env {
     let store = Arc::new(store);
     let seiten = Arc::new(Mutex::new(Some(Vec::<SeiteKurz>::new())));
     let texte = Arc::new(Mutex::new(HashMap::<String, String>::new()));
@@ -69,6 +77,28 @@ async fn env() -> Env {
         seiten,
         texte,
     }
+}
+
+pub(crate) async fn versandumgebung_mit_besprechungen() -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    Arc<ProjektDienst>,
+    String,
+    String,
+    String,
+) {
+    use crate::managers::meetings::search::index::tests::ready_meeting;
+    let (mdir, store) = tmp_store();
+    let a = ready_meeting(&store, "Auszug", 1_750_000_000);
+    let b = ready_meeting(&store, "Karte", 1_750_000_001);
+    let e = env_mit_store(tempfile::tempdir().unwrap(), mdir, store).await;
+    let p = e
+        .projekte
+        .anlegen("P", Klasse::Personal, false)
+        .await
+        .unwrap()
+        .id;
+    (e._dir, e._mdir, e.projekte, p, a.id, b.id)
 }
 
 pub(crate) async fn versandumgebung() -> (
@@ -629,7 +659,10 @@ fn allowlist_modellaufrufe_alle_wege_ueber_das_tor() {
             .find("!self.seite.netz_erlaubt().await")
             .expect("Klassenprüfung fehlt");
         assert!(klasse < code.find("send_chat_completion").unwrap(), "{rel}");
-        assert!(code.contains("self.seite.nachweis().mit(call)"), "{rel}");
+        assert!(
+            code.contains("self.seite.nachweis().mit_freitext().mit(call)"),
+            "{rel}"
+        );
     }
     // Aufrufer ohne Projektkontext kennen weder das Tor noch den Kontext.
     for rel in OHNE_PROJEKTKONTEXT {
@@ -655,12 +688,21 @@ fn allowlist_modellaufrufe_alle_wege_ueber_das_tor() {
                 assert!(code.contains(".mit(generate("));
                 continue;
             }
-            // Die Besprechungsfrage weist nur die Herkunft ihrer Fundstellen nach.
+            // Prompt und Beleg müssen aus derselben Eingabe stammen.
             if rel == "managers/meetings/chat/controller.rs" && verboten == "projekte::" {
-                assert_eq!(code.matches("projekte::").count(), 1, "{rel}");
-                assert!(code.contains("versandschutz::Nachweis::besprechungen("));
-                assert!(code.contains(".mit(call_llm("));
-                continue;
+                let aufruf = rumpf(code, "call_llm");
+                assert!(aufruf.contains("build_user_prompt(eingabe)"));
+                assert!(aufruf.contains("eingabe\n        .nachweis()"));
+                assert!(aufruf
+                    .contains(".mit(crate::llm_versand::uebergang::send_chat_completion_stream("));
+                let prompt = code_von(&dateien, "managers/meetings/chat/prompt.rs");
+                let beleg = rumpf(prompt, "nachweis");
+                assert!(beleg.contains("ex.meeting_id.clone()"));
+                assert!(beleg.contains("karte.meeting.id.clone()"));
+                assert!(beleg.contains("self.history.trim()"));
+                assert!(beleg.contains("self.question.trim()"));
+                assert!(beleg.contains("versandschutz::Nachweis::besprechungen(ids)"));
+                assert!(beleg.contains("nachweis.mit_freitext()"));
             }
             assert!(!code.contains(verboten), "{rel}: `{verboten}` ohne Tor");
         }
@@ -897,16 +939,30 @@ async fn sql_buchscan_und_uebergabe_beide_reihenfolgen() {
         } else {
             nachweis
         };
+        use crate::managers::tts::providers::{
+            openai_speech::TESTSERVER_IM_NETZ,
+            test_http::{speech_reply, FakeServer},
+            CancelToken, OpenAiSpeechConfig, OpenAiSpeechProvider, SynthesisOptions, TtsProvider,
+        };
+        let server = FakeServer::start(|req| speech_reply(req, std::time::Duration::ZERO)).await;
+        let provider = OpenAiSpeechProvider::new(OpenAiSpeechConfig {
+            base_url: format!("{}/v1", server.root),
+            model: "test-modell".into(),
+            ..Default::default()
+        });
+        let opts = SynthesisOptions::default();
+        let cancel = CancelToken::detached();
+        let senden = || {
+            TESTBESTAND.scope(
+                (d.clone(), data.clone()),
+                nachweis.clone().mit(
+                    TESTSERVER_IM_NETZ.scope((), provider.synthesize("Beleg", &opts, &cancel)),
+                ),
+            )
+        };
         let erreicht = Arc::new(Barrier::new(2));
         let weiter = Arc::new(Barrier::new(2));
-        let versand = TESTPAUSE.scope(
-            (punkt, erreicht.clone(), weiter.clone()),
-            TESTBESTAND.scope((d.clone(), data.clone()), async {
-                let _schutz = nachweis.clone().pruefen().await.unwrap();
-                // Übergabe an die Attrappe, erst danach darf der Schreiber zum Zug kommen.
-                1
-            }),
-        );
+        let versand = TESTPAUSE.scope((punkt, erreicht.clone(), weiter.clone()), senden());
         let zuordnung = async {
             erreicht.wait().await;
             let mut schreiben = Box::pin(d.seite_zuordnen(&p, "page_test"));
@@ -914,12 +970,13 @@ async fn sql_buchscan_und_uebergabe_beide_reihenfolgen() {
             weiter.wait().await;
             schreiben.await.unwrap();
         };
-        let (anfragen, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let (antwort, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             tokio::join!(versand, zuordnung)
         })
         .await
         .unwrap();
-        assert_eq!(anfragen, 1);
+        antwort.unwrap();
+        assert_eq!(server.count("/v1/audio/speech"), 1);
         assert!(TESTBESTAND
             .scope((d.clone(), data.clone()), nachweis.clone().pruefen())
             .await
@@ -933,19 +990,12 @@ async fn sql_buchscan_und_uebergabe_beide_reihenfolgen() {
             d.seite_zuordnen(&p, "page_test").await.unwrap();
             start.wait().await;
         };
-        let senden = async {
+        let danach = async {
             start.wait().await;
-            let mut anfragen = 0;
-            if let Ok(_schutz) = TESTBESTAND
-                .scope((d.clone(), data), nachweis.pruefen())
-                .await
-            {
-                anfragen += 1;
-            }
-            anfragen
+            assert!(senden().await.is_err());
         };
-        let (_, anfragen) = tokio::join!(schreiben, senden);
-        assert_eq!(anfragen, 0);
+        tokio::join!(schreiben, danach);
+        assert_eq!(server.count("/v1/audio/speech"), 1);
     }
 }
 
@@ -1033,6 +1083,9 @@ async fn netzstimme_uebergabe_blockiert_zuordnung_nur_bis_zum_header() {
         assert!(futures_util::poll!(&mut schreiben).is_pending());
         weiter.wait().await;
         schreiben.await.unwrap();
+        while server.count("/v1/audio/speech") == 0 {
+            tokio::task::yield_now().await;
+        }
         assert_eq!(server.count("/v1/audio/speech"), 1);
     };
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -1043,4 +1096,113 @@ async fn netzstimme_uebergabe_blockiert_zuordnung_nur_bis_zum_header() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn schreiber_wartet_nicht_auf_antwortheader() {
+    use super::versandschutz::{Nachweis, TESTBESTAND};
+    use crate::managers::tts::providers::{
+        openai_speech::TESTSERVER_IM_NETZ,
+        test_http::{FakeServer, Reply},
+        CancelToken, OpenAiSpeechConfig, OpenAiSpeechProvider, SynthesisOptions, TtsProvider,
+    };
+    use std::time::Duration;
+    let (dir, _mdir, d, p) = versandumgebung().await;
+    let server = FakeServer::start(|_| Reply::Hang).await;
+    let provider = OpenAiSpeechProvider::new(OpenAiSpeechConfig {
+        base_url: format!("{}/v1", server.root),
+        model: "test-modell".into(),
+        ..Default::default()
+    });
+    let opts = SynthesisOptions::default();
+    let cancel = CancelToken::detached();
+    let versand = TESTBESTAND.scope(
+        (d.clone(), dir.path().to_owned()),
+        Nachweis::ohne()
+            .mit(TESTSERVER_IM_NETZ.scope((), provider.synthesize("Beleg", &opts, &cancel))),
+    );
+    let schreiben = async {
+        while server.count("/v1/audio/speech") == 0 {
+            tokio::task::yield_now().await;
+        }
+        d.seite_zuordnen(&p, "page_test").await.unwrap();
+    };
+    tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::select! {
+            _ = versand => panic!("Antwort steht noch aus"),
+            _ = schreiben => {}
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(server.count("/v1/audio/speech"), 1);
+}
+
+#[tokio::test]
+async fn sprachdienst_agentenbruecke_workflows_herkunftsmatrix() {
+    use super::versandschutz::{Nachweis, TESTBESTAND};
+    use crate::managers::tts::providers::{
+        openai_speech::TESTSERVER_IM_NETZ,
+        test_http::{speech_reply, FakeServer},
+        CancelToken, OpenAiSpeechConfig, OpenAiSpeechProvider, SynthesisOptions, TtsProvider,
+    };
+    let (dir, _mdir, d, p) = versandumgebung().await;
+    let (seite, _) = super::zustand::Seitenbindung::test(Klasse::Internal);
+    let alt = seite.nachweis();
+    let (falsch, _) = super::zustand::Seitenbindung::test_mit_id("page_frei", Klasse::Internal);
+    d.seite_zuordnen(&p, "page_test").await.unwrap();
+    let server = FakeServer::start(|req| speech_reply(req, std::time::Duration::ZERO)).await;
+    let provider = OpenAiSpeechProvider::new(OpenAiSpeechConfig {
+        base_url: format!("{}/v1", server.root),
+        model: "test-modell".into(),
+        ..Default::default()
+    });
+    let opts = SynthesisOptions::default();
+    let cancel = CancelToken::detached();
+    let senden = || provider.synthesize("Fremder Text", &opts, &cancel);
+    TESTBESTAND
+        .scope(
+            (d, dir.path().to_owned()),
+            TESTSERVER_IM_NETZ.scope((), async {
+                for (fall, nachweis) in [
+                    ("fehlend", Nachweis::ohne()),
+                    ("falsch", falsch.nachweis()),
+                    ("veraltet", alt),
+                ] {
+                    let dienst = crate::sprachdienst::app::sprachauftrag(senden());
+                    let agent = crate::agent_bridge::tools::app_host::audioauftrag(senden());
+                    let workflow = crate::managers::workflows::app_services::audioauftrag(senden());
+                    let (a, b, c) = nachweis
+                        .mit(async { tokio::join!(dienst, agent, workflow) })
+                        .await;
+                    assert!(a.is_err() && b.is_err() && c.is_err(), "{fall}");
+                    assert!(server.requests().is_empty(), "{fall}");
+                }
+            }),
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn bestand_wird_bis_zum_schreiben_wiederverwendet() {
+    use super::versandschutz::{Nachweis, TESTBESTAND, TESTPAUSE};
+    use tokio::sync::Barrier;
+    let (dir, _mdir, d, p) = versandumgebung().await;
+    let lesen = || {
+        TESTBESTAND.scope(
+            (d.clone(), dir.path().to_owned()),
+            Nachweis::ohne().pruefen(),
+        )
+    };
+    drop(lesen().await.unwrap());
+    let pause = Arc::new(Barrier::new(2));
+    let zweiter = TESTPAUSE.scope((1, pause.clone(), pause), lesen());
+    drop(
+        tokio::time::timeout(std::time::Duration::from_secs(1), zweiter)
+            .await
+            .unwrap()
+            .unwrap(),
+    );
+    d.seite_zuordnen(&p, "page_test").await.unwrap();
+    assert!(lesen().await.is_err());
 }

@@ -231,6 +231,7 @@ pub struct ProjektDienst {
     /// Widerruf nach jeder Änderung, die den Kontext eines Projekts betrifft (P4c-1).
     widerruf: Option<Widerruf>,
     /// Buchfassungen derselben Bibliotheksversion. Nur unter der Versandsperre verwenden.
+    pub(super) versandbestand: tokio::sync::Mutex<Option<super::versandschutz::Bestand>>,
     pub(super) verz_index: tokio::sync::Mutex<Option<Arc<super::versandschutz::Buchindex>>>,
     pub(super) gespraeche: Option<Arc<crate::conversations::store::ConversationStore>>,
 }
@@ -278,6 +279,7 @@ impl ProjektDienst {
             ablage: None,
             dokumentenablage: None,
             widerruf: None,
+            versandbestand: tokio::sync::Mutex::new(None),
             verz_index: tokio::sync::Mutex::new(None),
             gespraeche: None,
         })

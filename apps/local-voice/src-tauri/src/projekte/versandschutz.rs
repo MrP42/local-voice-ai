@@ -29,13 +29,13 @@ pub(super) async fn lesen() -> RwLockReadGuard<'static, ()> {
 }
 
 pub(crate) async fn schreiben() -> RwLockWriteGuard<'static, ()> {
-    SPERRE.write().await
+    let guard = SPERRE.write().await;
+    FASSUNG.fetch_add(1, Ordering::Relaxed);
+    guard
 }
 
 pub(crate) async fn bibliothek_schreiben() -> RwLockWriteGuard<'static, ()> {
-    let guard = schreiben().await;
-    FASSUNG.fetch_add(1, Ordering::Relaxed);
-    guard
+    schreiben().await
 }
 
 /// Synchrone Dateibefehle nehmen die Sperre vor den Bibliotheks- und Seitensperren.
@@ -50,9 +50,18 @@ pub(crate) fn bibliothek() -> Result<RwLockWriteGuard<'static, ()>, String> {
     Ok(guard)
 }
 
+pub(super) struct Bestand {
+    data: PathBuf,
+    buch: Option<String>,
+    fassung: u64,
+    gelesen: std::time::Instant,
+    klassen: Arc<Klassen>,
+}
+
 pub(super) struct Buchindex {
     data: PathBuf,
     fassung: u64,
+    gelesen: std::time::Instant,
     buecher: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -131,20 +140,52 @@ impl Klassen {
 }
 
 impl ProjektDienst {
+    // Nur unter Leseschutz. Fremde Dateisystemänderungen haben keine
+    // Versionsnummer, deshalb auch ohne Schreibzugriff regelmäßig neu lesen.
+    async fn bestand(&self, data: &Path, buch: Option<&str>) -> Option<Arc<Klassen>> {
+        let fassung = FASSUNG.load(Ordering::Relaxed);
+        let mut slot = self.versandbestand.lock().await;
+        if let Some(alt) = slot.as_ref() {
+            if alt.data == data
+                && alt.buch.as_deref() == buch
+                && alt.fassung == fassung
+                && alt.gelesen.elapsed() < std::time::Duration::from_secs(1)
+            {
+                return Some(alt.klassen.clone());
+            }
+        }
+        *slot = None;
+        let gelesen = std::time::Instant::now();
+        let klassen = Arc::new(self.versandklassen(data, buch).await?);
+        *slot = Some(Bestand {
+            data: data.to_owned(),
+            buch: buch.map(str::to_owned),
+            fassung,
+            gelesen,
+            klassen: klassen.clone(),
+        });
+        Some(klassen)
+    }
+
     async fn buchindex(&self, data: &Path) -> Option<Arc<Buchindex>> {
         let mut slot = self.verz_index.lock().await;
         let fassung = FASSUNG.load(Ordering::Relaxed);
         if let Some(index) = slot.as_ref() {
-            if index.data == data && index.fassung == fassung {
+            if index.data == data
+                && index.fassung == fassung
+                && index.gelesen.elapsed() < std::time::Duration::from_secs(1)
+            {
                 return Some(index.clone());
             }
         }
         let data = data.to_owned();
         let index = tokio::task::spawn_blocking(move || {
+            let gelesen = std::time::Instant::now();
             let buecher = crate::library_layout::versand_buecher(&data)?;
             Some(Arc::new(Buchindex {
                 data,
                 fassung,
+                gelesen,
                 buecher,
             }))
         })
@@ -292,6 +333,72 @@ impl ProjektDienst {
     }
 }
 
+/// Bei einer gepufferten Anfrage übernimmt der HTTP-Transport den ganzen
+/// Körper mit genau einem Poll. Danach darf die Antwort beliebig lange dauern.
+/// Der Stream ist nicht wiederholbar. Auch ein nach Abbruch noch gepollter
+/// Stream darf keine Nutzdaten mehr liefern.
+pub(crate) async fn senden<E>(
+    anfrage: reqwest::RequestBuilder,
+    schutz: Option<RwLockReadGuard<'static, ()>>,
+    fehler: impl FnOnce(reqwest::Error) -> E,
+    fristfehler: E,
+) -> Result<reqwest::Response, E> {
+    let Some(guard) = schutz else {
+        return anfrage.send().await.map_err(fehler);
+    };
+    let dauer = std::time::Duration::from_secs(5);
+    #[cfg(test)]
+    let dauer = TESTFRIST.try_with(|d| *d).unwrap_or(dauer);
+    let frist = tokio::time::Instant::now() + dauer;
+    let (client, anfrage) = anfrage.build_split();
+    let mut anfrage = match anfrage {
+        Ok(anfrage) => anfrage,
+        Err(e) => return Err(fehler(e)),
+    };
+    let bytes = match anfrage.body() {
+        Some(body) => match body.as_bytes() {
+            Some(bytes) => bytes.to_vec(),
+            None => return Err(fristfehler),
+        },
+        None => Vec::new(),
+    };
+    if bytes.is_empty() {
+        // Ohne explizites Framing überspringt HTTP/1 den Body-Poll bei GET.
+        anfrage.headers_mut().insert(
+            reqwest::header::TRANSFER_ENCODING,
+            "chunked".parse().unwrap(),
+        );
+    } else {
+        anfrage
+            .headers_mut()
+            .insert(reqwest::header::CONTENT_LENGTH, bytes.len().into());
+    }
+    if tokio::time::Instant::now() >= frist {
+        return Err(fristfehler);
+    }
+    let (sender, empfang) = tokio::sync::oneshot::channel();
+    let body = futures_util::stream::once(async move {
+        if tokio::time::Instant::now() >= frist || sender.send(()).is_err() {
+            return Err(std::io::Error::from(std::io::ErrorKind::TimedOut));
+        }
+        Ok(bytes)
+    });
+    *anfrage.body_mut() = Some(reqwest::Body::wrap_stream(body));
+    let antwort = client.execute(anfrage);
+    tokio::pin!(antwort);
+    tokio::select! {
+        biased;
+        ergebnis = antwort.as_mut() => return ergebnis.map_err(fehler),
+        uebernommen = tokio::time::timeout_at(frist, empfang) => {
+            if !matches!(uebernommen, Ok(Ok(()))) {
+                return Err(fristfehler);
+            }
+        }
+    }
+    drop(guard);
+    antwort.await.map_err(fehler)
+}
+
 fn gesperrt() -> VersandFehler {
     VersandFehler::gesperrt(grund::NUR_LOKAL)
 }
@@ -312,6 +419,7 @@ enum Herkunft {
     Gespraech(String),
     Projekt(super::tor::Projektbindung),
     Besprechungen(Vec<String>),
+    Gemischt(Box<Herkunft>),
 }
 
 tokio::task_local! {
@@ -387,6 +495,15 @@ impl Nachweis {
         Self(Herkunft::Gespraech(id.to_owned()))
     }
 
+    /// Freie Frage und unbelegter Verlauf haben wie im Sprachgespräch ohne
+    /// Gesprächskennung keine eigene Herkunft. Der belegte Teil bleibt prüfbar.
+    pub(crate) fn mit_freitext(self) -> Self {
+        match self.0 {
+            Herkunft::Ohne | Herkunft::Geschuetzt | Herkunft::Gemischt(_) => self,
+            teil => Self(Herkunft::Gemischt(Box::new(teil))),
+        }
+    }
+
     pub(crate) fn besprechungen(ids: impl Iterator<Item = String>) -> Self {
         let ids: Vec<_> = ids.collect();
         if ids.is_empty() {
@@ -432,8 +549,28 @@ impl Nachweis {
         HERKUNFT.scope(nachweis, lauf).await
     }
 
-    /// Die Übergabe hält den Leser bis zum Ende von send() bzw. bis zur
-    /// Übernahme der stdin-Daten. Antwortkörper und Wiedergabe folgen danach.
+    /// Ist unbelegter Text erlaubt, bleibt diese Freigabe bis zur Übergabe
+    /// bestehen. Sonst liefert nur eine lokale Modellauskunft den Lokalbeleg.
+    pub(crate) async fn ollama(
+        self,
+        basis: &str,
+        modell: &str,
+    ) -> Result<Option<RwLockReadGuard<'static, ()>>, VersandFehler> {
+        if crate::llm_client::cloud_modell(modell) {
+            return self.pruefen().await.map(Some);
+        }
+        if matches!(self.0, Herkunft::Ohne) {
+            if let Ok(guard) = Self::ohne().pruefen().await {
+                return Ok(Some(guard));
+            }
+        }
+        if crate::llm_client::ollama_lokal(basis, modell).await {
+            return Ok(None);
+        }
+        self.pruefen().await.map(Some)
+    }
+
+    /// Die Übergabe hält den Leser bis zur Übernahme der Nutzdaten.
     pub(crate) async fn pruefen(self) -> Result<RwLockReadGuard<'static, ()>, VersandFehler> {
         self.pruefen_fuer(None).await
     }
@@ -475,8 +612,33 @@ impl Nachweis {
         data: &Path,
         web: Option<&str>,
     ) -> Result<RwLockReadGuard<'static, ()>, VersandFehler> {
-        let guard = lesen().await;
-        let buch = match &self.0 {
+        let guard = tokio::time::timeout(std::time::Duration::from_secs(3), lesen())
+            .await
+            .map_err(|_| gesperrt())?;
+        let frei = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            self.freigabe(dienst, data, web),
+        )
+        .await
+        .map_err(|_| gesperrt())??;
+        if frei {
+            Ok(guard)
+        } else {
+            Err(gesperrt())
+        }
+    }
+
+    async fn freigabe(
+        self,
+        dienst: &ProjektDienst,
+        data: &Path,
+        web: Option<&str>,
+    ) -> Result<bool, VersandFehler> {
+        let (herkunft, freitext) = match self.0 {
+            Herkunft::Gemischt(teil) => (*teil, true),
+            teil => (teil, false),
+        };
+        let buch = match &herkunft {
             Herkunft::Seite(s) | Herkunft::Leseseite(s, _)
                 if crate::library_layout::gueltiges_buch(s.id()) =>
             {
@@ -487,10 +649,7 @@ impl Nachweis {
                 .filter(|id| crate::library_layout::gueltiges_buch(id)),
             _ => None,
         };
-        let k = dienst
-            .versandklassen(data, buch)
-            .await
-            .ok_or_else(gesperrt)?;
+        let k = dienst.bestand(data, buch).await.ok_or_else(gesperrt)?;
         if let Some(id) = web {
             let projekt = dienst.projekt(id).await.map_err(|_| gesperrt())?;
             if projekt.archived
@@ -501,9 +660,10 @@ impl Nachweis {
             }
         }
         let ist_buch = buch.is_some();
-        let frei = match self.0 {
-            Herkunft::Geschuetzt => false,
-            Herkunft::Ohne => !k.geschuetzt(),
+        let freitext_frei = || !k.geschuetzt();
+        let frei = match herkunft {
+            Herkunft::Geschuetzt | Herkunft::Gemischt(_) => false,
+            Herkunft::Ohne => freitext_frei(),
             Herkunft::Seite(s) => k.seite_frei(&s, dienst, ist_buch),
             Herkunft::Leseseite(s, text) => {
                 k.seite_frei(&s, dienst, ist_buch)
@@ -533,17 +693,14 @@ impl Nachweis {
         };
         #[cfg(test)]
         pause(2).await;
-        if frei {
-            Ok(guard)
-        } else {
-            Err(gesperrt())
-        }
+        Ok(frei && (!freitext || freitext_frei()))
     }
 }
 
 #[cfg(test)]
 tokio::task_local! {
     pub(crate) static TESTBESTAND: (Arc<ProjektDienst>, PathBuf);
+    pub(crate) static TESTFRIST: std::time::Duration;
 }
 
 #[cfg(test)]

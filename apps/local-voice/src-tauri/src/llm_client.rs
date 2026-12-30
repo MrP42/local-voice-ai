@@ -201,6 +201,64 @@ pub(crate) fn build_headers(
     Ok(headers)
 }
 
+/// Für bereits geprüfte Loopback-Adressen, ohne Systemproxy oder Umleitung.
+pub(crate) fn lokaler_client() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve("localhost", std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+}
+
+pub(crate) fn cloud_modell(modell: &str) -> bool {
+    let name = modell.trim().to_ascii_lowercase();
+    name.split(['/', ':'])
+        .any(|teil| teil == "cloud" || teil.ends_with("-cloud"))
+        || name.starts_with("ollama.com/")
+        || name.starts_with("registry.ollama.com/cloud/")
+}
+
+pub(crate) fn ollama_cloud_auskunft(info: &Value) -> bool {
+    ["remote_model", "remote_host"].iter().any(|key| {
+        info.get(key)
+            .is_some_and(|v| !v.is_null() && v.as_str() != Some(""))
+    }) || info["model"].as_str().is_some_and(cloud_modell)
+        || info["name"].as_str().is_some_and(cloud_modell)
+        || info["details"]["parent_model"]
+            .as_str()
+            .is_some_and(cloud_modell)
+        || info["details"]["family"].as_str() == Some("cloud")
+        || info["model_info"]["general.architecture"].as_str() == Some("cloud")
+}
+
+pub(crate) async fn ollama_lokal(basis: &str, modell: &str) -> bool {
+    if cloud_modell(modell) {
+        return false;
+    }
+    let Some(url) = crate::model_lifecycle::logic::ollama_endpoint(basis, "show") else {
+        return false;
+    };
+    let Ok(client) = lokaler_client()
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+    else {
+        return false;
+    };
+    let Ok(resp) = client
+        .post(url)
+        .json(&serde_json::json!({"model": modell}))
+        .send()
+        .await
+    else {
+        return false;
+    };
+    resp.status().is_success()
+        && resp.json::<Value>().await.is_ok_and(|info| {
+            info.get("error").is_none()
+                && (info["details"].is_object() || info["model_info"].is_object())
+                && !ollama_cloud_auskunft(&info)
+        })
+}
+
 /// Zeigt die Adresse auf diesen Rechner (127.0.0.0/8, ::1, localhost)?
 pub(crate) fn is_loopback_url(url: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(url.trim()) else {

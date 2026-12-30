@@ -25,6 +25,13 @@ pub struct AppHost {
     app: AppHandle,
 }
 
+pub(crate) async fn audioauftrag<T>(lauf: impl std::future::Future<Output = T>) -> T {
+    crate::projekte::versandschutz::Nachweis::auftrag()
+        .mit_freitext()
+        .mit(lauf)
+        .await
+}
+
 impl AppHost {
     pub fn new(app: &AppHandle) -> Self {
         Self { app: app.clone() }
@@ -152,8 +159,11 @@ impl Host for AppHost {
         let target = free_target(&dir, file_name, &|p| tts.export_target_path(p))?;
         let target_text = target.to_string_lossy().into_owned();
         // Das Format bestimmt die Einstellung der App; der Lauf kehrt mit dem echten Pfad zurueck.
-        let (_, landed) =
-            tauri::async_runtime::block_on(tts.speak_to_file(text, &target_text, None))?;
+        let (_, landed) = tauri::async_runtime::block_on(audioauftrag(tts.speak_to_file(
+            text,
+            &target_text,
+            None,
+        )))?;
         let meta = std::fs::metadata(&landed).map_err(|e| format!("Datei nicht gefunden: {e}"))?;
         let path = PathBuf::from(&landed);
         let format = path
