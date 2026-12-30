@@ -1160,13 +1160,13 @@ mod beginn_tests {
         let _dir = umgebung("eu");
         let stand = profilstand().unwrap();
         let wechsel = profil_gewechselt().await.unwrap();
-        let mut begonnen = false;
-        let anfrage = beginnen(stand, async { begonnen = true });
+        let begonnen = std::cell::Cell::new(false);
+        let anfrage = beginnen(stand, async { begonnen.set(true) });
         tokio::pin!(anfrage);
         assert!(futures_util::poll!(anfrage.as_mut()).is_pending());
         drop(wechsel);
         assert_eq!(anfrage.await, None);
-        assert!(!begonnen);
+        assert!(!begonnen.get());
     }
 }
 
