@@ -285,12 +285,56 @@ pub fn buecher(data: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Für den Versand darf ein Lesefehler keine leere Zuordnung vortäuschen.
-/// Auch ältere, noch nicht umgezogene Seiten und geteilte Fassungen erfassen.
-pub(crate) fn versand_buecher(data: &Path) -> Option<BTreeMap<String, BTreeSet<String>>> {
-    let mut buecher = BTreeMap::<String, BTreeSet<String>>::new();
-    if let Some(index) = index_laden(data).ok()? {
-        let index: crate::commands::pages::PagesIndex = serde_json::from_value(index).ok()?;
+/// Prüfsumme je gelesener Datei, `None` je Verzeichnis.
+pub(crate) type Fingerabdruck = BTreeMap<PathBuf, Option<[u8; 32]>>;
+
+#[cfg(test)]
+thread_local! {
+    /// Läuft vor jedem Lesen einer Datei in `versand_stand`.
+    pub(crate) static VOR_DEM_LESEN: std::cell::RefCell<Option<Box<dyn FnMut(&Path)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn versand_eintrag(stand: &mut Fingerabdruck, pfad: &Path, datei: bool) -> Option<Option<Vec<u8>>> {
+    let meta = match fs::symlink_metadata(pfad) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(None),
+        Err(_) => return None,
+    };
+    if !datei {
+        if !meta.is_dir() {
+            return None;
+        }
+        stand.insert(pfad.to_owned(), None);
+        return Some(Some(Vec::new()));
+    }
+    if !meta.is_file() {
+        return None;
+    }
+    #[cfg(test)]
+    VOR_DEM_LESEN.with(|haken| {
+        if let Some(haken) = haken.borrow_mut().as_mut() {
+            haken(pfad);
+        }
+    });
+    let bytes = fs::read(pfad).ok()?;
+    stand.insert(pfad.to_owned(), Some(Sha256::digest(&bytes).into()));
+    Some(Some(bytes))
+}
+
+/// Nur der Seitenindex und die Buchdateien tragen Zuordnungen im Inhalt, bei
+/// Fassungen zählen die Namen der Seitenverzeichnisse. Mit `buecher` wertet
+/// derselbe Durchgang genau die Bytes aus, die in die Prüfsumme eingehen.
+/// Ein Lesefehler darf keine leere Zuordnung vortäuschen. Auch ältere, noch
+/// nicht umgezogene Seiten und geteilte Fassungen erfassen.
+pub(crate) fn versand_stand(
+    data: &Path,
+    mut buecher: Option<&mut BTreeMap<String, BTreeSet<String>>>,
+) -> Option<Fingerabdruck> {
+    let mut stand = Fingerabdruck::new();
+    let index = versand_eintrag(&mut stand, &index_pfad(data), true)?;
+    if let (Some(roh), Some(buecher)) = (index, buecher.as_deref_mut()) {
+        let index: crate::commands::pages::PagesIndex = serde_json::from_slice(&roh).ok()?;
         for seite in index.pages {
             if let Some(buch) = seite.buch {
                 if !gueltiges_buch(&buch) {
@@ -301,53 +345,58 @@ pub(crate) fn versand_buecher(data: &Path) -> Option<BTreeMap<String, BTreeSet<S
         }
     }
     for ordner in [BIBLIOTHEK, "books"] {
-        let eintraege = match fs::read_dir(data.join(ordner)) {
-            Ok(eintraege) => eintraege,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(_) => return None,
-        };
-        for eintrag in eintraege {
+        let wurzel = data.join(ordner);
+        if versand_eintrag(&mut stand, &wurzel, false)?.is_none() {
+            continue;
+        }
+        for eintrag in fs::read_dir(wurzel).ok()? {
             let eintrag = eintrag.ok()?;
             let name = eintrag.file_name().into_string().ok()?;
             if !gueltiges_buch(&name) {
                 continue;
             }
-            if !eintrag.file_type().ok()?.is_dir() {
-                return None;
-            }
             let pfad = eintrag.path();
-            let roh = fs::read(pfad.join(BUCH_JSON)).ok()?;
-            let seiten = buecher.entry(name.clone()).or_default();
+            versand_eintrag(&mut stand, &pfad, false)??;
+            let roh = versand_eintrag(&mut stand, &pfad.join(BUCH_JSON), true)??;
+            let mut seiten = BTreeSet::new();
             if ordner == "books" {
-                let buch: crate::books::Book = serde_json::from_slice(&roh).ok()?;
-                if buch.id != name {
-                    return None;
+                if buecher.is_some() {
+                    let buch: crate::books::Book = serde_json::from_slice(&roh).ok()?;
+                    if buch.id != name {
+                        return None;
+                    }
+                    seiten.extend(buch.page_ids);
                 }
-                seiten.extend(buch.page_ids);
-                continue;
-            }
-            let buch: crate::library::LibraryBook = serde_json::from_slice(&roh).ok()?;
-            if buch.id != name {
-                return None;
-            }
-            let wert = serde_json::from_slice(&roh).ok()?;
-            seiten.extend(seiten_aus_buch(&wert));
-            if seiten.iter().any(|id| !gueltige_seite(id)) {
-                return None;
-            }
-            let fassungen = pfad.join(FASSUNGEN);
-            if fassungen.try_exists().ok()? {
-                for fassung in fs::read_dir(fassungen).ok()? {
-                    let fassung = fassung.ok()?;
-                    let seite = fassung.file_name().into_string().ok()?;
-                    if gueltige_seite(&seite) && fassung.file_type().ok()?.is_dir() {
-                        seiten.insert(seite);
+            } else {
+                if buecher.is_some() {
+                    let buch: crate::library::LibraryBook = serde_json::from_slice(&roh).ok()?;
+                    if buch.id != name {
+                        return None;
+                    }
+                    let wert = serde_json::from_slice(&roh).ok()?;
+                    seiten.extend(seiten_aus_buch(&wert));
+                    if seiten.iter().any(|id| !gueltige_seite(id)) {
+                        return None;
+                    }
+                }
+                let fassungen = pfad.join(FASSUNGEN);
+                if versand_eintrag(&mut stand, &fassungen, false)?.is_some() {
+                    for fassung in fs::read_dir(fassungen).ok()? {
+                        let fassung = fassung.ok()?;
+                        let seite = fassung.file_name().into_string().ok()?;
+                        if gueltige_seite(&seite) && fassung.file_type().ok()?.is_dir() {
+                            versand_eintrag(&mut stand, &fassung.path(), false)??;
+                            seiten.insert(seite);
+                        }
                     }
                 }
             }
+            if let Some(buecher) = buecher.as_deref_mut() {
+                buecher.entry(name).or_default().extend(seiten);
+            }
         }
     }
-    Some(buecher)
+    Some(stand)
 }
 
 /// Seiten eines Buchs laut `buch.json`: `text.page_id` und `editions[].text.page_id`.

@@ -1344,9 +1344,10 @@ fn herkunftsmatrix_einstiege_nur_ueber_freitext() {
 
 #[tokio::test]
 async fn echte_tts_einstiege_senden_nur_freien_text() {
+    use super::versandschutz::Nachweis;
     use crate::agent_bridge::tools::{app_host::AppHost, Host};
     use crate::managers::tts::{
-        attrappe::{TestStimme, Zugang},
+        attrappe::{Stimme, TestStimme, Zugang},
         providers::{
             test_http::{speech_reply, FakeServer},
             OpenAiSpeechConfig, OpenAiSpeechProvider,
@@ -1374,9 +1375,9 @@ async fn echte_tts_einstiege_senden_nur_freien_text() {
         dienst: e.projekte.clone(),
         ordner: e._dir.path().to_owned(),
     });
-    let aufrufen = |text: &'static str| {
+    let aufrufen = |text: &'static str, nachweis: Option<Nachweis>| {
         let stimme = stimme.clone();
-        tokio::task::spawn_blocking(move || {
+        let lauf = move || {
             let sprache = AppSprache {
                 app: Zugang::Test(stimme.clone()),
             };
@@ -1394,16 +1395,76 @@ async fn echte_tts_einstiege_senden_nur_freien_text() {
                     .render_speech(text, &stimme.ordner.join("workflow.wav"), &|| false)
                     .is_ok(),
             ]
+        };
+        tokio::task::spawn_blocking(move || match nachweis {
+            Some(nachweis) => nachweis.mit_synchron(lauf),
+            None => lauf(),
         })
     };
-    assert_eq!(aufrufen("Frei").await.unwrap(), [true; 3]);
+    assert_eq!(aufrufen("Frei", None).await.unwrap(), [true; 3]);
     assert_eq!(server.count("/v1/audio/speech"), 3);
     e.projekte.seite_zuordnen(&p, "page_test").await.unwrap();
-    assert_eq!(aufrufen("Geschützt").await.unwrap(), [false; 3]);
+    assert_eq!(aufrufen("Geschützt", None).await.unwrap(), [false; 3]);
     assert_eq!(server.requests().len(), 3);
     for req in server.requests() {
         assert_eq!(req.json()["input"], "Frei");
     }
+
+    // Ein gültiger freier Nachweis des Aufrufers gilt nicht für den fremden Text der drei Einstiege.
+    seite(&e, "page_frei", "Beleg");
+    let (frei, _) = super::zustand::Seitenbindung::test_mit_id("page_frei", Klasse::Internal);
+    let gegenprobe = stimme.clone();
+    let nachweis = frei.nachweis();
+    tokio::task::spawn_blocking(move || {
+        nachweis.mit_synchron(|| {
+            tauri::async_runtime::block_on(Stimme::Test(gegenprobe).synthesize_wavs(
+                "Frei",
+                None,
+                &Arc::new(AtomicBool::new(false)),
+            ))
+        })
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(server.requests().len(), 4);
+    assert_eq!(
+        aufrufen("Geschützt", Some(frei.nachweis())).await.unwrap(),
+        [false; 3]
+    );
+    assert_eq!(server.requests().len(), 4);
+}
+
+/// Wechselt der Inhalt zwischen zwei Lesevorgängen hin und zurück, darf die freie
+/// Zuordnung nie unter der Prüfsumme der geschützten stehen.
+#[tokio::test]
+async fn buchindex_wertet_genau_die_geprueften_bytes_aus() {
+    use super::versandschutz::buchindex_lesen;
+    use crate::library_layout::VOR_DEM_LESEN;
+
+    let (e, meta, schutz) = freie_seite_neben_personal_buch().await;
+    drop(schutz);
+    let data = e.ordner.parent().unwrap().to_owned();
+    let geschuetzt = std::fs::read_to_string(&meta).unwrap();
+    let frei = geschuetzt.replace("page_test", "page_frei");
+    let (ziel, mut lesung) = (meta.clone(), 0);
+    VOR_DEM_LESEN.with(|haken| {
+        *haken.borrow_mut() = Some(Box::new(move |pfad: &std::path::Path| {
+            if pfad == ziel {
+                lesung += 1;
+                std::fs::write(&ziel, if lesung == 2 { &frei } else { &geschuetzt }).unwrap();
+            }
+        }));
+    });
+    let mut index = None;
+    for _ in 0..3 {
+        index = buchindex_lesen(data.clone(), 1, index);
+        if let Some(index) = &index {
+            assert!(index.buecher["book_test"].contains("page_test"));
+        }
+    }
+    VOR_DEM_LESEN.with(|haken| haken.borrow_mut().take());
+    assert!(index.is_some());
 }
 
 pub(crate) async fn freie_seite_neben_personal_buch() -> (
