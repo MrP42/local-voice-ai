@@ -1,0 +1,114 @@
+//! Update herunterladen und installieren als Kernbefehle (lva#1375, lva#1377).
+//!
+//! `plugin-updater` haengt beides an die Oberflaeche: Stuerzt sie waehrend der
+//! Installation ab, gibt niemand das Tor in `update_gate` wieder frei. Hier endet
+//! die Sperre mit der Installation selbst. Gesucht wird weiter ueber das Plugin;
+//! sein `Update` samt Signaturpruefung wird unveraendert benutzt.
+use serde::Serialize;
+use tauri::{Emitter, Manager, Resource, WebviewWindow};
+use tauri_plugin_updater::Update;
+
+use crate::richtlinie::{erlauben, Vorgang};
+use crate::update_gate::{self, UpdateGateFehler};
+
+/// Von `Update::download` gegen die Signatur geprueft; `rid` ist genau dieses Update.
+struct Paket {
+    rid: u32,
+    bytes: Vec<u8>,
+}
+impl Resource for Paket {}
+
+/// `gesamt` fehlt, wenn der Server keine Groesse nennt.
+#[derive(Clone, Serialize)]
+struct Fortschritt {
+    geladen: u64,
+    gesamt: Option<u64>,
+}
+
+/// Stabile Codes fuer die Oberflaeche, die Ursache steht im Log.
+struct Fehler(&'static str);
+
+impl From<UpdateGateFehler> for Fehler {
+    fn from(_: UpdateGateFehler) -> Self {
+        Fehler("update_sperre")
+    }
+}
+
+fn fehler(code: &'static str) -> impl FnOnce(tauri_plugin_updater::Error) -> Fehler {
+    move |e| {
+        log::error!("{code}: {e}");
+        Fehler(code)
+    }
+}
+
+fn update(fenster: &WebviewWindow, rid: u32) -> Result<std::sync::Arc<Update>, String> {
+    erlauben(Vorgang::Selbstupdate)?;
+    erlauben(Vorgang::ProgrammDownload)?;
+    fenster
+        .resources_table()
+        .get::<Update>(rid)
+        .map_err(|_| "update_unbekannt".into())
+}
+
+/// Laedt das ueber `check` gefundene Update `rid`; Ergebnis ist die Kennung des
+/// Pakets. Der Fortschritt kommt als `lv-update-progress`.
+#[tauri::command]
+#[specta::specta]
+pub async fn update_download(fenster: WebviewWindow, rid: u32) -> Result<u32, String> {
+    let update = update(&fenster, rid)?;
+    let mut geladen = 0u64;
+    let mut gemeldet = None;
+    let bytes = update
+        .download(
+            |stueck, gesamt| {
+                geladen += stueck as u64;
+                let prozent = gesamt.filter(|g| *g > 0).map(|g| geladen * 100 / g);
+                if gemeldet != Some(prozent) {
+                    gemeldet = Some(prozent);
+                    let _ = fenster.emit("lv-update-progress", Fortschritt { geladen, gesamt });
+                }
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| fehler("update_download")(e).0.to_string())?;
+    Ok(fenster.resources_table().add(Paket { rid, bytes }))
+}
+
+/// Installiert das Paket der bestaetigten `version` unter der Reservierung `versuch`. Unter Windows beendet der
+/// Installer die App. Das Ende der Installation loest die Sperre selbst; scheitert
+/// der Aufruf vorher, gibt die Oberflaeche ihre Reservierung auf.
+#[tauri::command]
+#[specta::specta]
+pub async fn update_install_run(
+    fenster: WebviewWindow,
+    rid: u32,
+    paket: u32,
+    versuch: u32,
+    version: String,
+) -> Result<(), String> {
+    let update = update(&fenster, rid)?;
+    if update.version != version {
+        return Err("update_version".into());
+    }
+    let paket = fenster
+        .resources_table()
+        .take::<Paket>(paket)
+        .ok()
+        .filter(|paket| paket.rid == rid)
+        .ok_or("update_paket")?;
+    let app = fenster.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        update_gate::installation(&app, versuch, &version, || {
+            update
+                .install(&paket.bytes)
+                .map_err(fehler("update_install"))
+        })
+    })
+    .await
+    .map_err(|e| {
+        log::error!("update_install: {e}");
+        "update_install".to_string()
+    })?
+    .map_err(|e| e.0.to_string())
+}

@@ -46,6 +46,7 @@ mod llm_keys;
 mod llm_versand; // lva#604: Versandvertrag für Modellaufrufe (Infrastruktur, TP1)
 mod local_update;
 mod update_gate;
+mod update_install;
 mod update_vermerk; // lva#941: SemVer-Vergleich und Vermerk-Zugriffe ohne Tauri
 mod managers;
 pub mod mcp; // M6-P6e
@@ -2255,12 +2256,14 @@ fn specta_builder() -> Builder<tauri::Wry> {
             local_update::local_update_install,
             update_gate::update_gate_status,
             update_gate::update_install_begin,
-            update_gate::update_install_commit,
+            update_install::update_download,
+            update_install::update_install_run,
             update_gate::update_install_abort,
             update_gate::update_call_begin,
             update_gate::update_call_end,
             update_gate::update_verlauf,
             update_gate::update_spaeter,
+            beenden::quit_attempt,
             shortcut::change_append_trailing_space_setting,
             shortcut::change_lazy_stream_close_setting,
             shortcut::change_refine_enabled_setting,
@@ -3159,7 +3162,10 @@ pub fn run(cli_args: CliArgs) {
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default()
         .manage(deep_link::State::default())
-        .on_page_load(deep_link::page_started)
+        .on_page_load(|webview, payload| {
+            beenden::seite_laedt(webview.label(), payload.event());
+            deep_link::page_started(webview, payload);
+        })
         .device_event_filter(tauri::DeviceEventFilter::Always)
         .plugin(tauri_plugin_dialog::init())
         .plugin(
@@ -3787,6 +3793,8 @@ pub fn run(cli_args: CliArgs) {
 
             #[allow(unused_variables)]
             let hauptfenster = win_builder.build()?;
+            #[cfg(windows)]
+            beenden::kanal_beobachten(&hauptfenster);
 
             let mut settings = get_settings(app.handle());
 

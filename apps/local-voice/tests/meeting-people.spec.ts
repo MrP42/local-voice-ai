@@ -1187,9 +1187,14 @@ test.describe("Personen", () => {
       );
     await beenden(7);
     await expect.poll(antworten).toEqual([[7, false]]);
-    await expect(
-      page.getByText("Local Voice bleibt offen", { exact: false }),
-    ).toBeVisible();
+    // Erst wenn der Kern die Antwort annimmt, erscheint die Meldung.
+    const meldung = page.getByText("Local Voice bleibt offen", {
+      exact: false,
+    });
+    await page.waitForTimeout(300);
+    await expect(meldung).toHaveCount(0);
+    await page.evaluate(() => (window as any).__emit("app-quit-held", 7));
+    await expect(meldung).toBeVisible();
     // Der Kern antwortet erst auf Zuruf: so lange gibt es keine Freigabe.
     await page.evaluate(() => {
       const w = window as any;
@@ -1202,12 +1207,114 @@ test.describe("Personen", () => {
       .poll(() => page.evaluate(() => !!(window as any).__releaseUpdate))
       .toBe(true);
     expect(await antworten()).toEqual([[7, false]]);
+    await expect(meldung).toHaveCount(0);
     await page.evaluate(() => (window as any).__releaseUpdate());
     await expect.poll(antworten).toEqual([
       [7, false],
       [8, true],
     ]);
     expect(await gespeicherterText(page)).toBe("Preis zu hoch (geprüft)");
+  });
+
+  /** Kern-Seite des Beendens; der Entwurf lässt sich nie sichern. */
+  const beendenOhneSichern = async (page: Page) => {
+    await page.addInitScript(kiNotiz);
+    await page.addInitScript(() => ((window as any).__failUpdate = true));
+    const entry = await tippeInKiNotiz(page);
+    const gesendet = async (event: string) =>
+      (await calls(page, "plugin:event|emit"))
+        .map((c) => c.args as any)
+        .filter((a) => a.event === event)
+        .map((a) => a.payload);
+    const kern = (event: string, nummer: number) =>
+      page.evaluate(([e, n]) => (window as any).__emit(e, n), [
+        event,
+        nummer,
+      ] as const);
+    const versuch = async (nummer: number) => {
+      await kern("app-quit-requested", nummer);
+      await expect
+        .poll(() => gesendet("app-quit-ready"))
+        .toContainEqual({ nummer, gesichert: false });
+    };
+    const knopf = page.getByRole("button", { name: "Ohne Sichern beenden" });
+    return { entry, gesendet, kern, versuch, knopf };
+  };
+
+  test("„Ohne Sichern beenden“ nennt dem Kern seinen Versuch und beendet nicht selbst", async ({
+    page,
+  }) => {
+    const { gesendet, kern, versuch, knopf } = await beendenOhneSichern(page);
+    await versuch(1);
+    await versuch(2);
+    await kern("app-quit-held", 1);
+    await page.waitForTimeout(300);
+    await expect(knopf).toHaveCount(0);
+    await kern("app-quit-held", 2);
+    await knopf.click();
+    await expect
+      .poll(() => gesendet("app-quit-discard"))
+      .toEqual([{ nummer: 2 }]);
+    expect(await calls(page, "plugin:process|exit")).toHaveLength(0);
+  });
+
+  test("Neue Eingabe, Freigabe durch den Kern und ein neuer Versuch schließen die Meldung", async ({
+    page,
+  }) => {
+    const { entry, gesendet, kern, versuch, knopf } =
+      await beendenOhneSichern(page);
+    await versuch(1);
+    await kern("app-quit-held", 1);
+    await expect(knopf).toBeVisible();
+    await entry.click();
+    await entry.locator("textarea").fill("Preis zu hoch (neu)");
+    await expect(knopf).toHaveCount(0);
+    expect(await gesendet("app-quit-invalidated")).toEqual([{ nummer: 1 }]);
+
+    await versuch(2);
+    await kern("app-quit-held", 2);
+    await expect(knopf).toBeVisible();
+    await kern("app-quit-released", 1);
+    await page.waitForTimeout(300);
+    await expect(knopf).toBeVisible();
+    await kern("app-quit-released", 2);
+    await expect(knopf).toHaveCount(0);
+
+    await versuch(3);
+    await kern("app-quit-held", 3);
+    await expect(knopf).toBeVisible();
+    await kern("app-quit-requested", 4);
+    await expect(knopf).toHaveCount(0);
+    expect(await gesendet("app-quit-discard")).toEqual([]);
+  });
+
+  test("Ein spätes Ergebnis nach der Rücknahme überschreibt den neueren Versuch nicht", async ({
+    page,
+  }) => {
+    const { entry, gesendet, kern, versuch, knopf } =
+      await beendenOhneSichern(page);
+    // Versuch 1 hängt im Speichern, der Kern nimmt ihn zurück.
+    await page.evaluate(() => ((window as any).__updateHold = true));
+    await kern("app-quit-requested", 1);
+    await expect
+      .poll(() => page.evaluate(() => !!(window as any).__releaseUpdate))
+      .toBe(true);
+    await kern("app-quit-released", 1);
+    await kern("app-quit-requested", 2);
+    await page.evaluate(() => {
+      (window as any).__updateHold = false;
+      (window as any).__releaseUpdate();
+    });
+    await expect
+      .poll(() => gesendet("app-quit-ready"))
+      .toEqual([{ nummer: 2, gesichert: false }]);
+    await kern("app-quit-held", 2);
+    await expect(knopf).toBeVisible();
+    await entry.click();
+    await entry.locator("textarea").fill("Preis zu hoch (neu)");
+    await expect(knopf).toHaveCount(0);
+    expect(await gesendet("app-quit-invalidated")).toEqual([{ nummer: 2 }]);
+    await versuch(3);
   });
 
   test("Beenden wartet auch auf das Sichern einer eben geschlossenen Besprechung", async ({

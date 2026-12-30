@@ -2425,7 +2425,11 @@ async updateGateStatus() : Promise<Result<UpdateGateStatus, UpdateGateFehler>> {
     else return { status: "error", error: e  as any };
 }
 },
-async updateInstallBegin(version: string) : Promise<Result<null, UpdateGateFehler>> {
+/**
+ * Reserviert die Installation. Das Ergebnis ist die Kennung dieses Versuchs:
+ * Installieren und Aufgeben muessen sie nennen.
+ */
+async updateInstallBegin(version: string) : Promise<Result<number, UpdateGateFehler>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("update_install_begin", { version }) };
 } catch (e) {
@@ -2434,19 +2438,37 @@ async updateInstallBegin(version: string) : Promise<Result<null, UpdateGateFehle
 }
 },
 /**
- * Unmittelbar vor plugin-updater.install: ab hier keine automatische Freigabe.
+ * Laedt das ueber `check` gefundene Update `rid`; Ergebnis ist die Kennung des
+ * Pakets. Der Fortschritt kommt als `lv-update-progress`.
  */
-async updateInstallCommit(version: string) : Promise<Result<null, UpdateGateFehler>> {
+async updateDownload(rid: number) : Promise<Result<number, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("update_install_commit", { version }) };
+    return { status: "ok", data: await TAURI_INVOKE("update_download", { rid }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async updateInstallAbort() : Promise<Result<null, UpdateGateFehler>> {
+/**
+ * Installiert das Paket der bestaetigten `version` unter der Reservierung `versuch`. Unter Windows beendet der
+ * Installer die App. Das Ende der Installation loest die Sperre selbst; scheitert
+ * der Aufruf vorher, gibt die Oberflaeche ihre Reservierung auf.
+ */
+async updateInstallRun(rid: number, paket: number, versuch: number, version: string) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("update_install_abort") };
+    return { status: "ok", data: await TAURI_INVOKE("update_install_run", { rid, paket, versuch, version }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Gibt die eigene Reservierung auf, die nicht zur Installation fuehrte. Eine
+ * laufende Installation gibt nur ihr eigenes Ende frei.
+ */
+async updateInstallAbort(versuch: number) : Promise<Result<null, UpdateGateFehler>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_install_abort", { versuch }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -2486,6 +2508,13 @@ async updateSpaeter(version: string, bis: number) : Promise<Result<null, string>
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Nummer des Versuchs, der noch läuft, sonst `null`: Dann bleibt die App offen und
+ * die Oberfläche löst ihre Sperren, auch wenn `app-quit-released` verloren ging.
+ */
+async quitAttempt() : Promise<number | null> {
+    return await TAURI_INVOKE("quit_attempt");
 },
 async changeAppendTrailingSpaceSetting(enabled: boolean) : Promise<Result<null, string>> {
     try {
@@ -13394,7 +13423,11 @@ shared: boolean }
  * „das Strengste gewinnt“ zu `min`.
  */
 export type GrantMode = "off" | "ask" | "allow"
-export type Grund = "Diktat" | "Besprechung" | "Vorlesen" | "Anruf"
+export type Grund = "Diktat" | "Besprechung" | "Vorlesen" | "Anruf" | 
+/**
+ * Die App wird gerade beendet, kein Manager-Zustand (nicht in `GRUENDE`).
+ */
+"Beenden"
 /**
  * Ein Kanalzustand fuer die Oberflaeche (`MeetingEvent::Health`).
  * `Recovered` nimmt die Bedingung des Kanals zurueck; `VadUnavailable` und
@@ -17276,8 +17309,16 @@ server_up: boolean }
 export type TuneRequest = { a: string; b: string | null; weight: number; character: number; label: string }
 export type TypingTool = "auto" | "wtype" | "kwtype" | "dotool" | "ydotool" | "xdotool"
 export type Uebernahme = { text: string | null; aufbereitung: Aufbereitung; warnung: string | null }
-export type UpdateGateFehler = { code: "belegt"; grund: Grund } | { code: "update_laeuft" } | { code: "nicht_verfuegbar" }
-export type UpdateGateStatus = { belegt: boolean; installation: boolean; grund?: Grund | null }
+export type UpdateGateFehler = { code: "belegt"; grund: Grund } | { code: "update_laeuft" } | 
+/**
+ * Die Reservierung gehoert einem anderen Versuch.
+ */
+{ code: "anderer_versuch" } | { code: "nicht_verfuegbar" }
+export type UpdateGateStatus = { belegt: boolean; installation: boolean; grund?: Grund | null; 
+/**
+ * Kennung einer Reservierung, die noch nicht installiert. Nur sie laesst sich aufgeben.
+ */
+reserviert?: number | null }
 export type UpdateSpaeter = { version: string; bis: number }
 export type UpdateVerlauf = { spaeter: UpdateSpaeter | null; aktualisiert_auf: string | null }
 /**

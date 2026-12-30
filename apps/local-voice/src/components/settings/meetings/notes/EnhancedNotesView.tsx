@@ -45,6 +45,7 @@ import {
   withNewEntry,
   withoutEmptyEntries,
 } from "@/lib/meetingNotes";
+import { verzichtEntwerten } from "@/lib/quitGuard";
 import { useJobEnded, useMeetingProgress } from "@/hooks/useMeetingJobs";
 import { Alert } from "../../../ui/Alert";
 import { Dropdown } from "../../../ui/Dropdown";
@@ -577,6 +578,7 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
 
   const change = useCallback(
     (next: EnhancedNotes) => {
+      verzichtEntwerten();
       notesRef.current = next;
       dirtyRef.current = true;
       setNotes(next);
@@ -842,7 +844,10 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
           data-testid="new-entry"
           aria-label={t("meetings.enhanced.newEntry")}
           placeholder={t("meetings.enhanced.newEntry")}
-          onChange={(e) => setAddText(e.target.value)}
+          onChange={(e) => {
+            verzichtEntwerten();
+            setAddText(e.target.value);
+          }}
           onBlur={() => finishAdd(section.id)}
           onKeyDown={(e) => {
             if ((e.key === "Enter" && !e.shiftKey) || e.key === "Escape") {
