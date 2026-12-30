@@ -12,7 +12,7 @@ import { ChevronDown, ChevronRight, ExternalLink, Play } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { YoutubeSource } from "@/bindings";
 import { usePersistentState } from "@/hooks/usePersistentState";
-import { useSettings } from "@/hooks/useSettings";
+import { useNetzprofil } from "@/hooks/useNetzprofil";
 import { openSettingsTab } from "@/lib/openSettingsTab";
 import { Button } from "../../../ui/Button";
 import {
@@ -83,9 +83,7 @@ export const YoutubePlayerPanel = forwardRef<YoutubePanelHandle, Props>(
       String(STAGE_DEFAULT),
       isHeightText,
     );
-    const { settings, isLoading } = useSettings();
-    // Unbekannt (lädt, Ladefehler, fehlt) zählt wie gesperrt.
-    const profil = isLoading ? undefined : settings?.compliance_profile;
+    const profil = useNetzprofil();
     const gesperrt = profil === undefined || profil === "local_only";
     const gesperrtRef = useRef(gesperrt);
     gesperrtRef.current = gesperrt;
@@ -353,7 +351,9 @@ export const YoutubePlayerPanel = forwardRef<YoutubePanelHandle, Props>(
                       >
                         {profil === "local_only"
                           ? t("meetings.youtube.player.localOnly")
-                          : t("meetings.youtube.player.privacy")}
+                          : gesperrt
+                            ? t("meetings.youtube.player.rulesUnknown")
+                            : t("meetings.youtube.player.privacy")}
                       </p>
                       {profil === "local_only" && (
                         <Button

@@ -5906,6 +5906,7 @@
         "play": "Play video",
         "privacy": "Playing connects the app to YouTube. Playback and ads stay unchanged.",
         "localOnly": "The video is blocked because the rule set is “Local only”. You can change this in the settings for AI models and providers.",
+        "rulesUnknown": "The video is blocked until it is clear which rule set applies.",
         "openRules": "Open settings",
         "loading": "Loading player …",
         "retry": "Try again",

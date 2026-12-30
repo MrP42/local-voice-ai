@@ -440,6 +440,53 @@ test.describe("Player", () => {
     await expect(page.getByTestId("yt-iframe")).toHaveCount(0);
   });
 
+  test("Profilwechsel: Der Player endet sofort und bleibt bei einem Lesefehler gesperrt", async ({
+    page,
+  }) => {
+    await setup(page);
+    await pickMeeting(page, YT_MEETING_ID);
+    await page.getByTestId("yt-play").click();
+    const panel = page.getByTestId("yt-panel");
+    await expect(panel).toHaveAttribute("data-phase", "ready");
+    // Der Kern antwortet erst auf Zuruf, danach scheitert das Neulesen einmal.
+    await page.evaluate(async () => {
+      const w = window as any;
+      const echt = w.__TAURI_INTERNALS__.invoke;
+      w.__leseFehler = true;
+      w.__TAURI_INTERNALS__.invoke = (cmd: string, args: any, o: any) => {
+        if (cmd === "compliance_set_profile")
+          return new Promise((r) => (w.__profilFertig = () => r(null)));
+        if (cmd === "get_app_settings" && w.__leseFehler)
+          return Promise.reject("kaputt");
+        return echt(cmd, args, o);
+      };
+      const pfad = "/src/stores/complianceStore.ts";
+      const { useComplianceStore } = await import(pfad);
+      w.__wechsel = () =>
+        (w.__wechselEnde = useComplianceStore.getState().setProfile("none"));
+      w.__wechsel();
+    });
+    await expect(page.getByTestId("yt-iframe")).toHaveCount(0);
+    await expect(page.getByTestId("yt-play")).toBeDisabled();
+    await expect(page.getByTestId("yt-hint")).toContainText("Regelwerk");
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__profilFertig();
+      return w.__wechselEnde;
+    });
+    await expect(page.getByTestId("yt-play")).toBeDisabled();
+    // Der nächste gelungene Wechsel gibt wieder frei, startet aber nichts.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__leseFehler = false;
+      w.__wechsel();
+      w.__profilFertig();
+      return w.__wechselEnde;
+    });
+    await expect(page.getByTestId("yt-play")).toBeEnabled();
+    await expect(page.getByTestId("yt-iframe")).toHaveCount(0);
+  });
+
   test("ein Klick auf ein Transkript-Segment ruft seekTo des Players", async ({
     page,
   }) => {
