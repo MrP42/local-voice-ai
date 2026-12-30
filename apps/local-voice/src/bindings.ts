@@ -8953,6 +8953,17 @@ async libraryCoverFromAudio(id: string) : Promise<Result<LibraryBook, string>> {
 }
 },
 /**
+ * Vorschaubild für die WebView, ausschließlich über die numerische Cover-ID.
+ */
+async libraryCoverPreview(coverId: number, id: string | null) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("library_cover_preview", { coverId, id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Dialog „Cover ändern“ geschlossen: zwischengelegte Vorschau wegräumen.
  */
 async libraryCoverPreviewClear(id: string) : Promise<Result<null, string>> {
