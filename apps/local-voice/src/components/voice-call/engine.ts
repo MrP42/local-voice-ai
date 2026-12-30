@@ -1257,7 +1257,10 @@ export class VoiceCallEngine {
       this.player.onIdle = () => this.playerLeer();
       await this.ensureListener();
       const capture = await startCapture(ctx, {
-        onFrame: (f) => this.onFrame(f),
+        // Öffnet das Mikrofon erst nach dem Auflegen, gehört sein Ton nicht in den nächsten Anruf.
+        onFrame: (f) => {
+          if (!aborted()) this.onFrame(f);
+        },
       });
       if (aborted()) {
         capture.stop();
@@ -1298,7 +1301,9 @@ export class VoiceCallEngine {
     this.player = null;
     await this.ctx?.close().catch(() => undefined);
     this.ctx = null;
+    // Puffer und Anfangsindex gehören zusammen (lva#1354): sonst schneidet nach einem Neustart jede Äußerung zu spät an.
     this.frames = [];
+    this.firstFrame = this.frameIndex;
     this.utt = null;
     this.held = null;
     this.holdRun++;
