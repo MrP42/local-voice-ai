@@ -699,6 +699,8 @@ export class VoiceCallEngine {
   private historyLimit = MAX_HISTORY;
   /** Nummer des jüngsten `start()`. */
   private startGen = 0;
+  /** Bricht den laufenden Start ab: ein Mikrofon, das er schon geöffnet hat, schließt sofort. */
+  private startAbbruch: AbortController | null = null;
   private updateCallId: string | null = null;
   /** Laufende Spracherkennungen. */
   private erkennungen = new Set<Erkennung>();
@@ -1427,6 +1429,9 @@ export class VoiceCallEngine {
     // `voice_call_start` noch lädt, darf der alte nach dem Warten nichts mehr anlegen.
     const gen = ++this.startGen;
     const aborted = () => this.stopped || gen !== this.startGen;
+    this.startAbbruch?.abort();
+    const abbruch = new AbortController();
+    this.startAbbruch = abbruch;
     this.leereAuswahlUebernehmen();
     this.stopped = false;
     this.setState("starting");
@@ -1453,6 +1458,7 @@ export class VoiceCallEngine {
       await this.ensureListener();
       const capture = await startCapture(ctx, {
         onFrame: (f) => this.onFrame(f),
+        signal: abbruch.signal,
       });
       if (aborted()) {
         capture.stop();
@@ -1462,6 +1468,8 @@ export class VoiceCallEngine {
       this.setState("listening");
       return ready;
     } catch (e) {
+      // Was der Abbruch selbst zum Scheitern bringt (geschlossener Ton, zu spätes Mikrofon), ist kein Fehler.
+      const fehler = aborted() ? new Error(START_ABORTED) : e;
       if (gen === this.startGen) await this.stop();
       else if (ctx) {
         // Ein neuerer Start läuft: nur das Eigene aufräumen, nicht seinen Zustand.
@@ -1469,7 +1477,7 @@ export class VoiceCallEngine {
         await ctx.close().catch(() => undefined);
       }
       meldeAnrufEnde(updateCallId);
-      throw e;
+      throw fehler;
     }
   }
 
@@ -1477,6 +1485,8 @@ export class VoiceCallEngine {
     const updateCallId = this.updateCallId;
     this.updateCallId = null;
     this.stopped = true;
+    this.startAbbruch?.abort();
+    this.startAbbruch = null;
     this.schliesst = false;
     this.abschluss++;
     this.vadFeed.stop();
