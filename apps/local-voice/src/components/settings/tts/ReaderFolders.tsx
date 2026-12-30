@@ -65,6 +65,10 @@ export const ReaderFolders: React.FC<{
   recentIds: string[];
   activeId: string;
   onOpenPage: (id: string) => void;
+  /** Eine Seite wird gezogen (lva#1242): Projekte sind dann Ablageziele. */
+  dragging?: boolean;
+  /** Das Ziel unter dem Zeiger (Ordnerschlüssel). */
+  dropKey?: string | null;
 }> = ({
   folders,
   books,
@@ -85,6 +89,8 @@ export const ReaderFolders: React.FC<{
   recentIds,
   activeId,
   onOpenPage,
+  dragging = false,
+  dropKey = null,
 }) => {
   const { t, i18n } = useTranslation();
   const [creating, setCreating] = useState(false);
@@ -142,8 +148,8 @@ export const ReaderFolders: React.FC<{
         selected={!searching && selection === key}
         open={listOpen && list != null}
         tall
-        dropTarget={false}
-        dropActive={false}
+        dropTarget={kind === "project"}
+        dropActive={dragging && kind === "project" && dropKey === key}
         onActivate={() => {
           if (query) onQuery("");
           onSelect(key);

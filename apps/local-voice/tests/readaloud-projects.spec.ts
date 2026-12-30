@@ -737,6 +737,80 @@ test("„Neue Seite hier“ auf Projekt, „Alle Texte“ und „Ohne Projekt“
   expect(await callsOf(page, "projekt_seite_zuordnen")).toHaveLength(1);
 });
 
+test("Seite per Ziehen auf ein Projekt legen, Esc bricht ab (lva#1242)", async ({
+  page,
+}) => {
+  await open(page);
+  await row(page, "all").click();
+  const seite = page.locator('[data-page-row="s1"]');
+  // s1 liegt schon in Alpha (p-a), noch nicht in Beta (p-b).
+  const ziel = row(page, "projekt:p-b");
+  const ziehe = async (nach = ziel) => {
+    const a = (await seite.boundingBox())!;
+    const b = (await nach.boundingBox())!;
+    await page.mouse.move(a.x + 20, a.y + a.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(a.x + 40, a.y + a.height / 2 + 14, { steps: 3 });
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 6 });
+  };
+
+  // Esc bricht ab: nichts wird zugeordnet, die Seite öffnet sich nicht.
+  await ziehe();
+  await expect(page.getByTestId("drag-ghost")).toHaveAttribute(
+    "data-additive",
+    "true",
+  );
+  await expect(ziel).toHaveClass(/border-logo-primary/);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await expect(page.getByTestId("drag-ghost")).toHaveCount(0);
+  expect(await callsOf(page, "projekt_seite_zuordnen")).toHaveLength(0);
+
+  // Loslassen über dem Projekt legt die Seite dazu, ohne sie zu öffnen.
+  await ziehe();
+  await page.mouse.up();
+  await expect(page.getByTestId("drag-ghost")).toHaveCount(0);
+  await expect
+    .poll(() => callsOf(page, "projekt_seite_zuordnen"))
+    .toEqual([{ suiteId: "p-b", seiteId: "s1" }]);
+  await expect(row(page, "all")).toHaveAttribute("aria-current", "true");
+
+  // Liegt die Seite schon im Projekt, geschieht nichts (keine Doppelzuordnung).
+  await ziehe(row(page, "projekt:p-a"));
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  expect(await callsOf(page, "projekt_seite_zuordnen")).toHaveLength(1);
+
+  // „Alle Texte“ und „Ohne Projekt“ sind keine Ablageziele.
+  await expect(row(page, "all")).not.toHaveAttribute("data-project-drop");
+  await expect(row(page, "ohne-projekt")).not.toHaveAttribute(
+    "data-project-drop",
+  );
+});
+
+test("Seite ziehen: Zeiger eingefangen, Fangverlust bricht ab (lva#1242)", async ({
+  page,
+}) => {
+  await open(page);
+  await row(page, "all").click();
+  const seite = page.locator('[data-page-row="s1"]');
+  const a = (await seite.boundingBox())!;
+  const b = (await row(page, "projekt:p-b").boundingBox())!;
+  await page.mouse.move(a.x + 20, a.y + a.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(a.x + 40, a.y + a.height / 2 + 14, { steps: 3 });
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 6 });
+  await expect(page.getByTestId("drag-ghost")).toBeVisible();
+  expect(await seite.evaluate((el) => el.hasPointerCapture(1))).toBe(true);
+  await seite.evaluate((el) =>
+    el.dispatchEvent(new PointerEvent("lostpointercapture", { pointerId: 1 })),
+  );
+  await expect(page.getByTestId("drag-ghost")).toHaveCount(0);
+  await page.mouse.up();
+  await page.waitForTimeout(200);
+  expect(await callsOf(page, "projekt_seite_zuordnen")).toHaveLength(0);
+});
+
 test("Seitenzeilen: per Tab erreichbar, sichtbarer Fokus, Enter, F2, Menü", async ({
   page,
 }) => {

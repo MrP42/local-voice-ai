@@ -7,8 +7,9 @@ const DRAG_THRESHOLD = 6;
 /** Attribut an jedem Ziel: der Wert ist die Projekt-ID, "all" oder "none". */
 export const DROP_ATTR = "data-project-drop";
 
-export interface MeetingDrag {
-  meeting: Meeting;
+export interface PointerDrag<T> {
+  /** Das gezogene Element (Besprechung, Vorlesen-Seite …). */
+  item: T;
   x: number;
   y: number;
   /** Strg (macOS: Cmd) gedrueckt: zum Projekt hinzufuegen statt verschieben. */
@@ -17,6 +18,8 @@ export interface MeetingDrag {
   target: string | null;
 }
 
+export type MeetingDrag = PointerDrag<Meeting>;
+
 const targetAt = (x: number, y: number): string | null =>
   document
     .elementFromPoint(x, y)
@@ -24,7 +27,7 @@ const targetAt = (x: number, y: number): string | null =>
     ?.getAttribute(DROP_ATTR) ?? null;
 
 /**
- * Besprechungen mit dem Zeiger auf ein Projekt ziehen.
+ * Ein Element (Besprechung, Vorlesen-Seite) mit dem Zeiger auf ein Projekt ziehen.
  *
  * Bewusst mit Zeigerereignissen statt HTML5-Ziehen: Tauri faengt unter Windows
  * Ziehvorgaenge im Fenster selbst ab (Dateiablage fuer den Import), dann kommen
@@ -32,12 +35,14 @@ const targetAt = (x: number, y: number): string | null =>
  *
  * `start` gehoert an `onPointerDown` einer Zeile. Nach dem Loslassen
  * unterdrueckt `consumeClick()` den Klick, der sonst die Zeile oeffnen wuerde.
- * Escape bricht ab.
+ * Escape bricht ab. Der Zeiger wird beim Ziehbeginn eingefangen, damit das Loslassen
+ * auch ausserhalb des Fensters ankommt; geht der Fang ohne Loslassen verloren
+ * (Fenster verliert den Fokus), bricht das Ziehen ab (Codex 1338, gleiche Regel).
  */
-export function useMeetingDrag(
-  onDrop: (meeting: Meeting, target: string, additive: boolean) => void,
+export function usePointerDrag<T>(
+  onDrop: (item: T, target: string, additive: boolean) => void,
 ) {
-  const [drag, setDrag] = useState<MeetingDrag | null>(null);
+  const [drag, setDrag] = useState<PointerDrag<T> | null>(null);
   const suppressClick = useRef(false);
   const onDropRef = useRef(onDrop);
   onDropRef.current = onDrop;
@@ -46,20 +51,28 @@ export function useMeetingDrag(
   // Beim Ausblenden der Seite darf kein Zuhoerer haengen bleiben.
   useEffect(() => () => cleanup.current?.(), []);
 
-  const start = useCallback((event: React.PointerEvent, meeting: Meeting) => {
+  const start = useCallback((event: React.PointerEvent, item: T) => {
     if (event.button !== 0 || event.pointerType === "touch") return;
+    const { pointerId } = event;
+    const grip = event.currentTarget as HTMLElement;
     const x0 = event.clientX;
     const y0 = event.clientY;
     let active = false;
     let additive = event.ctrlKey || event.metaKey;
 
     const update = (x: number, y: number) =>
-      setDrag({ meeting, x, y, additive, target: targetAt(x, y) });
+      setDrag({ item, x, y, additive, target: targetAt(x, y) });
 
     const onMove = (e: PointerEvent) => {
       if (!active) {
         if (Math.hypot(e.clientX - x0, e.clientY - y0) < DRAG_THRESHOLD) return;
         active = true;
+        try {
+          grip.setPointerCapture(pointerId);
+        } catch {
+          // Zeiger schon weg: pointercancel/blur beendet.
+        }
+        grip.addEventListener("lostpointercapture", onLost);
         document.body.style.userSelect = "none";
       }
       additive = e.ctrlKey || e.metaKey;
@@ -82,6 +95,15 @@ export function useMeetingDrag(
       window.removeEventListener("pointercancel", onCancel);
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("keyup", onKey);
+      window.removeEventListener("blur", onCancel);
+      grip.removeEventListener("lostpointercapture", onLost);
+      if (grip.hasPointerCapture?.(pointerId)) {
+        try {
+          grip.releasePointerCapture(pointerId);
+        } catch {
+          // schon freigegeben
+        }
+      }
       document.body.style.userSelect = "";
       cleanup.current = null;
       setDrag(null);
@@ -96,11 +118,15 @@ export function useMeetingDrag(
       window.setTimeout(() => {
         suppressClick.current = false;
       }, 0);
-      if (target) onDropRef.current(meeting, target, ctrl);
+      if (target) onDropRef.current(item, target, ctrl);
     };
     const onCancel = () => {
       active = false;
       finish();
+    };
+    // Nach einem echten Loslassen ist dieser Hoerer schon entfernt.
+    const onLost = (e: PointerEvent) => {
+      if (e.pointerId === pointerId) onCancel();
     };
 
     cleanup.current?.();
@@ -110,6 +136,7 @@ export function useMeetingDrag(
     window.addEventListener("pointercancel", onCancel);
     window.addEventListener("keydown", onKey);
     window.addEventListener("keyup", onKey);
+    window.addEventListener("blur", onCancel);
   }, []);
 
   const consumeClick = useCallback(() => {
@@ -120,3 +147,8 @@ export function useMeetingDrag(
 
   return { drag, start, consumeClick };
 }
+
+/** Besprechungen auf Projekte ziehen (Gespräche). */
+export const useMeetingDrag = (
+  onDrop: (meeting: Meeting, target: string, additive: boolean) => void,
+) => usePointerDrag<Meeting>(onDrop);
