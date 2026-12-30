@@ -70,9 +70,6 @@ export const quellenApi = {
   autoStand: async () => (await commands.meetingSourcesAutoStatus()) ?? [],
   beiAutomatik: (callback: () => void) =>
     listen<string[]>("meeting-sources-auto", () => callback()),
-  zwischenablage: () => wert(commands.meetingsClipboardRead()),
-  textAnlegen: (title: string, text: string, consentConfirmed: boolean) =>
-    wert(commands.meetingsImportText(title, text, consentConfirmed)),
   beiFortschritt: (callback: (f: Fortschritt) => void) =>
     listen<Fortschritt>("meeting-sources-progress", (e) => callback(e.payload)),
 };

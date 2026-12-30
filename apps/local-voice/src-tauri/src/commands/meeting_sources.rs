@@ -13,47 +13,47 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
-async fn dateien<T: Send + 'static>(
+fn speicher(app: &AppHandle) -> Result<Arc<MeetingStore>, String> {
+    app.try_state::<Arc<MeetingStore>>()
+        .map(|s| Arc::clone(&s))
+        .ok_or_else(|| "meetings_unavailable".into())
+}
+
+async fn mit_speicher<T: Send + 'static>(
     app: AppHandle,
-    f: impl FnOnce(&Path) -> Result<T, String> + Send + 'static,
+    f: impl FnOnce(&Arc<MeetingStore>) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let dir = crate::portable::app_data_dir(&app).map_err(|_| "app_daten")?;
-        f(&dir)
-    })
-    .await
-    .map_err(|_| "intern")?
+    let store = speicher(&app)?;
+    tauri::async_runtime::spawn_blocking(move || f(&store))
+        .await
+        .map_err(|_| "intern")?
 }
 
 async fn arbeiten<T: Send + 'static>(
     app: AppHandle,
     auftrag: String,
-    f: impl FnOnce(&Path, &Arc<MeetingStore>, &Auftrag) -> Result<T, String> + Send + 'static,
+    f: impl FnOnce(&Arc<MeetingStore>, &Auftrag) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    let store = app
-        .try_state::<Arc<MeetingStore>>()
-        .map(|s| Arc::clone(&s))
-        .ok_or("meetings_unavailable")?;
     let job = Auftrag::neu(auftrag, Some(app.clone()))?;
-    dateien(app, move |dir| job.ausfuehren(|| f(dir, &store, &job))).await
+    mit_speicher(app, move |store| job.ausfuehren(|| f(store, &job))).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn meeting_sources_list(app: AppHandle) -> Result<Vec<Quelle>, String> {
-    dateien(app, quellen::liste).await
+    mit_speicher(app, |store| quellen::liste(store)).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn meeting_sources_save(app: AppHandle, quelle: Quelle) -> Result<Quelle, String> {
-    dateien(app, move |dir| quellen::speichern(dir, quelle)).await
+    mit_speicher(app, move |store| quellen::speichern(store, quelle)).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn meeting_sources_remove(app: AppHandle, id: String) -> Result<(), String> {
-    dateien(app, move |dir| quellen::entfernen(dir, &id)).await
+    mit_speicher(app, move |store| quellen::entfernen(store, &id)).await
 }
 
 /// K2: schaltet „Neue automatisch laden“ eines Ordners. `bestaetigt` ist die einmalige
@@ -67,8 +67,9 @@ pub async fn meeting_sources_auto_set(
     bestand_laden: bool,
     bestaetigt: bool,
 ) -> Result<Quelle, String> {
-    let quelle = dateien(app, move |dir| {
-        quellen::automatik_setzen(dir, &id, an, bestand_laden, bestaetigt)
+    let melder = Some(app.clone());
+    let quelle = mit_speicher(app, move |store| {
+        quellen::automatik_setzen(store, &id, an, bestand_laden, bestaetigt, melder)
     })
     .await?;
     wecken();
@@ -82,12 +83,8 @@ pub async fn meeting_consent_basis(
     app: AppHandle,
     meeting_id: String,
 ) -> Result<Option<Ordnerbestaetigung>, String> {
-    let store = app
-        .try_state::<Arc<MeetingStore>>()
-        .map(|s| Arc::clone(&s))
-        .ok_or("meetings_unavailable")?;
-    dateien(app, move |_| {
-        quellen::ordnerbestaetigung(&store, &meeting_id)
+    mit_speicher(app, move |store| {
+        quellen::ordnerbestaetigung(store, &meeting_id)
     })
     .await
 }
@@ -109,9 +106,9 @@ fn wecken() {
     }
 }
 
-/// Ende der App: keinen neuen Import mehr beginnen, einen laufenden Abgleich abbrechen.
+/// Ende der App: keinen neuen Import mehr beginnen, laufende Auftraege abbrechen.
 pub fn automatik_beenden() {
-    quellen::automatik_abbrechen();
+    quellen::alle_abbrechen();
     wecken();
 }
 
@@ -155,20 +152,16 @@ pub fn automatik_starten(app: AppHandle) {
 }
 
 fn takt(app: &AppHandle, automatik: &mut Automatik) -> Result<(), String> {
-    let dir = crate::portable::app_data_dir(app).map_err(|_| "app_daten")?;
-    if !quellen::liste(&dir)?.iter().any(|q| q.automatisch) {
+    let store = speicher(app)?;
+    if !quellen::liste(&store)?.iter().any(|q| q.automatisch) {
         return Ok(());
     }
-    let store = app
-        .try_state::<Arc<MeetingStore>>()
-        .map(|s| Arc::clone(&s))
-        .ok_or("meetings_unavailable")?;
     let queue = warteschlange(app)?;
     let hub = app
         .try_state::<Arc<WorkflowHub>>()
         .ok_or("meetings_unavailable")?;
     let ablaeufe = folder::import_folders(hub.engine(), store.db_path())?;
-    let neu = automatik.takt(&dir, &store, Some(app), &|pfad| {
+    let neu = automatik.takt(&store, Some(app), &|pfad| {
         ablaeufe
             .iter()
             .any(|p| quellen::gleicher_ordner(Path::new(p), pfad))
@@ -187,8 +180,8 @@ pub async fn meeting_sources_scan(
     auftrag: String,
     ids: Vec<String>,
 ) -> Result<Bestand, String> {
-    arbeiten(app, auftrag, move |dir, store, job| {
-        quellen::bestand(dir, store, job, &ids)
+    arbeiten(app, auftrag, move |store, job| {
+        quellen::bestand(store, job, &ids)
     })
     .await
 }
@@ -200,7 +193,7 @@ pub async fn meeting_sources_check(
     auftrag: String,
     pfade: Vec<String>,
 ) -> Result<Bestand, String> {
-    arbeiten(app, auftrag, move |_, store, job| {
+    arbeiten(app, auftrag, move |store, job| {
         quellen::pfade(store, job, pfade)
     })
     .await
@@ -227,8 +220,8 @@ pub async fn meeting_sources_import_all(
     consent_confirmed: bool,
 ) -> Result<Vec<String>, String> {
     let queue = warteschlange(&app)?;
-    arbeiten(app, auftrag, move |dir, store, job| {
-        let result = quellen::alle(dir, store, job, &ids, consent_confirmed);
+    arbeiten(app, auftrag, move |store, job| {
+        let result = quellen::alle(store, job, &ids, consent_confirmed);
         queue.notify();
         result
     })
@@ -246,7 +239,7 @@ pub async fn meeting_sources_import(
     consent_confirmed: bool,
 ) -> Result<Vec<String>, String> {
     let queue = warteschlange(&app)?;
-    arbeiten(app.clone(), auftrag, move |_, store, job| {
+    arbeiten(app.clone(), auftrag, move |store, job| {
         let result = quellen::auswahl(store, job, auswahl, projekt_id, zusammen, consent_confirmed);
         queue.notify();
         if zusammen {

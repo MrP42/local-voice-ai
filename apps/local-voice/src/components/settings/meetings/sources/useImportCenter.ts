@@ -2,12 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { open as dateidialog } from "@tauri-apps/plugin-dialog";
 import { toast } from "sonner";
-import { commands, type Meeting } from "@/bindings";
+import type { Meeting } from "@/bindings";
 import { notifyMeetingsChanged } from "@/lib/meetingsBus";
 import { findMeeting } from "../findMeeting";
-import { translateMeetingError } from "../meetingErrors";
 import { useSelectedProject } from "../projects/selectedProject";
-import { IMPORT_EXTENSIONS, isTextPath } from "../useMeetingImport";
+import { IMPORT_EXTENSIONS, isSubtitlePath } from "../useMeetingImport";
 import {
   fehlercode,
   fehlertext,
@@ -33,7 +32,7 @@ export function useImportCenter({
   onOther,
 }: {
   onOpenMeeting: (meeting: Meeting) => void;
-  /** Untertitel und Textdateien gehen den bisherigen Importweg. */
+  /** Untertitel gehen den bisherigen Importweg. */
   onOther: (pfade: string[]) => void;
 }) {
   const { t } = useTranslation();
@@ -55,16 +54,10 @@ export function useImportCenter({
   const [projekt, setProjekt] = useState<string | null>(null);
 
   const [autoStand, setAutoStand] = useState<Record<string, AutoStand>>({});
-  /** Text aus der Zwischenablage, der ein Gespräch werden soll. */
-  const [einfuegen, setEinfuegen] = useState<{
-    titel: string;
-    text: string;
-  } | null>(null);
-  const [legtAn, setLegtAn] = useState(false);
 
   const quellenRef = useRef<Quelle[]>([]);
   const dateienRef = useRef<string[]>([]);
-  /** Text, der nach dem Schließen den bisherigen Weg geht. */
+  /** Untertitel, die nach dem Schließen den bisherigen Weg gehen. */
   const texteRef = useRef<string[]>([]);
   const [texte, setTexte] = useState(0);
   const gesehen = useRef(new Set<string>());
@@ -243,7 +236,6 @@ export function useImportCenter({
 
   const schliessen = useCallback(() => {
     setOffen(false);
-    setEinfuegen(null);
     setEigene(null);
     if (dateienRef.current.length > 0) {
       // Einzeln gewählte Dateien gelten nur für diesen Dialog.
@@ -259,8 +251,8 @@ export function useImportCenter({
   const hinzufuegen = useCallback(
     (pfade: string[]) => {
       if (pfade.length === 0) return;
-      const medien = pfade.filter((p) => !isTextPath(p));
-      zurueckstellen(pfade.filter(isTextPath));
+      const medien = pfade.filter((p) => !isSubtitlePath(p));
+      zurueckstellen(pfade.filter(isSubtitlePath));
       if (medien.length === 0) {
         schliessen();
         return;
@@ -274,12 +266,12 @@ export function useImportCenter({
 
   /**
    * Abgleich für Dateien, die an diesem Fenster vorbei kommen (Ziehen, Dateiauswahl).
-   * Ist etwas davon schon vorhanden, doppelt oder nur online, übernimmt dieses Fenster
+   * Ist etwas davon schon vorhanden, doppelt, nur online oder nicht prüfbar, übernimmt dieses Fenster
    * (`true`); sonst geht der bisherige Dialog weiter.
    */
   const uebernehmen = useCallback(
     async (pfade: string[]): Promise<boolean> => {
-      const medien = pfade.filter((p) => !isTextPath(p));
+      const medien = pfade.filter((p) => !isSubtitlePath(p));
       if (medien.length === 0) return false;
       // Die Dateien des Nutzers gehen einer Ordnerprüfung vor; sie läuft danach neu.
       const unterbrochen = auftrag.current?.art === "pruefen";
@@ -296,25 +288,19 @@ export function useImportCenter({
         const da = await starten("vorab", (id) =>
           quellenApi.pruefen(id, medien),
         );
-        const ungeprueft = da?.aufnahmen.some(
-          (a) => a.zustand === "nicht_lesbar",
-        );
         uebernimmt =
-          !!da &&
-          (da.aufnahmen.length < new Set(medien).size ||
-            da.aufnahmen.some(
-              (a) => a.zustand !== "neu" && a.zustand !== "nicht_lesbar",
-            ));
-        if (ungeprueft && !uebernimmt)
-          toast.warning(tRef.current("meetings.importCenter.notMatched"));
+          !da ||
+          da.aufnahmen.length < new Set(medien).size ||
+          da.aufnahmen.some((a) => a.zustand !== "neu");
       } catch {
-        toast.warning(tRef.current("meetings.importCenter.notMatched"));
+        // Ungeprueft laedt nichts: dieses Fenster zeigt den Grund.
+        uebernimmt = true;
       } finally {
         clearTimeout(spaeter);
         if (meldung !== undefined) toast.dismiss(meldung);
       }
       if (uebernimmt) {
-        zurueckstellen(pfade.filter(isTextPath));
+        zurueckstellen(pfade.filter(isSubtitlePath));
         zeigen(medien);
       } else if (unterbrochen) void pruefen();
       return uebernimmt;
@@ -329,48 +315,6 @@ export function useImportCenter({
     });
     hinzufuegen(Array.isArray(wahl) ? wahl : wahl ? [wahl] : []);
   }, [hinzufuegen]);
-
-  const ausZwischenablage = async () => {
-    setFehler(null);
-    try {
-      const inhalt = await quellenApi.zwischenablage();
-      const pfade = inhalt.paths.filter((p) =>
-        IMPORT_EXTENSIONS.includes(p.split(".").pop()?.toLowerCase() ?? ""),
-      );
-      if (pfade.length > 0) hinzufuegen(pfade);
-      else if (inhalt.paths.length > 0)
-        setFehler(t("meetings.errors.unsupportedFile"));
-      else if (inhalt.text)
-        setEinfuegen({ titel: "", text: inhalt.text.trim() });
-      else setFehler(t("meetings.importCenter.paste.nothing"));
-    } catch (e) {
-      setFehler(translateMeetingError(fehlercode(e), t));
-    }
-  };
-
-  const textAnlegen = async () => {
-    if (!einfuegen || !zustimmung || legtAn) return;
-    setLegtAn(true);
-    setFehler(null);
-    try {
-      const id = await quellenApi.textAnlegen(
-        einfuegen.titel.trim() || t("meetings.importCenter.paste.defaultTitle"),
-        einfuegen.text,
-        true,
-      );
-      if (projekt) {
-        const zugeordnet = await commands.meetingsSetFolders(id, [projekt]);
-        if (zugeordnet.status === "error")
-          toast.error(t("meetings.importCenter.paste.projectFailed"));
-      }
-      notifyMeetingsChanged();
-      await gespraechOeffnen(id);
-    } catch (e) {
-      setFehler(translateMeetingError(fehlercode(e), t));
-    } finally {
-      setLegtAn(false);
-    }
-  };
 
   /** Schaltet „Neue automatisch laden“; meldet, ob es geklappt hat. */
   const automatik = async (
@@ -559,11 +503,6 @@ export function useImportCenter({
     uebernehmen,
     texte,
     dateienWaehlen,
-    ausZwischenablage,
-    einfuegen,
-    setEinfuegen,
-    textAnlegen,
-    legtAn,
     autoStand,
     automatik,
     ordnerHinzufuegen,

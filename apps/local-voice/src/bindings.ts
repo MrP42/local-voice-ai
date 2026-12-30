@@ -3548,33 +3548,9 @@ async meetingsDelete(meetingId: string) : Promise<Result<null, string>> {
  * sofort fertig. Fortschritt, Position und Ende kommen ueber
  * `MeetingEvent::Progress`/`State` und `ImportQueueEvent`.
  */
-async meetingsImportFile(path: string, consentConfirmed: boolean, targetMeetingId: string | null) : Promise<Result<string, string>> {
+async meetingsImportFile(path: string, consentConfirmed: boolean, targetMeetingId: string | null, folderId: string | null) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("meetings_import_file", { path, consentConfirmed, targetMeetingId }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-/**
- * Liest die Zwischenablage erst auf Klick. Dateien haben Vorrang: der Explorer legt zu ihnen
- * auch ihre Namen als Text ab. Eine leere Zwischenablage ist kein Fehler.
- */
-async meetingsClipboardRead() : Promise<Result<ImportClipboard, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("meetings_clipboard_read") };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-/**
- * lva#1344 K3: legt aus eingefügtem Text ein Gespräch mit fertigem Transkript an.
- * Fehler: `text_empty`, `text_too_long`.
- */
-async meetingsImportText(title: string, text: string, consentConfirmed: boolean) : Promise<Result<string, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("meetings_import_text", { title, text, consentConfirmed }) };
+    return { status: "ok", data: await TAURI_INVOKE("meetings_import_file", { path, consentConfirmed, targetMeetingId, folderId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -11970,7 +11946,12 @@ nur_online: number;
 /**
  * Neue Aufnahmen, die sich nicht lesen lassen.
  */
-nicht_lesbar: number; fehler: string | null }
+nicht_lesbar: number;
+/**
+ * Neue Aufnahmen, die der Nutzer selbst auswaehlen muss: vielleicht schon vorhanden, oder
+ * ihr Format verraet nicht, ob sie vollstaendig sind.
+ */
+von_hand: number; fehler: string | null }
 export type AutoSubmitKey = "enter" | "ctrl_enter" | "cmd_enter"
 /**
  * Eine vom LLM vorgeschlagene Tag-Einfügung. `offset_in_original` ist ein
@@ -13668,10 +13649,6 @@ export type ImplementationChangeResult = { success: boolean;
  * List of binding IDs that were reset to defaults due to incompatibility
  */
 reset_bindings: string[] }
-/**
- * lva#1344 K3: Inhalt der Zwischenablage für den Import: kopierte Dateien oder Text.
- */
-export type ImportClipboard = { paths: string[]; text: string | null }
 /**
  * Jede Aenderung der Warteschlange geht als Ereignis mit dem vollen Stand
  * hinaus (verlustfrei: ein verpasstes Ereignis wird vom naechsten ersetzt).

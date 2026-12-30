@@ -6,23 +6,19 @@ use crate::managers::meetings::relabel::Relabeler;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use serde::Serialize;
-use specta::Type;
 use tauri::{Manager, State};
 
 use crate::managers::meetings::basis::DocBasis;
-use crate::managers::meetings::import::{
-    import_media_file, import_pasted_text, import_subtitle_file_into, import_text_file_into,
-};
+use crate::managers::meetings::import::import_subtitle_file_into;
 use crate::managers::meetings::job;
 use crate::managers::meetings::minutes::latest_minutes_file;
 use crate::managers::meetings::queue::{self, ImportQueue};
+use crate::managers::meetings::queue_store::Zuordnung;
 use crate::managers::meetings::recorder::MeetingRecorderManager;
 use crate::managers::meetings::retention::{delete_audio_files, remove_meeting_dir};
 use crate::managers::meetings::retranscribe::retranscribe_meeting;
 use crate::managers::meetings::search::indexer::{self, IndexJob};
 use crate::managers::meetings::store::{Meeting, MeetingDocument, MeetingStore, StoredSegment};
-use crate::managers::meetings::text_import;
 use crate::managers::meetings::trim::{trim_now, TimeRange, TrimResult};
 use crate::managers::transcription::TranscriptionManager;
 
@@ -512,6 +508,16 @@ pub async fn meetings_export_document(path: String, body: String) -> Result<(), 
     crate::managers::meetings::export::write_document(&target, &body)
 }
 
+/// lva#1344: nur lokale, vollstaendig vorhandene Dateien kommen in die Warteschlange. Geprueft
+/// werden Eigenschaften, nicht der Inhalt; die Verarbeitung prueft erneut.
+pub(crate) async fn zugaenglich(path: PathBuf) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::managers::meetings::aufnahmequellen::zugaenglich(&path)
+    })
+    .await
+    .map_err(|e| format!("import check panicked: {e}"))?
+}
+
 /// Imports a local audio/video file or a VTT/SRT subtitle file as a new
 /// meeting. Einwilligung (#15): `consent_confirmed = false` wird im Backend
 /// bewusst NICHT abgelehnt (Oberflaechen-Gate; nur die Live-Aufnahme prueft
@@ -531,10 +537,10 @@ pub async fn meetings_export_document(path: String, body: String) -> Result<(), 
 #[specta::specta]
 pub async fn meetings_import_file(
     app: tauri::AppHandle,
-    transcription: State<'_, Arc<TranscriptionManager>>,
     path: String,
     consent_confirmed: bool,
     target_meeting_id: Option<String>,
+    folder_id: Option<String>,
 ) -> Result<String, String> {
     let store = store_of(&app)?;
     let queue = queue_of(&app)?;
@@ -542,113 +548,38 @@ pub async fn meetings_import_file(
     let consent_at = consent_confirmed.then(|| chrono::Utc::now().timestamp());
     if queue::is_subtitle(&path) {
         let store = Arc::clone(&store);
-        if target_meeting_id.is_some() {
-            let title = queue::title_from_path(&path);
-            return tauri::async_runtime::spawn_blocking(move || {
-                import_subtitle_file_into(
-                    &store,
-                    &title,
-                    &path,
-                    consent_at,
-                    target_meeting_id.as_deref(),
-                )
-            })
-            .await
-            .map_err(|e| format!("meetings_import_file panicked: {e}"))?;
-        }
-        let transcription = Arc::clone(&transcription);
-        return import_media_file(&app, store, transcription, path, consent_confirmed).await;
-    }
-    if text_import::is_text(&path) {
         let title = queue::title_from_path(&path);
-        return finished_text(app, move || {
-            import_text_file_into(
+        return tauri::async_runtime::spawn_blocking(move || {
+            import_subtitle_file_into(
                 &store,
                 &title,
                 &path,
                 consent_at,
                 target_meeting_id.as_deref(),
+                folder_id.as_deref(),
             )
         })
-        .await;
+        .await
+        .map_err(|e| format!("meetings_import_file panicked: {e}"))?;
     }
     let source = path
         .to_str()
         .ok_or_else(|| "import_path_invalid".to_string())?
         .to_string();
+    zugaenglich(path.clone()).await?;
     let title = queue::title_from_path(&path);
     match target_meeting_id {
         Some(target) => queue.enqueue_into(&target, &title, &source, consent_at),
-        None => queue.enqueue(&title, &source, consent_at),
+        None => queue.enqueue_in(
+            &title,
+            &source,
+            consent_at,
+            folder_id
+                .as_deref()
+                .map_or(Zuordnung::Ohne, Zuordnung::Projekt),
+        ),
     }
     .map(|meeting| meeting.id)
-}
-
-/// Schreibt ein fertiges Transkript abseits des Befehls-Threads und meldet es dem Such-Index.
-async fn finished_text(
-    app: tauri::AppHandle,
-    write: impl FnOnce() -> Result<String, String> + Send + 'static,
-) -> Result<String, String> {
-    let id = tauri::async_runtime::spawn_blocking(write)
-        .await
-        .map_err(|e| format!("text import panicked: {e}"))??;
-    indexer::submit(&app, IndexJob::Meeting(id.clone()));
-    Ok(id)
-}
-
-/// lva#1344 K3: Inhalt der Zwischenablage für den Import: kopierte Dateien oder Text.
-#[derive(Debug, Default, Serialize, Type)]
-pub struct ImportClipboard {
-    pub paths: Vec<String>,
-    pub text: Option<String>,
-}
-
-/// Liest die Zwischenablage erst auf Klick. Dateien haben Vorrang: der Explorer legt zu ihnen
-/// auch ihre Namen als Text ab. Eine leere Zwischenablage ist kein Fehler.
-#[tauri::command]
-#[specta::specta]
-pub async fn meetings_clipboard_read() -> Result<ImportClipboard, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let mut clipboard = arboard::Clipboard::new().map_err(|_| "clipboard_unavailable")?;
-        let paths: Vec<String> = clipboard
-            .get()
-            .file_list()
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|p| p.into_os_string().into_string().ok())
-            .collect();
-        if !paths.is_empty() {
-            return Ok(ImportClipboard { paths, text: None });
-        }
-        match clipboard.get_text() {
-            Ok(text) => Ok(ImportClipboard {
-                paths,
-                text: Some(text).filter(|t| !t.trim().is_empty()),
-            }),
-            Err(arboard::Error::ContentNotAvailable) => Ok(ImportClipboard::default()),
-            Err(_) => Err("clipboard_unavailable".to_string()),
-        }
-    })
-    .await
-    .map_err(|e| format!("meetings_clipboard_read panicked: {e}"))?
-}
-
-/// lva#1344 K3: legt aus eingefügtem Text ein Gespräch mit fertigem Transkript an.
-/// Fehler: `text_empty`, `text_too_long`.
-#[tauri::command]
-#[specta::specta]
-pub async fn meetings_import_text(
-    app: tauri::AppHandle,
-    title: String,
-    text: String,
-    consent_confirmed: bool,
-) -> Result<String, String> {
-    let store = store_of(&app)?;
-    let consent_at = consent_confirmed.then(|| chrono::Utc::now().timestamp());
-    finished_text(app, move || {
-        import_pasted_text(&store, title.trim(), &text, consent_at)
-    })
-    .await
 }
 
 /// lva#208: stellt einen Hörbuch-Teil in die Import-Warteschlange und kehrt sofort
@@ -672,6 +603,7 @@ pub async fn meetings_import_audiobook_part(
         .to_str()
         .ok_or_else(|| "import_path_invalid".to_string())?
         .to_string();
+    zugaenglich(path.clone()).await?;
     let title = queue::part_title(&path, range);
     queue
         .enqueue_part(&title, &source, range)

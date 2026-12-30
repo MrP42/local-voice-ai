@@ -84,11 +84,6 @@ const ERROR_KEY_MAP: Record<string, string> = {
   store_failed: "meetings.errors.storeFailed",
   subtitle_unreadable: "meetings.errors.subtitleUnreadable",
   subtitle_invalid: "meetings.errors.subtitleInvalid",
-  // lva#1344 K3: Textdateien und Zwischenablage
-  text_unreadable: "meetings.errors.textUnreadable",
-  text_too_long: "meetings.errors.textTooLong",
-  text_empty: "meetings.errors.textEmpty",
-  clipboard_unavailable: "meetings.errors.clipboardUnavailable",
   // B2: Bitte eines Ablaufs um die Einwilligung zur Aufnahme
   consent_not_pending: "meetings.errors.consentNotPending",
   consent_invalid: "meetings.errors.consentInvalid",

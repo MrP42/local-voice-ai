@@ -29,12 +29,12 @@ use tauri_specta::Event;
 use super::chunker::{ChannelChunker, Chunk};
 use super::empty::{coded_error, EmptyFill};
 use super::job::{self, Gate, JobHandle, JobPhase};
+use super::queue_store::Zuordnung;
 use super::recorder::MeetingEvent;
 use super::retention::MeetingAudioRetention;
 use super::speakers::{self, ApplyOutcome};
 use super::store::{MeetingSource, MeetingStatus, MeetingStore, StoredSegment, TranscriptDelta};
 use super::subtitle::parse_subtitles;
-use super::text_import;
 use crate::managers::transcription::{TimedSegment, TranscriptionManager, WordTime};
 use crate::media;
 
@@ -108,7 +108,7 @@ fn import_subtitle_file(
     path: &Path,
     consent_confirmed_at: Option<i64>,
 ) -> Result<String, String> {
-    import_subtitle_file_into(store, title, path, consent_confirmed_at, None)
+    import_subtitle_file_into(store, title, path, consent_confirmed_at, None, None)
 }
 
 /// G1 (#70): Untertitel-Import, auf Wunsch in einen vorhandenen LEEREN Eintrag
@@ -121,107 +121,14 @@ pub fn import_subtitle_file_into(
     path: &Path,
     consent_confirmed_at: Option<i64>,
     target: Option<&str>,
+    projekt: Option<&str>,
 ) -> Result<String, String> {
     // Fehler als Code (#15, `meetingErrors.ts`): `subtitle_unreadable`, `subtitle_invalid`.
-    let content = std::fs::read_to_string(path).map_err(|e| format!("subtitle_unreadable: {e}"))?;
+    let content = super::aufnahmequellen::untertitel(path)?;
     let segments = parse_subtitles(&content)?;
     let segment_count = segments.len();
-    let meeting_id = store_finished_transcript(
-        store,
-        title,
-        path.to_str(),
-        consent_confirmed_at,
-        target,
-        segments,
-        &[],
-    )?;
+    let zuordnung = projekt.map_or(Zuordnung::Ohne, Zuordnung::Projekt);
 
-    // A1: Herkunft des Transkripts (Quelle: die Untertiteldatei, kein Modell).
-    crate::managers::provenance::generation::record_subtitle_import(
-        store,
-        &meeting_id,
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("Untertitel"),
-        segment_count,
-    );
-    info!("meetings: subtitle import ready ({meeting_id})");
-    Ok(meeting_id)
-}
-
-/// K3 (lva#1344): Text aus einer Datei (`path`) als Besprechung mit Transkript; `target` wie
-/// bei [`import_subtitle_file_into`]. Fehler: `text_unreadable`, `text_too_long`, `text_empty`.
-pub fn import_text_file_into(
-    store: &Arc<MeetingStore>,
-    title: &str,
-    path: &Path,
-    consent_confirmed_at: Option<i64>,
-    target: Option<&str>,
-) -> Result<String, String> {
-    let text = text_import::read_file(path)?;
-    let name = path.file_name().and_then(|n| n.to_str());
-    import_text(
-        store,
-        title,
-        text,
-        path.to_str(),
-        name,
-        consent_confirmed_at,
-        target,
-    )
-}
-
-/// K3: wie [`import_text_file_into`] mit Text aus der Zwischenablage (keine Quelldatei).
-pub fn import_pasted_text(
-    store: &Arc<MeetingStore>,
-    title: &str,
-    text: &str,
-    consent_confirmed_at: Option<i64>,
-) -> Result<String, String> {
-    let text = text_import::parse(text)?;
-    import_text(store, title, text, None, None, consent_confirmed_at, None)
-}
-
-fn import_text(
-    store: &Arc<MeetingStore>,
-    title: &str,
-    text: text_import::TextTranscript,
-    source: Option<&str>,
-    file_name: Option<&str>,
-    consent_confirmed_at: Option<i64>,
-    target: Option<&str>,
-) -> Result<String, String> {
-    let segment_count = text.segments.len();
-    let meeting_id = store_finished_transcript(
-        store,
-        title,
-        source,
-        consent_confirmed_at,
-        target,
-        text.segments,
-        &text.speakers,
-    )?;
-    crate::managers::provenance::generation::record_text_import(
-        store,
-        &meeting_id,
-        file_name,
-        segment_count,
-    );
-    info!("meetings: text import ready ({meeting_id})");
-    Ok(meeting_id)
-}
-
-/// Legt eine Besprechung mit fertigem Transkript an oder fuellt den leeren Eintrag `target`.
-/// `speakers` sind die Namen der Sprecher ab Nummer 1 auf Kanal 2.
-fn store_finished_transcript(
-    store: &Arc<MeetingStore>,
-    title: &str,
-    source: Option<&str>,
-    consent_confirmed_at: Option<i64>,
-    target: Option<&str>,
-    segments: Vec<StoredSegment>,
-    speakers: &[String],
-) -> Result<String, String> {
     let meeting = match target {
         Some(target_id) => {
             let mut fill = EmptyFill::new(MeetingSource::Subtitle, MeetingStatus::Processing);
@@ -233,12 +140,20 @@ fn store_finished_transcript(
                 .map_err(|e| coded_error("meeting_create_failed", &e))?
         }
         None => store
-            .create_meeting(title, MeetingSource::Subtitle, consent_confirmed_at)
-            .map_err(|e| format!("meeting_create_failed: {e}"))?,
+            .create_meeting_in(
+                title,
+                MeetingSource::Subtitle,
+                consent_confirmed_at,
+                zuordnung,
+            )
+            .map_err(|e| match e.to_string() {
+                code if code == "folder_not_found" => code,
+                e => format!("meeting_create_failed: {e}"),
+            })?,
     };
-    if let Some(source) = source {
+    if let Some(source) = path.to_str() {
         if let Err(e) = store.set_source_path(&meeting.id, source) {
-            log::warn!("meetings: source_path not stored for transcript import: {e}");
+            log::warn!("meetings: source_path not stored for subtitle import: {e}");
         }
     }
 
@@ -250,14 +165,20 @@ fn store_finished_transcript(
             },
         )
         .map_err(|e| format!("segments_store_failed: {e}"))?;
-    for (index, name) in (1u32..).zip(speakers) {
-        store
-            .set_speaker_name(&meeting.id, 2, index, Some(name))
-            .map_err(|e| format!("segments_store_failed: {e}"))?;
-    }
     store
         .set_status(&meeting.id, MeetingStatus::Ready)
         .map_err(|e| format!("status_ready_failed: {e}"))?;
+
+    // A1: Herkunft des Transkripts (Quelle: die Untertiteldatei, kein Modell).
+    crate::managers::provenance::generation::record_subtitle_import(
+        store,
+        &meeting.id,
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Untertitel"),
+        segment_count,
+    );
+    info!("meetings: subtitle import ready ({})", meeting.id);
     Ok(meeting.id)
 }
 
@@ -299,12 +220,17 @@ async fn import_audio_file(
     let status_store = Arc::clone(&store);
     let blocking_meeting_id = meeting_id.clone();
     let join_result = tauri::async_runtime::spawn_blocking(move || {
+        let abbruch = || job.handle().is_stopped();
+        let kopie = super::aufnahmequellen::zugang(&store, &path, &abbruch).inspect_err(|_| {
+            mark_import_failed(&store, &blocking_meeting_id);
+            emit_state(&app_owned, &blocking_meeting_id, "failed");
+        })?;
         run_import(
             &app_owned,
             &store,
             &tm,
             &blocking_meeting_id,
-            &path,
+            kopie.pfad(),
             None,
             job.handle(),
         )
@@ -549,25 +475,7 @@ pub(super) fn run_import(
             info!("meetings: import ready ({meeting_id}, {duration_ms} ms)");
             Ok(())
         }
-        Ok(ImportEnd::Stopped) => {
-            let policy = crate::settings::get_meeting_audio_retention(app);
-            match mark_stopped(store, meeting_id, chrono::Utc::now().timestamp(), &policy) {
-                Ok(()) => {
-                    emit_state(app, meeting_id, "cancelled");
-                    Ok(())
-                }
-                // Der Endzustand liess sich nicht schreiben (Platte voll, Datei
-                // gesperrt): wie jeder andere Fehler `failed` statt `processing`,
-                // und das Diktatmodell kommt trotzdem zurueck.
-                Err(e) => {
-                    error!("meetings: import stops not stored: 1");
-                    mark_import_failed(store, meeting_id);
-                    emit_state(app, meeting_id, "failed");
-                    emit_error(app, meeting_id, "import_failed");
-                    Err(e)
-                }
-            }
-        }
+        Ok(ImportEnd::Stopped) => finish_stopped(app, store, meeting_id),
         // lva#544: das Einwilligungs-Tor hat den Import beendet (frueh, an einem Modellaufruf
         // oder beim Speichern). Kein Fehler der Verarbeitung: was gespeichert ist, bleibt, es
         // gibt keine Luecke, und mit eingetragener Audiodatei endet die Besprechung fortsetzbar.
@@ -660,6 +568,30 @@ fn record_import_provenance(
             params: serde_json::json!({ "audio_ms": audio_ms }),
         },
     );
+}
+
+/// Schliesst einen gestoppten Import ab und meldet es.
+pub(super) fn finish_stopped(
+    app: &tauri::AppHandle,
+    store: &MeetingStore,
+    meeting_id: &str,
+) -> Result<(), String> {
+    let policy = crate::settings::get_meeting_audio_retention(app);
+    match mark_stopped(store, meeting_id, chrono::Utc::now().timestamp(), &policy) {
+        Ok(()) => {
+            emit_state(app, meeting_id, "cancelled");
+            Ok(())
+        }
+        // Der Endzustand liess sich nicht schreiben (Platte voll, Datei gesperrt): wie jeder
+        // andere Fehler `failed` statt `processing`.
+        Err(e) => {
+            error!("meetings: import stops not stored: 1");
+            mark_import_failed(store, meeting_id);
+            emit_state(app, meeting_id, "failed");
+            emit_error(app, meeting_id, "import_failed");
+            Err(e)
+        }
+    }
 }
 
 /// P8a: Endzustand nach einem Stopp durch den Nutzer: `cancelled`, mit
@@ -793,7 +725,7 @@ fn mark_import_ready(store: &Arc<MeetingStore>, meeting_id: &str) -> Result<(), 
 /// `AppHandle`, but it sits in the same match arm as this call, so a test
 /// proving this function runs on a genuine failing outcome proves that arm —
 /// and therefore the emit — is reached.
-fn mark_import_failed(store: &Arc<MeetingStore>, meeting_id: &str) {
+pub(super) fn mark_import_failed(store: &MeetingStore, meeting_id: &str) {
     let _ = store.set_status(meeting_id, MeetingStatus::Failed);
 }
 
@@ -1398,51 +1330,6 @@ fn emit_error(app: &tauri::AppHandle, meeting_id: &str, message: &str) {
 mod tests {
     use super::*;
 
-    /// K3 (lva#1344): Text wird ein fertiges Gespraech mit benannten Sprechern; eine
-    /// unbrauchbare Datei legt nichts an.
-    #[test]
-    fn text_becomes_a_ready_meeting_with_named_speakers() {
-        use crate::managers::provenance::{self, SubjectKind};
-        let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(MeetingStore::open_at(&dir.path().join("meetings.db")).unwrap());
-        let txt = dir.path().join("mitschrift.txt");
-        std::fs::write(&txt, " ").unwrap();
-        let empty = import_text_file_into(&store, "mitschrift", &txt, None, None);
-        assert_eq!(empty.unwrap_err(), "text_empty");
-        assert!(store.list_meetings(0, 10).unwrap().is_empty());
-
-        std::fs::write(&txt, "Anna: Guten Tag.\nBernd: Hallo.\nAnna: Los.").unwrap();
-        let id = import_text_file_into(&store, "mitschrift", &txt, Some(5), None).unwrap();
-        let meeting = store.get_meeting(&id).unwrap().unwrap();
-        assert_eq!(
-            (meeting.source.as_str(), meeting.status.as_str()),
-            ("subtitle", "ready")
-        );
-        assert_eq!(meeting.consent_confirmed_at, Some(5));
-        assert_eq!(store.get_segments(&id).unwrap().len(), 3);
-        let names: Vec<_> = store
-            .speaker_rows(&id)
-            .unwrap()
-            .into_iter()
-            .map(|r| (r.speaker_index, r.display_name))
-            .collect();
-        assert_eq!(
-            names,
-            [
-                (1, Some("Anna".to_string())),
-                (2, Some("Bernd".to_string()))
-            ]
-        );
-
-        let pasted = import_pasted_text(&store, "Notiz", "Ein Absatz.", None).unwrap();
-        let conn = store.get_connection().unwrap();
-        for (id, sources) in [(&id, 1), (&pasted, 0)] {
-            let entries = provenance::list(&conn, SubjectKind::Transcript, id).unwrap();
-            assert_eq!(entries[0].operation, "text_import");
-            assert_eq!(entries[0].sources.len(), sources);
-        }
-    }
-
     /// A1: ein Untertitel-Import legt die Herkunft des Transkripts an (Quelle:
     /// die Datei, kein Modell) und bleibt ohne sie gueltig.
     #[test]
@@ -1514,11 +1401,15 @@ Guten Tag.
         std::fs::write(&bad, "").unwrap();
 
         // Kaputte Datei: das Ziel bleibt ein leerer Eintrag.
-        assert!(import_subtitle_file_into(&store, "kaputt", &bad, None, Some(&target.id)).is_err());
+        assert!(
+            import_subtitle_file_into(&store, "kaputt", &bad, None, Some(&target.id), None)
+                .is_err()
+        );
         assert!(store.is_empty_meeting(&target.id).unwrap());
 
-        let id = import_subtitle_file_into(&store, "interview", &vtt, Some(3), Some(&target.id))
-            .unwrap();
+        let id =
+            import_subtitle_file_into(&store, "interview", &vtt, Some(3), Some(&target.id), None)
+                .unwrap();
         assert_eq!(id, target.id, "dieselbe Besprechung");
         let m = store.get_meeting(&id).unwrap().unwrap();
         assert_eq!(
@@ -1536,7 +1427,8 @@ Guten Tag.
         );
 
         // Zweiter Versuch: das Ziel ist nicht mehr leer.
-        let err = import_subtitle_file_into(&store, "noch", &vtt, None, Some(&id)).unwrap_err();
+        let err =
+            import_subtitle_file_into(&store, "noch", &vtt, None, Some(&id), None).unwrap_err();
         assert_eq!(err, "target_not_empty");
         assert_eq!(store.get_segments(&id).unwrap().len(), 1);
     }

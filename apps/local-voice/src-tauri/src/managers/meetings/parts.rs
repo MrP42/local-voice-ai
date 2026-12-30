@@ -982,6 +982,18 @@ impl MeetingStore {
 
         // Projekte und Teilnehmende der Teile gehen auf das Ziel ueber.
         for member in w.members {
+            // lva#1344: auch die Kopien ihrer Aufnahmen; am alten Eintrag bleibt kein Dateiname.
+            tx.execute(
+                "UPDATE meetings SET title = '', source_path = NULL, metadata_json = NULL
+                 WHERE id = ?1 AND EXISTS (SELECT 1 FROM import_copies WHERE meeting_id = ?1)",
+                params![member],
+            )
+            .map_err(|e| io(&e))?;
+            tx.execute(
+                "UPDATE import_copies SET meeting_id = ?1 WHERE meeting_id = ?2",
+                params![w.target, member],
+            )
+            .map_err(|e| io(&e))?;
             tx.execute(
                 "INSERT OR IGNORE INTO meeting_folder_items (folder_id, meeting_id, added_at)
                  SELECT folder_id, ?1, ?2 FROM meeting_folder_items WHERE meeting_id = ?3",

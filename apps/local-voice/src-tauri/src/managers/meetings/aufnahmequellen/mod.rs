@@ -5,6 +5,8 @@
 mod automatik;
 mod loeschen;
 mod media;
+#[cfg(test)]
+mod migration_tests;
 mod scan;
 mod storage;
 #[cfg(test)]
@@ -12,7 +14,6 @@ mod tests;
 mod transfer;
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
@@ -112,9 +113,14 @@ pub fn abbrechen(id: &str) -> bool {
     true
 }
 
-/// Bricht den laufenden Automatik-Takt ab (Ende der App).
-pub fn automatik_abbrechen() {
-    abbrechen(automatik::AUFTRAG);
+/// Ende der App: bricht jeden laufenden Auftrag ab. Wartet eine begonnene Uebergabe an die
+/// Datenbank ab; danach beginnt keine mehr.
+pub fn alle_abbrechen() {
+    if let Ok(liste) = auftraege().lock() {
+        for flag in liste.values() {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 pub struct Auftrag {
@@ -162,6 +168,17 @@ impl Auftrag {
         }
     }
 
+    /// Schreibt in die Datenbank, sofern bis hierhin niemand abgebrochen hat. `abbrechen` nimmt
+    /// dieselbe Sperre: es wirkt ganz oder kommt nach dem Commit.
+    fn uebergeben<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        let _abbrechen = auftraege().lock().map_err(|_| "intern")?;
+        self.pruefen()?;
+        if crate::model_lifecycle::is_exiting() {
+            return Err("abgebrochen".into());
+        }
+        f()
+    }
+
     fn melden(&self, phase: &'static str, fertig: usize, gesamt: usize, bloecke: u64) {
         if let Some(app) = &self.app {
             let _ = app.emit(
@@ -202,9 +219,12 @@ impl Auftrag {
 
 pub use automatik::{auto_stand, automatik_setzen, AutoStand, Automatik};
 pub(crate) use loeschen::{kopien_loeschen, nach_loeschen, nachholen};
-pub(crate) use scan::{gleicher_ordner, text_oeffnen};
+pub(crate) use scan::{gleicher_ordner, untertitel, zugaenglich};
 pub use storage::{entfernen, liste, speichern};
+pub(crate) use transfer::zugang;
 pub use transfer::{alle, auswahl};
+
+pub(super) const MIGRATION: &str = include_str!("schema.sql");
 
 /// Schluessel in `meetings.metadata_json`: worauf die Einwilligung eines Imports beruht.
 const EINWILLIGUNG: &str = "import_consent";
@@ -231,8 +251,8 @@ pub fn aufraeumen(store: &MeetingStore) -> Result<()> {
     Auftrag::neu(automatik::AUFTRAG.into(), None)?.ausfuehren(|| loeschen::aufraeumen(store))
 }
 
-pub fn bestand(dir: &Path, store: &MeetingStore, job: &Auftrag, ids: &[String]) -> Result<Bestand> {
-    let quellen = storage::quellen(dir, ids)?;
+pub fn bestand(store: &MeetingStore, job: &Auftrag, ids: &[String]) -> Result<Bestand> {
+    let quellen = storage::quellen(store, ids)?;
     let kandidaten = scan::ordner(&quellen, job)?;
     pruefen(store, job, kandidaten)
 }

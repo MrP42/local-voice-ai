@@ -763,8 +763,6 @@ pub fn bundle_to_markdown(b: &ExportBundle, p: &ExportParts) -> String {
         }
     }
 
-    // Transkript aus fertigem Text (lva#1344): ohne Zeiten keine Zeitmarken.
-    let timeless = super::text_import::zeitlos(&b.segments);
     if p.transcript && b.segments.iter().any(|s| !s.text.trim().is_empty()) {
         md.push_str("\n## Transkript\n\n");
         for segment in b.sorted_segments() {
@@ -778,16 +776,6 @@ pub fn bundle_to_markdown(b: &ExportBundle, p: &ExportParts) -> String {
             } else {
                 format!(" {}:", md_escape(&label))
             };
-            if timeless {
-                let who = who.trim_start();
-                let who = if who.is_empty() {
-                    String::new()
-                } else {
-                    format!("**{who}** ")
-                };
-                md.push_str(&format!("{who}{}  \n", md_escape(&text.replace('\n', " "))));
-                continue;
-            }
             md.push_str(&format!(
                 // Zwei Leerzeichen am Ende = harter Umbruch in Markdown; der
                 // Parser schneidet sie ab, Text und Word bleiben unberührt.
@@ -903,7 +891,6 @@ pub fn render_meeting_html(b: &ExportBundle, p: &ExportParts) -> String {
 
     if p.transcript && b.segments.iter().any(|s| !s.text.trim().is_empty()) {
         body.push_str("<section class=\"transcript\">\n<h2>Transkript</h2>\n");
-        let timeless = super::text_import::zeitlos(&b.segments);
         for segment in b.sorted_segments() {
             let text = segment.text.trim();
             if text.is_empty() {
@@ -915,16 +902,9 @@ pub fn render_meeting_html(b: &ExportBundle, p: &ExportParts) -> String {
             } else {
                 format!(" <span class=\"who\">{}:</span>", html_escape(&label))
             };
-            let stamp = if timeless {
-                String::new()
-            } else {
-                format!(
-                    "<span class=\"t\">[{}]</span>",
-                    duration_label(segment.start_ms)
-                )
-            };
             body.push_str(&format!(
-                "<p class=\"seg\">{stamp}{who} {}</p>\n",
+                "<p class=\"seg\"><span class=\"t\">[{}]</span>{who} {}</p>\n",
+                duration_label(segment.start_ms),
                 html_text(text)
             ));
         }

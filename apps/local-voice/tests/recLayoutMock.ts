@@ -430,6 +430,24 @@ export const installRecMock = async (
                   truncated: false,
                   total: w.__meetings.length,
                 };
+              // lva#1344: Abgleich vor dem Import; hier ist jede Datei neu.
+              case "meeting_sources_check":
+                return {
+                  aufnahmen: args.pfade.map((pfad: string) => ({
+                    quelle_id: null,
+                    pfad,
+                    name: pfad.split(/[\\/]/).pop(),
+                    groesse: 1,
+                    beginn_ms: 1,
+                    zeitquelle: "metadaten",
+                    dauer_ms: 1,
+                    sha256: pfad,
+                    zustand: "neu",
+                    meeting_id: null,
+                    titel: null,
+                  })),
+                  gruppen: [],
+                };
               case "meeting_folders_list":
                 return w.__folders;
               case "meetings_get_folders":
@@ -526,7 +544,7 @@ export const openRecordings = async (
 };
 
 export const goToRecordings = async (page: Page) => {
-    const nav = page.getByRole("button", { name: "Gespräche", exact: true });
+  const nav = page.getByRole("button", { name: "Gespräche", exact: true });
   if (!(await nav.isVisible())) {
     // Schmales Fenster: Menue ggf. zuerst aufklappen.
     const toggle = page.getByRole("button", { name: /Menü/ }).first();
@@ -538,7 +556,9 @@ export const goToRecordings = async (page: Page) => {
 
 /** Besprechung in der Liste waehlen (die Liste ist ggf. in der Schublade). */
 export const pickMeeting = async (page: Page, id: string) => {
-    const row = page.locator(`[data-meeting-id="${id}"], [data-recent-id="${id}"]`).first();
+  const row = page
+    .locator(`[data-meeting-id="${id}"], [data-recent-id="${id}"]`)
+    .first();
   if (!(await row.isVisible())) {
     // Mittel: Leiste mit Knopf; schmal: Knopf im Seitenkopf.
     const rail = page.getByTestId("sessions-expand");

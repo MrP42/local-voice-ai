@@ -5,7 +5,7 @@ use crate::managers::meetings::{
     store::{MeetingSource, MeetingStatus},
 };
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 use ulid::Ulid;
 
@@ -31,7 +31,7 @@ impl Test {
         let p = self.pfad(name);
         fs::create_dir(&p).unwrap();
         speichern(
-            self.dir.path(),
+            &self.store,
             Quelle {
                 id: String::new(),
                 pfad: p.to_str().unwrap().into(),
@@ -110,8 +110,8 @@ fn umbenannt_zweite_quelle_und_alle_neuen_zweimal() {
     a.projekt_id = Some(projekt.id.clone());
     a.ab_ms = Some(123);
     a.dauerbestaetigt_ms = Some(124);
-    speichern(t.dir.path(), a.clone()).unwrap();
-    let gespeichert = liste(t.dir.path()).unwrap();
+    speichern(&t.store, a.clone()).unwrap();
+    let gespeichert = liste(&t.store).unwrap();
     // Speichern allein darf die Automatik nie einrichten (nur `automatik_setzen`).
     assert_eq!(gespeichert[0].ab_ms, None);
     assert_eq!(gespeichert[0].dauerbestaetigt_ms, None);
@@ -120,7 +120,7 @@ fn umbenannt_zweite_quelle_und_alle_neuen_zweimal() {
     let kopie = Path::new(&b.pfad).join("b.wav");
     wav(&original, 1);
     fs::copy(&original, &kopie).unwrap();
-    let scan = bestand(t.dir.path(), &t.store, &t.job, &[]).unwrap();
+    let scan = bestand(&t.store, &t.job, &[]).unwrap();
     assert_eq!(scan.aufnahmen.len(), 1);
     assert_eq!(scan.aufnahmen[0].zustand, Zustand::Neu);
     assert_eq!(scan.aufnahmen[0].dauer_ms, Some(100));
@@ -128,15 +128,13 @@ fn umbenannt_zweite_quelle_und_alle_neuen_zweimal() {
         scan.aufnahmen[0].zeitquelle,
         Some(Zeitquelle::Aenderungszeit)
     ));
-    let ids = alle(t.dir.path(), &t.store, &t.job, &[], true).unwrap();
+    let ids = alle(&t.store, &t.job, &[], true).unwrap();
     assert_eq!(ids.len(), 1);
     assert_eq!(
         t.store.meeting_folder_ids(&ids[0]).unwrap(),
         vec![projekt.id]
     );
-    assert!(alle(t.dir.path(), &t.store, &t.job, &[], true)
-        .unwrap()
-        .is_empty());
+    assert!(alle(&t.store, &t.job, &[], true).unwrap().is_empty());
     assert_eq!(t.store.queue_rows().unwrap().len(), 1);
     fs::remove_file(original).unwrap();
     let neu = Path::new(&b.pfad).join("neu.wav");
@@ -200,19 +198,6 @@ fn eine_ersetzte_quelle_ist_nur_ein_verdacht() {
     assert_eq!(t.pruefen(&andere).zustand, Zustand::Neu);
 }
 
-/// Eine Datenbank ohne `audio_state` (vor der Tonloeschung) wird ebenso abgeglichen.
-#[test]
-fn abgleich_ohne_spalte_audio_state() {
-    let conn = rusqlite::Connection::open_in_memory().unwrap();
-    conn.execute_batch("CREATE TABLE meetings (id TEXT, deleted_at INTEGER)")
-        .unwrap();
-    let ohne = loeschen::fort_sql(&conn).unwrap();
-    assert!(!ohne.contains("audio_state"));
-    conn.execute_batch("ALTER TABLE meetings ADD COLUMN audio_state TEXT")
-        .unwrap();
-    assert!(loeschen::fort_sql(&conn).unwrap().contains("audio_state"));
-}
-
 impl Test {
     fn wahl(&self, pfade: &[&Path]) -> Vec<Auswahl> {
         let einzeln = |p: &&Path| {
@@ -226,7 +211,7 @@ impl Test {
     }
 
     fn kopien(&self) -> usize {
-        fs::read_dir(self.pfad(loeschen::ORDNER)).map_or(0, |d| d.count())
+        fs::read_dir(self.pfad(ORDNER)).map_or(0, |d| d.count())
     }
 
     fn zahl(&self, tabelle: &str) -> i64 {
@@ -294,6 +279,12 @@ fn loeschen_nimmt_kopie_und_namen_mit() {
     assert_eq!(t.kopien(), 1);
     t.store.queue_finish(&ids[0]).unwrap();
     // Nur der Ton: die Kopie geht, das Gespraech bleibt bekannt.
+    assert_eq!(
+        kopien_loeschen(&t.store, &ids[0]),
+        (0, true),
+        "noch gebraucht"
+    );
+    t.sql("UPDATE meetings SET audio_state = 'deleted'");
     assert_eq!(kopien_loeschen(&t.store, &ids[0]), (1, true));
     assert_eq!(t.kopien(), 0);
     assert_eq!(t.pruefen(&p).meeting_id, Some(ids[0].clone()));
@@ -306,60 +297,17 @@ fn loeschen_nimmt_kopie_und_namen_mit() {
     }
     assert!(nach_loeschen(&t.store));
     assert_eq!(t.kopien(), 0);
-    let cache = fs::read_to_string(t.pfad("meeting-source-hashes.json")).unwrap();
-    assert!(!cache.contains("Gespraech"), "{cache}");
+    let namen = t.zahl("import_copies WHERE path LIKE '%Gespraech%'")
+        + t.zahl(
+            "meetings WHERE title <> '' OR source_path IS NOT NULL OR metadata_json IS NOT NULL",
+        );
+    assert_eq!((namen, t.zahl("import_copies")), (0, 0));
     assert_eq!(t.pruefen(&p).zustand, Zustand::Papierkorb);
     assert_eq!(t.pruefen(&andere).zustand, Zustand::Papierkorb);
     assert!(
         p.exists() && andere.exists(),
         "die Dateien des Nutzers bleiben"
     );
-}
-
-/// Abnahme 4: nach einem Absturz vor der Uebergabe verschwindet die eingetragene Kopie. Eine
-/// Datei ohne Eintrag bleibt, auch mit frueherem Namensanfang und im privaten Ordner.
-#[test]
-fn nur_eingetragene_kopien_verschwinden() {
-    let t = Test::neu();
-    let privat = t.pfad(loeschen::ORDNER);
-    fs::create_dir(&privat).unwrap();
-    let fremd = [
-        t.pfad("meeting-import-original.wav"),
-        privat.join("meeting-import-original.wav"),
-        privat.join(format!("{}.wav", Ulid::new())),
-    ];
-    let rest = privat.join(format!("{}.wav", Ulid::new()));
-    let ausserhalb = t.pfad("eingetragen-aber-ausserhalb.wav");
-    for p in fremd.iter().chain([&rest, &ausserhalb]) {
-        wav(p, 1);
-    }
-    storage::cache_aendern(t.dir.path(), |c| {
-        for p in [&rest, &ausserhalb] {
-            c.eintraege.insert(
-                p.to_str().unwrap().into(),
-                storage::Hash {
-                    sha256: "0".repeat(64),
-                    original: "x.wav".into(),
-                    groesse: 1,
-                    zeit: 1,
-                    dauer_ms: None,
-                    eigen: true,
-                },
-            );
-        }
-    })
-    .unwrap();
-    aufraeumen(&t.store).unwrap();
-    t.pruefen(&fremd[0]);
-    assert!(!rest.exists());
-    assert!(fremd.iter().chain([&ausserhalb]).all(|p| p.exists()));
-    assert!(storage::cache(t.dir.path()).unwrap().eintraege.is_empty());
-    // Dasselbe beim Loeschen: ein Gespraech, dessen Quelle zufaellig so heisst.
-    let id = t.alt(&fremd[0]);
-    assert_eq!(kopien_loeschen(&t.store, &id), (0, true));
-    t.store.soft_delete_meeting(&id).unwrap();
-    assert!(nach_loeschen(&t.store));
-    assert!(fremd[0].exists());
 }
 
 /// Codex 4: dieselbe Aufnahme aus zwei Ordnern, beide angekreuzt.
@@ -422,7 +370,7 @@ fn icloud_und_onedrive_platzhalter_ohne_lesezugriff() {
         naht::setzen(&p, attr | eintrag::ATTR_REPARSE_POINT, tag);
         pfade.push(p);
     }
-    let liste = bestand(t.dir.path(), &t.store, &t.job, &[]).unwrap();
+    let liste = bestand(&t.store, &t.job, &[]).unwrap();
     assert_eq!(liste.aufnahmen.len(), 3);
     for a in liste.aufnahmen {
         assert_eq!(a.zustand, Zustand::NurOnline);
@@ -454,23 +402,6 @@ fn datei_aendert_sich_beim_hashen() {
     naht::leeren();
     assert!(einmal.load(Ordering::Relaxed));
     assert!(h.is_err());
-}
-
-#[test]
-fn beschaedigtes_json_bleibt_erhalten() {
-    let t = Test::neu();
-    let q = t.quelle("a");
-    let datei = t.pfad("meeting-sources.json");
-    fs::write(&datei, b"{").unwrap();
-    assert_eq!(speichern(t.dir.path(), q).err().unwrap(), "json_ungueltig");
-    assert_eq!(fs::read(datei).unwrap(), b"{");
-    let cache = t.pfad("meeting-source-hashes.json");
-    fs::write(&cache, b"null").unwrap();
-    assert_eq!(
-        pfade(&t.store, &t.job, vec![]).err().unwrap(),
-        "json_ungueltig"
-    );
-    assert_eq!(fs::read(cache).unwrap(), b"null");
 }
 
 #[test]
@@ -636,7 +567,7 @@ fn keine_unbelegten_formate_oder_verknuepfungen() {
         eintrag::ATTR_REPARSE_POINT,
         eintrag::REPARSE_TAG_SYMLINK,
     );
-    let b = bestand(t.dir.path(), &t.store, &t.job, &[]).unwrap();
+    let b = bestand(&t.store, &t.job, &[]).unwrap();
     naht::leeren();
     assert_eq!(b.aufnahmen.len(), 1);
     assert_eq!(b.aufnahmen[0].zustand, Zustand::NichtLesbar);
@@ -649,18 +580,14 @@ impl Test {
     fn takte(&self, automatik: &mut Automatik) -> Vec<String> {
         let mut neu = Vec::new();
         for _ in 0..2 {
-            neu.extend(
-                automatik
-                    .takt(self.dir.path(), &self.store, None, &|_| false)
-                    .unwrap(),
-            );
+            neu.extend(automatik.takt(&self.store, None, &|_| false).unwrap());
         }
         neu
     }
 
     fn einschalten(&self) -> (Quelle, PathBuf) {
         let q = self.quelle("aufnahmen");
-        let q = automatik_setzen(self.dir.path(), &q.id, true, false, true).unwrap();
+        let q = automatik_setzen(&self.store, &q.id, true, false, true, None).unwrap();
         (q, self.pfad("aufnahmen"))
     }
 
@@ -753,60 +680,12 @@ fn gleiche_groesse_und_zeit_sind_keine_umbenennung() {
     };
     wav(&alt, 1);
     stempeln(&alt);
-    automatik_setzen(t.dir.path(), &q.id, true, false, true).unwrap();
+    automatik_setzen(&t.store, &q.id, true, false, true, None).unwrap();
     // Erst anlegen, dann loeschen: sonst vergibt das Dateisystem dieselbe Kennung erneut.
     wav(&neu, 2);
     stempeln(&neu);
     fs::remove_file(&alt).unwrap();
     assert_eq!(t.takte(&mut flink()).len(), 1);
-    let stand = fs::read_to_string(t.pfad("meeting-source-auto.json")).unwrap();
-    assert!(!stand.contains("alt.wav") && !stand.contains("neu.wav"));
-}
-
-/// Codex 6: ausgeschaltet, waehrend die Aufnahme schon geprueft und kopiert wird.
-#[test]
-fn ausschalten_waehrend_der_uebernahme_laedt_nichts_mehr() {
-    let _einzeln = EINZELN.lock().unwrap_or_else(|e| e.into_inner());
-    let t = Test::neu();
-    let (q, ordner) = t.einschalten();
-    let p = ordner.join("a.wav");
-    wav(&p, 1);
-    let laden = |freigabe: &dyn Fn()| {
-        let neu = transfer::Neu {
-            aufnahme: t.pruefen(&p),
-            projekt: None,
-            metadaten: None,
-        };
-        transfer::laden(&t.store, &t.job, vec![neu], false, 1, &|| {
-            freigabe();
-            automatik::freigeben(t.dir.path(), &t.job, &q)
-        })
-    };
-    // Aus und wieder an ist eine neue Bestaetigung: die alte Uebernahme gilt nicht mehr.
-    let aus = || drop(automatik_setzen(t.dir.path(), &q.id, false, false, false).unwrap());
-    let aus_an = || {
-        aus();
-        std::thread::sleep(Duration::from_millis(3));
-        automatik_setzen(t.dir.path(), &q.id, true, true, true).unwrap();
-    };
-    for umschalten in [&aus as &dyn Fn(), &aus_an] {
-        assert_eq!(laden(umschalten).unwrap_err(), "ausgeschaltet");
-        assert_eq!((t.zahl("import_queue"), t.kopien()), (0, 0));
-    }
-}
-
-/// Codex 6: geloescht, bevor die Automatik sich den Inhalt gemerkt hat.
-#[test]
-fn geloescht_vor_dem_vermerk_kommt_nicht_wieder() {
-    let _einzeln = EINZELN.lock().unwrap_or_else(|e| e.into_inner());
-    let t = Test::neu();
-    let (_, ordner) = t.einschalten();
-    wav(&ordner.join("a.wav"), 1);
-    let ids = t.takte(&mut flink());
-    storage::stand_aendern(t.dir.path(), |s| *s = Default::default()).unwrap();
-    t.store.soft_delete_meeting(&ids[0]).unwrap();
-    assert!(nach_loeschen(&t.store));
-    assert!(t.takte(&mut flink()).is_empty());
 }
 
 /// Auflage A: eine Dauerbestaetigung ist als solche gekennzeichnet, mit Bezug zum Ordner.
@@ -840,12 +719,12 @@ fn automatik_laedt_nur_neues_und_jeden_inhalt_genau_einmal() {
     let ordner = t.pfad("aufnahmen");
     wav(&ordner.join("alt.wav"), 1);
     assert_eq!(
-        automatik_setzen(t.dir.path(), &q.id, true, false, false)
+        automatik_setzen(&t.store, &q.id, true, false, false, None)
             .err()
             .as_deref(),
         Some("einwilligung_fehlt")
     );
-    let q = automatik_setzen(t.dir.path(), &q.id, true, false, true).unwrap();
+    let q = automatik_setzen(&t.store, &q.id, true, false, true, None).unwrap();
     assert!(q.automatisch && q.ab_ms.is_some());
 
     let mut a = flink();
@@ -870,37 +749,16 @@ fn automatik_laedt_nur_neues_und_jeden_inhalt_genau_einmal() {
     wav(&ordner.join("kopie.wav"), 2);
     assert!(t.takte(&mut a).is_empty());
 
-    // Endgueltig geloescht: derselbe Inhalt kommt auch als neue Datei nicht wieder.
-    let conn = t.store.get_connection().unwrap();
-    conn.execute("DELETE FROM import_queue", []).unwrap();
-    conn.execute("DELETE FROM meetings WHERE id = ?1", [&ids[0]])
-        .unwrap();
+    // Geloescht: derselbe Inhalt kommt auch als neue Datei nicht wieder, auch nach Neustart.
+    t.store.soft_delete_meeting(&ids[0]).unwrap();
+    assert!(nach_loeschen(&t.store));
+    let mut a = flink();
     wav(&ordner.join("noch-einmal.wav"), 2);
     assert!(t.takte(&mut a).is_empty());
 
-    automatik_setzen(t.dir.path(), &q.id, false, false, false).unwrap();
+    automatik_setzen(&t.store, &q.id, false, false, false, None).unwrap();
     wav(&ordner.join("spaeter.wav"), 3);
     assert!(t.takte(&mut a).is_empty(), "ausgeschaltet");
-}
-
-#[test]
-fn automatik_holt_nach_absturz_nur_den_vermerk_nach() {
-    let _einzeln = EINZELN.lock().unwrap_or_else(|e| e.into_inner());
-    let t = Test::neu();
-    let q = t.quelle("aufnahmen");
-    automatik_setzen(t.dir.path(), &q.id, true, false, true).unwrap();
-    wav(&t.pfad("aufnahmen").join("neu.wav"), 4);
-    let ids = t.takte(&mut flink());
-    assert_eq!(ids.len(), 1);
-    // Abgestuerzt zwischen Einreihen und Vermerk.
-    storage::stand_aendern(t.dir.path(), |s| {
-        s.erledigt.clear();
-        s.quellen.values_mut().for_each(|m| m.clear());
-    })
-    .unwrap();
-    assert!(t.takte(&mut flink()).is_empty());
-    let stand = storage::stand(t.dir.path()).unwrap();
-    assert_eq!((stand.erledigt.len(), stand.quellen[&q.id].len()), (1, 1));
 }
 
 #[test]
@@ -910,13 +768,10 @@ fn automatik_mit_bestand_und_belegtem_ordner() {
     let q = t.quelle("aufnahmen");
     wav(&t.pfad("aufnahmen").join("eins.wav"), 5);
     wav(&t.pfad("aufnahmen").join("zwei.wav"), 6);
-    automatik_setzen(t.dir.path(), &q.id, true, true, true).unwrap();
+    automatik_setzen(&t.store, &q.id, true, true, true, None).unwrap();
     let mut a = flink();
     for _ in 0..2 {
-        assert!(a
-            .takt(t.dir.path(), &t.store, None, &|_| true)
-            .unwrap()
-            .is_empty());
+        assert!(a.takt(&t.store, None, &|_| true).unwrap().is_empty());
     }
     assert_eq!(t.auto(&q.id).fehler.as_deref(), Some("ordner_im_ablauf"));
     assert_eq!(t.takte(&mut a).len(), 2);
@@ -930,16 +785,16 @@ fn speichern_schaltet_die_automatik_nicht() {
     let mut q = t.quelle("aufnahmen");
     q.automatisch = true;
     q.dauerbestaetigt_ms = Some(1);
-    let q = speichern(t.dir.path(), q).unwrap();
+    let q = speichern(&t.store, q).unwrap();
     assert!(!q.automatisch && q.dauerbestaetigt_ms.is_none());
-    let mut q = automatik_setzen(t.dir.path(), &q.id, true, false, true).unwrap();
+    let mut q = automatik_setzen(&t.store, &q.id, true, false, true, None).unwrap();
     q.name = "Neuer Name".into();
     q.automatisch = false;
-    let mut q = speichern(t.dir.path(), q).unwrap();
+    let mut q = speichern(&t.store, q).unwrap();
     assert!(q.automatisch, "Umbenennen laesst sie an");
     fs::create_dir(t.pfad("anderer")).unwrap();
     q.pfad = t.pfad("anderer").to_str().unwrap().into();
-    assert!(!speichern(t.dir.path(), q).unwrap().automatisch);
+    assert!(!speichern(&t.store, q).unwrap().automatisch);
 }
 
 #[test]
@@ -968,4 +823,375 @@ fn befehle_des_nutzers_gehen_der_automatik_vor() {
     let nutzer = Auftrag::neu(Ulid::new().to_string(), None).unwrap();
     assert_eq!(nutzer.ausfuehren(|| Ok(7)), Ok(7));
     assert_eq!(takt.join().unwrap(), Err("abgebrochen".into()));
+}
+
+// ---- Abnahme lva#1344 ---------------------------------------------------------
+
+/// Abnahme 2: Name, Kennung, Groesse und Zeit bleiben, die Bytes nicht.
+#[test]
+fn neue_bytes_unter_gleichem_stand_kommen_einmal() {
+    let _einzeln = EINZELN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = Test::neu();
+    let q = t.quelle("aufnahmen");
+    let p = t.pfad("aufnahmen").join("rekorder.wav");
+    let zeit = std::time::SystemTime::now() - Duration::from_secs(3600);
+    let schreiben = |wert: i16| {
+        // Ueberschreiben behaelt die Kennung der Datei.
+        wav(&p, wert);
+        let f = fs::File::options().write(true).open(&p).unwrap();
+        f.set_modified(zeit).unwrap();
+    };
+    schreiben(1);
+    let vorher = scan::roh(&p).unwrap();
+    automatik_setzen(&t.store, &q.id, true, false, true, None).unwrap();
+    let mut a = flink();
+    a.nachpruefen = Duration::ZERO;
+    assert!(t.takte(&mut a).is_empty(), "Ausgangsbestand");
+    schreiben(2);
+    let nachher = scan::roh(&p).unwrap();
+    assert_eq!(
+        (vorher.groesse, vorher.zeit),
+        (nachher.groesse, nachher.zeit)
+    );
+    assert_eq!(t.takte(&mut a).len(), 1);
+    assert!(t.takte(&mut a).is_empty());
+    // Ohne Gedaechtnis (Neustart) ebenso.
+    assert!(t.takte(&mut flink()).is_empty());
+    schreiben(3);
+    assert_eq!(t.takte(&mut flink()).len(), 1);
+}
+
+/// Abnahme 3: zwei Ordner mit einer Dublette, zwei Sammelimporte zugleich.
+#[test]
+fn parallele_sammelimporte_laden_jeden_inhalt_einmal() {
+    let t = Test::neu();
+    let (a, b) = (t.quelle("a"), t.quelle("b"));
+    let (a, b) = (Path::new(&a.pfad), Path::new(&b.pfad));
+    wav(&a.join("eins.wav"), 1);
+    wav(&b.join("zwei.wav"), 2);
+    fs::copy(a.join("eins.wav"), b.join("dublette.wav")).unwrap();
+    let start = std::sync::Barrier::new(2);
+    let laden = || {
+        let job = Auftrag::neu(Ulid::new().to_string(), None).unwrap();
+        start.wait();
+        // Bewusst ohne `ausfuehren`: auch ohne dessen Sperre haelt die Datenbank.
+        alle(&t.store, &job, &[], true)
+    };
+    std::thread::scope(|s| {
+        let zweiter = s.spawn(laden);
+        let ergebnisse = [laden(), zweiter.join().unwrap()];
+        assert!(ergebnisse
+            .iter()
+            .any(|r| r.as_ref().is_ok_and(|i| i.len() == 2)));
+        for r in ergebnisse {
+            assert!(
+                matches!(&r, Ok(ids) if ids.is_empty() || ids.len() == 2)
+                    || matches!(&r, Err(e) if e == "bestand_geaendert"),
+                "{r:?}"
+            );
+        }
+    });
+    assert_eq!((t.zahl("import_queue"), t.zahl("meetings")), (2, 2));
+    assert_eq!((t.zahl("import_copies"), t.kopien()), (2, 2));
+}
+
+/// Abnahme 4: Absturz vor der Uebergabe. Nur die eingetragene Kopie verschwindet.
+#[test]
+fn nur_eingetragene_kopien_verschwinden() {
+    let t = Test::neu();
+    let privat = t.pfad(ORDNER);
+    fs::create_dir(&privat).unwrap();
+    let fremd = [
+        t.pfad("meeting-import-original.wav"),
+        privat.join("meeting-import-original.wav"),
+        privat.join(format!("{}.wav", Ulid::new())),
+    ];
+    let rest = privat.join(format!("{}.wav", Ulid::new()));
+    let ausserhalb = t.pfad("eingetragen-aber-ausserhalb.wav");
+    for p in fremd.iter().chain([&rest, &ausserhalb]) {
+        wav(p, 1);
+    }
+    for p in [&rest, &ausserhalb] {
+        t.eintragen(p, "writing");
+    }
+    aufraeumen_direkt(&t);
+    assert!(!rest.exists());
+    assert!(fremd.iter().chain([&ausserhalb]).all(|p| p.exists()));
+    assert_eq!(t.zahl("import_copies"), 0);
+    // Dasselbe beim Loeschen: ein Gespraech, dessen Quelle zufaellig so heisst.
+    for p in &fremd {
+        let id = t.alt(p);
+        assert_eq!(kopien_loeschen(&t.store, &id), (0, true));
+        t.store.soft_delete_meeting(&id).unwrap();
+        assert!(nach_loeschen(&t.store));
+        assert!(p.exists());
+    }
+}
+
+/// Abnahme 5: Abschalten, Abbruch oder Ende der App unmittelbar vor der Uebergabe.
+#[test]
+fn unmittelbar_vor_der_uebergabe_gestoppt_entsteht_kein_auftrag() {
+    let _einzeln = EINZELN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = Test::neu();
+    let (q, ordner) = t.einschalten();
+    let p = ordner.join("a.wav");
+    wav(&p, 1);
+    let laden = |stoeren: &dyn Fn(&Auftrag)| {
+        let job = Auftrag::neu(Ulid::new().to_string(), None).unwrap();
+        let q = storage::eine(&storage::verbindung(&t.store).unwrap(), &q.id).unwrap();
+        let neu = transfer::Neu {
+            aufnahme: t.pruefen(&p),
+            projekt: None,
+            metadaten: None,
+        };
+        stoeren(&job);
+        transfer::laden(&t.store, &job, vec![neu], false, 1, &|tx| {
+            storage::freigegeben(tx, &q)
+        })
+    };
+    let aus = || drop(automatik_setzen(&t.store, &q.id, false, false, false, None).unwrap());
+    let an = || drop(automatik_setzen(&t.store, &q.id, true, true, true, None).unwrap());
+    let nichts = |ergebnis: Result<Vec<String>>, code: &str| {
+        assert_eq!(ergebnis.unwrap_err(), code);
+        assert_eq!((t.zahl("import_queue"), t.zahl("meetings")), (0, 0));
+        assert_eq!((t.zahl("import_copies"), t.kopien()), (0, 0));
+    };
+    nichts(laden(&|_| aus()), "ausgeschaltet");
+    an();
+    // Aus und sofort wieder an ist eine neue Bestaetigung: die alte Uebernahme gilt nicht mehr.
+    nichts(
+        laden(&|_| {
+            aus();
+            an();
+        }),
+        "ausgeschaltet",
+    );
+    nichts(laden(&|job| drop(abbrechen(&job.id))), "abgebrochen");
+    assert_eq!(laden(&|_| ()).unwrap().len(), 1);
+}
+
+/// Abnahme 5: die Uebergabe selbst. Wer die Sperre hat, wirkt ganz; danach beginnt nichts mehr.
+#[test]
+fn abbruch_und_uebergabe_schliessen_sich_aus() {
+    let _einzeln = EINZELN.lock().unwrap_or_else(|e| e.into_inner());
+    let job = Auftrag::neu(Ulid::new().to_string(), None).unwrap();
+    let fertig = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let (drin, warten) = std::sync::mpsc::channel();
+        let (job, fertig) = (&job, &fertig);
+        let uebergabe = s.spawn(move || {
+            job.uebergeben(|| {
+                drin.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(100));
+                fertig.store(true, Ordering::SeqCst);
+                Ok(())
+            })
+        });
+        warten.recv().unwrap();
+        assert!(abbrechen(&job.id));
+        assert!(
+            fertig.load(Ordering::SeqCst),
+            "der Abbruch wartet den Commit ab"
+        );
+        assert_eq!(uebergabe.join().unwrap(), Ok(()));
+    });
+    assert_eq!(job.uebergeben(|| Ok(())), Err("abgebrochen".into()));
+}
+
+/// Abnahme 7: Netzpfad, ausgetauschte Verknuepfung und Platzhalter. Pruefung (Dialog und Drop)
+/// und der Zugang des Laufs (Direktbefehl) lehnen gleich ab, ohne Inhalt zu lesen.
+#[test]
+fn geschuetzter_zugang_liest_keinen_fremden_inhalt() {
+    let t = Test::neu();
+    let abgelehnt = |p: &Path, code: &str| {
+        assert_eq!(zugaenglich(p).unwrap_err(), code, "{p:?}");
+        let zugang = zugang(&t.store, p, &|| false);
+        assert_eq!(zugang.err().as_deref(), Some(code), "{p:?}");
+        assert_eq!((t.zahl("import_copies"), t.kopien()), (0, 0));
+    };
+    let platzhalter = t.pfad("online.wav");
+    wav(&platzhalter, 1);
+    naht::setzen(
+        &platzhalter,
+        eintrag::ATTR_RECALL_ON_DATA_ACCESS | eintrag::ATTR_REPARSE_POINT,
+        0x9000_101a,
+    );
+    abgelehnt(&platzhalter, "nur_online");
+    assert_eq!(naht::stufe2_aufrufe(&platzhalter), 0);
+    naht::leeren();
+    for netz in [r"\\server\freigabe\a.wav", r"\\?\UNC\server\freigabe\a.wav"] {
+        assert!(zugaenglich(Path::new(netz)).is_err());
+        assert!(zugang(&t.store, Path::new(netz), &|| false).is_err());
+    }
+    #[cfg(unix)]
+    {
+        let (echt, link) = (t.pfad("echt.wav"), t.pfad("link.wav"));
+        wav(&echt, 2);
+        std::os::unix::fs::symlink(&echt, &link).unwrap();
+        abgelehnt(&link, "nicht_lesbar");
+        // Nach der Pruefung ausgetauscht: gelesen wird nie ueber den Pfad des Nutzers.
+        let ziel = t.pfad("getauscht.wav");
+        wav(&ziel, 3);
+        assert!(zugaenglich(&ziel).is_ok());
+        fs::remove_file(&ziel).unwrap();
+        std::os::unix::fs::symlink(&echt, &ziel).unwrap();
+        abgelehnt(&ziel, "nicht_lesbar");
+        // Ebenso ein ausgetauschter Ordner.
+        fs::create_dir(t.pfad("ordner")).unwrap();
+        wav(&t.pfad("ordner/a.wav"), 4);
+        std::os::unix::fs::symlink(t.pfad("ordner"), t.pfad("umweg")).unwrap();
+        abgelehnt(&t.pfad("umweg/a.wav"), "nicht_lesbar");
+        fs::write(t.pfad("text.srt"), "1").unwrap();
+        std::os::unix::fs::symlink(t.pfad("text.srt"), t.pfad("link.srt")).unwrap();
+        assert!(untertitel(&t.pfad("link.srt")).is_err());
+        assert_eq!(untertitel(&t.pfad("text.srt")).unwrap(), "1");
+    }
+}
+
+/// Abnahme 7: der Dekoder bekommt eine private Kopie, nie den Pfad des Nutzers.
+#[test]
+fn dekoder_sehen_nur_private_kopien() {
+    let t = Test::neu();
+    let p = t.pfad("a.wav");
+    wav(&p, 1);
+    let inhalt = fs::read(&p).unwrap();
+    {
+        let z = zugang(&t.store, &p, &|| false).unwrap();
+        assert_ne!(z.pfad(), p);
+        wav(&p, 2);
+        assert_eq!(fs::read(z.pfad()).unwrap(), inhalt);
+        aufraeumen_direkt(&t);
+        assert!(z.pfad().exists(), "solange jemand liest");
+    }
+    assert_eq!((t.zahl("import_copies"), t.kopien()), (0, 0));
+    assert!(p.exists());
+    let abbruch = zugang(&t.store, &p, &|| true).err();
+    assert_eq!(abbruch.as_deref(), Some("abgebrochen"));
+    assert_eq!((t.zahl("import_copies"), t.kopien()), (0, 0));
+}
+
+/// Abnahme 8: erst das Ende des Lesers, dann die Bereinigung; neue Leser gibt es nicht mehr.
+#[test]
+fn geloescht_wird_erst_nach_dem_letzten_leser() {
+    let t = Test::neu();
+    let p = t.pfad("a.wav");
+    wav(&p, 1);
+    let ids = super::auswahl(&t.store, &t.job, t.wahl(&[&p]), None, false, true).unwrap();
+    let kopie = PathBuf::from(t.store.queue_source(&ids[0]).unwrap().unwrap());
+    let leser = zugang(&t.store, &kopie, &|| false).unwrap();
+    assert_eq!(
+        leser.pfad(),
+        kopie,
+        "die eigene Kopie wird nicht erneut kopiert"
+    );
+    t.store.soft_delete_meeting(&ids[0]).unwrap();
+    assert!(!nach_loeschen(&t.store));
+    assert!(kopie.exists());
+    let neuer = zugang(&t.store, &kopie, &|| false).err();
+    assert_eq!(neuer.as_deref(), Some("kopie_geloescht"));
+    drop(leser);
+    assert!(nachholen(&t.store));
+    assert!(!kopie.exists());
+    assert_eq!((t.zahl("import_copies"), t.zahl("import_deleted")), (0, 1));
+}
+
+/// Abnahme 8: ein gescheitertes Loeschen bleibt vorgemerkt, auch ueber einen Neustart.
+#[test]
+fn gescheitertes_loeschen_wird_nach_neustart_nachgeholt() {
+    let t = Test::neu();
+    let p = t.pfad("a.wav");
+    wav(&p, 1);
+    let ids = super::auswahl(&t.store, &t.job, t.wahl(&[&p]), None, false, true).unwrap();
+    let kopie = PathBuf::from(t.store.queue_source(&ids[0]).unwrap().unwrap());
+    // Ein nicht leerer Ordner an ihrer Stelle laesst sich nicht als Datei loeschen.
+    fs::remove_file(&kopie).unwrap();
+    fs::create_dir(&kopie).unwrap();
+    fs::write(kopie.join("x"), "x").unwrap();
+    t.store.soft_delete_meeting(&ids[0]).unwrap();
+    assert!(!nach_loeschen(&t.store));
+    assert_eq!(t.zahl("import_copies WHERE state = 'removing'"), 1);
+    fs::remove_dir_all(&kopie).unwrap();
+    wav(&kopie, 1);
+    let neu = MeetingStore::open_at(&t.dir.path().join("test.db")).unwrap();
+    loeschen::aufraeumen(&neu).unwrap();
+    assert!(!kopie.exists());
+    assert_eq!(t.zahl("import_copies"), 0);
+}
+
+/// Abnahme 8: zusammengelegt, geht mit dem Ziel jede Kopie und jeder Inhalt bleibt gesperrt.
+#[test]
+fn zusammengelegtes_gespraech_loescht_alle_seine_kopien() {
+    let t = Test::neu();
+    let (a, b, ungemessen) = (t.pfad("a.wav"), t.pfad("b.wav"), t.pfad("alt.wav"));
+    for (p, wert) in [(&a, 1), (&b, 2), (&ungemessen, 3)] {
+        wav(p, wert);
+    }
+    let ids = super::auswahl(&t.store, &t.job, t.wahl(&[&a, &b]), None, true, true).unwrap();
+    for id in &ids {
+        t.store.queue_finish(id).unwrap();
+        let audio = t.pfad(&format!("{id}.wav"));
+        wav(&audio, 5);
+        t.store
+            .set_audio_paths(id, audio.to_str(), None, Some(100))
+            .unwrap();
+        t.store.set_status(id, MeetingStatus::Ready).unwrap();
+    }
+    parts::merge_into_first(&t.store, &ids, t.dir.path()).unwrap();
+    assert!(nach_loeschen(&t.store));
+    assert_eq!(t.kopien(), 2, "das Ziel braucht beide weiter");
+    for p in [&a, &b] {
+        assert_eq!(t.pruefen(p).meeting_id, Some(ids[0].clone()));
+    }
+    let altes = t.alt(&ungemessen);
+    for id in [&ids[0], &altes] {
+        t.store.soft_delete_meeting(id).unwrap();
+    }
+    assert!(nach_loeschen(&t.store));
+    assert_eq!((t.kopien(), t.zahl("import_copies")), (0, 0));
+    assert_eq!(t.zahl("import_deleted"), 2, "nur belegte Inhalte");
+    for p in [&a, &b] {
+        assert_eq!(t.pruefen(p).zustand, Zustand::Papierkorb);
+    }
+    assert_eq!(t.pruefen(&ungemessen).zustand, Zustand::Neu);
+}
+
+/// Punkt aus lva#1396: das Projekt steht mit dem Auftrag fest oder es gibt keinen.
+#[test]
+fn ohne_projekt_kein_auftrag() {
+    let t = Test::neu();
+    let p = t.pfad("a.wav");
+    wav(&p, 1);
+    let wahl = t.wahl(&[&p]);
+    let projekt = Some("fehlt".to_string());
+    let e = super::auswahl(&t.store, &t.job, wahl, projekt, false, true).unwrap_err();
+    assert_eq!(e, "projekt_fehlt");
+    let projekt = t.store.folder_save(None, "Projekt", None).unwrap().id;
+    t.sql(
+        "CREATE TRIGGER halt BEFORE INSERT ON meeting_folder_items
+         BEGIN SELECT RAISE(ABORT, 'test'); END",
+    );
+    let wahl = t.wahl(&[&p]);
+    assert!(super::auswahl(&t.store, &t.job, wahl, Some(projekt.clone()), false, true).is_err());
+    assert_eq!((t.zahl("meetings"), t.zahl("import_queue")), (0, 0));
+    assert_eq!((t.zahl("import_copies"), t.kopien()), (0, 0));
+}
+
+const ORDNER: &str = "meeting-imports";
+
+/// Ohne den Auftrag der Automatik, den parallele Tests belegen koennen.
+fn aufraeumen_direkt(t: &Test) {
+    loeschen::aufraeumen(&t.store).unwrap();
+}
+
+impl Test {
+    fn eintragen(&self, p: &Path, state: &str) {
+        self.store
+            .get_connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO import_copies (path, sha256, state) VALUES (?1, ?2, ?3)",
+                [p.to_str().unwrap(), &"0".repeat(64), state],
+            )
+            .unwrap();
+    }
 }

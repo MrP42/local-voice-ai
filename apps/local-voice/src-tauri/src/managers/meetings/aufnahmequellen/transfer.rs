@@ -1,17 +1,17 @@
-use super::storage::{self, Hash};
-use super::{loeschen, scan, Aufnahme, Auftrag, Auswahl, MeetingStore, Result, Zustand};
+use super::loeschen::{self, Leser};
+use super::storage;
+use super::{scan, Aufnahme, Auftrag, Auswahl, MeetingStore, Result, Zustand};
 use crate::ablage::eintrag;
 use crate::managers::meetings::{parts, queue, queue_store::ImportVorlage};
+use crate::managers::workflows::trigger::folder::MAX_HASH_BYTES;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
-use std::path::Path;
-use std::sync::MutexGuard;
+use std::path::{Path, PathBuf};
 use ulid::Ulid;
 
 pub fn alle(
-    dir: &Path,
     store: &MeetingStore,
     job: &Auftrag,
     ids: &[String],
@@ -20,7 +20,7 @@ pub fn alle(
     if !consent {
         return Err("einwilligung_fehlt".into());
     }
-    let quellen = storage::quellen(dir, ids)?;
+    let quellen = storage::quellen(store, ids)?;
     let kandidaten = scan::ordner(&quellen, job)?;
     let projekte = quellen
         .into_iter()
@@ -48,7 +48,7 @@ pub fn alle(
         neu,
         false,
         chrono::Utc::now().timestamp(),
-        &|| Ok(None),
+        &|_| Ok(()),
     )
 }
 
@@ -105,7 +105,7 @@ pub fn auswahl(
             .collect(),
         zusammen,
         chrono::Utc::now().timestamp(),
-        &|| Ok(None),
+        &|_| Ok(()),
     )
 }
 
@@ -116,64 +116,116 @@ pub(super) struct Neu {
     pub metadaten: Option<serde_json::Value>,
 }
 
-/// Eingetragene Kopien dieses Imports. Sie verschwinden wieder, solange die Datenbank sie nicht
-/// kennt; nach einem Absturz erledigt das `loeschen::aufraeumen` anhand der Eintraege.
-struct Kopien<'a> {
-    dir: &'a Path,
+/// Eingetragene Kopien dieses Imports. Sie verschwinden wieder, solange kein Gespraech sie
+/// uebernommen hat; nach einem Absturz erledigt das `loeschen::aufraeumen` anhand der Eintraege.
+pub(crate) struct Kopien<'a> {
+    store: &'a MeetingStore,
+    privat: PathBuf,
     pfade: Vec<String>,
+    leser: Vec<Leser>,
 }
 
-impl Drop for Kopien<'_> {
-    fn drop(&mut self) {
-        if !self.pfade.is_empty() {
-            let _ = loeschen::verwerfen(self.dir, &self.pfade);
+impl<'a> Kopien<'a> {
+    fn neu(store: &'a MeetingStore) -> Result<Self> {
+        let privat = loeschen::ordner(store)?;
+        if let Err(e) = std::fs::create_dir(&privat) {
+            if e.kind() != ErrorKind::AlreadyExists {
+                return Err("kopie".into());
+            }
+        }
+        scan::verzeichnis(&privat)?;
+        Ok(Self {
+            store,
+            privat,
+            pfade: Vec::new(),
+            leser: Vec::new(),
+        })
+    }
+
+    /// Erst der Eintrag, dann die Datei: was wir anlegen, ist immer als unseres erkennbar.
+    fn anlegen(&mut self, sha: &str, quelle: &Path) -> Result<(String, File)> {
+        let ext = quelle
+            .extension()
+            .and_then(|x| x.to_str())
+            .ok_or("nicht_lesbar")?;
+        let ziel = self
+            .privat
+            .join(format!("{}.{}", Ulid::new(), ext.to_ascii_lowercase()));
+        let pfad = ziel.to_str().ok_or("kopie")?.to_owned();
+        self.leser.push(Leser::neu(&ziel));
+        let conn = storage::verbindung(self.store)?;
+        storage::ausfuehren(
+            &conn,
+            "INSERT INTO import_copies (path, sha256, state) VALUES (?1, ?2, 'writing')",
+            [&pfad, sha],
+        )?;
+        match File::options().write(true).create_new(true).open(&ziel) {
+            Ok(datei) => {
+                self.pfade.push(pfad.clone());
+                Ok((pfad, datei))
+            }
+            Err(_) => {
+                // Nicht von uns angelegt: den Eintrag zuruecknehmen, ohne eine Datei anzufassen.
+                storage::ausfuehren(&conn, "DELETE FROM import_copies WHERE path = ?1", [&pfad])?;
+                Err("kopie".into())
+            }
         }
     }
 }
 
-// Die bestehende Warteschlange oeffnet source_path erst bei Ausfuehrung.
-// Ein lokaler, beim Schreiben gemessener Schnappschuss entkoppelt sie vom Sync-Ordner.
-// Erst der Eintrag, dann die Datei: was wir anlegen, ist immer als unseres erkennbar.
-fn kopie(
-    kopien: &mut Kopien,
-    job: &Auftrag,
-    a: &Aufnahme,
-    fertig: usize,
-    gesamt: usize,
-) -> Result<String> {
-    let p = Path::new(&a.pfad);
-    let ext = p
-        .extension()
-        .and_then(|x| x.to_str())
-        .ok_or("nicht_lesbar")?;
-    let ziel = kopien.dir.join(loeschen::ORDNER).join(format!(
-        "{}.{}",
-        Ulid::new(),
-        ext.to_ascii_lowercase()
-    ));
-    let pfad = ziel.to_str().ok_or("kopie")?.to_owned();
-    let eintrag = Hash {
-        sha256: a.sha256.clone().ok_or("bestand_geaendert")?,
-        original: a.pfad.clone(),
-        groesse: a.groesse.ok_or("bestand_geaendert")?,
-        zeit: a.beginn_ms.ok_or("zeit_ungueltig")?,
-        dauer_ms: a.dauer_ms,
-        eigen: true,
-    };
-    storage::cache_aendern(kopien.dir, |c| {
-        c.eintraege.insert(pfad.clone(), eintrag);
-    })?;
-    let mut neu = match File::options().write(true).create_new(true).open(&ziel) {
-        Ok(f) => f,
-        Err(_) => {
-            // Nicht von uns angelegt: den Eintrag zuruecknehmen, ohne eine Datei anzufassen.
-            storage::cache_aendern(kopien.dir, |c| {
-                c.eintraege.remove(&pfad);
-            })?;
-            return Err("kopie".into());
+impl Drop for Kopien<'_> {
+    fn drop(&mut self) {
+        self.leser.clear();
+        let _ = loeschen::verwerfen(self.store, &self.pfade);
+    }
+}
+
+/// Was ein Dekoder oeffnen darf: eine Kopie der App oder, bei jeder anderen Datei, eine private
+/// Kopie fuer die Dauer des Laufs. Nie den Pfad des Nutzers, der seit der Pruefung ausgetauscht
+/// sein kann.
+pub(crate) enum Zugang<'a> {
+    Eigene(PathBuf, Leser),
+    Leihweise(Kopien<'a>),
+}
+
+impl Zugang<'_> {
+    pub fn pfad(&self) -> &Path {
+        match self {
+            Self::Eigene(pfad, _) => pfad,
+            Self::Leihweise(kopien) => Path::new(&kopien.pfade[0]),
         }
-    };
-    kopien.pfade.push(pfad.clone());
+    }
+}
+
+pub(crate) fn zugang<'a>(
+    store: &'a MeetingStore,
+    quelle: &Path,
+    abbruch: &dyn Fn() -> bool,
+) -> Result<Zugang<'a>> {
+    if let Some(leser) = loeschen::lesen(store, quelle)? {
+        return Ok(Zugang::Eigene(quelle.to_path_buf(), leser));
+    }
+    // Vor dem Anlegen: was nicht lesbar ist, hinterlaesst nichts.
+    scan::roh(quelle)?;
+    let mut kopien = Kopien::neu(store)?;
+    let (_, mut ziel) = kopien.anlegen("", quelle)?;
+    uebertragen(quelle, &mut ziel, u64::MAX, &mut |_| {
+        if abbruch() {
+            Err("abgebrochen".into())
+        } else {
+            Ok(())
+        }
+    })?;
+    Ok(Zugang::Leihweise(kopien))
+}
+
+/// Kopiert ueber das gepruefte Handle und liefert den SHA-256 der geschriebenen Bytes.
+fn uebertragen(
+    p: &Path,
+    neu: &mut File,
+    max: u64,
+    block: &mut dyn FnMut(u64) -> Result<()>,
+) -> Result<String> {
     let _sperre = eintrag::abruf_sperren();
     if _sperre.fehlt() {
         return Err("nicht_lesbar".into());
@@ -183,9 +235,8 @@ fn kopie(
     let mut sha = Sha256::new();
     let mut buf = vec![0; 1024 * 1024];
     let mut gelesen = 0u64;
-    let mut block = 0;
-    loop {
-        job.pruefen()?;
+    for n in 0.. {
+        block(n)?;
         let n = f.read(&mut buf).map_err(|e| {
             if eintrag::ist_abruf_gesperrt(&e) {
                 "nur_online"
@@ -197,36 +248,51 @@ fn kopie(
             break;
         }
         gelesen += n as u64;
-        if gelesen > r.groesse
-            || gelesen > crate::managers::workflows::trigger::folder::MAX_HASH_BYTES
-        {
+        if gelesen > r.groesse || gelesen > max {
             return Err("bestand_geaendert".into());
         }
         sha.update(&buf[..n]);
         neu.write_all(&buf[..n]).map_err(|_| "kopie")?;
-        block += 1;
-        if block % 16 == 0 {
-            job.melden("kopie", fertig, gesamt, block);
-        }
     }
-    if gelesen != r.groesse
-        || scan::roh(p)? != r
-        || a.sha256.as_deref() != Some(format!("{:x}", sha.finalize()).as_str())
-    {
+    if gelesen != r.groesse || scan::roh(p)? != r {
         return Err("bestand_geaendert".into());
     }
     neu.sync_all().map_err(|_| "kopie")?;
+    Ok(format!("{:x}", sha.finalize()))
+}
+
+// Die bestehende Warteschlange oeffnet source_path erst bei Ausfuehrung.
+// Ein lokaler, beim Schreiben gemessener Schnappschuss entkoppelt sie vom Sync-Ordner.
+fn kopie(
+    kopien: &mut Kopien,
+    job: &Auftrag,
+    a: &Aufnahme,
+    fertig: usize,
+    gesamt: usize,
+) -> Result<String> {
+    let p = Path::new(&a.pfad);
+    let sha = a.sha256.as_deref().ok_or("bestand_geaendert")?;
+    let (pfad, mut neu) = kopien.anlegen(sha, p)?;
+    let geschrieben = uebertragen(p, &mut neu, MAX_HASH_BYTES, &mut |block| {
+        if block % 16 == 15 {
+            job.melden("kopie", fertig, gesamt, block + 1);
+        }
+        job.pruefen()
+    })?;
+    if geschrieben != sha {
+        return Err("bestand_geaendert".into());
+    }
     Ok(pfad)
 }
 
-/// `freigabe` laeuft unmittelbar vor der Uebergabe an die Datenbank; ihre Sperre haelt bis danach.
+/// `freigabe` prueft in der Schreibtransaktion, in der auch Gespraeche und Auftraege entstehen.
 pub(super) fn laden(
     store: &MeetingStore,
     job: &Auftrag,
     mut neu: Vec<Neu>,
     zusammen: bool,
     consent_at: i64,
-    freigabe: &dyn Fn() -> Result<Option<MutexGuard<'static, ()>>>,
+    freigabe: &dyn Fn(&rusqlite::Connection) -> Result<()>,
 ) -> Result<Vec<String>> {
     if neu.is_empty() {
         return Ok(Vec::new());
@@ -250,19 +316,8 @@ pub(super) fn laden(
             return Err("projekt_fehlt".into());
         }
     }
-    let dir = loeschen::ablage(store)?;
-    let privat = dir.join(loeschen::ORDNER);
-    if let Err(e) = std::fs::create_dir(&privat) {
-        if e.kind() != ErrorKind::AlreadyExists {
-            return Err("kopie".into());
-        }
-    }
-    scan::verzeichnis(&privat)?;
     let gesamt = neu.len();
-    let mut kopien = Kopien {
-        dir,
-        pfade: Vec::with_capacity(gesamt),
-    };
+    let mut kopien = Kopien::neu(store)?;
     let mut vorlagen = Vec::with_capacity(gesamt);
     for (i, n) in neu.into_iter().enumerate() {
         job.pruefen()?;
@@ -286,20 +341,19 @@ pub(super) fn laden(
         job.melden("kopie", i + 1, gesamt, 0);
     }
     job.pruefen()?;
-    let freigegeben = freigabe()?;
-    job.pruefen()?;
     // Unter der Tor-Sperre wie `parts::enqueue_appended`. Das Tor selbst hat hier nichts zu
     // entscheiden: Das Ziel entsteht in derselben Transaktion und gehoert zu keiner Planung; vor
     // jedem Modellaufruf wird es ohnehin geprueft.
     let tor = zusammen.then(crate::managers::planning::tor_sperre);
-    let ids = store
-        .queue_enqueue_all(&vorlagen, consent_at, zusammen)
-        .map_err(|e| match e.to_string().as_str() {
-            "folder_not_found" => "projekt_fehlt",
-            _ => "warteschlange",
-        })?;
+    let ids = job.uebergeben(|| {
+        store
+            .queue_enqueue_all(&vorlagen, consent_at, zusammen, freigabe)
+            .map_err(|e| match e.to_string() {
+                e if e == "folder_not_found" => "projekt_fehlt".into(),
+                e if e == "ausgeschaltet" || e == "bestand_geaendert" => e,
+                _ => "warteschlange".into(),
+            })
+    })?;
     drop(tor);
-    drop(freigegeben);
-    kopien.pfade.clear();
     Ok(ids)
 }

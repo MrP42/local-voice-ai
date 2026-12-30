@@ -19,10 +19,6 @@ export const isSubtitlePath = (path: string) => {
   return ext === "vtt" || ext === "srt";
 };
 
-/** Fertiger Text (Untertitel, TXT, MD, DOCX): keine Transkription, sofort ein Gespräch. */
-export const isTextPath = (path: string) =>
-  isSubtitlePath(path) || /\.(txt|md|docx)$/i.test(path);
-
 /** Dieselben Endungen fuer Auswahl und Ablage (gleiche Import-Pipeline). */
 export const IMPORT_EXTENSIONS = [
   "wav",
@@ -35,9 +31,6 @@ export const IMPORT_EXTENSIONS = [
   "ogg",
   "vtt",
   "srt",
-  "txt",
-  "md",
-  "docx",
 ];
 
 const hasImportExtension = (path: string) => {
@@ -47,16 +40,16 @@ const hasImportExtension = (path: string) => {
 
 const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
-/** Mehrere Audio-/Videodateien (kein fertiger Text) lassen sich zu einer Besprechung zusammenfassen. */
+/** Mehrere Audio-/Videodateien (keine Untertitel) lassen sich zu einer Besprechung zusammenfassen. */
 const canCombine = (paths: string[]) =>
-  paths.length >= 2 && paths.every((p) => !isTextPath(p));
+  paths.length >= 2 && paths.every((p) => !isSubtitlePath(p));
 
 /** So viele Besprechungen sieht die Suche nach der neuen (sie steht ganz vorn). */
 const LIST_PAGE = 50;
 
 /**
  * Stellt eine Datei in die Import-Warteschlange und haengt die neue Besprechung
- * an `projectId`.
+ * an `projectId`: das Projekt steht mit dem Eintrag fest, sonst gibt es keinen.
  *
  * Der Befehl kehrt sofort zurueck: die Besprechung gibt es schon (Status
  * "wartet", oder "laeuft", wenn sonst nichts dran ist), ihre ID ist die
@@ -74,14 +67,17 @@ export async function importIntoProject(
   onCreated: (meeting: Meeting) => void,
   targetId: string | null = null,
 ): Promise<{ error: string | null; id: string | null }> {
-  const result = await commands.meetingsImportFile(path, true, targetId);
+  const result = await commands.meetingsImportFile(
+    path,
+    true,
+    targetId,
+    // Ein vorhandener Eintrag behält sein eigenes Projekt.
+    targetId === null ? projectId : null,
+  );
   if (result.status === "error") {
     return { error: result.error, id: null };
   }
   const id = result.data;
-  if (projectId && targetId === null) {
-    await commands.meetingsSetFolders(id, [projectId]);
-  }
   notifyMeetingsChanged();
   // Ein Ziel kann weit hinten in der Liste stehen: gezielt suchen.
   let meeting: Meeting | null | undefined;
@@ -127,6 +123,8 @@ export function useMeetingImport(
   targetRef.current = target;
   const matchRef = useRef(matchFirst);
   matchRef.current = matchFirst;
+  const tRef = useRef(t);
+  tRef.current = t;
   const createdRef = useRef(onCreated);
   createdRef.current = onCreated;
   const [request, setRequest] = useState<ImportRequest | null>(null);
@@ -143,10 +141,12 @@ export function useMeetingImport(
     let name: string | null = null;
     if (id) {
       const folders = await commands.meetingFoldersList();
-      const folder =
-        folders.status === "ok"
-          ? folders.data.find((f) => f.id === id)
-          : undefined;
+      if (folders.status === "error") {
+        // Ohne Projekt gaelte dessen Datenschutz-Klasse nicht: nicht raten.
+        toast.error(translateMeetingError(folders.error, tRef.current));
+        return;
+      }
+      const folder = folders.data.find((f) => f.id === id);
       // Ein inzwischen geloeschtes Projekt: ohne Projekt importieren.
       if (folder) name = folder.name;
       else id = null;

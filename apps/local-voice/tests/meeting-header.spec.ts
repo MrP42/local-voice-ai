@@ -747,6 +747,7 @@ test.describe("Bedienung oben rechts", () => {
       path: "C:/Audio/Kunde.m4a",
       consentConfirmed: true,
       targetMeetingId: null,
+      folderId: null,
     });
   });
 

@@ -6,8 +6,9 @@ use crate::ablage::eintrag::{self, OeffnenArt, OeffnenFehler, Ordner, Roh, Urtei
 use crate::managers::workflows::trigger::folder::{self, EntryState, HashGrenzen, Seen};
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
+use std::io::Read;
 use std::ops::ControlFlow;
 use std::path::{Component, Path};
 use std::sync::Arc;
@@ -15,6 +16,7 @@ use std::time::{Duration, Instant};
 
 pub(super) type Kandidat = (String, Option<String>);
 const STABIL_MS: i64 = 2_000;
+const MAX_UNTERTITEL: u64 = 64 * 1024 * 1024;
 
 pub(super) fn absolut(p: &Path) -> bool {
     p.is_absolute()
@@ -112,6 +114,13 @@ pub(super) struct Eintrag {
     pub nur_online: bool,
 }
 
+impl Eintrag {
+    /// Kennzeichen ohne Lesezugriff. Beim Laden aus der Cloud bleibt es gleich.
+    pub fn stand(&self) -> String {
+        format!("{}:{}", self.groesse, self.zeit)
+    }
+}
+
 pub(super) fn eintraege(q: &Quelle) -> Result<Vec<Eintrag>> {
     let dir = verzeichnis(Path::new(&q.pfad))?;
     let mut liste = Vec::new();
@@ -149,11 +158,6 @@ pub(super) fn eintraege(q: &Quelle) -> Result<Vec<Eintrag>> {
     Ok(liste)
 }
 
-/// Kennung einer Datei im Dateisystem, ohne Lesezugriff. Sie uebersteht das Umbenennen.
-pub(super) fn kennung_datei(p: &Path) -> Option<(u64, u64)> {
-    kennung(p).ok()
-}
-
 /// Kennung eines Ordners auf einem lokalen Laufwerk, ohne Netz, Verknuepfung oder Abruf.
 fn kennung_ordner(p: &Path) -> Option<(u64, u64)> {
     let name = p.file_name()?;
@@ -169,26 +173,35 @@ pub(crate) fn gleicher_ordner(a: &Path, b: &Path) -> bool {
         || kennung_ordner(a).is_some_and(|k| kennung_ordner(b) == Some(k))
 }
 
-/// Oeffnet eine Textdatei unter demselben Schutz wie eine Aufnahme: nur lokale Laufwerke, keine
-/// Verknuepfung, kein Abruf aus der Cloud. Der Aufrufer haelt die Abrufsperre ueber das Lesen.
-pub(crate) fn text_oeffnen(p: &Path) -> Result<File> {
-    if !super::super::text_import::is_text(p) {
-        return Err("nicht_lesbar".into());
-    }
-    let dir = verzeichnis(p.parent().ok_or("pfad_ungueltig")?)?;
-    let r = eintrag::roh(p).map_err(|e| fehler(OeffnenFehler::Io(e)))?;
-    if folder::entry_state(&r) == EntryState::CloudOnly {
-        return Err("nur_online".into());
-    }
-    if !r.ist_datei() || r.urteil() != Urteil::Lesbar {
-        return Err("nicht_lesbar".into());
-    }
-    dir.datei_oeffnen(
-        p.file_name().ok_or("nicht_lesbar")?,
-        art(),
-        eintrag::reparse_urteil,
-    )
-    .map_err(fehler)
+/// Liest eine Untertiteldatei unter demselben Schutz wie eine Aufnahme: nur lokale Laufwerke,
+/// keine Verknuepfung, kein Abruf aus der Cloud.
+pub(crate) fn untertitel(p: &Path) -> Result<String> {
+    let lesen = || -> Result<String> {
+        let _sperre = eintrag::abruf_sperren();
+        if _sperre.fehlt() || !absolut(p) {
+            return Err("nicht_lesbar".into());
+        }
+        let dir = verzeichnis(p.parent().ok_or("pfad_ungueltig")?)?;
+        let r = eintrag::roh(p).map_err(|e| fehler(OeffnenFehler::Io(e)))?;
+        if folder::entry_state(&r) == EntryState::CloudOnly {
+            return Err("nur_online".into());
+        }
+        if !r.ist_datei() || r.urteil() != Urteil::Lesbar || r.groesse > MAX_UNTERTITEL {
+            return Err("nicht_lesbar".into());
+        }
+        let mut text = String::new();
+        dir.datei_oeffnen(
+            p.file_name().ok_or("nicht_lesbar")?,
+            art(),
+            eintrag::reparse_urteil,
+        )
+        .map_err(fehler)?
+        .take(MAX_UNTERTITEL)
+        .read_to_string(&mut text)
+        .map_err(|_| "nicht_lesbar")?;
+        Ok(text)
+    };
+    lesen().map_err(|code| format!("subtitle_unreadable: {code}"))
 }
 
 /// Ist die Aufnahme zu Ende geschrieben? `None`: das Format verraet es nicht.
@@ -219,6 +232,11 @@ pub(super) fn roh(p: &Path) -> Result<Roh> {
         EntryState::Local if r.nlink == 1 => Ok(r),
         _ => Err("nicht_lesbar".into()),
     }
+}
+
+/// Darf der Import diese Datei anfassen? Sieht nur ihre Eigenschaften an.
+pub(crate) fn zugaenglich(p: &Path) -> Result<()> {
+    roh(p).map(|_| ())
 }
 
 fn art() -> OeffnenArt {
@@ -271,50 +289,71 @@ pub(super) fn hash(p: &Path, r: Roh, abbruch: &dyn Fn() -> bool) -> Result<Strin
 struct Alt {
     id: String,
     titel: String,
+    /// Belegter Inhalt; ohne ihn stammt die Zeile aus einem aelteren Import.
+    sha: Option<String>,
     pfad: String,
     dauer: Option<u64>,
     zustand: Zustand,
 }
 
 fn alt(store: &MeetingStore) -> Result<Vec<Alt>> {
-    let conn = store.get_connection().map_err(|_| "datenbank")?;
-    let fort = loeschen::fort_sql(&conn)?;
-    let mut stmt = conn.prepare(&format!(
-        "WITH quellen AS (
-             SELECT id AS meeting_id, source_path, duration_ms, -1 AS teil FROM meetings
-             WHERE source_path IS NOT NULL
-             UNION ALL
-             SELECT meeting_id, source_path, duration_ms, part_index FROM meeting_parts
-             WHERE source_path IS NOT NULL
-         )
-         SELECT m.id, m.title, p.source_path, p.duration_ms,
-                {fort},
-                q.meeting_id IS NOT NULL
-         FROM quellen p JOIN meetings m ON p.meeting_id = m.id
-         LEFT JOIN import_queue q ON q.meeting_id = m.id
-         ORDER BY m.deleted_at IS NOT NULL, q.meeting_id IS NOT NULL, m.created_at, m.id, p.teil DESC"
-    )).map_err(|_| "datenbank")?;
-    let rows = stmt
+    let conn = storage::verbindung(store)?;
+    let lesen = || -> rusqlite::Result<Vec<Alt>> {
+        conn.prepare(
+            "WITH quellen AS (
+                 SELECT meeting_id, sha256, path, NULL AS duration_ms, -1 AS teil
+                 FROM import_copies WHERE meeting_id IS NOT NULL
+                 UNION ALL
+                 SELECT id, NULL, source_path, duration_ms, -1 FROM meetings
+                 WHERE source_path IS NOT NULL
+                   AND source_path NOT IN (SELECT path FROM import_copies)
+                 UNION ALL
+                 SELECT meeting_id, NULL, source_path, duration_ms, part_index FROM meeting_parts
+                 WHERE source_path IS NOT NULL
+                   AND source_path NOT IN (SELECT path FROM import_copies)
+             )
+             SELECT m.id, m.title, p.sha256, p.path, p.duration_ms, q.meeting_id IS NOT NULL
+             FROM quellen p JOIN meetings m ON p.meeting_id = m.id
+             LEFT JOIN import_queue q ON q.meeting_id = m.id
+             WHERE m.deleted_at IS NULL AND m.audio_state <> 'revoked'
+             ORDER BY q.meeting_id IS NOT NULL, m.created_at, m.id, p.teil DESC",
+        )?
         .query_map([], |row| {
             Ok(Alt {
                 id: row.get(0)?,
                 titel: row.get(1)?,
-                pfad: row.get(2)?,
+                sha: row.get(2)?,
+                pfad: row.get(3)?,
                 dauer: row
-                    .get::<_, Option<i64>>(3)?
+                    .get::<_, Option<i64>>(4)?
                     .and_then(|d| u64::try_from(d).ok()),
-                zustand: if row.get::<_, bool>(4)? {
-                    Zustand::Papierkorb
-                } else if row.get::<_, bool>(5)? {
+                zustand: if row.get(5)? {
                     Zustand::InWarteschlange
                 } else {
                     Zustand::Vorhanden
                 },
             })
-        })
-        .map_err(|_| "datenbank")?;
-    rows.collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(|_| "datenbank".into())
+        })?
+        .collect()
+    };
+    lesen().map_err(|_| "datenbank".into())
+}
+
+/// Inhalte geloeschter Gespraeche. Mehr ist von ihnen nicht geblieben.
+fn geloescht(store: &MeetingStore) -> Result<HashSet<String>> {
+    let conn = storage::verbindung(store)?;
+    Ok(
+        storage::spalte(&conn, "SELECT sha256 FROM import_deleted", [])?
+            .into_iter()
+            .collect(),
+    )
+}
+
+/// Inhalte aller Gespraeche und der geloeschten.
+pub(super) fn belegt(store: &MeetingStore) -> Result<HashSet<String>> {
+    let mut inhalte = geloescht(store)?;
+    inhalte.extend(alt(store)?.into_iter().filter_map(|a| a.sha));
+    Ok(inhalte)
 }
 
 fn name(p: &str) -> String {
@@ -350,7 +389,7 @@ fn identifizieren(a: &mut Aufnahme, alt: &Alt, zustand: Zustand) {
 struct Bekannt<'a> {
     /// Je Inhalt, der beim Import gemessen wurde, sein Gespraech.
     index: HashMap<&'a str, &'a Alt>,
-    geloescht: &'a BTreeSet<String>,
+    geloescht: HashSet<String>,
     /// Gespraeche ohne gemessenen Inhalt (aeltere Importe).
     ohne: Vec<&'a Alt>,
 }
@@ -373,13 +412,7 @@ fn beurteilen(a: &mut Aufnahme, bekannt: &Bekannt) {
     }
 }
 
-pub(super) fn messen(
-    job: &Auftrag,
-    pfad: &Path,
-    r: Roh,
-    fertig: usize,
-    gesamt: usize,
-) -> Result<String> {
+fn messen(job: &Auftrag, pfad: &Path, r: Roh, fertig: usize, gesamt: usize) -> Result<String> {
     let n = Cell::new(0);
     hash(pfad, r, &|| {
         let block = n.get();
@@ -389,6 +422,16 @@ pub(super) fn messen(
         n.set(block + 1);
         job.abgebrochen()
     })
+}
+
+/// Misst den Inhalt einer Aufnahme, ohne einen Abruf auszuloesen.
+pub(super) fn pruefsumme(job: &Auftrag, p: &Path, fertig: usize, gesamt: usize) -> Result<String> {
+    let r = roh(p)?;
+    let _sperre = eintrag::abruf_sperren();
+    if _sperre.fehlt() {
+        return Err("nicht_lesbar".into());
+    }
+    messen(job, p, r, fertig, gesamt)
 }
 
 fn lesen(
@@ -441,9 +484,6 @@ pub(super) fn bestand(
     kandidaten: Vec<Kandidat>,
 ) -> Result<Vec<Aufnahme>> {
     loeschen::aufraeumen(store)?;
-    let dir = loeschen::ablage(store)?;
-    let cache = storage::cache(dir)?;
-    let alt = alt(store)?;
     let mut pfade = HashSet::new();
     let kandidaten: Vec<_> = kandidaten
         .into_iter()
@@ -480,15 +520,17 @@ pub(super) fn bestand(
         job.melden("bestand", i + 1, gesamt, 0);
     }
     job.pruefen()?;
+    // Erst nach dem Messen: solange es dauerte, kann ein Gespraech dazugekommen sein.
+    let alt = alt(store)?;
     let mut bekannt = Bekannt {
         index: HashMap::new(),
-        geloescht: &cache.geloescht,
+        geloescht: geloescht(store)?,
         ohne: Vec::new(),
     };
-    for a in alt.iter().filter(|a| a.zustand != Zustand::Papierkorb) {
-        match cache.eintraege.get(&a.pfad) {
-            Some(h) => {
-                bekannt.index.entry(h.sha256.as_str()).or_insert(a);
+    for a in &alt {
+        match &a.sha {
+            Some(sha) => {
+                bekannt.index.entry(sha).or_insert(a);
             }
             None => bekannt.ohne.push(a),
         }

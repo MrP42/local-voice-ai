@@ -228,27 +228,5 @@ pub fn record_subtitle_import(
     )
 }
 
-/// K3 (lva#1344): Transkript aus fertigem Text, ohne Modell. `file_name` fehlt bei Text aus
-/// der Zwischenablage.
-pub fn record_text_import(
-    store: &MeetingStore,
-    meeting_id: &str,
-    file_name: Option<&str>,
-    segments: usize,
-) -> Option<String> {
-    let mut e = NewProvenance::new(
-        SubjectKind::Transcript,
-        meeting_id,
-        "text_import",
-        ActorKind::User,
-    );
-    e.sources = file_name
-        .map(|name| SourceRef::new("import", name, Some(name)))
-        .into_iter()
-        .collect();
-    e.params = Some(json!({ "segments": segments }));
-    write(store, &e, "text_import")
-}
-
 #[cfg(test)]
 mod tests;

@@ -2377,8 +2377,6 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::meetings::meetings_delete_audio,
             commands::meetings::meetings_delete,
             commands::meetings::meetings_import_file,
-            commands::meetings::meetings_clipboard_read,
-            commands::meetings::meetings_import_text,
             commands::meeting_sources::meeting_sources_list,
             commands::meeting_sources::meeting_sources_save,
             commands::meeting_sources::meeting_sources_remove,

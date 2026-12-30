@@ -1,130 +1,98 @@
-use super::{scan, Quelle, Result};
-use crate::ablage::eintrag::{self, OeffnenArt};
-use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::io::{ErrorKind, Read};
+//! Quellen und Stand der Automatik in der Gespraeche-Datenbank (`schema.sql`).
+
+use super::{scan, MeetingStore, Quelle, Result};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
 use ulid::Ulid;
 
-const QUELLEN: &str = "meeting-sources.json";
-const HASHES: &str = "meeting-source-hashes.json";
-const STAND: &str = "meeting-source-auto.json";
-static DATEIEN: Mutex<()> = Mutex::new(());
-/// Umschalten einer Quelle und Uebergabe der Automatik an die Warteschlange schliessen sich aus:
-/// ist „aus“ gespeichert, wird aus dem Ordner nichts mehr eingereiht. Immer vor `DATEIEN`.
-static SCHALTER: Mutex<()> = Mutex::new(());
-
-pub(super) fn schalter() -> MutexGuard<'static, ()> {
-    SCHALTER.lock().unwrap_or_else(|e| e.into_inner())
+pub(super) fn verbindung(store: &MeetingStore) -> Result<Connection> {
+    store.get_connection().map_err(|_| "datenbank".into())
 }
 
-#[derive(Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Einstellungen {
-    quellen: Vec<Quelle>,
+/// Alles in einer Schreibtransaktion; bei einem Fehler bleibt nichts zurueck.
+pub(super) fn schreiben<T>(
+    store: &MeetingStore,
+    f: impl FnOnce(&Transaction) -> Result<T>,
+) -> Result<T> {
+    let mut conn = verbindung(store)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| "datenbank")?;
+    let wert = f(&tx)?;
+    tx.commit().map_err(|_| "datenbank")?;
+    Ok(wert)
 }
 
-#[derive(Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Cache {
-    pub eintraege: BTreeMap<String, Hash>,
-    /// SHA-256 der Aufnahmen geloeschter Gespraeche, ohne Namen und Pfad. Einziger Zweck: sie
-    /// nicht unbemerkt erneut zu importieren.
-    #[serde(default)]
-    pub geloescht: BTreeSet<String>,
+pub(super) fn ausfuehren(
+    conn: &Connection,
+    sql: &str,
+    werte: impl rusqlite::Params,
+) -> Result<usize> {
+    conn.execute(sql, werte).map_err(|_| "datenbank".into())
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Hash {
-    pub sha256: String,
-    pub original: String,
-    pub groesse: u64,
-    pub zeit: i64,
-    pub dauer_ms: Option<u64>,
-    /// Diese Datei hat die App selbst angelegt; nur dann darf sie sie wieder loeschen.
-    #[serde(default)]
-    pub eigen: bool,
-}
-
-/// Eine bekannte Datei: Groesse und Zeit, dazu ihre Kennung im Dateisystem.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Marke {
-    pub stand: String,
-    pub kennung: Option<(u64, u64)>,
-}
-
-/// Stand der Automatik (K2): je Quelle die Marken der bekannten Dateien (unter dem SHA-256 des
-/// Namens, nie dem Namen selbst), dazu die Inhalte, die nie wieder von selbst geladen werden.
-#[derive(Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Stand {
-    pub quellen: BTreeMap<String, BTreeMap<String, Marke>>,
-    pub erledigt: BTreeSet<String>,
-}
-
-fn lesen<T: Default + for<'a> Deserialize<'a>>(datei: &Path) -> Result<T> {
-    let _sperre = eintrag::abruf_sperren();
-    if _sperre.fehlt() {
-        return Err("json_lesen".into());
-    }
-    let ordner = scan::verzeichnis(datei.parent().ok_or("json_lesen")?)?;
-    let roh = match eintrag::roh(datei) {
-        Ok(roh) => roh,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(T::default()),
-        Err(_) => return Err("json_lesen".into()),
+pub(super) fn spalte(
+    conn: &Connection,
+    sql: &str,
+    werte: impl rusqlite::Params,
+) -> Result<Vec<String>> {
+    let lesen = || -> rusqlite::Result<Vec<String>> {
+        conn.prepare(sql)?.query_map(werte, |r| r.get(0))?.collect()
     };
-    if !roh.ist_datei() || roh.urteil() != eintrag::Urteil::Lesbar || roh.nlink != 1 {
-        return Err("json_lesen".into());
-    }
-    let mut f = ordner
-        .datei_oeffnen(
-            datei.file_name().ok_or("json_lesen")?,
-            OeffnenArt {
-                folgen: false,
-                teilen: 1 | 4,
-            },
-            eintrag::reparse_urteil,
-        )
-        .map_err(|_| "json_lesen")?;
-    let mut bytes = Vec::new();
-    f.read_to_end(&mut bytes).map_err(|_| "json_lesen")?;
-    serde_json::from_slice(&bytes).map_err(|_| "json_ungueltig".into())
+    lesen().map_err(|_| "datenbank".into())
 }
 
-fn schreiben(dir: &Path, name: &str, daten: &impl Serialize) -> Result<()> {
-    let bytes = serde_json::to_vec(daten).map_err(|_| "json_schreiben")?;
-    crate::ablage::schreibe_atomar(&dir.join(name), &bytes).map_err(|_| "json_schreiben".into())
+/// Was beim Einschalten der Automatik schon im Ordner lag.
+#[derive(Default)]
+pub(super) struct Ausgang {
+    /// SHA-256 der Inhalte.
+    pub inhalte: HashSet<String>,
+    /// Damals nicht lesbar (nur online): unter dem SHA-256 des Namens Groesse und Zeit. Beim
+    /// ersten Lesen wandert der Inhalt nach `inhalte`.
+    pub ungelesen: HashMap<String, String>,
 }
 
 fn gueltig(q: &Quelle) -> bool {
     scan::absolut(Path::new(&q.pfad))
         && !q.name.trim().is_empty()
         && q.projekt_id.as_ref().is_none_or(|id| !id.trim().is_empty())
-        && q.ab_ms.is_none_or(|t| t >= 0)
-        && q.dauerbestaetigt_ms.is_none_or(|t| t >= 0)
 }
 
-fn einstellungen(dir: &Path) -> Result<Einstellungen> {
-    let e: Einstellungen = lesen(&dir.join(QUELLEN))?;
-    let mut ids = HashSet::new();
-    if e.quellen
-        .iter()
-        .any(|q| !gueltig(q) || q.id.is_empty() || !ids.insert(&q.id))
-    {
-        return Err("json_ungueltig".into());
-    }
-    Ok(e)
+fn zeile(r: &Row) -> rusqlite::Result<Quelle> {
+    Ok(Quelle {
+        id: r.get(0)?,
+        pfad: r.get(1)?,
+        name: r.get(2)?,
+        projekt_id: r.get(3)?,
+        automatisch: r.get(4)?,
+        ab_ms: r.get(5)?,
+        dauerbestaetigt_ms: r.get(6)?,
+    })
 }
 
-pub fn liste(dir: &Path) -> Result<Vec<Quelle>> {
-    Ok(einstellungen(dir)?.quellen)
+const FELDER: &str = "SELECT id, path, name, project_id, auto, since_ms, confirmed_ms
+     FROM import_sources";
+
+pub fn liste(store: &MeetingStore) -> Result<Vec<Quelle>> {
+    let conn = verbindung(store)?;
+    let lesen = || -> rusqlite::Result<Vec<Quelle>> {
+        conn.prepare(&format!("{FELDER} ORDER BY rowid"))?
+            .query_map([], zeile)?
+            .collect()
+    };
+    lesen().map_err(|_| "datenbank".into())
 }
 
-pub(super) fn quellen(dir: &Path, ids: &[String]) -> Result<Vec<Quelle>> {
-    let mut liste = liste(dir)?;
+pub(super) fn eine(conn: &Connection, id: &str) -> Result<Quelle> {
+    conn.query_row(&format!("{FELDER} WHERE id = ?1"), [id], zeile)
+        .optional()
+        .map_err(|_| "datenbank")?
+        .ok_or_else(|| "quelle_fehlt".into())
+}
+
+pub(super) fn quellen(store: &MeetingStore, ids: &[String]) -> Result<Vec<Quelle>> {
+    let mut liste = liste(store)?;
     if !ids.is_empty() {
         if ids.iter().any(|id| !liste.iter().any(|q| q.id == *id)) {
             return Err("quelle_fehlt".into());
@@ -134,97 +102,157 @@ pub(super) fn quellen(dir: &Path, ids: &[String]) -> Result<Vec<Quelle>> {
     Ok(liste)
 }
 
-pub fn speichern(dir: &Path, mut quelle: Quelle) -> Result<Quelle> {
+pub fn speichern(store: &MeetingStore, quelle: Quelle) -> Result<Quelle> {
     if !gueltig(&quelle) {
         return Err("quelle_ungueltig".into());
     }
     scan::verzeichnis(Path::new(&quelle.pfad))?;
-    let _schalter = schalter();
-    let _sperre = DATEIEN.lock().map_err(|_| "intern")?;
-    let mut e = einstellungen(dir)?;
-    // Die Automatik schaltet nur `automatik_setzen`; hier gilt der gespeicherte Stand, und in
-    // einem anderen Ordner beginnt sie ausgeschaltet.
-    let vorher = e
-        .quellen
-        .iter()
-        .find(|q| q.id == quelle.id && q.pfad == quelle.pfad);
-    quelle.automatisch = vorher.is_some_and(|q| q.automatisch);
-    quelle.ab_ms = vorher.and_then(|q| q.ab_ms);
-    quelle.dauerbestaetigt_ms = vorher.and_then(|q| q.dauerbestaetigt_ms);
-    if quelle.id.is_empty() {
-        quelle.id = Ulid::new().to_string();
-        e.quellen.push(quelle.clone());
-    } else {
-        let alt = e
-            .quellen
-            .iter_mut()
-            .find(|q| q.id == quelle.id)
-            .ok_or("quelle_fehlt")?;
-        *alt = quelle.clone();
+    schreiben(store, |tx| {
+        let id = if quelle.id.is_empty() {
+            let id = Ulid::new().to_string();
+            ausfuehren(
+                tx,
+                "INSERT INTO import_sources (id, path, name, project_id) VALUES (?1, ?2, ?3, ?4)",
+                params![id, quelle.pfad, quelle.name, quelle.projekt_id],
+            )?;
+            id
+        } else {
+            // Die Automatik schaltet nur `automatik_setzen`; hier gilt der gespeicherte Stand,
+            // und in einem anderen Ordner beginnt sie ausgeschaltet.
+            if eine(tx, &quelle.id)?.pfad != quelle.pfad {
+                ausfuehren(
+                    tx,
+                    "UPDATE import_sources SET auto = 0, since_ms = NULL, confirmed_ms = NULL
+                     WHERE id = ?1",
+                    [&quelle.id],
+                )?;
+                ausgang_setzen(tx, &quelle.id, &Ausgang::default())?;
+            }
+            ausfuehren(
+                tx,
+                "UPDATE import_sources SET path = ?2, name = ?3, project_id = ?4 WHERE id = ?1",
+                params![quelle.id, quelle.pfad, quelle.name, quelle.projekt_id],
+            )?;
+            quelle.id.clone()
+        };
+        eine(tx, &id)
+    })
+}
+
+pub fn entfernen(store: &MeetingStore, id: &str) -> Result<()> {
+    schreiben(store, |tx| {
+        match ausfuehren(tx, "DELETE FROM import_sources WHERE id = ?1", [id])? {
+            0 => Err("quelle_fehlt".into()),
+            _ => Ok(()),
+        }
+    })
+}
+
+/// Schaltet die Automatik; `an` nennt den Ausgangsbestand und den Zeitpunkt der Bestaetigung.
+pub(super) fn schalten(
+    store: &MeetingStore,
+    vorher: &Quelle,
+    an: Option<(&Ausgang, i64)>,
+) -> Result<Quelle> {
+    schreiben(store, |tx| {
+        if eine(tx, &vorher.id)?.pfad != vorher.pfad {
+            return Err("quelle_ungueltig".into());
+        }
+        match an {
+            Some((ausgang, jetzt)) => {
+                ausgang_setzen(tx, &vorher.id, ausgang)?;
+                // Jede Bestaetigung ist eine eigene, auch in derselben Millisekunde.
+                ausfuehren(
+                    tx,
+                    "UPDATE import_sources SET auto = 1, since_ms = ?2,
+                         confirmed_ms = max(?2, coalesce(confirmed_ms, 0) + 1) WHERE id = ?1",
+                    params![vorher.id, jetzt],
+                )?;
+            }
+            None => {
+                ausfuehren(
+                    tx,
+                    "UPDATE import_sources SET auto = 0 WHERE id = ?1",
+                    [&vorher.id],
+                )?;
+            }
+        }
+        eine(tx, &vorher.id)
+    })
+}
+
+/// Gilt die Dauerbestaetigung, mit der `q` gelesen wurde, noch? In der Transaktion des Einreihens.
+pub(super) fn freigegeben(conn: &Connection, q: &Quelle) -> Result<()> {
+    match eine(conn, &q.id) {
+        Ok(jetzt)
+            if jetzt.automatisch
+                && jetzt.pfad == q.pfad
+                && jetzt.dauerbestaetigt_ms == q.dauerbestaetigt_ms =>
+        {
+            Ok(())
+        }
+        Err(e) if e != "quelle_fehlt" => Err(e),
+        _ => Err("ausgeschaltet".into()),
     }
-    schreiben(dir, QUELLEN, &e)?;
-    Ok(quelle)
 }
 
-/// Schreibt eine gespeicherte Quelle samt Automatik-Feldern.
-pub(super) fn ersetzen(dir: &Path, quelle: Quelle) -> Result<Quelle> {
-    let _sperre = DATEIEN.lock().map_err(|_| "intern")?;
-    let mut e = einstellungen(dir)?;
-    *e.quellen
-        .iter_mut()
-        .find(|q| q.id == quelle.id && q.pfad == quelle.pfad)
-        .ok_or("quelle_fehlt")? = quelle.clone();
-    schreiben(dir, QUELLEN, &e)?;
-    Ok(quelle)
-}
-
-pub(super) fn stand(dir: &Path) -> Result<Stand> {
-    lesen(&dir.join(STAND))
-}
-
-pub(super) fn stand_aendern(dir: &Path, f: impl FnOnce(&mut Stand)) -> Result<()> {
-    let _sperre = DATEIEN.lock().map_err(|_| "intern")?;
-    let mut s = stand(dir)?;
-    f(&mut s);
-    // Entfernte Quellen brauchen keinen Stand mehr; `erledigt` gilt fuer alle.
-    let da = einstellungen(dir)?;
-    s.quellen
-        .retain(|id, _| da.quellen.iter().any(|q| q.id == *id));
-    schreiben(dir, STAND, &s)
-}
-
-pub fn entfernen(dir: &Path, id: &str) -> Result<()> {
-    let _schalter = schalter();
-    let _sperre = DATEIEN.lock().map_err(|_| "intern")?;
-    let mut e = einstellungen(dir)?;
-    let vorher = e.quellen.len();
-    e.quellen.retain(|q| q.id != id);
-    if vorher == e.quellen.len() {
-        return Err("quelle_fehlt".into());
+fn ausgang_setzen(conn: &Connection, id: &str, ausgang: &Ausgang) -> Result<()> {
+    for tabelle in ["import_source_known", "import_source_unread"] {
+        ausfuehren(
+            conn,
+            &format!("DELETE FROM {tabelle} WHERE source_id = ?1"),
+            [id],
+        )?;
     }
-    schreiben(dir, QUELLEN, &e)
+    for sha in &ausgang.inhalte {
+        ausfuehren(
+            conn,
+            "INSERT INTO import_source_known (source_id, sha256) VALUES (?1, ?2)",
+            [id, sha],
+        )?;
+    }
+    for (name, stand) in &ausgang.ungelesen {
+        ausfuehren(
+            conn,
+            "INSERT INTO import_source_unread (source_id, name_hash, stamp) VALUES (?1, ?2, ?3)",
+            [id, name, stand],
+        )?;
+    }
+    Ok(())
 }
 
-pub(super) fn cache(dir: &Path) -> Result<Cache> {
-    let cache: Cache = lesen(&dir.join(HASHES))?;
-    let sha = |s: &String| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit());
-    if !cache.geloescht.iter().all(sha) {
-        return Err("json_ungueltig".into());
-    }
-    if cache
-        .eintraege
-        .iter()
-        .any(|(pfad, hash)| pfad.is_empty() || hash.original.is_empty() || !sha(&hash.sha256))
-    {
-        return Err("json_ungueltig".into());
-    }
-    Ok(cache)
+pub(super) fn ausgang(store: &MeetingStore, id: &str) -> Result<Ausgang> {
+    let conn = verbindung(store)?;
+    let inhalte = spalte(
+        &conn,
+        "SELECT sha256 FROM import_source_known WHERE source_id = ?1",
+        [id],
+    )?;
+    let ungelesen = || -> rusqlite::Result<HashMap<String, String>> {
+        conn.prepare("SELECT name_hash, stamp FROM import_source_unread WHERE source_id = ?1")?
+            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect()
+    };
+    Ok(Ausgang {
+        inhalte: inhalte.into_iter().collect(),
+        ungelesen: ungelesen().map_err(|_| "datenbank")?,
+    })
 }
 
-/// Lesen, Aendern und Schreiben in einem Zug: Loeschen und Import laufen nebeneinander.
-pub(super) fn cache_aendern(dir: &Path, f: impl FnOnce(&mut Cache)) -> Result<()> {
-    let _sperre = DATEIEN.lock().map_err(|_| "intern")?;
-    let mut c = cache(dir)?;
-    f(&mut c);
-    schreiben(dir, HASHES, &c)
+/// Eine beim Einschalten nicht lesbare Datei ist gelesen: ihr Inhalt gehoert zum Ausgangsbestand.
+pub(super) fn nachgelesen(store: &MeetingStore, id: &str, name: &str, sha: &str) -> Result<()> {
+    schreiben(store, |tx| {
+        ausfuehren(
+            tx,
+            "INSERT OR IGNORE INTO import_source_known (source_id, sha256)
+             SELECT source_id, ?3 FROM import_source_unread WHERE source_id = ?1 AND name_hash = ?2",
+            [id, name, sha],
+        )?;
+        ausfuehren(
+            tx,
+            "DELETE FROM import_source_unread WHERE source_id = ?1 AND name_hash = ?2",
+            [id, name],
+        )?;
+        Ok(())
+    })
 }

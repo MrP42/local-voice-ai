@@ -222,19 +222,6 @@
   color: var(--color-text);
   background: color-mix(in srgb, var(--color-status-red) 10%, transparent);
 }
-.impc-paste,
-.impc-paste label {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.impc-paste {
-  gap: 12px;
-}
-.impc-paste label > span {
-  font-size: 14px;
-  font-weight: 600;
-}
 .impc-auto {
   display: flex;
   flex-direction: column;

@@ -178,6 +178,8 @@ pub(crate) static MIGRATIONS: &[M] = &[
     M::up(crate::managers::planning::START_TOR_MIGRATION),
     // lva#1219, Index 27: dauerhafte Tonsperre und Löschauftrag.
     M::up(include_str!("retention.sql")),
+    // lva#1344: Aufnahmequellen, eigene Kopien und belegte Inhalte.
+    M::up(super::aufnahmequellen::MIGRATION),
 ];
 
 /// Position von P5 (`PROTOKOLL_MIGRATION`) in [`MIGRATIONS`] (Index, nicht Version): die einzige
@@ -1396,6 +1398,23 @@ impl MeetingStore {
         source: MeetingSource,
         consent_confirmed_at: Option<i64>,
     ) -> Result<Meeting> {
+        self.create_meeting_in(
+            title,
+            source,
+            consent_confirmed_at,
+            super::queue_store::Zuordnung::Ohne,
+        )
+    }
+
+    /// Wie [`Self::create_meeting`], das Projekt steht mit dem Eintrag fest (`folder_not_found`:
+    /// dann gibt es auch keinen Eintrag).
+    pub fn create_meeting_in(
+        &self,
+        title: &str,
+        source: MeetingSource,
+        consent_confirmed_at: Option<i64>,
+        zuordnung: super::queue_store::Zuordnung,
+    ) -> Result<Meeting> {
         let status = match source {
             MeetingSource::Live => MeetingStatus::Recording,
             MeetingSource::Import | MeetingSource::Subtitle => MeetingStatus::Processing,
@@ -1405,12 +1424,15 @@ impl MeetingStore {
 
         let id = Ulid::new().to_string();
         let now = Utc::now().timestamp();
-        let conn = self.get_connection()?;
-        conn.execute(
+        let mut conn = self.get_connection()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
             "INSERT INTO meetings (id, title, status, source, consent_confirmed_at, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
             params![id, title, status.as_str(), source.as_str(), consent_confirmed_at, now],
         )?;
+        super::queue_store::zuordnen_tx(&tx, &id, zuordnung, now)?;
+        tx.commit()?;
 
         Ok(Meeting {
             id,

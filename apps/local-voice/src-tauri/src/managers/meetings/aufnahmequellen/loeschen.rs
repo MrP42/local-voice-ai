@@ -1,201 +1,189 @@
-//! Was von einem geloeschten Gespraech bleibt: nur ein Fingerabdruck des Inhalts gegen erneuten
-//! Import. Die Kopie der Aufnahme und ihr Name gehen mit dem Gespraech.
+//! Die Kopien der App und ihr Ende.
 //!
-//! Geloescht wird ausschliesslich, was `transfer::kopie` vor dem Anlegen eingetragen hat. Eine
-//! Datei ohne Eintrag bleibt liegen, gleich wie sie heisst und wo sie liegt.
+//! Geloescht wird ausschliesslich, was in `import_copies` steht und im privaten Ordner liegt.
+//! Eine Datei ohne Eintrag bleibt liegen, gleich wie sie heisst. Was mit einem geloeschten
+//! Gespraech geht und was bleibt, regeln die Trigger in `schema.sql` in dessen Transaktion.
 
-use super::storage;
+use super::storage::{ausfuehren, spalte, verbindung};
 use super::{MeetingStore, Result};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
-/// Privater Ordner der Kopien.
-pub(super) const ORDNER: &str = "meeting-imports";
-
-/// Kopien und Fingerabdruecke liegen neben der Datenbank, zu der sie gehoeren.
-pub(super) fn ablage(store: &MeetingStore) -> Result<&Path> {
-    store.db_path().parent().ok_or_else(|| "app_daten".into())
+/// Privater Ordner der Kopien, neben der Datenbank, zu der sie gehoeren.
+pub(super) fn ordner(store: &MeetingStore) -> Result<PathBuf> {
+    let dir = store.db_path().parent().ok_or("app_daten")?;
+    Ok(dir.join("meeting-imports"))
 }
 
-/// Hat die App diese Datei angelegt? Es zaehlt der Eintrag, dazu der private Ordner.
-fn eigene(dir: &Path, cache: &storage::Cache, pfad: &str) -> bool {
-    cache.eintraege.get(pfad).is_some_and(|h| h.eigen)
-        && Path::new(pfad).parent() == Some(&dir.join(ORDNER))
+/// Kopien, die gerade jemand liest oder schreibt.
+static LESER: Mutex<Option<HashMap<PathBuf, usize>>> = Mutex::new(None);
+
+fn leser() -> MutexGuard<'static, Option<HashMap<PathBuf, usize>>> {
+    LESER.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn weg(p: &Path) -> bool {
-    match std::fs::remove_file(p) {
-        Ok(()) => true,
-        Err(e) => e.kind() == ErrorKind::NotFound,
+/// Haelt eine Kopie, solange sie gelesen oder geschrieben wird.
+pub(crate) struct Leser(PathBuf);
+
+impl Leser {
+    fn eintragen(liste: &mut Option<HashMap<PathBuf, usize>>, pfad: &Path) -> Self {
+        *liste
+            .get_or_insert_default()
+            .entry(pfad.to_path_buf())
+            .or_default() += 1;
+        Self(pfad.to_path_buf())
+    }
+
+    /// Fuer eine Kopie, die gleich entsteht.
+    pub(super) fn neu(pfad: &Path) -> Self {
+        Self::eintragen(&mut leser(), pfad)
     }
 }
 
-const QUELLEN: &str = "SELECT id AS meeting_id, source_path FROM meetings
-     WHERE source_path IS NOT NULL
-     UNION ALL
-     SELECT meeting_id, source_path FROM meeting_parts WHERE source_path IS NOT NULL";
-
-/// Quellpfade lebender und geloeschter (oder widerrufener) Gespraeche. Ein Pfad, den noch ein
-/// lebendes Gespraech nennt, zaehlt nur dort: beim Zusammenlegen wandert er mit.
-fn lage(store: &MeetingStore) -> Result<(HashSet<String>, HashSet<String>)> {
-    let conn = store.get_connection().map_err(|_| "datenbank")?;
-    let fort = fort_sql(&conn)?;
-    let mut stmt = conn
-        .prepare(&format!(
-            "SELECT q.source_path, {fort}
-             FROM ({QUELLEN}) q JOIN meetings m ON m.id = q.meeting_id"
-        ))
-        .map_err(|_| "datenbank")?;
-    let zeilen = stmt
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))
-        .map_err(|_| "datenbank")?;
-    let (mut lebend, mut fort) = (HashSet::new(), HashSet::new());
-    for zeile in zeilen {
-        let (pfad, geloescht) = zeile.map_err(|_| "datenbank")?;
-        let ziel = if geloescht { &mut fort } else { &mut lebend };
-        ziel.insert(pfad);
-    }
-    fort.retain(|p| !lebend.contains(p));
-    Ok((lebend, fort))
-}
-
-/// Entfernt Kopie und Namen aller geloeschten Gespraeche; behaelt den Fingerabdruck.
-fn vergessen(store: &MeetingStore) -> Result<()> {
-    let (_, fort) = lage(store)?;
-    austragen(ablage(store)?, |p| fort.contains(p), true)
-}
-
-/// Loescht die eingetragenen Kopien, dann ihren Eintrag. Laesst sich eine Datei nicht loeschen,
-/// bleibt ihr Eintrag stehen: nur er belegt, dass sie uns gehoert.
-fn austragen(dir: &Path, betroffen: impl Fn(&str) -> bool, sperren: bool) -> Result<()> {
-    let cache = storage::cache(dir)?;
-    let pfade: Vec<&String> = cache.eintraege.keys().filter(|p| betroffen(p)).collect();
-    if pfade.is_empty() {
-        return Ok(());
-    }
-    let (erledigt, offen): (Vec<&String>, Vec<&String>) = pfade
-        .into_iter()
-        .partition(|p| !eigene(dir, &cache, p) || weg(Path::new(p)));
-    storage::cache_aendern(dir, |c| {
-        if sperren {
-            let inhalte = erledigt.iter().chain(&offen).map(|p| &cache.eintraege[*p]);
-            c.geloescht.extend(inhalte.map(|h| h.sha256.clone()));
+impl Drop for Leser {
+    fn drop(&mut self) {
+        if let Some(liste) = leser().as_mut() {
+            if let Some(n) = liste.get_mut(&self.0) {
+                *n -= 1;
+                if *n == 0 {
+                    liste.remove(&self.0);
+                }
+            }
         }
-        for p in &erledigt {
-            c.eintraege.remove(*p);
-        }
-    })?;
-    if offen.is_empty() {
-        Ok(())
-    } else {
-        Err("kopie_loeschen".into())
+        // Vielleicht wartete das Loeschen auf uns.
+        vormerken();
     }
 }
 
-/// Traegt Kopien wieder aus, die nie an die Datenbank uebergeben wurden.
-pub(super) fn verwerfen(dir: &Path, pfade: &[String]) -> Result<()> {
-    austragen(dir, |p| pfade.iter().any(|x| x == p), false)
+/// Vor dem Lesen der Quelle eines Gespraechs. `None`: keine Kopie der App. Eine Kopie, die
+/// geloescht wird, liest niemand mehr.
+pub(crate) fn lesen(store: &MeetingStore, pfad: &Path) -> Result<Option<Leser>> {
+    let mut liste = leser();
+    let zustand = spalte(
+        &verbindung(store)?,
+        "SELECT state FROM import_copies WHERE path = ?1",
+        [pfad.to_str().ok_or("pfad_ungueltig")?],
+    )?;
+    match zustand.first().map(String::as_str) {
+        None => Ok(None),
+        Some("kept") => Ok(Some(Leser::eintragen(&mut liste, pfad))),
+        Some(_) => Err("kopie_geloescht".into()),
+    }
 }
 
-/// Offen beim Start der App und solange eine Kopie noch gesperrt war.
+/// Loescht die vorgemerkten Kopien, die niemand mehr liest, erst die Datei, dann den Eintrag.
+/// Liefert die Zahl der geloeschten Dateien und ob nichts zurueckblieb.
+fn bereinigen(store: &MeetingStore, gespraech: Option<&str>) -> Result<(u32, bool)> {
+    let conn = verbindung(store)?;
+    let pfade = spalte(
+        &conn,
+        "SELECT path FROM import_copies
+         WHERE state = 'removing' AND (?1 IS NULL OR meeting_id = ?1)",
+        [gespraech],
+    )?;
+    let privat = ordner(store)?;
+    let liste = leser();
+    let (mut zahl, mut ganz) = (0, true);
+    for pfad in pfade {
+        let datei = Path::new(&pfad);
+        if liste.as_ref().is_some_and(|l| l.contains_key(datei)) {
+            ganz = false;
+            continue;
+        }
+        if datei.parent() == Some(&privat) {
+            match std::fs::remove_file(datei) {
+                Ok(()) => zahl += 1,
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(_) => {
+                    ganz = false;
+                    continue;
+                }
+            }
+        }
+        // Solange das Gespraech besteht, bleibt der Beleg fuer seinen Inhalt.
+        ausfuehren(
+            &conn,
+            "DELETE FROM import_copies WHERE path = ?1 AND state = 'removing' AND meeting_id IS NULL",
+            [&pfad],
+        )?;
+        ausfuehren(
+            &conn,
+            "UPDATE import_copies SET state = 'gone' WHERE path = ?1 AND state = 'removing'",
+            [&pfad],
+        )?;
+    }
+    Ok((zahl, ganz))
+}
+
+/// Offen beim Start der App und solange eine Kopie noch gelesen wurde oder gesperrt war.
 static OFFEN: AtomicBool = AtomicBool::new(true);
 
-pub(super) fn vormerken() {
+fn vormerken() {
     OFFEN.store(true, Ordering::Release);
 }
 
-/// Holt offenes Vergessen nach (Takt der Tonloeschung). `false`: es bleibt offen.
-pub(crate) fn nachholen(store: &MeetingStore) -> bool {
-    if OFFEN.swap(false, Ordering::AcqRel) && vergessen(store).is_err() {
+/// Loescht, was vorgemerkt ist. `false`: es blieb etwas zurueck, der naechste Takt versucht es
+/// erneut.
+pub(crate) fn nach_loeschen(store: &MeetingStore) -> bool {
+    let ganz = bereinigen(store, None).is_ok_and(|(_, ganz)| ganz);
+    if !ganz {
         vormerken();
-        return false;
     }
-    true
+    ganz
 }
 
-/// Nach dem Loeschen oder Widerrufen eines Gespraechs. `false`: der naechste Takt versucht es
-/// erneut (die Kopie war noch in Gebrauch).
-pub(crate) fn nach_loeschen(store: &MeetingStore) -> bool {
-    vormerken();
-    vergessen(store).is_ok()
+/// Holt offenes Loeschen nach (Takt der Tonloeschung).
+pub(crate) fn nachholen(store: &MeetingStore) -> bool {
+    !OFFEN.swap(false, Ordering::AcqRel) || nach_loeschen(store)
 }
 
 /// Mit dem Ton eines weiter bestehenden Gespraechs gehen auch die Kopien seiner Aufnahmen.
-/// Liefert die Zahl und ob nichts zurueckblieb.
 pub(crate) fn kopien_loeschen(store: &MeetingStore, id: &str) -> (u32, bool) {
-    let pfade = || -> Result<Vec<String>> {
-        let conn = store.get_connection().map_err(|_| "datenbank")?;
-        // Eine Kopie, die auch ein anderes lebendes Gespraech nennt, gehoert nicht nur ihm.
-        let behalten = if hat_audio_state(&conn)? {
-            "m.audio_state = 'kept'"
-        } else {
-            "1"
-        };
-        let mut stmt = conn
-            .prepare(&format!(
-                "WITH q AS ({QUELLEN})
-                 SELECT DISTINCT source_path FROM q WHERE meeting_id = ?1
-                 AND NOT EXISTS (SELECT 1 FROM q x JOIN meetings m ON m.id = x.meeting_id
-                     WHERE x.source_path = q.source_path AND x.meeting_id <> ?1
-                       AND m.deleted_at IS NULL AND {behalten})"
-            ))
-            .map_err(|_| "datenbank")?;
-        let zeilen = stmt
-            .query_map([id], |r| r.get(0))
-            .map_err(|_| "datenbank")?;
-        zeilen
-            .collect::<std::result::Result<_, _>>()
-            .map_err(|_| "datenbank".into())
-    };
-    let (Ok(dir), Ok(pfade)) = (ablage(store), pfade()) else {
-        return (0, false);
-    };
-    let Ok(cache) = storage::cache(dir) else {
-        return (0, false);
-    };
-    let mut ergebnis = (0, true);
-    for p in pfade.iter().filter(|p| eigene(dir, &cache, p)).map(Path::new) {
-        if p.exists() {
-            let ok = weg(p);
-            ergebnis = (ergebnis.0 + u32::from(ok), ergebnis.1 && ok);
-        }
+    let ergebnis = bereinigen(store, Some(id)).unwrap_or((0, false));
+    if !ergebnis.1 {
+        vormerken();
     }
     ergebnis
 }
 
-/// Nur unter der Auftragssperre (kein Import unterwegs): dazu eingetragene Kopien, deren Import
-/// vor der Uebergabe an die Datenbank abbrach.
-pub(super) fn aufraeumen(store: &MeetingStore) -> Result<()> {
-    let _ = vergessen(store);
-    let (lebend, fort) = lage(store)?;
-    // Eine noch gesperrte Kopie haelt den Abgleich nicht auf; der naechste versucht es erneut.
-    match austragen(
-        ablage(store)?,
-        |p| !lebend.contains(p) && !fort.contains(p),
-        false,
-    ) {
-        Err(e) if e == "kopie_loeschen" => Ok(()),
-        ergebnis => ergebnis,
+/// Traegt Kopien wieder aus, die nie an die Datenbank uebergeben wurden.
+pub(super) fn verwerfen(store: &MeetingStore, pfade: &[String]) -> Result<()> {
+    let conn = verbindung(store)?;
+    for pfad in pfade {
+        ausfuehren(
+            &conn,
+            "UPDATE import_copies SET state = 'removing' WHERE path = ?1 AND state = 'writing'",
+            [pfad],
+        )?;
     }
+    nach_loeschen(store);
+    Ok(())
 }
 
-/// Die Spalte kommt erst mit der Tonloeschung (#1219); aeltere Datenbanken kennen sie nicht.
-fn hat_audio_state(conn: &rusqlite::Connection) -> Result<bool> {
-    conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('meetings') WHERE name = 'audio_state')",
+/// Dazu Kopien, deren Import vor der Uebergabe an die Datenbank abbrach. Was gerade entsteht,
+/// haelt ein `Leser`.
+pub(super) fn aufraeumen(store: &MeetingStore) -> Result<()> {
+    let conn = verbindung(store)?;
+    for pfad in spalte(
+        &conn,
+        "SELECT path FROM import_copies WHERE state = 'writing'",
         [],
-        |r| r.get(0),
-    )
-    .map_err(|_| "datenbank".into())
-}
-
-/// SQL-Bedingung: das Gespraech `m` ist geloescht oder seine Einwilligung widerrufen.
-pub(super) fn fort_sql(conn: &rusqlite::Connection) -> Result<&'static str> {
-    Ok(if hat_audio_state(conn)? {
-        "(m.deleted_at IS NOT NULL OR m.audio_state = 'revoked')"
-    } else {
-        "(m.deleted_at IS NOT NULL)"
-    })
+    )? {
+        let liste = leser();
+        if !liste
+            .as_ref()
+            .is_some_and(|l| l.contains_key(Path::new(&pfad)))
+        {
+            ausfuehren(
+                &conn,
+                "UPDATE import_copies SET state = 'removing' WHERE path = ?1 AND state = 'writing'",
+                [&pfad],
+            )?;
+        }
+    }
+    nach_loeschen(store);
+    Ok(())
 }

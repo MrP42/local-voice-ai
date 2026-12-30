@@ -76,8 +76,6 @@ const install = async (
       w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
         if (
           !cmd.startsWith("meeting_sources_") &&
-          cmd !== "meetings_clipboard_read" &&
-          cmd !== "meetings_import_text" &&
           cmd !== "meeting_consent_basis"
         )
           return inner(cmd, args);
@@ -128,12 +126,8 @@ const install = async (
           }
           case "meeting_sources_auto_status":
             return w.__auto ?? [];
-          case "meetings_clipboard_read":
-            return w.__ablage;
           case "meeting_consent_basis":
             return w.__ordnerbestaetigung ?? null;
-          case "meetings_import_text":
-            return "m1";
           case "meeting_sources_cancel":
             return true;
         }
@@ -286,7 +280,7 @@ test("gewählte Dateien werden geprüft; Untertitel gehen den bisherigen Weg", a
 
 const DA = "C:\\Beispiel\\Abstimmung.m4a";
 const NEU = "C:\\Beispiel\\Interview.mp3";
-const TEXT = "C:\\Beispiel\\Notiz.txt";
+const TEXT = "C:\\Beispiel\\Notiz.srt";
 
 /** Dateien auf die Arbeitsfläche ziehen, wie es Tauri meldet. */
 const ziehen = async (page: Page, pfade: string[]) => {
@@ -321,13 +315,13 @@ test("Hineinziehen bei geschlossenem Fenster: Vorhandenes wird erkannt", async (
     zeile(page, "Interview.mp3").getByRole("checkbox"),
   ).toBeChecked();
   await expect(page.getByTestId("import-center-texts")).toContainText(
-    "1 Textdatei folgt",
+    "1 Untertiteldatei folgt",
   );
   await page.getByRole("tab", { name: "Alle" }).click();
   await expect(zeile(page, "Abstimmung")).toContainText("Schon vorhanden");
   // Der Text geht nicht verloren: er folgt nach dem Schließen auf dem alten Weg.
   await page.getByRole("button", { name: "Abbrechen", exact: true }).click();
-  await expect(page.getByTestId("import-dialog")).toContainText("Notiz.txt");
+  await expect(page.getByTestId("import-dialog")).toContainText("Notiz.srt");
   await expect(page.getByTestId("import-dialog")).not.toContainText(
     "Interview.mp3",
   );
@@ -344,6 +338,67 @@ test("Hineinziehen nur neuer Dateien führt in den bisherigen Dialog", async ({
     "Interview.mp3",
   );
   await expect(page.getByTestId("import-center")).toBeHidden();
+});
+
+test("nicht prüfbare Datei: das Importfenster übernimmt, kein stiller Import", async ({
+  page,
+}) => {
+  await install(page, { quellen: false });
+  await openRecordings(page, 1440, 900);
+  await page.evaluate((pfad) => {
+    (window as any).__geprueft = {
+      [pfad]: { zustand: "nicht_lesbar", sha256: null },
+    };
+  }, NEU);
+  await ziehen(page, [NEU]);
+  await expect(page.getByTestId("import-center")).toBeVisible();
+  await expect(page.getByTestId("import-dialog")).toBeHidden();
+  await expect(
+    zeile(page, "Interview.mp3").getByRole("checkbox"),
+  ).toBeDisabled();
+});
+
+test("das Projekt steht mit dem Auftrag fest; ohne Projektliste kein Import", async ({
+  page,
+}) => {
+  await install(page, { quellen: false });
+  await openRecordings(page, 1440, 900);
+  await page
+    .getByTestId("rec-sessions")
+    .getByTestId("project-row")
+    .filter({ hasText: "Geschäftlich" })
+    .click();
+  await page.evaluate(() => {
+    const w = window as any;
+    const inner = w.__TAURI_INTERNALS__.invoke;
+    w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
+      if (cmd === "meeting_folders_list" && w.__projektfehler)
+        throw "store_error: test";
+      if (cmd !== "meetings_import_file") return inner(cmd, args);
+      w.__calls.push({ cmd, args });
+      throw "store_error: folder_not_found";
+    };
+    w.__projektfehler = true;
+  });
+  await ziehen(page, [NEU]);
+  await expect(page.locator("[data-sonner-toast]").first()).toBeVisible();
+  await expect(page.getByTestId("import-dialog")).toBeHidden();
+
+  await page.evaluate(() => {
+    (window as any).__projektfehler = false;
+  });
+  await ziehen(page, [NEU]);
+  await page
+    .getByRole("button", { name: "Alle Beteiligten haben zugestimmt" })
+    .click();
+  await expect
+    .poll(async () => (await aufrufe(page, "meetings_import_file")).length)
+    .toBe(1);
+  expect((await aufrufe(page, "meetings_import_file"))[0]).toMatchObject({
+    folderId: "f2",
+  });
+  // Scheitert die Zuordnung, gibt es keinen zweiten Versuch ohne Projekt.
+  expect(await aufrufe(page, "meetings_set_folders")).toEqual([]);
 });
 
 test("gleicher Inhalt in Ordner und Datei steht einmal da und lädt einmal", async ({
@@ -393,48 +448,6 @@ test("ein Verdacht ist nicht vorgewählt, lässt sich aber ankreuzen", async ({
   ).toHaveLength(1);
 });
 
-test("Zwischenablage: Text wird ein Gespräch, kopierte Dateien werden geprüft", async ({
-  page,
-}) => {
-  await install(page, { quellen: false });
-  await openRecordings(page, 1440, 900);
-  await oeffnen(page);
-  const ablage = (inhalt: unknown) =>
-    page.evaluate((x) => {
-      (window as any).__ablage = x;
-    }, inhalt);
-  const knopf = page.getByTestId("import-center-paste");
-  await ablage({ paths: [], text: null });
-  await knopf.click();
-  await expect(page.getByTestId("import-center-error")).toContainText(
-    "weder Text noch Dateien",
-  );
-  await ablage({ paths: ["C:\\Beispiel\\Interview.mp3"], text: null });
-  await knopf.click();
-  await expect(
-    zeile(page, "Interview.mp3").getByRole("checkbox"),
-  ).toBeChecked();
-
-  await ablage({ paths: [], text: " Anna: Guten Tag.\nBernd: Hallo. " });
-  await knopf.click();
-  await expect(page.getByTestId("import-center-paste-text")).toHaveValue(
-    "Anna: Guten Tag.\nBernd: Hallo.",
-  );
-  const anlegen = page.getByTestId("import-center-paste-create");
-  await expect(anlegen).toBeDisabled();
-  await page.getByTestId("import-center-paste-title").fill("Kurzes Gespräch");
-  await page.getByTestId("import-center-consent").check();
-  await anlegen.click();
-  await expect(page.getByTestId("import-center")).toBeHidden();
-  expect(await aufrufe(page, "meetings_import_text")).toEqual([
-    {
-      title: "Kurzes Gespräch",
-      text: "Anna: Guten Tag.\nBernd: Hallo.",
-      consentConfirmed: true,
-    },
-  ]);
-});
-
 test("Automatik: einschalten nur mit Bestätigung, Stand sichtbar, ausschalten", async ({
   page,
 }) => {
@@ -461,6 +474,7 @@ test("Automatik: einschalten nur mit Bestätigung, Stand sichtbar, ausschalten",
         geladen: 2,
         nur_online: 1,
         nicht_lesbar: 0,
+        von_hand: 1,
         fehler: null,
       },
     ];
@@ -468,7 +482,7 @@ test("Automatik: einschalten nur mit Bestätigung, Stand sichtbar, ausschalten",
   await ein.click();
   await expect(schalter).toBeChecked();
   await expect(page.getByTestId("import-center")).toContainText(
-    "Lädt neue Aufnahmen von selbst · 2 geladen · 1 nur online",
+    "Lädt neue Aufnahmen von selbst · 2 geladen · 1 nur online · 1 neue Aufnahme bitte selbst auswählen",
   );
   await schalter.click();
   await expect(schalter).not.toBeChecked();
@@ -545,21 +559,5 @@ for (const [theme, name] of [
       if (shots)
         await page.screenshot({
           path: join(shots, `app-automatik-${breite}-${name}.png`),
-        });
-      await page.keyboard.press("Escape");
-      await page.evaluate(() => {
-        (window as any).__ablage = {
-          paths: [],
-          text: "Anna: Guten Tag zusammen.\nBernd: Hallo, wir beginnen mit dem Zeitplan.",
-        };
-      });
-      await page.getByTestId("import-center-paste").click();
-      await expect(
-        page.getByTestId("import-center-paste-create"),
-      ).toBeVisible();
-      expect(await passt()).toBe(true);
-      if (shots)
-        await page.screenshot({
-          path: join(shots, `app-text-${breite}-${name}.png`),
         });
     });

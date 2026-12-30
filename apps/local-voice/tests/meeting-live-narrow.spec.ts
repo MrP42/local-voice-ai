@@ -476,12 +476,8 @@ test("AK7: Import per Symbol geht in das links gewaehlte Projekt, Fortschritt an
 
   // Noch waehrend die Verarbeitung laeuft: im Projekt, gewaehlt, mit Fortschritt.
   await expect
-    .poll(async () => (await calls(page, "meetings_set_folders")).length)
+    .poll(async () => (await calls(page, "meetings_import_file")).length)
     .toBe(1);
-  expect((await calls(page, "meetings_set_folders"))[0].args).toEqual({
-    meetingId: "m-imp1",
-    folderIds: ["f2"],
-  });
   await emitMeeting(page, { ...PROGRESS, meeting_id: "m-imp1" });
   await expect(page.locator('[data-meeting-id="m-imp1"]')).toHaveAttribute(
     "aria-current",
@@ -504,6 +500,7 @@ test("AK7: Import per Symbol geht in das links gewaehlte Projekt, Fortschritt an
     path: "C:/Audio/Kunde Meyer.m4a",
     consentConfirmed: true,
     targetMeetingId: null,
+    folderId: "f2",
   });
   await releaseImport(page);
   // Fertig: der Chip verschwindet (nur Laufendes und Fehler werden gemeldet).
@@ -552,7 +549,7 @@ test("AK7: Datei auf die Arbeitsflaeche ziehen fuehrt in denselben Importweg und
   await expect(page.getByTestId("import-dialog")).toHaveCount(0);
 
   // Falsches Format: Hinweis, kein Dialog.
-  await dropAt(page, inside.x, inside.y, ["C:/Audio/Notizen.xlsx"]);
+  await dropAt(page, inside.x, inside.y, ["C:/Audio/Notizen.docx"]);
   await expect(
     page
       .locator("[data-sonner-toast]")
@@ -571,12 +568,8 @@ test("AK7: Datei auf die Arbeitsflaeche ziehen fuehrt in denselben Importweg und
   await expect
     .poll(async () => (await calls(page, "meetings_import_file")).length)
     .toBe(1);
-  await expect
-    .poll(async () => (await calls(page, "meetings_set_folders")).length)
-    .toBe(1);
-  expect((await calls(page, "meetings_set_folders"))[0].args).toEqual({
-    meetingId: "m-imp1",
-    folderIds: ["f4"],
+  expect((await calls(page, "meetings_import_file"))[0].args).toMatchObject({
+    folderId: "f4",
   });
   // Die Liste des Projekts zeigt die neue Besprechung.
   await expect(page.locator('[data-meeting-id="m-imp1"]')).toBeVisible();
@@ -595,7 +588,9 @@ test("AK7: ohne gewaehltes Projekt wird ohne Projekt importiert, ein geloeschtes
   await expect
     .poll(async () => (await calls(page, "meetings_import_file")).length)
     .toBe(1);
-  expect(await calls(page, "meetings_set_folders")).toHaveLength(0);
+  expect((await calls(page, "meetings_import_file"))[0].args).toMatchObject({
+    folderId: null,
+  });
 
   // Projekt gewaehlt, dann (waehrend der Dialog offen ist) geloescht.
   await projectRow(page, "Podcast").click();
@@ -657,7 +652,7 @@ test("Aufnahme startet waehrend ein Import laeuft: die Aufnahme ist gewaehlt, de
   await page.getByTestId("import-open").click();
   await confirmStartDialog(page);
   await expect
-    .poll(async () => (await calls(page, "meetings_set_folders")).length)
+    .poll(async () => (await calls(page, "meetings_import_file")).length)
     .toBe(1);
   await expect(
     page.getByTestId("rec-content").getByTestId("meeting-title"),

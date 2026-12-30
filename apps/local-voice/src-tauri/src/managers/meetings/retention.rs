@@ -536,9 +536,11 @@ mod tests {
         use super::super::store::MIGRATIONS;
         let mut db = rusqlite::Connection::open_in_memory().unwrap();
         let migrations = rusqlite_migration::Migrations::new(MIGRATIONS.to_vec());
-        migrations
-            .to_version(&mut db, MIGRATIONS.len() - 1)
+        let vorher = MIGRATIONS
+            .iter()
+            .position(|m| *m == rusqlite_migration::M::up(include_str!("retention.sql")))
             .unwrap();
+        migrations.to_version(&mut db, vorher).unwrap();
         db.execute_batch(
             "INSERT INTO meetings(id,title,status,source,created_at,updated_at,mic_audio_path)
              VALUES ('m','M','ready','live',1,1,'mic.wav'), ('later','L','ready','live',1,1,'mic.wav'),

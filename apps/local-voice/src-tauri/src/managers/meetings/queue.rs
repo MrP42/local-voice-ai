@@ -54,7 +54,7 @@ use super::job::{JobPhase, MeetingJobs};
 #[cfg(test)]
 use super::queue_store::KIND_AUDIOBOOK;
 use super::queue_store::{
-    CancelWaiting, MsRange, QueueRow, KIND_MEETING, STATE_RUNNING, STATE_WAITING,
+    CancelWaiting, MsRange, PutBack, QueueRow, Zuordnung, KIND_MEETING, STATE_RUNNING, STATE_WAITING,
 };
 use super::store::{Meeting, MeetingStore};
 
@@ -599,8 +599,6 @@ struct State {
     defers: HashMap<String, u32>,
     /// lva#684: Grund der letzten Zurueckstellung (fuer die Oberflaeche).
     defer_reasons: HashMap<String, DeferReason>,
-    /// lva#1357: Versuche, die an einer internen Reservierung scheiterten.
-    reserved: HashMap<String, u32>,
 }
 
 impl State {
@@ -608,7 +606,6 @@ impl State {
     fn clear_defer(&mut self, meeting_id: &str) {
         self.defers.remove(meeting_id);
         self.defer_reasons.remove(meeting_id);
-        self.reserved.remove(meeting_id);
     }
 }
 
@@ -756,12 +753,27 @@ impl ImportQueue {
         source_path: &str,
         consent_confirmed_at: Option<i64>,
     ) -> Result<Meeting, String> {
+        self.enqueue_in(title, source_path, consent_confirmed_at, Zuordnung::Ohne)
+    }
+
+    /// Wie [`Self::enqueue`], das Projekt steht mit dem Eintrag fest. `folder_not_found`: es gibt
+    /// das Projekt nicht mehr, eingereiht ist dann nichts.
+    pub fn enqueue_in(
+        &self,
+        title: &str,
+        source_path: &str,
+        consent_confirmed_at: Option<i64>,
+        zuordnung: Zuordnung,
+    ) -> Result<Meeting, String> {
         let meeting = self
             .inner
             .deps
             .store
-            .queue_enqueue(title, source_path, consent_confirmed_at)
-            .map_err(|e| format!("queue_enqueue_failed: {e}"))?;
+            .queue_enqueue_in(title, source_path, consent_confirmed_at, zuordnung)
+            .map_err(|e| match e.to_string() {
+                code if code == "folder_not_found" => code,
+                e => format!("queue_enqueue_failed: {e}"),
+            })?;
         self.inner.notify();
         Ok(meeting)
     }
@@ -869,6 +881,11 @@ impl ImportQueue {
                 RemoveOutcome::Cancelled
             }
             CancelWaiting::NotWaiting => {
+                // Erst festhalten, dann melden: der Stopp gilt auch, wenn die App jetzt endet.
+                let laeuft = deps
+                    .store
+                    .queue_mark_stopping(meeting_id)
+                    .map_err(|e| format!("queue_remove_failed: {e}"))?;
                 let flag = self
                     .inner
                     .lock()
@@ -890,6 +907,7 @@ impl ImportQueue {
                         }
                     }
                     None if self.inner.cancel_waiting(meeting_id) => RemoveOutcome::Cancelled,
+                    None if laeuft => RemoveOutcome::Stopping,
                     None => RemoveOutcome::NotInQueue,
                 }
             }
@@ -1264,7 +1282,7 @@ impl Inner {
             warn!("meetings: import thread not started ({id}): {e}");
             st.running.remove(&id);
             st.loading.remove(&id);
-            let _ = self.deps.store.nonblocking().queue_mark_waiting(&id);
+            let _ = self.deps.store.nonblocking().queue_put_back(&id, None);
             st.cooldown_until = Some(Instant::now() + self.deps.cooldown);
         }
     }
@@ -1356,26 +1374,13 @@ impl Inner {
                 info!(
                     "meetings: queued import deferred ({meeting_id}): {reason} (Versuch {tries}/{MAX_DEFERS})"
                 );
-                if self.put_back(&meeting_id, &stop_requested) {
+                if self.put_back(&meeting_id, None) {
                     self.lock().cooldown_until = Some(Instant::now() + deps.cooldown);
                 }
             }
             Ok(RunOutcome::Reserved(reason)) => {
-                let tries = {
-                    let mut st = self.lock();
-                    let n = st.reserved.entry(meeting_id.clone()).or_insert(0);
-                    *n += 1;
-                    *n
-                };
-                info!(
-                    "meetings: queued import found its meeting reserved ({meeting_id}): {reason} (Versuch {tries}/{MAX_RESERVED})"
-                );
-                if tries >= MAX_RESERVED && !stop_requested.load(Ordering::Acquire) {
-                    self.lock().clear_defer(&meeting_id);
-                    self.fail(&meeting_id, "job_reserved");
-                } else {
-                    self.put_back(&meeting_id, &stop_requested);
-                }
+                info!("meetings: queued import found its meeting reserved ({meeting_id}): {reason}");
+                self.put_back(&meeting_id, Some(MAX_RESERVED));
             }
             Err(_) => {
                 error!("meetings: queued import panicked ({meeting_id})");
@@ -1384,20 +1389,30 @@ impl Inner {
         }
     }
 
-    /// Stellt eine Datei wieder an ihre Stelle. Hat der Nutzer sie inzwischen gestoppt, endet sie
-    /// stattdessen: das Merkmal dieses Laufs kennt der naechste nicht mehr. `true`: sie wartet.
-    fn put_back(&self, meeting_id: &str, stop_requested: &AtomicBool) -> bool {
-        if let Err(e) = self.deps.store.queue_mark_waiting(meeting_id) {
-            warn!("meetings: deferred import not re-queued ({meeting_id}): {e}");
-            self.fail(meeting_id, "queue_failed");
-            return false;
+    /// Stellt eine Datei wieder an ihre Stelle (`queue_put_back`). `true`: sie wartet.
+    fn put_back(&self, meeting_id: &str, hoechstens: Option<u32>) -> bool {
+        let ergebnis = match self.deps.store.queue_put_back(meeting_id, hoechstens) {
+            Ok(ergebnis) => ergebnis,
+            Err(e) => {
+                warn!("meetings: deferred import not re-queued ({meeting_id}): {e}");
+                self.fail(meeting_id, "queue_failed");
+                return false;
+            }
+        };
+        let zustand = match ergebnis {
+            PutBack::Waiting(_) => "queued",
+            PutBack::Cancelled => "cancelled",
+            PutBack::Failed => "failed",
+            PutBack::Gone => return false,
+        };
+        (self.deps.state_event)(meeting_id, zustand);
+        if ergebnis == PutBack::Failed {
+            (self.deps.error_event)(meeting_id, "job_reserved");
         }
-        if stop_requested.load(Ordering::Acquire) {
-            self.cancel_waiting(meeting_id);
-            return false;
+        if zustand != "queued" {
+            self.lock().clear_defer(meeting_id);
         }
-        (self.deps.state_event)(meeting_id, "queued");
-        true
+        zustand == "queued"
     }
 
     /// Nimmt eine wartende Datei heraus und meldet es. `false`: sie wartete nicht.
@@ -1665,7 +1680,27 @@ fn run_request(
         None
     };
     let path = PathBuf::from(&source_path);
-    let result = super::import::run_import(app, store, tm, &meeting_id, &path, range, job.handle());
+    // lva#1344: Dekoder lesen Gespraeche nur aus einer Kopie der App, nie ueber einen Pfad, der
+    // inzwischen ins Netz, auf eine Verknuepfung oder einen Online-Platzhalter zeigen kann.
+    let kopie = (!audiobook)
+        .then(|| super::aufnahmequellen::zugang(store, &path, &|| job.handle().is_stopped()))
+        .transpose();
+    let result = match &kopie {
+        Ok(kopie) => {
+            let path = kopie.as_ref().map_or(path.as_path(), |k| k.pfad());
+            super::import::run_import(app, store, tm, &meeting_id, path, range, job.handle())
+        }
+        Err(_) if job.handle().is_stopped() => {
+            super::import::finish_stopped(app, store, &meeting_id)
+        }
+        Err(code) => {
+            super::import::mark_import_failed(store, &meeting_id);
+            emit_state(app, &meeting_id, "failed");
+            emit_error(app, &meeting_id, code);
+            Err(code.clone())
+        }
+    };
+    drop(kopie);
     if audiobook {
         if let Err(e) = store.audiobook_discard_cancelled(&meeting_id) {
             return RunOutcome::Failed(e.to_string());
