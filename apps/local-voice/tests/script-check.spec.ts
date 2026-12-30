@@ -631,6 +631,8 @@ test("the context menu reads from here or only this sentence", async ({
         text: "Erster Satz hier. Zweiter Satz da. Dritter Satz dort.",
         charOffset: "Erster Satz hier. Zweiter Satz da.".indexOf("Zweiter") + 3,
         onlyOne: true,
+        // Der Kern erfährt, welcher Seite der Text gehört.
+        herkunft: { seite: { page_id: "p1" } },
       },
     ]);
   await editor.dispatchEvent("contextmenu", { clientX: 200, clientY: 200 });
