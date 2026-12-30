@@ -885,7 +885,7 @@ impl Nachweis {
         erwartet_ollama: bool,
     ) -> Result<Uebergabe, VersandFehler> {
         if crate::llm_client::cloud_modell(modell) {
-            return self.pruefen().await.map(|schutz| Some(schutz).into());
+            return self.cloud().await.map(|schutz| Some(schutz).into());
         }
         // Die isolierten Rohtransporttests ohne Projektbestand benutzen
         // die bereits vorhandene synthetische Netzfreigabe. Mit einem
@@ -901,7 +901,7 @@ impl Nachweis {
         let schutz = if auskunft.lokal {
             None
         } else {
-            Some(self.pruefen().await?)
+            Some(self.cloud().await?)
         };
         Ok(Uebergabe {
             netzschutz: schutz,

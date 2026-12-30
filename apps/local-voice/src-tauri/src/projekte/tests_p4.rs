@@ -1467,6 +1467,48 @@ async fn buchindex_wertet_genau_die_geprueften_bytes_aus() {
     assert!(index.is_some());
 }
 
+/// Erst die Auskunft bei der Übergabe zeigt, dass ein Modell am lokalen Server
+/// extern rechnet. „Nur lokal“ gilt dann auch hier, das lokale Modell bleibt frei.
+#[tokio::test]
+async fn nur_lokal_sperrt_extern_rechnendes_modell_am_lokalen_server() {
+    use super::versandschutz::{testprofil, Nachweis, TESTBESTAND};
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+
+    let e = super::tests_p4c::env().await;
+    let data = e.ordner.parent().unwrap().to_owned();
+    let server = FakeServer::start(|req| {
+        if req.path != "/api/show" {
+            Reply::text(404, "")
+        } else if String::from_utf8_lossy(&req.body).contains("extern") {
+            Reply::json(200, serde_json::json!({"remote_host":"https://ollama.com"}))
+        } else {
+            Reply::json(200, serde_json::json!({"details":{}}))
+        }
+    })
+    .await;
+    let basis = format!("http://127.0.0.1:{}/v1", server.port);
+    let pfad = data.join("profil.json");
+    let profil = |wert: &str| {
+        let roh = serde_json::json!({"settings":{"compliance_profile":wert}});
+        std::fs::write(&pfad, roh.to_string()).unwrap();
+    };
+    profil("eu");
+    testprofil(&pfad);
+    TESTBESTAND
+        .scope((e.dienst.clone(), data.clone()), async {
+            for (wert, extern_frei) in [("eu", true), ("local_only", false)] {
+                profil(wert);
+                for modell in ["extern", "m:cloud"] {
+                    let ergebnis = Nachweis::ohne().ollama(&basis, modell, true).await;
+                    assert_eq!(ergebnis.is_ok(), extern_frei, "{wert} {modell}");
+                }
+                let lokal = Nachweis::ohne().ollama(&basis, "m", true).await.unwrap();
+                assert!(lokal.netzschutz.is_none(), "{wert}");
+            }
+        })
+        .await;
+}
+
 /// Eine beschädigte Seitenkennung darf nicht dazu führen, dass die Seite als frei gilt.
 #[tokio::test]
 async fn buchindex_sperrt_bei_beschaedigter_seitenkennung() {
