@@ -653,6 +653,13 @@ const CONTROL_BUSY_ATTEMPTS: u32 = 8;
 const CONTROL_BUSY_FIRST_DELAY: Duration = Duration::from_millis(2);
 const CONTROL_BUSY_MAX_DELAY: Duration = Duration::from_millis(64);
 
+#[cfg(test)]
+thread_local! {
+    /// Testhaken: laeuft einmal in der Wartezeit zwischen zwei Versuchen.
+    static BETWEEN_CONTROL_ATTEMPTS: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// `Busy` nur, solange nichts gespeichert ist: dann darf wiederholt werden.
 enum ControlFailure {
     Busy(String),
@@ -685,11 +692,14 @@ impl ImportQueue {
     ) -> Result<(), String> {
         let mut delay = CONTROL_BUSY_FIRST_DELAY;
         let mut attempt = 1;
+        let mut seen = None;
         loop {
-            match self.control_audiobooks_once(ids, state, keep) {
+            match self.control_audiobooks_once(ids, state, keep, &mut seen) {
                 Ok(()) => return Ok(()),
                 Err(ControlFailure::Busy(_)) if attempt < CONTROL_BUSY_ATTEMPTS => {
                     std::thread::sleep(delay);
+                    #[cfg(test)]
+                    BETWEEN_CONTROL_ATTEMPTS.with(|hook| hook.borrow_mut().take().map(|f| f()));
                     delay = (delay * 2).min(CONTROL_BUSY_MAX_DELAY);
                     attempt += 1;
                 }
@@ -698,13 +708,26 @@ impl ImportQueue {
         }
     }
 
+    /// `seen` haelt den Steuerstand des ersten Versuchs. Jede Aenderung an
+    /// `desired_state` und `generation` laeuft hier unter der State-Sperre und
+    /// zaehlt `control_version` noch in derselben Sperre hoch. Hat in der
+    /// Wartezeit eine andere Steuerung gespeichert, war sie die spaetere
+    /// Entscheidung: die Wiederholung schreibt dann nichts.
     fn control_audiobooks_once(
         &self,
         ids: &[String],
         state: &str,
         keep: bool,
+        seen: &mut Option<u64>,
     ) -> Result<(), ControlFailure> {
         let mut st = self.inner.lock();
+        match *seen {
+            Some(version) if version != st.control_version => {
+                return Err(ControlFailure::Other("audiobook_control_changed".into()));
+            }
+            Some(_) => {}
+            None => *seen = Some(st.control_version),
+        }
         let store = self.inner.deps.store.nonblocking();
         for id in ids {
             if super::rerun_state::read_checked(&store, id)
@@ -2755,6 +2778,71 @@ mod tests {
                 .desired_state,
             "cancelled"
         );
+    }
+
+    /// Codex 8216137497: Ein Fortsetzen trifft die belegte Datenbank, in
+    /// seiner Wartezeit speichert ein Abbruch. Die Wiederholung darf das Buch
+    /// nicht wieder auf "running" setzen.
+    fn resume_retry_after_cancel_in_the_wait(parts: usize) {
+        let r = rig(RigOptions {
+            manual_ticks: true,
+            ..RigOptions::default()
+        });
+        r.recording.store(true, Ordering::SeqCst);
+        let ids: Vec<String> = (0..parts)
+            .map(|i| r.add_part(&format!("synthetic{i}"), None))
+            .collect();
+        r.queue.control_audiobooks(&ids, "paused", true).unwrap();
+        let holder = r.store.get_connection().unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        let (waiting_tx, waiting_rx) = std::sync::mpsc::channel::<()>();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let resumed = std::thread::scope(|s| {
+            let worker = s.spawn(|| {
+                BETWEEN_CONTROL_ATTEMPTS.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move || {
+                        waiting_tx.send(()).unwrap();
+                        go_rx.recv().unwrap();
+                    }));
+                });
+                r.queue.control_audiobooks(&ids, "running", true)
+            });
+            waiting_rx.recv().unwrap();
+            holder.execute_batch("COMMIT;").unwrap();
+            r.queue
+                .control_audiobooks(&ids, "cancelled", false)
+                .unwrap();
+            go_tx.send(()).unwrap();
+            worker.join().unwrap()
+        });
+        assert_eq!(resumed.unwrap_err(), "audiobook_control_changed");
+        for id in &ids {
+            assert_eq!(
+                r.store
+                    .audiobook_control(id)
+                    .unwrap()
+                    .unwrap()
+                    .desired_state,
+                "cancelled"
+            );
+            assert_eq!(r.status(id), "cancelled");
+        }
+        assert!(r
+            .store
+            .queue_rows()
+            .unwrap()
+            .iter()
+            .all(|row| !ids.contains(&row.meeting_id)));
+    }
+
+    #[test]
+    fn retried_resume_keeps_a_cancel_saved_in_the_wait() {
+        resume_retry_after_cancel_in_the_wait(1);
+    }
+
+    #[test]
+    fn retried_resume_keeps_a_cancel_saved_in_the_wait_for_every_part() {
+        resume_retry_after_cancel_in_the_wait(3);
     }
 
     /// Bleibt die Datenbank belegt, endet der Versuch begrenzt mit einem
