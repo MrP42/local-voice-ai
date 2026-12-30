@@ -90,8 +90,13 @@ struct Lauf {
 type Geteilt = Arc<Mutex<Lauf>>;
 static LAEUFE: Lazy<Mutex<HashMap<String, Geteilt>>> = Lazy::new(Default::default);
 static FRISTEN: Lazy<Mutex<super::Vorgemerkt>> = Lazy::new(Default::default);
+/// Anbieterart des letzten Versands je Anfrage, nur für den Fehlerhinweis. Älteste zuerst.
+type Versandziele = std::collections::VecDeque<(String, String)>;
+static VERSANDZIELE: Lazy<Mutex<Versandziele>> = Lazy::new(Default::default);
+const VERSANDZIELE_MAX: usize = 64;
 tokio::task_local! {
     static LAUF: Geteilt;
+    static ANFRAGE: String;
     static WEG: std::cell::Cell<Weg>;
 }
 
@@ -120,7 +125,29 @@ pub(super) fn ende(id: &str) {
     }
 }
 
+fn versandziel_merken(ziele: &mut Versandziele, id: &str, art: &str) {
+    ziele.retain(|(alt, _)| alt != id);
+    if ziele.len() >= VERSANDZIELE_MAX {
+        ziele.pop_front();
+    }
+    ziele.push_back((id.to_owned(), art.to_owned()));
+}
+
+/// An welche Anbieterart (`claude_cli`, `codex_cli`, …) die Anfrage zuletzt ging. `None`, solange
+/// sie nichts versandt hat. Die Einstellungen können inzwischen etwas anderes sagen.
+pub(super) fn versandziel(id: &str) -> Option<String> {
+    let ziele = VERSANDZIELE.lock().unwrap_or_else(|e| e.into_inner());
+    ziele
+        .iter()
+        .find(|(i, _)| i == id)
+        .map(|(_, art)| art.clone())
+}
+
 pub(super) fn versand(provider: &crate::settings::PostProcessProvider) {
+    let _ = ANFRAGE.try_with(|id| {
+        let mut ziele = VERSANDZIELE.lock().unwrap_or_else(|e| e.into_inner());
+        versandziel_merken(&mut ziele, id, &provider.id);
+    });
     let weg = if crate::managers::llm::cli::Cli::from_base_url(&provider.base_url).is_some() {
         Weg::Cli
     } else if super::receiver_is_local(provider) { Weg::Lokal } else { Weg::Http };
@@ -186,10 +213,14 @@ pub(super) async fn beobachten(
     if abgelaufen {
         return Err(Code::Zeitueberschreitung.fehler());
     }
-    let (result, weg) = WEG.scope(std::cell::Cell::new(Weg::VorVersand), async {
-        let result = LAUF.scope(lauf.clone(), turn).await;
-        (result, WEG.with(std::cell::Cell::get))
-    }).await;
+    let (result, weg) = WEG
+        .scope(std::cell::Cell::new(Weg::VorVersand), async {
+            let result = ANFRAGE
+                .scope(id.to_owned(), LAUF.scope(lauf.clone(), turn))
+                .await;
+            (result, WEG.with(std::cell::Cell::get))
+        })
+        .await;
     let mut l = lauf.lock().unwrap_or_else(|e| e.into_inner());
     l.weg = weg;
     if l.frist { return Err(Code::Zeitueberschreitung.fehler()); }
@@ -221,6 +252,44 @@ pub(super) async fn beobachten(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn versandziel_gehoert_zur_anfrage_nicht_zu_den_einstellungen() {
+        let anbieter = |art: &str| {
+            let mut p = crate::settings::get_default_settings()
+                .post_process_providers
+                .remove(0);
+            p.id = art.to_owned();
+            p
+        };
+        let limit = |id: &'static str, art: &'static str| {
+            let p = anbieter(art);
+            beobachten(id, async move {
+                versand(&p);
+                Err("cli_limit_reached:".to_owned())
+            })
+        };
+        // Zwei Anfragen überlappen, dazwischen wechselt die Wahl.
+        let (a, b) = tokio::join!(limit("ziel-a", "claude_cli"), limit("ziel-b", "codex_cli"));
+        assert!(a.is_err() && b.is_err());
+        assert_eq!(versandziel("ziel-a").as_deref(), Some("claude_cli"));
+        assert_eq!(versandziel("ziel-b").as_deref(), Some("codex_cli"));
+        let vorher = beobachten("ziel-c", async { Err("cli_missing:".to_owned()) }).await;
+        assert!(vorher.is_err());
+        assert_eq!(versandziel("ziel-c"), None);
+    }
+
+    #[test]
+    fn versandziele_bleiben_begrenzt() {
+        let mut ziele = Versandziele::new();
+        for i in 0..VERSANDZIELE_MAX + 3 {
+            versandziel_merken(&mut ziele, &i.to_string(), "x");
+        }
+        versandziel_merken(&mut ziele, "10", "y");
+        assert_eq!(ziele.len(), VERSANDZIELE_MAX);
+        assert_eq!(ziele.front().unwrap().0, "3");
+        assert_eq!(ziele.back().unwrap().1, "y");
+    }
 
     #[test]
     fn claude_limit_vom_json_bis_zum_gespraechsfehler() {

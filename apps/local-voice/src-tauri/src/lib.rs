@@ -2507,6 +2507,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             voice_call::voice_call_frist,
             voice_call::voice_call_diagnose_ende,
             voice_call::turn::voice_call_turn,
+            voice_call::voice_call_versandziel,
             voice_call::voice_call_cancel,
             voice_call::vad::voice_call_vad_open,
             voice_call::vad::voice_call_vad_push,

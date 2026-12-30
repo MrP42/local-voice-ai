@@ -879,6 +879,14 @@ pub fn voice_call_frist(request_id: String) {
     voice_call_cancel(request_id);
 }
 
+/// Anbieterart, an die diese Anfrage wirklich ging (`claude_cli`, `codex_cli`, …), für die Nutzung im
+/// Fehlerhinweis. `null`, wenn sie vor dem Versand endete oder zu lange her ist.
+#[tauri::command]
+#[specta::specta]
+pub fn voice_call_versandziel(request_id: String) -> Option<String> {
+    diagnose::versandziel(&request_id)
+}
+
 /// Bricht eine laufende Antwort ab (Unterbrechen durch den Sprecher).
 ///
 /// Ohne laufenden Durchgang (`CANCELS`) und ohne laufende Synthese wird der Abbruch vorgemerkt: er
