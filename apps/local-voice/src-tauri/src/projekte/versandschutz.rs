@@ -478,29 +478,51 @@ impl Versandschutz {
     }
 }
 
+/// Die Zieladresse gehört nur zu diesem Versand, auch bei lokaler Freigabe.
+pub(crate) struct Uebergabe {
+    pub netzschutz: Option<Versandschutz>,
+    ip: Option<std::net::IpAddr>,
+}
+
+impl From<Option<Versandschutz>> for Uebergabe {
+    fn from(schutz: Option<Versandschutz>) -> Self {
+        Self {
+            netzschutz: schutz,
+            ip: None,
+        }
+    }
+}
+
 /// Bei einer gepufferten Anfrage übernimmt der HTTP-Transport den ganzen
 /// Körper mit genau einem Poll. Danach darf die Antwort beliebig lange dauern.
 /// Der Stream ist nicht wiederholbar. Auch ein nach Abbruch noch gepollter
 /// Stream darf keine Nutzdaten mehr liefern.
 pub(crate) async fn senden<E>(
     anfrage: reqwest::RequestBuilder,
-    schutz: Option<Versandschutz>,
+    uebergabe: impl Into<Uebergabe>,
     fehler: impl FnOnce(reqwest::Error) -> E,
     fristfehler: E,
     sperrfehler: E,
 ) -> Result<reqwest::Response, E> {
-    let Some(Versandschutz { guard, stand }) = schutz else {
-        return anfrage.send().await.map_err(fehler);
-    };
-    let dauer = std::time::Duration::from_secs(5);
-    #[cfg(test)]
-    let dauer = TESTFRIST.try_with(|d| *d).unwrap_or(dauer);
-    let frist = tokio::time::Instant::now() + dauer;
+    let Uebergabe { netzschutz, ip } = uebergabe.into();
     let (client, anfrage) = anfrage.build_split();
     let mut anfrage = match anfrage {
         Ok(anfrage) => anfrage,
         Err(e) => return Err(fehler(e)),
     };
+    if let Some(ip) = ip {
+        let url = anfrage.url_mut();
+        if url.host_str() != Some("localhost") || url.set_ip_host(ip).is_err() {
+            return Err(sperrfehler);
+        }
+    }
+    let Some(Versandschutz { guard, stand }) = netzschutz else {
+        return client.execute(anfrage).await.map_err(fehler);
+    };
+    let dauer = std::time::Duration::from_secs(5);
+    #[cfg(test)]
+    let dauer = TESTFRIST.try_with(|d| *d).unwrap_or(dauer);
+    let frist = tokio::time::Instant::now() + dauer;
     let bytes = match anfrage.body() {
         Some(body) => match body.as_bytes() {
             Some(bytes) => bytes.to_vec(),
@@ -734,9 +756,9 @@ impl Nachweis {
         basis: &str,
         modell: &str,
         erwartet_ollama: bool,
-    ) -> Result<Option<Versandschutz>, VersandFehler> {
+    ) -> Result<Uebergabe, VersandFehler> {
         if crate::llm_client::cloud_modell(modell) {
-            return self.pruefen().await.map(Some);
+            return self.pruefen().await.map(|schutz| Some(schutz).into());
         }
         // Die isolierten Rohtransporttests ohne Projektbestand benutzen
         // die bereits vorhandene synthetische Netzfreigabe. Mit einem
@@ -746,12 +768,18 @@ impl Nachweis {
             && APP.get().is_none()
             && TESTBESTAND.try_with(|_| ()).is_err()
         {
-            return self.pruefen().await.map(Some);
+            return self.pruefen().await.map(|schutz| Some(schutz).into());
         }
-        if crate::llm_client::ollama_lokal(basis, modell, erwartet_ollama).await {
-            return Ok(None);
-        }
-        self.pruefen().await.map(Some)
+        let auskunft = crate::llm_client::ollama_lokal(basis, modell, erwartet_ollama).await;
+        let schutz = if auskunft.lokal {
+            None
+        } else {
+            Some(self.pruefen().await?)
+        };
+        Ok(Uebergabe {
+            netzschutz: schutz,
+            ip: auskunft.ip,
+        })
     }
 
     /// Die Übergabe hält den Leser bis zur Übernahme der Nutzdaten.

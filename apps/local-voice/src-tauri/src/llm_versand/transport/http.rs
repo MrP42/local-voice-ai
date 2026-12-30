@@ -125,7 +125,7 @@ pub(super) fn netzmeldung(fehler: reqwest::Error) -> String {
 
 pub(super) async fn senden(
     anfrage: reqwest::RequestBuilder,
-    schutz: Option<crate::projekte::versandschutz::Versandschutz>,
+    schutz: impl Into<crate::projekte::versandschutz::Uebergabe>,
 ) -> Result<reqwest::Response, VersandFehler> {
     crate::projekte::versandschutz::senden(
         anfrage,

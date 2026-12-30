@@ -80,7 +80,7 @@ pub(in crate::llm_versand) async fn entladen(
     let Ok(schutz) = freigabe.uebergabe(ziel, quellen).await else {
         return;
     };
-    let antwort = senden(client.post(url).json(&body), schutz).await;
+    let antwort = senden(client.post(url).json(&body), schutz.netzschutz).await;
     match antwort {
         Ok(resp) if resp.status().is_success() => {
             log::info!(
