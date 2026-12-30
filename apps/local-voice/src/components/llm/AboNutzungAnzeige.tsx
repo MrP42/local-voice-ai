@@ -49,17 +49,30 @@ const FensterZeile: React.FC<{ fenster: AboFenster; jetzt: number }> = ({
   );
 };
 
-const Abo: React.FC<{ stand: AboStand; jetzt: number }> = ({
+const Abo: React.FC<{ stand: AboStand; jetzt: number; laedt: boolean }> = ({
   stand: { connection, nutzung },
   jetzt,
+  laedt,
 }) => {
   const { t, i18n } = useTranslation();
   const fenster = gueltigeFenster(nutzung, jetzt);
+  const leer = fenster.length === 0;
   const status =
-    fenster.length === 0 &&
-    (nutzung.status === "ok" || nutzung.status === "veraltet")
+    leer && nutzung.status === "ok"
       ? "nicht_verfuegbar"
-      : nutzung.status;
+      : leer && nutzung.status === "veraltet"
+        ? "veraltet_leer"
+        : nutzung.status;
+  // Ohne Zeitpunkt des Zurücksetzens sagt nur der Messzeitpunkt, wie alt der Wert ist.
+  const ohneEnde = fenster.some((f) => f.zurueck_um === null);
+  const text =
+    leer && laedt
+      ? "laedt"
+      : status !== "ok"
+        ? `status.${status}`
+        : ohneEnde
+          ? "stand"
+          : null;
   return (
     <div className="flex flex-col gap-1.5" data-abo={connection.id}>
       <span className="text-xs font-semibold">{connection.label}</span>
@@ -70,9 +83,9 @@ const Abo: React.FC<{ stand: AboStand; jetzt: number }> = ({
           jetzt={jetzt}
         />
       ))}
-      {status !== "ok" && (
+      {text && (
         <span className="text-xs text-text-muted">
-          {t(`aboNutzung.status.${status}`, {
+          {t(`aboNutzung.${text}`, {
             zeit: zeitText(nutzung.stand, jetzt, i18n.language),
           })}
         </span>
@@ -89,9 +102,8 @@ export const AboNutzungAnzeige: React.FC<{
   className?: string;
 }> = ({ connections, aktiv = true, frisch = false, className = "" }) => {
   const { t } = useTranslation();
-  const { staende, laedt } = useAboNutzung(connections, aktiv, frisch);
+  const { staende, laedt, jetzt } = useAboNutzung(connections, aktiv, frisch);
   if (staende.length === 0 && !laedt) return null;
-  const jetzt = Date.now();
   return (
     <section
       aria-label={t("aboNutzung.titel")}
@@ -103,7 +115,7 @@ export const AboNutzungAnzeige: React.FC<{
         <span className="text-xs text-text-muted">{t("aboNutzung.laedt")}</span>
       ) : (
         staende.map((s) => (
-          <Abo key={s.connection.id} stand={s} jetzt={jetzt} />
+          <Abo key={s.connection.id} stand={s} jetzt={jetzt} laedt={laedt} />
         ))
       )}
     </section>

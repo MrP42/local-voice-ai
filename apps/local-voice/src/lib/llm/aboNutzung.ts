@@ -55,6 +55,17 @@ export function gueltigeFenster(n: AboNutzung, jetztMs: number): AboFenster[] {
     .sort((a, b) => ARTEN.indexOf(a.art) - ARTEN.indexOf(b.art));
 }
 
+/** Nächster Zeitpunkt (ms), zu dem ein noch gültiges Fenster abläuft; `null` ohne einen solchen. */
+export function naechsterAblauf(
+  liste: AboNutzung[],
+  jetztMs: number,
+): number | null {
+  const zeiten = liste
+    .flatMap((n) => gueltigeFenster(n, jetztMs))
+    .flatMap((f) => (f.zurueck_um === null ? [] : [f.zurueck_um * 1000]));
+  return zeiten.length ? Math.min(...zeiten) : null;
+}
+
 /** Uhrzeit, wenn es heute ist, sonst mit Wochentag und Datum (Ortszeit). */
 export function zeitText(
   unixSekunden: number,

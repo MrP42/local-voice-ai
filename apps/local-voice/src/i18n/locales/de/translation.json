@@ -9204,6 +9204,7 @@
     "prozent": "{{prozent}} % genutzt",
     "erreicht": "Limit erreicht",
     "zurueck": "Wird zurückgesetzt: {{zeit}}",
+    "stand": "Gemessen: {{zeit}}",
     "fenster": {
       "sitzung": "Aktuelle Sitzung",
       "woche": "Diese Woche",
@@ -9214,7 +9215,8 @@
       "nicht_verfuegbar": "Der Anbieter meldet gerade keine Nutzung.",
       "nicht_angemeldet": "Nicht angemeldet, daher keine Angaben zur Nutzung.",
       "fehlt": "Das Programm des Anbieters ist nicht installiert.",
-      "veraltet": "Letzter bekannter Stand: {{zeit}}"
+      "veraltet": "Letzter bekannter Stand: {{zeit}}",
+      "veraltet_leer": "Der letzte bekannte Stand von {{zeit}} gilt nicht mehr."
     }
   },
   "voiceCall": {

@@ -24,6 +24,8 @@ export interface ProjektHinweis {
   /** Ursprung eines Turnfehlers; keine Gesprächsinhalte. */
   turnId?: string;
   conversationId?: string | null;
+  /** Verbindung, deren Anfrage scheiterte (nur bei erreichtem Abo-Limit). */
+  verbindung?: string;
   /** `projekt.budget`, `projekt.stand_veraltet`, `projekt.zurueckgesetzt`, … */
   code: string;
   /** Der Verlauf wurde verworfen: nur die neue Frage ging an das Modell. */
@@ -113,7 +115,15 @@ export function zusammen(
   neu: ProjektHinweis,
 ): ProjektHinweis {
   if (alt && alt.code === neu.code)
-    return { ...alt, ...neu, budget: neu.budget ?? alt.budget ?? null };
+    return {
+      ...alt,
+      ...neu,
+      budget: neu.budget ?? alt.budget ?? null,
+      // Das Abo gilt nur für den Turn, in dem der Fehler entstand.
+      verbindung:
+        neu.verbindung ??
+        (alt.turnId === neu.turnId ? alt.verbindung : undefined),
+    };
   // Ein Folgefehler desselben Turns darf den ersten konkreten Grund nicht verdecken.
   if (
     alt && alt.turnId === neu.turnId && alt.conversationId === neu.conversationId &&

@@ -19,6 +19,7 @@ import {
 import {
   DEFAULT_ORCHESTRATION,
   OrchestrationSession,
+  sprecherVerbindung,
   type AssistentSicht,
   type CallStatus,
   type OrchestrationConfig,
@@ -414,6 +415,8 @@ interface Turn {
   startFrame: number;
   /** Der Schritt entstand aus gesprochener Eingabe (nur dann gilt Ergänzen, lva#485). */
   fromSpeech?: boolean;
+  /** Der Schritt entstand aus getipptem Text: Der Sofort-Sprecher wird nicht gefragt. */
+  getippt?: boolean;
   /** Lokaler Bedienbefehl oder Wechsel: wirkt sofort, wird nie mit einer Ergänzung neu gestellt. */
   noMerge?: boolean;
   /** Der erste Inhaltssatz ist zu Ende gesprochen: ab jetzt ist ein Unterbrechen ein neuer Beitrag. */
@@ -619,6 +622,8 @@ function kontextStand(settings: unknown): string {
 
 export class VoiceCallEngine {
   private modellFehlerId: string | null = null;
+  /** Schritt → Verbindung seiner letzten Anfrage (nur die jüngsten Schritte). */
+  private readonly verbindungen = new Map<string, string>();
   private cb: CallCallbacks;
   private cfg: CallConfig;
   private ctx: AudioContext | null = null;
@@ -745,10 +750,11 @@ export class VoiceCallEngine {
       },
       onUsage: (u) => this.cb.onUsage?.(u),
       onStatus: (s) => this.statusWeiter(s),
-      onFehler: (e, id) => {
+      onFehler: (e, id, verbindung) => {
+        this.merkeVerbindung(id, verbindung);
         if (this.textRun?.id !== id && this.turn?.id !== id) return;
         this.modellFehlerId = id;
-        this.meldeProjekt(hinweisAusFehler(e));
+        this.meldeProjekt(hinweisAusFehler(e), id);
       },
       conversationId: async () => (await this.cb.conversationId?.()) ?? null,
       ausgabeKey: () => this.ausgabeSchluessel(),
@@ -988,7 +994,24 @@ export class VoiceCallEngine {
     h: ProjektHinweis | null,
     turnId = this.textRun?.id ?? this.turn?.id,
   ): void {
-    if (h) this.cb.onProjekt?.({ ...h, turnId });
+    if (!h) return;
+    const verbindung =
+      h.code === "voiceCall.fehler.cli_limit" && turnId
+        ? this.verbindungen.get(turnId)
+        : undefined;
+    this.cb.onProjekt?.({ ...h, turnId, ...(verbindung ? { verbindung } : {}) });
+  }
+
+  /**
+   * Verbindung, an die die Anfrage eines Schritts ging. Die Fehlerleiste zeigt damit die Nutzung des Abos,
+   * das den Fehler ausgelöst hat, auch wenn inzwischen ein anderes Modell gewählt ist.
+   */
+  private merkeVerbindung(id: string, verbindung: string | undefined): void {
+    if (!verbindung) return;
+    this.verbindungen.delete(id);
+    this.verbindungen.set(id, verbindung);
+    const [aelteste] = this.verbindungen.keys();
+    if (this.verbindungen.size > 8) this.verbindungen.delete(aelteste);
   }
 
   /** Kontext für einen Schritt; `null`, wenn er nicht gilt (siehe `globalContext`). */
@@ -2119,6 +2142,7 @@ export class VoiceCallEngine {
     this.setState("thinking");
     const turn = this.newTurn(this.frameIndex, performance.now());
     turn.committed = true;
+    turn.getippt = true;
     turn.commit();
     if (ersetzt) turn.ersetzt = { id: ersetzt, text: clean };
     this.turn = turn;
@@ -2666,6 +2690,7 @@ export class VoiceCallEngine {
           if (stale()) return;
           this.ausgabeKey = { id: conversationId };
           let abgelehnt = false;
+          void sprecherVerbindung().then((v) => this.merkeVerbindung(id, v));
           const chat = invoke<string>("voice_call_chat", {
             requestId: id,
             messages,
@@ -3000,7 +3025,8 @@ export class VoiceCallEngine {
     // Offener Auftrag: Die Äußerung geht zuerst NUR an den lokalen Sprecher (mit dem Block „offener
     // Suchauftrag“), ein neuer Denker startet erst bei „SUCHE“. Ohne lokalen Sprecher gilt sie wie „SUCHE“.
     const offen = this.offenerAuftrag();
-    const sprecherModell = blocked ? null : sofort;
+    // Auf getippten Text antwortet immer das gewählte Modell, auch bei offenem Mikrofon (lva#1345).
+    const sprecherModell = blocked || turn.getippt ? null : sofort;
     const mitAuftrag =
       !!offen && sprecherModell?.local === true && !this.projekt();
     if (offen && !mitAuftrag) this.verwerfeAuftrag(offen, !blocked);
@@ -3190,6 +3216,7 @@ export class VoiceCallEngine {
         if (denkerTot()) return;
         this.schluesselDesLaufs(turn, { id: conversationId });
         let abgelehnt = false;
+        void sprecherVerbindung().then((v) => this.merkeVerbindung(turn.id, v));
         const chat = invoke<string>("voice_call_chat", {
           requestId: turn.id,
           messages,

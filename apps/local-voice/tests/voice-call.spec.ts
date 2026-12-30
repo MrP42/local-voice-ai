@@ -6579,6 +6579,70 @@ test.describe("Modellmenü, Schnellmodus und Abo-Nutzung (lva#1345)", () => {
       connectionId: "cli",
       frisch: true,
     });
+    // Ein anderes Modell zu wählen ordnet den alten Fehler keinem anderen Abo zu.
+    await page.getByTestId("model-picker").click();
+    await page.getByRole("menuitemradio", { name: "GPT-6.3-Astra" }).click();
+    await expect(page.getByTestId("model-picker")).toContainText("GPT-6.3-Astra");
+    await expect(sitzung).toContainText("Limit erreicht");
+    await expect(leiste).toContainText("41 % genutzt");
+    await expect(leiste).not.toContainText("ChatGPT");
+  });
+
+  test("Limit erreicht: ein Modellwechsel während der Anfrage ändert das genannte Abo nicht", async ({
+    page,
+  }) => {
+    await install(page, "light", { settings: VIELE_MODELLE });
+    await page.addInitScript((n) => ((window as any).__nutzung = n), NUTZUNG(100));
+    await openPage(page);
+    await message(page).fill("Synthetische Frage");
+    await message(page).press("Enter");
+    await expect.poll(() => page.evaluate(() => !!(window as any).__chat)).toBe(true);
+    await page.getByTestId("model-picker").click();
+    await page.getByRole("menuitemradio", { name: "GPT-6.3-Astra" }).click();
+    await expect(page.getByTestId("model-picker")).toContainText("GPT-6.3-Astra");
+    await page.evaluate(() => (window as any).__chat.reject("voiceCall.fehler.cli_limit"));
+    const leiste = page.getByTestId("projekt-hinweis");
+    await expect(leiste.locator('[data-abo="cli"]')).toContainText("Limit erreicht");
+    await expect(leiste.locator('[data-abo="codex"]')).toHaveCount(0);
+  });
+
+  test("Nutzung: läuft ein Fenster bei offenem Menü ab, verschwindet es und der Kern wird neu gefragt", async ({
+    page,
+  }) => {
+    await install(page, "light", { settings: VIELE_MODELLE });
+    await page.addInitScript((n) => {
+      n.cli.fenster[1].zurueck_um = Math.floor(Date.now() / 1000) + 8;
+      (window as any).__nutzung = n;
+    }, NUTZUNG(100));
+    await openPage(page);
+    await page.getByTestId("model-picker").click();
+    const sitzung = menue(page).locator('[data-abo="cli"] [data-abo-fenster="sitzung"]');
+    await expect(sitzung).toContainText("Limit erreicht");
+    const frisch = async () =>
+      (await calls(page, "llm_abo_nutzung")).filter((c) => (c.args as { frisch: boolean }).frisch).length;
+    expect(await frisch()).toBe(0);
+    await expect(sitzung).toHaveCount(0, { timeout: 12_000 });
+    await expect(menue(page)).toContainText("41 % genutzt");
+    // Je Abo eine neue Abfrage, keine Schleife.
+    await expect.poll(frisch).toBe(2);
+    await page.waitForTimeout(1_500);
+    expect(await frisch()).toBe(2);
+  });
+
+  test("Nutzung: ohne Rücksetzzeit steht der Messzeitpunkt, ein veralteter Stand heißt so", async ({
+    page,
+  }) => {
+    await install(page, "light", { settings: VIELE_MODELLE });
+    await page.addInitScript((n) => {
+      n.cli.fenster = [{ ...n.cli.fenster[0], zurueck_um: null as never }];
+      n.codex.status = "veraltet";
+      n.codex.fenster = [];
+      (window as any).__nutzung = n;
+    }, NUTZUNG(10));
+    await openPage(page);
+    await page.getByTestId("model-picker").click();
+    await expect(menue(page).locator('[data-abo="cli"]')).toContainText(/41 % genutzt.*Gemessen: \d{2}:\d{2}/s);
+    await expect(menue(page).locator('[data-abo="codex"]')).toContainText(/Der letzte bekannte Stand von \d{2}:\d{2} gilt nicht mehr/);
   });
 
   test("Sofort-Sprecher lässt sich ausschalten und sein Modell wählen", async ({

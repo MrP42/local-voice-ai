@@ -10,9 +10,7 @@ import {
 import { FolderOpen, X } from "lucide-react";
 import {
   commands,
-  type FunctionModel,
   type LlmConnection,
-  type LlmModelConfig,
 } from "@/bindings";
 import { useSettings } from "@/hooks/useSettings";
 import { auspacken } from "@/lib/projekte";
@@ -21,7 +19,6 @@ import { useVoiceCallStore } from "@/stores/voiceCallStore";
 import { fehlerAktion, istInfo, wiederholungsFrage, type ProjektHinweis } from "./projekt";
 import { openSettingsTab } from "@/lib/openSettingsTab";
 import { AboNutzungAnzeige } from "../llm/AboNutzungAnzeige";
-import { speakerModelId } from "./orchestration";
 
 /** Namen der Projekte, einmal je Kennung geholt (der Name ändert die Bindung nicht). */
 const NAMEN = new Map<string, string>();
@@ -67,31 +64,13 @@ const STOERUNG: readonly string[] = [
 const zahl = (n: number | undefined, sprache: string): string =>
   (n ?? 0).toLocaleString(sprache);
 
-/** Bei erreichtem Limit: Nutzung der Abos, die am Gespräch beteiligt sind (Antwortmodell, Denker). */
-const LimitNutzung: React.FC = () => {
+/** Bei erreichtem Limit: Nutzung des Abos, das den Fehler ausgelöst hat, auch nach einem Modellwechsel. */
+const LimitNutzung: React.FC<{ verbindung: string }> = ({ verbindung }) => {
   const { getSetting } = useSettings();
-  const denkerId = useVoiceCallStore(
-    (s) => s.config.orchestration.denkerModelId,
-  );
   const connections = (getSetting("llm_connections") ?? []) as LlmConnection[];
-  const models = (getSetting("llm_models") ?? []) as LlmModelConfig[];
-  const sprecherId = speakerModelId({
-    function_models: (getSetting("function_models") ?? {}) as Partial<
-      Record<string, FunctionModel>
-    >,
-    llm_active_model_id: (getSetting("llm_active_model_id") ?? null) as
-      string | null,
-    llm_models: models,
-    llm_connections: connections,
-  });
-  const beteiligt = new Set(
-    models
-      .filter((m) => m.id === sprecherId || m.id === denkerId)
-      .map((m) => m.connection_id),
-  );
   return (
     <AboNutzungAnzeige
-      connections={connections.filter((c) => beteiligt.has(c.id))}
+      connections={connections.filter((c) => c.id === verbindung)}
       frisch
       className="mt-2 max-w-sm pb-1"
     />
@@ -181,7 +160,9 @@ const Hinweis: React.FC<{ hinweis: ProjektHinweis; projektId: string }> = ({
       <MessageBarBody>
         <MessageBarTitle>{titel}</MessageBarTitle>
         {text}
-        {limit && <LimitNutzung />}
+        {limit && hinweis.verbindung && (
+          <LimitNutzung verbindung={hinweis.verbindung} />
+        )}
       </MessageBarBody>
       <MessageBarActions
         containerAction={

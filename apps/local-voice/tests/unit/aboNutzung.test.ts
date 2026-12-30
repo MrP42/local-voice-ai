@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   gueltigeFenster,
   istErschoepft,
+  naechsterAblauf,
   prozentGanz,
   zeitText,
   type AboFenster,
@@ -32,6 +33,16 @@ test("Erst 100 % gilt als erreicht, gerundet wird nie auf 100", () => {
   assert.equal(prozentGanz(fenster({ prozent: 99.9 })), 99);
   assert.equal(istErschoepft(fenster({ prozent: 99.9 })), false);
   assert.equal(istErschoepft(fenster({ prozent: 100 })), true);
+});
+
+test("Nächster Ablauf: das früheste noch gültige Fenster über alle Abos", () => {
+  const abo = (...zeiten: (number | null)[]) => ({
+    anbieter: "claude" as const, status: "ok" as const, stand: s(JETZT),
+    fenster: zeiten.map((z) => fenster({ zurueck_um: z === null ? null : s(JETZT) + z })),
+  });
+  assert.equal(naechsterAblauf([abo(-5, 90, null), abo(30)], JETZT), JETZT + 30_000);
+  assert.equal(naechsterAblauf([abo(-5, null)], JETZT), null);
+  assert.equal(naechsterAblauf([], JETZT), null);
 });
 
 test("Heute nur die Uhrzeit, sonst mit Datum", () => {

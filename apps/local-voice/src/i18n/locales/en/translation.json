@@ -9204,6 +9204,7 @@
     "prozent": "{{prozent}}% used",
     "erreicht": "Limit reached",
     "zurueck": "Resets: {{zeit}}",
+    "stand": "Measured: {{zeit}}",
     "fenster": {
       "sitzung": "Current session",
       "woche": "This week",
@@ -9214,7 +9215,8 @@
       "nicht_verfuegbar": "The provider is not reporting usage right now.",
       "nicht_angemeldet": "Not signed in, so no usage information.",
       "fehlt": "The provider's program is not installed.",
-      "veraltet": "Last known values: {{zeit}}"
+      "veraltet": "Last known values: {{zeit}}",
+      "veraltet_leer": "The last known values from {{zeit}} no longer apply."
     }
   },
   "voiceCall": {

@@ -83,6 +83,8 @@ export interface VoiceToolInfo {
 /** Ein Modell der Auswahl samt Herkunft (für die Souveränitätsprüfung). */
 export interface ModelDescription {
   id: string;
+  /** Verbindung (Anbieter oder Abo) des Modells. */
+  verbindung?: string;
   label: string;
   local: boolean;
   jurisdiction?: "eu" | "other";
@@ -119,7 +121,7 @@ export interface TurnEvent {
 
 export interface OrchestrationDeps {
   /** Typisierte Ablehnung; auch wenn der Orchestrator danach noch einen Rückfall versucht. */
-  onFehler?(fehler: unknown, requestId: string): void;
+  onFehler?(fehler: unknown, requestId: string, verbindung?: string): void;
   /** Hört auf die Ereignisse einer Anfrage (`voice-call`); gibt die Abmeldung zurück. */
   subscribe(
     requestId: string,
@@ -224,6 +226,7 @@ export function describeModels(
     return [
       {
         id: m.id,
+        verbindung: m.connection_id,
         label: modelLabel(m.remote_id, m.label),
         local,
         ...(contextTokens ? { contextTokens } : {}),
@@ -412,6 +415,14 @@ export function speakerModelId(s: Partial<SpeakerSettings>): string | null {
   return selectable ? chosen : (s.llm_active_model_id ?? null);
 }
 
+/** Verbindung des Sprechers, frisch gelesen: `voice_call_chat` wählt das Modell selbst nach derselben Regel. */
+export async function sprecherVerbindung(): Promise<string | undefined> {
+  const r = await commands.getAppSettings().catch(() => null);
+  if (r?.status !== "ok") return undefined;
+  const id = speakerModelId(r.data);
+  return r.data.llm_models?.find((m) => m.id === id)?.connection_id;
+}
+
 /**
  * Ein Modell als `VoiceModel`: jeder Durchgang ist ein `voice_call_turn` mit eigener Kennung
  * (so bricht der Abbruch genau ihn ab) und ausdrücklicher Modellkennung samt Souveränitätsstufe
@@ -493,7 +504,7 @@ function makeModel(
         onText = () => undefined;
         return { text, toolCalls: [] };
       } catch (e) {
-        if (!req.signal.aborted && !ohneGespraech) deps.onFehler?.(e, req.requestId);
+        if (!req.signal.aborted && !ohneGespraech) deps.onFehler?.(e, req.requestId, info.verbindung);
         throw e;
       } finally {
         clearTimeout(timer);
