@@ -2426,7 +2426,11 @@ async updateGateStatus() : Promise<Result<UpdateGateStatus, UpdateGateFehler>> {
     else return { status: "error", error: e  as any };
 }
 },
-async updateInstallBegin(version: string) : Promise<Result<null, UpdateGateFehler>> {
+/**
+ * Reserviert die Installation. Das Ergebnis ist die Kennung dieses Versuchs:
+ * Installieren und Aufgeben muessen sie nennen.
+ */
+async updateInstallBegin(version: string) : Promise<Result<number, UpdateGateFehler>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("update_install_begin", { version }) };
 } catch (e) {
@@ -2447,25 +2451,25 @@ async updateDownload(rid: number) : Promise<Result<number, string>> {
 }
 },
 /**
- * Installiert das Paket der bestaetigten `version`. Unter Windows beendet der
+ * Installiert das Paket der bestaetigten `version` unter der Reservierung `versuch`. Unter Windows beendet der
  * Installer die App. Das Ende der Installation loest die Sperre selbst; scheitert
  * der Aufruf vorher, gibt die Oberflaeche ihre Reservierung auf.
  */
-async updateInstallRun(rid: number, paket: number, version: string) : Promise<Result<null, string>> {
+async updateInstallRun(rid: number, paket: number, versuch: number, version: string) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("update_install_run", { rid, paket, version }) };
+    return { status: "ok", data: await TAURI_INVOKE("update_install_run", { rid, paket, versuch, version }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
 /**
- * Gibt eine Reservierung auf, die nicht zur Installation fuehrte. Eine laufende
- * Installation gibt nur ihr eigenes Ende frei.
+ * Gibt die eigene Reservierung auf, die nicht zur Installation fuehrte. Eine
+ * laufende Installation gibt nur ihr eigenes Ende frei.
  */
-async updateInstallAbort() : Promise<Result<null, UpdateGateFehler>> {
+async updateInstallAbort(versuch: number) : Promise<Result<null, UpdateGateFehler>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("update_install_abort") };
+    return { status: "ok", data: await TAURI_INVOKE("update_install_abort", { versuch }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -17284,8 +17288,16 @@ server_up: boolean }
 export type TuneRequest = { a: string; b: string | null; weight: number; character: number; label: string }
 export type TypingTool = "auto" | "wtype" | "kwtype" | "dotool" | "ydotool" | "xdotool"
 export type Uebernahme = { text: string | null; aufbereitung: Aufbereitung; warnung: string | null }
-export type UpdateGateFehler = { code: "belegt"; grund: Grund } | { code: "update_laeuft" } | { code: "nicht_verfuegbar" }
-export type UpdateGateStatus = { belegt: boolean; installation: boolean; grund?: Grund | null }
+export type UpdateGateFehler = { code: "belegt"; grund: Grund } | { code: "update_laeuft" } | 
+/**
+ * Die Reservierung gehoert einem anderen Versuch.
+ */
+{ code: "anderer_versuch" } | { code: "nicht_verfuegbar" }
+export type UpdateGateStatus = { belegt: boolean; installation: boolean; grund?: Grund | null; 
+/**
+ * Kennung einer Reservierung, die noch nicht installiert. Nur sie laesst sich aufgeben.
+ */
+reserviert?: number | null }
 export type UpdateSpaeter = { version: string; bis: number }
 export type UpdateVerlauf = { spaeter: UpdateSpaeter | null; aktualisiert_auf: string | null }
 /**
