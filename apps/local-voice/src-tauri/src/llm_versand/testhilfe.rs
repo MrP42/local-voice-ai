@@ -138,7 +138,28 @@ impl Mock {
     }
 }
 
-/// Startet den Testserver; `handler` bekommt jede Anfrage und liefert die Antwort.
+pub(crate) const KEINE_AUSKUNFT: &[u8] =
+    b"HTTP/1.1 404 Mock\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+/// Die Modellauskunft vor jedem lokalen Versand. Der Testserver ist kein Ollama und kennt die Wege
+/// nicht; sie zählen nicht als Treffer. Trägt der Körper mehr als den Modellnamen, zählt er doch: So
+/// fiele Inhalt auf diesem Weg in jedem Test auf.
+pub(crate) fn ist_modellauskunft(zeile: &str, body: &str) -> bool {
+    match zeile {
+        "GET /api/version HTTP/1.1" | "GET / HTTP/1.1" => body.is_empty(),
+        "POST /api/show HTTP/1.1" => serde_json::from_str::<serde_json::Value>(body)
+            .ok()
+            .and_then(|v| {
+                v.as_object()
+                    .map(|o| o.len() == 1 && o.get("model").is_some_and(|m| m.is_string()))
+            })
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// Startet den Testserver; `handler` bekommt jede Anfrage und liefert die Antwort. Ausgenommen ist
+/// die inhaltsfreie Modellauskunft ([`ist_modellauskunft`]).
 pub(super) async fn mock(
     handler: impl Fn(&MockAnfrage) -> RohAntwort + Send + Sync + 'static,
 ) -> Mock {
@@ -187,6 +208,11 @@ pub(super) async fn mock(
                         break (zeile, body);
                     }
                 };
+                if ist_modellauskunft(&zeile, &body) {
+                    let _ = sock.write_all(KEINE_AUSKUNFT).await;
+                    let _ = sock.shutdown().await;
+                    return;
+                }
                 let nr = zaehler.fetch_add(1, Ordering::SeqCst);
                 let anfrage = MockAnfrage { nr, zeile, body };
                 protokoll
