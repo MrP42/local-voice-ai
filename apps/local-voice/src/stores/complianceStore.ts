@@ -59,9 +59,7 @@ export const useComplianceStore = create<ComplianceStore>()((set, get) => ({
       return result.status === "ok";
     } finally {
       // Nur ein neu gelesener Stand hebt die Sperre auf, nie der alte.
-      const alt = useSettingsStore.getState().settings;
-      await useSettingsStore.getState().refreshSettings();
-      const gelesen = useSettingsStore.getState().settings !== alt;
+      const gelesen = await useSettingsStore.getState().refreshSettings();
       if (mein === wechsel && gelesen) set({ profilWechselt: false });
       await get().refresh();
       notifyComplianceChanged();

@@ -487,6 +487,37 @@ test.describe("Player", () => {
     await expect(page.getByTestId("yt-iframe")).toHaveCount(0);
   });
 
+  test("Eine verspätete ältere Antwort hebt „Nur lokal“ nicht wieder auf", async ({
+    page,
+  }) => {
+    await setup(page);
+    await pickMeeting(page, YT_MEETING_ID);
+    await expect(page.getByTestId("yt-play")).toBeEnabled();
+    const profil = await page.evaluate(async () => {
+      const w = window as any;
+      const echt = w.__TAURI_INTERNALS__.invoke;
+      let spaet: (() => void) | null = null;
+      w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any, o: any) => {
+        if (cmd !== "get_app_settings" || spaet) return echt(cmd, args, o);
+        // Alter Stand, die Antwort kommt erst nach der neueren.
+        const alt = structuredClone(await echt(cmd, args, o));
+        return new Promise((r) => (spaet = () => r(alt)));
+      };
+      const pfad = "/src/stores/settingsStore.ts";
+      const { useSettingsStore } = await import(pfad);
+      const store = useSettingsStore.getState;
+      const alteLesung = store().refreshSettings();
+      while (!spaet) await new Promise((r) => setTimeout(r, 5));
+      w.__settings.compliance_profile = "local_only";
+      await store().refreshSettings();
+      (spaet as () => void)();
+      await alteLesung;
+      return store().settings.compliance_profile;
+    });
+    expect(profil).toBe("local_only");
+    await expect(page.getByTestId("yt-play")).toBeDisabled();
+  });
+
   test("ein Klick auf ein Transkript-Segment ruft seekTo des Players", async ({
     page,
   }) => {
