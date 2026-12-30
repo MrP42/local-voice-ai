@@ -72,13 +72,52 @@ pub struct SyncStatus {
     /// Ein Übergang ist angehalten (z. B. Sicherung nicht lesbar, lva#400 U11).
     #[serde(default)]
     pub uebergang_fehler: Option<String>,
-    /// Unklare Löschungen als Schlüssel Sammlung/Kennung.
+    /// Unklare Löschungen: Schlüssel Sammlung/Kennung, die gezeigte Kontorevision und,
+    /// soweit lesbar, der Titel. Beide Entscheidungen binden an diese Revision.
     #[serde(default)]
-    pub zur_entscheidung: Vec<String>,
+    pub zur_entscheidung: Vec<Entscheidung>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, specta::Type, PartialEq)]
+pub struct Entscheidung {
+    pub schluessel: String,
+    /// Kontorevision, über die entschieden wird.
+    pub revision: i64,
+    /// Titel aus dem entschlüsselten Abruf dieses Kontos; nur im Speicher.
+    pub titel: Option<String>,
+}
+
+/// Titel je Eintrag, an Konto und Revision gebunden (lva#1312). Nur im Speicher.
+#[derive(Default)]
+struct Titelstand {
+    konto: String,
+    eintraege: BTreeMap<String, (i64, Option<String>)>,
+}
+
+/// Die Liste zur Entscheidung aus dem Ledger. Ein Titel gilt nur für dasselbe Konto
+/// und dieselbe Revision.
+fn entscheidungen(led: &Ledger, titel: &Titelstand) -> Vec<Entscheidung> {
+    led.zur_entscheidung
+        .iter()
+        .filter_map(|k| {
+            let revision = led.angezeigte_revision(k)?;
+            let titel = (led.konto.as_deref() == Some(titel.konto.as_str()))
+                .then(|| titel.eintraege.get(k))
+                .flatten()
+                .filter(|(r, _)| *r == revision)
+                .and_then(|(_, t)| t.clone());
+            Some(Entscheidung {
+                schluessel: k.clone(),
+                revision,
+                titel,
+            })
+        })
+        .collect()
 }
 
 pub struct SyncEngine {
     status: Mutex<SyncStatus>,
+    titel: Mutex<Titelstand>,
     run_lock: tokio::sync::Mutex<()>,
     notify: Notify,
     /// Wartezeiten fehlgeschlagener Dateien beim nächsten Lauf verwerfen: beim
@@ -91,6 +130,7 @@ impl Default for SyncEngine {
     fn default() -> Self {
         Self {
             status: Mutex::new(SyncStatus::default()),
+            titel: Mutex::new(Titelstand::default()),
             run_lock: tokio::sync::Mutex::new(()),
             notify: Notify::new(),
             retry_files: std::sync::atomic::AtomicBool::new(true),
@@ -196,10 +236,25 @@ impl SyncEngine {
         self.set_status(|s| s.running = true);
         let _ = app.emit(EVENT_STATUS, self.status());
         let result = cycle(app, &cfg).await;
-        let entscheidungen = ledger::load(app).zur_entscheidung;
+        let liste = {
+            let kennung = super::uebernahme_kern::konto_kennung(cfg.user_id, &cfg.url);
+            let mut titel = self.titel.lock().unwrap_or_else(|e| e.into_inner());
+            if titel.konto != kennung {
+                *titel = Titelstand {
+                    konto: kennung,
+                    ..Default::default()
+                };
+            }
+            if let Ok(outcome) = &result {
+                titel.eintraege.extend(outcome.titel.clone());
+            }
+            let led = ledger::load(app);
+            titel.eintraege.retain(|k, _| led.zur_entscheidung.contains(k));
+            entscheidungen(&led, &titel)
+        };
         self.set_status(|s| {
             s.running = false;
-            s.zur_entscheidung = entscheidungen.into_iter().collect();
+            s.zur_entscheidung = liste;
             s.connected = true;
             s.user_email = Some(cfg.user_email.clone());
             s.device_name = Some(cfg.device_name.clone());
@@ -305,6 +360,8 @@ struct Outcome {
     removed: Vec<String>,
     /// Nur lokal markierte Seiten/Bücher, die im Konto aufgetaucht sind (lva#400 U5).
     kollisionen: std::collections::BTreeSet<String>,
+    /// Titel der Einträge zur Entscheidung aus diesem Lauf (Revision, Titel).
+    titel: BTreeMap<String, (i64, Option<String>)>,
 }
 
 /// Sammlungen, deren lokale Löschung als Grabstein zum Hub geht.
@@ -655,9 +712,12 @@ async fn cycle(app: &AppHandle, cfg: &SyncConfig) -> Result<Outcome, HubError> {
         mut warning,
         removed,
         kollisionen,
+        titel,
     } = stand;
     if key_mismatch {
-        return Ok(finish(app, led, changed, pending, true, warning, removed));
+        let mut outcome = finish(app, led, changed, pending, true, warning, removed);
+        outcome.titel = titel;
+        return Ok(outcome);
     }
     {
         let _guard = crate::library::sync_lock();
@@ -816,6 +876,7 @@ async fn cycle(app: &AppHandle, cfg: &SyncConfig) -> Result<Outcome, HubError> {
     }
     let mut outcome = finish(app, led, changed, pending, key_mismatch, warning, removed);
     outcome.kollisionen = kollisionen;
+    outcome.titel = titel;
     Ok(outcome)
 }
 
@@ -888,6 +949,19 @@ struct Stand {
     warning: Option<String>,
     removed: Vec<String>,
     kollisionen: BTreeSet<String>,
+    /// Einträge zur Entscheidung: Kontorevision und, wenn lesbar, Titel (nur im
+    /// Speicher, nie im Log; lva#1312).
+    titel: BTreeMap<String, (i64, Option<String>)>,
+}
+
+/// Anzeigename eines Eintrags zur Entscheidung, soweit der Inhalt ihn trägt.
+fn titel_von(collection: &str, wert: &serde_json::Value) -> Option<String> {
+    let text = match collection {
+        "book_file" => wert["path"].as_str(),
+        _ => wert["title"].as_str(),
+    }?;
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.chars().take(120).collect())
 }
 
 async fn abgleichen(
@@ -1015,11 +1089,14 @@ async fn abgleichen(
         {
             continue;
         }
+        // Nach einer Konfliktantwort geht „Löschen senden“ gegen die Revision, die
+        // die Person gesehen hat, nicht erneut gegen die alte Löschbasis.
+        let base_revision = led.kontostand.get(&k).copied().unwrap_or(e.revision);
         to_push.push((
             PushObject {
                 collection: c,
                 object_id: id,
-                base_revision: e.revision,
+                base_revision,
                 payload: String::new(),
                 key_id: my_key_id.clone(),
                 deleted: true,
@@ -1039,6 +1116,19 @@ async fn abgleichen(
         .filter(|(o, _)| o.deleted && o.collection == books::COLLECTION_BOOK)
         .map(|(o, _)| o.object_id.clone())
         .collect();
+    // Fehlt einem abgemeldeten Buch die bestätigte Löschung und geht in diesem Lauf
+    // auch kein Grabstein für es hinaus (keine Buchbasis, Löschbremse, offene
+    // Entscheidung), steht noch nicht fest, ob das Konto es lebendig hält. Seine
+    // Kinder warten dann auf eine eigene Entscheidung statt vor dem Abruf zu gehen.
+    let (abhaengig, warten): (Vec<_>, Vec<_>) = abhaengig.into_iter().partition(|(o, _)| {
+        let k = ledger::key(&o.collection, &o.object_id);
+        led.senden.contains(&k)
+            || !ohne_buchbasis(abmeldungen, ruhend, led, &buchgraeber, &o.collection, &o.object_id)
+    });
+    for (o, _) in warten {
+        led.zur_entscheidung
+            .insert(ledger::key(&o.collection, &o.object_id));
+    }
     if !buchgraeber.is_empty() || !led.rueckkehr.is_empty() {
         for (o, _) in &abhaengig {
             led.gehalten
@@ -1061,7 +1151,7 @@ async fn abgleichen(
                     break;
                 }
                 NachBuchgrab::Vergessen => {
-                    gegenrevision(hub, cfg, key, led, abmeldungen).await?;
+                    gegenrevision(hub, cfg, key, led, abmeldungen, &mut stand.titel).await?;
                     stand.pending += led.gehalten.len() as u32;
                     break;
                 }
@@ -1144,8 +1234,14 @@ async fn abgleichen(
                                 && (led.gehalten.contains(&k) || led.senden.contains(&k))
                             {
                                 // Eine neue Bearbeitung seit der Löschbasis braucht eine
-                                // eigene Entscheidung. Keine Löschung auf neuer Basis.
+                                // eigene Entscheidung. Keine Löschung auf neuer Basis; die
+                                // Entscheidung bindet an die neue Kontorevision.
                                 led.senden.remove(&k);
+                                led.kontostand.insert(k.clone(), remote.revision);
+                                let titel = decrypt(key, cfg, &remote)
+                                    .ok()
+                                    .and_then(|v| titel_von(&remote.collection, &v));
+                                stand.titel.insert(k.clone(), (remote.revision, titel));
                                 led.zur_entscheidung.insert(k);
                                 continue;
                             }
@@ -1280,6 +1376,35 @@ async fn abgleichen(
             if led.zur_entscheidung.contains(&k) {
                 continue;
             }
+            // „Behalten“ galt einer bestimmten Kontorevision. Eine andere (neuere
+            // Fassung oder ein inzwischen eingetroffener Grabstein) wird nicht von
+            // selbst angewendet: kein Austragen einer lokal wieder angelegten Fassung.
+            if let Some(&gesehen) = led.behalten_rev.get(&k) {
+                if remote.revision != gesehen {
+                    let deleted = remote.deleted;
+                    led.set(
+                        &remote.collection,
+                        &remote.object_id,
+                        Entry {
+                            revision: remote.revision,
+                            hash: if deleted {
+                                String::new()
+                            } else {
+                                remote_hash(key, cfg, remote)
+                            },
+                            deleted,
+                        },
+                    );
+                    if !deleted {
+                        let titel = decrypt(key, cfg, remote)
+                            .ok()
+                            .and_then(|v| titel_von(&remote.collection, &v));
+                        stand.titel.insert(k.clone(), (remote.revision, titel));
+                        led.zur_entscheidung.insert(k);
+                    }
+                    continue;
+                }
+            }
             if led.gehalten.contains(&k) || led.senden.contains(&k) {
                 // Ein zweites Gerät kann die Löschung schon bestätigt haben.
                 // Nur die Bestätigung verbuchen, niemals lokale Inhalte löschen.
@@ -1351,6 +1476,10 @@ async fn abgleichen(
                         deleted: false,
                     },
                 );
+                let titel = decrypt(key, cfg, remote)
+                    .ok()
+                    .and_then(|v| titel_von(&remote.collection, &v));
+                stand.titel.insert(k.clone(), (remote.revision, titel));
                 led.zur_entscheidung.insert(k);
                 continue;
             }
@@ -1396,6 +1525,7 @@ fn finish(
         warning,
         removed,
         kollisionen: Default::default(),
+        titel: Default::default(),
     }
 }
 
@@ -1689,10 +1819,36 @@ fn nennt(a: &crate::library_layout::Abmeldung, c: &str, id: &str) -> bool {
     }
 }
 
+/// Kind eines abgemeldeten Buchs, dessen Löschung weder bestätigt ist noch in diesem
+/// Lauf als Grabstein hinausgeht (lva#1312 Codex 3). Bücher mit Gegenrevision ordnet
+/// [`gegenrevision`] zu.
+fn ohne_buchbasis(
+    abmeldungen: &Abmeldungen,
+    ruhend: &BTreeSet<String>,
+    led: &Ledger,
+    buchgraeber: &[String],
+    c: &str,
+    id: &str,
+) -> bool {
+    abmeldungen.values().any(|a| {
+        nennt(a, c, id)
+            && !ruhend.contains(&a.buch)
+            && !led.rueckkehr.contains(&a.buch)
+            && !buchgraeber.contains(&a.buch)
+            && led
+                .get(books::COLLECTION_BOOK, &a.buch)
+                .is_none_or(|e| !e.deleted)
+    })
+}
+
+/// `unlesbar`: Im Konto liegt mindestens ein lebendiges Buch, dessen Inhalt dieses
+/// Gerät nicht lesen kann. Seine Seitenliste ist unbekannt, eine Seite gilt dann nie
+/// als belegt lose (lva#1312 Codex 2).
 fn zuordnen(
     led: &Ledger,
     abmeldungen: &Abmeldungen,
     seiten: &BTreeMap<String, BTreeSet<String>>,
+    unlesbar: bool,
     k: &str,
     wert: Option<&serde_json::Value>,
 ) -> Zuordnung {
@@ -1741,6 +1897,9 @@ fn zuordnen(
     }
     let zurueck = buecher.iter().any(|b| led.rueckkehr.contains(*b));
     let andere = buecher.iter().any(|b| !led.rueckkehr.contains(*b));
+    if unlesbar && !zurueck && bezug.is_some_and(gueltige_seite) {
+        return Zuordnung::Unklar;
+    }
     match (zurueck, andere) {
         (true, false) => Zuordnung::Zurueck,
         (false, true) => Zuordnung::Andere,
@@ -1764,10 +1923,12 @@ async fn gegenrevision(
     key: &[u8; crypto::KEY_LEN],
     led: &mut Ledger,
     abmeldungen: &Abmeldungen,
+    titel: &mut BTreeMap<String, (i64, Option<String>)>,
 ) -> Result<(), HubError> {
     let mut werte = BTreeMap::new();
     let key_id = crypto::key_id(key);
     let mut seiten: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut unlesbar = false;
     let mut seit = 0;
     for n in 1..=PULL_MAX_PAGES {
         let page = hub.pull(seit).await?;
@@ -1776,10 +1937,12 @@ async fn gegenrevision(
             if remote.deleted || (remote.collection != "book" && !led.gehalten.contains(&k)) {
                 continue;
             }
-            if remote.key_id != key_id {
-                continue;
-            }
-            let Ok(wert) = decrypt(key, cfg, &remote) else {
+            let wert = (remote.key_id == key_id)
+                .then(|| decrypt(key, cfg, &remote).ok())
+                .flatten();
+            let Some(wert) = wert else {
+                // Ein lebendiges Buch ohne lesbare Seitenliste: keine Seite ist belegt lose.
+                unlesbar |= remote.collection == "book";
                 continue;
             };
             if remote.collection == "book" {
@@ -1798,7 +1961,7 @@ async fn gegenrevision(
             }
         }
         if !page.more {
-            gegenrevision_vorbereiten(led, abmeldungen, &seiten, &werte);
+            gegenrevision_vorbereiten(led, abmeldungen, &seiten, unlesbar, &werte, titel);
             return hub.speichern(led);
         }
         if page.cursor <= seit || n == PULL_MAX_PAGES {
@@ -1817,13 +1980,15 @@ fn gegenrevision_vorbereiten(
     led: &mut Ledger,
     abmeldungen: &Abmeldungen,
     seiten: &BTreeMap<String, BTreeSet<String>>,
+    unlesbar: bool,
     werte: &BTreeMap<String, serde_json::Value>,
+    titel: &mut BTreeMap<String, (i64, Option<String>)>,
 ) {
     for k in led.gehalten.clone() {
         if led.senden.contains(&k) || led.zur_entscheidung.contains(&k) {
             continue;
         }
-        match zuordnen(led, abmeldungen, seiten, &k, werte.get(&k)) {
+        match zuordnen(led, abmeldungen, seiten, unlesbar, &k, werte.get(&k)) {
             Zuordnung::Zurueck => {
                 led.objects.remove(&k);
                 led.gehalten.remove(&k);
@@ -1831,6 +1996,11 @@ fn gegenrevision_vorbereiten(
             }
             Zuordnung::Andere => {}
             Zuordnung::Unklar => {
+                if let Some(e) = led.objects.get(&k) {
+                    let c = k.split_once('/').map_or("", |(c, _)| c);
+                    let t = werte.get(&k).and_then(|v| titel_von(c, v));
+                    titel.insert(k.clone(), (e.revision, t));
+                }
                 led.zur_entscheidung.insert(k);
             }
         }
@@ -2627,7 +2797,14 @@ mod ruhend_tests {
                 serde_json::json!({"key":"tts.bookmarks.page_1"}),
             ),
         ]);
-        gegenrevision_vorbereiten(&mut led, &Default::default(), &seiten, &werte);
+        gegenrevision_vorbereiten(
+            &mut led,
+            &Default::default(),
+            &seiten,
+            false,
+            &werte,
+            &mut Default::default(),
+        );
         for (o, _) in &abhaengig {
             assert!(
                 led.get(&o.collection, &o.object_id).is_none(),

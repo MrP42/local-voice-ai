@@ -70,6 +70,14 @@ pub struct Ledger {
     /// Ein ausdrücklich freigegebener Abruf darf die Abmeldung einmal übergehen.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub behalten: BTreeSet<String>,
+    /// Die Kontorevision, an die „Behalten“ gebunden ist. Bringt der Abruf eine andere
+    /// Revision (neuere Fassung oder Grabstein), wird sie nicht von selbst angewendet.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub behalten_rev: BTreeMap<String, i64>,
+    /// Neuere Kontorevision eines Eintrags zur Entscheidung (Konfliktantwort). Die
+    /// Löschbasis in `objects` bleibt; „Löschen senden“ geht gegen diese Revision.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub kontostand: BTreeMap<String, i64>,
 }
 
 /// 1: iPhone-Buchkennungen `book_<ms>_<hex>` wurden bis 0.23.5 übersprungen.
@@ -108,15 +116,40 @@ impl Ledger {
         self.gehalten.remove(&k);
         self.senden.remove(&k);
         self.behalten.remove(&k);
+        self.behalten_rev.remove(&k);
+        self.kontostand.remove(&k);
         self.zur_entscheidung.remove(&k);
         self.objects.insert(k, entry);
     }
 
-    pub fn entscheiden(&mut self, schluessel: &str, senden: bool) -> Result<(), String> {
-        if !self.zur_entscheidung.contains(schluessel)
-            || self.objects.get(schluessel).is_none_or(|e| e.deleted)
-        {
+    /// Die Kontorevision, die ein Eintrag zur Entscheidung zeigt: die neuere aus einer
+    /// Konfliktantwort, sonst die Löschbasis.
+    pub fn angezeigte_revision(&self, schluessel: &str) -> Option<i64> {
+        if !self.zur_entscheidung.contains(schluessel) {
+            return None;
+        }
+        let basis = self.objects.get(schluessel).filter(|e| !e.deleted)?;
+        Some(
+            self.kontostand
+                .get(schluessel)
+                .copied()
+                .unwrap_or(basis.revision),
+        )
+    }
+
+    /// Eine Entscheidung gilt nur für die Revision, die die Person gesehen hat. Ein
+    /// offener Dialog trifft so keine Entscheidung über eine inzwischen andere Fassung.
+    pub fn entscheiden(
+        &mut self,
+        schluessel: &str,
+        revision: i64,
+        senden: bool,
+    ) -> Result<(), String> {
+        let Some(gezeigt) = self.angezeigte_revision(schluessel) else {
             return Err("Diese Löschung steht nicht zur Entscheidung.".into());
+        };
+        if gezeigt != revision {
+            return Err("Die Fassung im Konto hat sich geändert. Bitte neu entscheiden.".into());
         }
         self.zur_entscheidung.remove(schluessel);
         self.dead.remove(schluessel);
@@ -124,7 +157,9 @@ impl Ledger {
             self.senden.insert(schluessel.to_string());
         } else {
             self.gehalten.remove(schluessel);
+            self.kontostand.remove(schluessel);
             self.behalten.insert(schluessel.to_string());
+            self.behalten_rev.insert(schluessel.to_string(), revision);
             self.objects.remove(schluessel);
             self.nachholen.insert("*gegenrevision".into());
         }
