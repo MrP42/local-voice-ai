@@ -12,9 +12,7 @@ fn uebergeben() {
     #[cfg(not(lva_sonde = "kontrolle"))]
     let zweites = freigabe.uebergabe(&ziel, &quellen);
     #[cfg(lva_sonde = "kontrolle")]
-    let zweites = auftrag_uebergang(&ziel)
-        .freigabe
-        .uebergabe(&ziel, &quellen);
+    let zweites = auftrag_uebergang(&ziel).freigabe.uebergabe(&ziel, &quellen);
 }
 
 #[cfg(lva_sonde = "kontrolle")]
