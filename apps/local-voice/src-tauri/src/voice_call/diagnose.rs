@@ -279,6 +279,27 @@ mod tests {
         assert_eq!(versandziel("ziel-c"), None);
     }
 
+    #[tokio::test]
+    async fn versandziel_je_durchgang_auch_nach_dem_ende() {
+        let mut p = crate::settings::get_default_settings()
+            .post_process_providers
+            .remove(0);
+        for (id, art) in [("ziel-d~1", "claude_cli"), ("ziel-d~2", "codex_cli")] {
+            p.id = art.to_owned();
+            let p = p.clone();
+            let ergebnis = beobachten(id, async move {
+                versand(&p);
+                Err("cli_limit_reached:".to_owned())
+            })
+            .await;
+            assert!(ergebnis.is_err());
+        }
+        ende("ziel-d");
+        assert_eq!(versandziel("ziel-d~1").as_deref(), Some("claude_cli"));
+        assert_eq!(versandziel("ziel-d~2").as_deref(), Some("codex_cli"));
+        assert_eq!(versandziel("ziel-d"), None);
+    }
+
     #[test]
     fn versandziele_bleiben_begrenzt() {
         let mut ziele = Versandziele::new();
