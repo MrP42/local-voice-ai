@@ -953,6 +953,7 @@ async fn sql_buchscan_und_uebergabe_beide_reihenfolgen() {
 async fn netzstimme_bestand_und_zuordnung_zwischen_zwei_anfragen() {
     use super::versandschutz::{Nachweis, TESTBESTAND};
     use crate::managers::tts::providers::{
+        openai_speech::TESTSERVER_IM_NETZ,
         test_http::{speech_reply, FakeServer},
         CancelToken, OpenAiSpeechConfig, OpenAiSpeechProvider, SynthesisOptions, TtsProvider,
     };
@@ -968,7 +969,7 @@ async fn netzstimme_bestand_und_zuordnung_zwischen_zwei_anfragen() {
     });
     let opts = SynthesisOptions::default();
     let cancel = CancelToken::detached();
-    let senden = || provider.synthesize("Beleg", &opts, &cancel);
+    let senden = || TESTSERVER_IM_NETZ.scope((), provider.synthesize("Beleg", &opts, &cancel));
     let (seite, _) = super::zustand::Seitenbindung::test(Klasse::Internal);
     let nachweis = seite.nachweis();
     TESTBESTAND
@@ -979,6 +980,10 @@ async fn netzstimme_bestand_und_zuordnung_zwischen_zwei_anfragen() {
             assert!(nachweis.mit(senden()).await.is_err());
             assert!(Nachweis::ohne().mit(senden()).await.is_err());
             assert_eq!(server.count("/v1/audio/speech"), 2);
+            // Derselbe Server auf dem eigenen Rechner ist keine Netzstimme.
+            let lokal = provider.synthesize("Beleg", &opts, &cancel);
+            Nachweis::ohne().mit(lokal).await.unwrap();
+            assert_eq!(server.count("/v1/audio/speech"), 3);
         })
         .await;
 }
@@ -987,6 +992,7 @@ async fn netzstimme_bestand_und_zuordnung_zwischen_zwei_anfragen() {
 async fn netzstimme_uebergabe_blockiert_zuordnung_nur_bis_zum_header() {
     use super::versandschutz::{TESTBESTAND, TESTPAUSE};
     use crate::managers::tts::providers::{
+        openai_speech::TESTSERVER_IM_NETZ,
         test_http::{FakeServer, Reply, StreamEnd},
         AudioEncoding, CancelToken, OpenAiSpeechConfig, OpenAiSpeechProvider, SynthesisOptions,
         TtsProvider,
@@ -1018,7 +1024,7 @@ async fn netzstimme_uebergabe_blockiert_zuordnung_nur_bis_zum_header() {
         (d.clone(), e._dir.path().to_owned()),
         TESTPAUSE.scope(
             (2, erreicht.clone(), weiter.clone()),
-            provider.synthesize("Beleg", &opts, &cancel),
+            TESTSERVER_IM_NETZ.scope((), provider.synthesize("Beleg", &opts, &cancel)),
         ),
     );
     let zuordnung = async {

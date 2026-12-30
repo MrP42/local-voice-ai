@@ -154,12 +154,21 @@ struct Parsed {
     loopback: bool,
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    /// Der Testserver auf Loopback steht für einen Dienst im Netz.
+    pub(crate) static TESTSERVER_IM_NETZ: ();
+}
+
 /// Hält die Projektsperre bis zur Übergabe an den Transport. Ein Sprachserver
 /// auf diesem Rechner ist keine Netzstimme und bleibt frei.
 pub(super) async fn netzschutz(
     basis_url: &str,
 ) -> Result<Option<tokio::sync::RwLockReadGuard<'static, ()>>, TtsError> {
-    if is_loopback_url(basis_url) {
+    let lokal = is_loopback_url(basis_url);
+    #[cfg(test)]
+    let lokal = lokal && TESTSERVER_IM_NETZ.try_with(|_| ()).is_err();
+    if lokal {
         return Ok(None);
     }
     crate::projekte::versandschutz::Nachweis::auftrag()
