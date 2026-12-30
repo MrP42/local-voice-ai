@@ -284,12 +284,7 @@ pub fn decode_media_to_wav(input: &Path, out_wav: &Path, sample_rate: u32) -> Re
         format!("ffmpeg nicht gefunden ({e}) — Installation z. B.: winget install ffmpeg")
     })?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let tail: String = stderr.lines().rev().take(3).collect::<Vec<_>>().join(" | ");
-        return Err(format!(
-            "ffmpeg konnte {} nicht dekodieren: {tail}",
-            input.display()
-        ));
+        return Err(NICHT_DEKODIERT.into());
     }
     if !out_wav.exists() {
         return Err("ffmpeg lieferte keine Ausgabedatei".into());
@@ -299,6 +294,8 @@ pub fn decode_media_to_wav(input: &Path, out_wav: &Path, sample_rate: u32) -> Re
 
 /// Fehlertext, wenn eine Dekodierung vom Nutzer abgebrochen wurde (P8a).
 pub const DECODE_CANCELLED: &str = "decode_cancelled";
+/// Ohne Pfad und ohne die Ausgabe von ffmpeg (sie nennt ihn): der Text landet im Protokoll.
+const NICHT_DEKODIERT: &str = "ffmpeg konnte die Datei nicht dekodieren";
 
 /// Wie ein abbrechbarer Kindprozess endete.
 #[derive(Debug, PartialEq, Eq)]
@@ -307,6 +304,8 @@ pub enum ChildEnd {
     Finished {
         success: bool,
         /// Die letzten Zeilen der Fehlerausgabe (hoechstens ~4 KB gelesen).
+        /// Kann den Pfad der Datei enthalten: nie weitergeben oder protokollieren.
+        #[cfg_attr(not(test), allow(dead_code))]
         stderr_tail: String,
     },
     /// `cancel` wurde gesetzt: der Prozess wurde beendet (nie gestartet, wenn
@@ -460,21 +459,7 @@ pub fn decode_media_range_to_wav_cancellable(
             let _ = std::fs::remove_file(out_wav);
             Err(DECODE_CANCELLED.to_string())
         }
-        ChildEnd::Finished {
-            success: false,
-            stderr_tail,
-        } => {
-            let tail: String = stderr_tail
-                .lines()
-                .rev()
-                .take(3)
-                .collect::<Vec<_>>()
-                .join(" | ");
-            Err(format!(
-                "ffmpeg konnte {} nicht dekodieren: {tail}",
-                input.display()
-            ))
-        }
+        ChildEnd::Finished { success: false, .. } => Err(NICHT_DEKODIERT.into()),
         ChildEnd::Finished { success: true, .. } => {
             if out_wav.exists() {
                 Ok(())
@@ -837,5 +822,10 @@ mod tests {
         let err = decode_media_to_wav_cancellable(&junk, &dir.path().join("x.wav"), 16_000, &go)
             .unwrap_err();
         assert!(err.contains("nicht dekodieren"), "{err}");
+        // Der Text landet im Protokoll: kein Name, kein Ordner, keine Ausgabe von ffmpeg.
+        assert!(!err.contains("kaputt"), "{err}");
+        assert!(!err.contains(dir.path().to_str().unwrap()), "{err}");
+        let err = decode_media_to_wav(&junk, &dir.path().join("y.wav"), 16_000).unwrap_err();
+        assert!(!err.contains("kaputt"), "{err}");
     }
 }

@@ -70,7 +70,7 @@ impl ImportControl for AppImport {
             .to_string();
         // Keine Einwilligung hinterlegt: sie wurde nicht erfragt (siehe `import`).
         let imported = if queue::is_subtitle(&req.path) {
-            let id = import_subtitle_file_into(&store, &req.title, &req.path, None, None)?;
+            let id = import_subtitle_file_into(&store, &req.title, &req.path, None, None, None)?;
             indexer::submit(&self.app, IndexJob::Meeting(id.clone()));
             Imported {
                 meeting_id: id,

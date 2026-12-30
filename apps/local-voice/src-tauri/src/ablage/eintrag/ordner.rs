@@ -49,6 +49,15 @@ pub struct Ordner {
     eltern: Option<Arc<Ordner>>,
 }
 
+/// Ergebnis von [`Ordner::loeschen`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Loeschung {
+    Geloescht,
+    NichtDa,
+    /// Unter dem Namen liegt etwas anderes; es bleibt unberührt.
+    Anders,
+}
+
 /// Ein einzelner, gewöhnlicher Name (nicht leer, kein `.`/`..`, kein Trenner, Laufwerk oder Präfix; unter
 /// Windows außerdem kein Datenstrom `:` und kein abschließender Punkt oder Leerzeichen).
 fn schlicht(name: &OsStr) -> bool {
@@ -211,11 +220,41 @@ impl Ordner {
             sys::hochstufen_in(&self.sys, e, &pfad, name, art)
         })
     }
+
+    /// Sind beide derselbe Ordner? Am Handle, nicht am Pfad.
+    pub fn gleich(&self, anderer: &Ordner) -> io::Result<bool> {
+        let id = |o: &Ordner| super::datei_id(o.sys.datei(), &o.pfad);
+        Ok(id(self)? == id(anderer)?)
+    }
+
+    /// Legt die Datei `name` in diesem Ordner neu an. Gibt es dort schon etwas, ist das ein Fehler.
+    pub fn anlegen(&self, name: &OsStr) -> Result<fs::File, OeffnenFehler> {
+        if !schlicht(name) {
+            return Err(umweg());
+        }
+        sys::anlegen(&self.sys, &self.pfad.join(name), name)
+    }
+
+    /// Löscht `name` in diesem Ordner, aber nur die Datei mit dieser [`super::bleibende_kennung`].
+    /// Windows löscht über das geprüfte Handle. Unix kennt das nicht: die Datei zieht zuerst in einen
+    /// eigenen, nur für uns lesbaren Unterordner um und wird erst dort geprüft und gelöscht. Was jemand im
+    /// letzten Moment unter dem Namen abgelegt hat, kommt so unversehrt zurück.
+    pub fn loeschen(&self, name: &OsStr, kennung: &str) -> Result<Loeschung, OeffnenFehler> {
+        if !schlicht(name) {
+            return Err(umweg());
+        }
+        match sys::loeschen(&self.sys, &self.pfad.join(name), name, kennung) {
+            Err(OeffnenFehler::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
+                Ok(Loeschung::NichtDa)
+            }
+            r => r,
+        }
+    }
 }
 
 #[cfg(unix)]
 mod sys {
-    use super::{oeffnen_io, Eintrag, OeffnenArt, OeffnenFehler, Urteil};
+    use super::{oeffnen_io, Eintrag, Loeschung, OeffnenArt, OeffnenFehler, Urteil};
     use crate::ablage::eintrag::{Gattung, Roh};
     use std::ffi::{CStr, CString, OsStr, OsString};
     use std::fs;
@@ -445,11 +484,108 @@ mod sys {
             eins.try_clone()
         }
     }
+
+    pub fn anlegen(d: &Dir, _pfad: &Path, name: &OsStr) -> Result<fs::File, OeffnenFehler> {
+        let c = cstr(name.as_bytes())?;
+        let flags =
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: `c` ist NUL-terminiert und lebt über den Aufruf; `d.f` ist ein offener Ordner.
+        let fd = unsafe { libc::openat(d.f.as_raw_fd(), c.as_ptr(), flags, 0o600 as libc::c_uint) };
+        if fd < 0 {
+            return Err(OeffnenFehler::Io(io::Error::last_os_error()));
+        }
+        // SAFETY: frischer, gültiger Deskriptor, den sonst niemand besitzt.
+        Ok(unsafe { fs::File::from_raw_fd(fd) })
+    }
+
+    fn systemruf(r: libc::c_int) -> Result<(), OeffnenFehler> {
+        if r == 0 {
+            Ok(())
+        } else {
+            Err(OeffnenFehler::Io(io::Error::last_os_error()))
+        }
+    }
+
+    /// Ist `name` in `dirfd` die Datei mit dieser Kennung? `None`: dort liegt nichts.
+    fn ist(dirfd: RawFd, name: &CStr, kennung: &str) -> Result<Option<bool>, OeffnenFehler> {
+        match stat_at(dirfd, name) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(OeffnenFehler::Io(e)),
+            Ok(r) if r.gattung != Gattung::Datei => return Ok(Some(false)),
+            Ok(_) => {}
+        }
+        let art = OeffnenArt {
+            folgen: false,
+            teilen: 0,
+        };
+        let f = open_at(dirfd, name, datei_flags(art, true)).map_err(oeffnen_io)?;
+        let da = crate::ablage::eintrag::bleibende_kennung(&f).map_err(OeffnenFehler::Io)?;
+        Ok(Some(da == kennung))
+    }
+
+    pub fn loeschen(
+        d: &Dir,
+        pfad: &Path,
+        name: &OsStr,
+        kennung: &str,
+    ) -> Result<Loeschung, OeffnenFehler> {
+        let _ = pfad;
+        let c = cstr(name.as_bytes())?;
+        let weg = cstr(&[b".weg-", name.as_bytes()].concat())?;
+        let fd = d.f.as_raw_fd();
+        // Alle Zeiger unten sind NUL-terminiert und leben über den Aufruf, die Ordner sind offen.
+        // Der Unterordner kann von einem abgebrochenen Löschen noch da sein, samt Datei.
+        // SAFETY: siehe oben.
+        let r = systemruf(unsafe { libc::mkdirat(fd, weg.as_ptr(), 0o700) });
+        match r {
+            Err(OeffnenFehler::Io(e)) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            r => r?,
+        }
+        let w = open_at(fd, &weg, DIR_FLAGS | libc::O_NOFOLLOW).map_err(oeffnen_io)?;
+        let wfd = w.as_raw_fd();
+        let entfernen = || -> Result<Loeschung, OeffnenFehler> {
+            if ist(wfd, &c, kennung)?.is_none() {
+                match ist(fd, &c, kennung)? {
+                    None => return Ok(Loeschung::NichtDa),
+                    Some(false) => return Ok(Loeschung::Anders),
+                    Some(true) => {}
+                }
+                #[cfg(test)]
+                crate::ablage::eintrag::naht::vor_hochstufen(pfad);
+                // SAFETY: siehe oben.
+                systemruf(unsafe { libc::renameat(fd, c.as_ptr(), wfd, c.as_ptr()) })?;
+            }
+            let unsere = ist(wfd, &c, kennung)?.unwrap_or(false);
+            if !unsere {
+                // Ein Ordner kennt keine zweite Verknüpfung; umbenannt ersetzt er höchstens einen leeren.
+                if stat_at(wfd, &c).map_err(OeffnenFehler::Io)?.gattung == Gattung::Ordner {
+                    // SAFETY: siehe oben.
+                    systemruf(unsafe { libc::renameat(wfd, c.as_ptr(), fd, c.as_ptr()) })?;
+                    return Ok(Loeschung::Anders);
+                }
+                // Zurück an ihren Platz, ohne etwas zu überschreiben.
+                // SAFETY: siehe oben.
+                systemruf(unsafe { libc::linkat(wfd, c.as_ptr(), fd, c.as_ptr(), 0) })?;
+            }
+            // SAFETY: siehe oben.
+            systemruf(unsafe { libc::unlinkat(wfd, c.as_ptr(), 0) })?;
+            Ok(if unsere {
+                Loeschung::Geloescht
+            } else {
+                Loeschung::Anders
+            })
+        };
+        let ergebnis = entfernen();
+        // Nur wenn er leer ist.
+        // SAFETY: siehe oben.
+        unsafe { libc::unlinkat(fd, weg.as_ptr(), libc::AT_REMOVEDIR) };
+        ergebnis
+    }
 }
 
 #[cfg(windows)]
 mod sys {
-    use super::{oeffnen_io, umweg, Eintrag, OeffnenArt, OeffnenFehler};
+    use super::{oeffnen_io, umweg, Eintrag, Loeschung, OeffnenArt, OeffnenFehler};
     use crate::ablage::eintrag::system::{FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT};
     use crate::ablage::eintrag::{Gattung, Roh, ATTR_REPARSE_POINT, ATTR_VERZEICHNIS};
     use std::ffi::{c_void, OsStr, OsString};
@@ -462,16 +598,19 @@ mod sys {
     use std::path::Path;
     use windows::Win32::Foundation::{ERROR_NO_MORE_FILES, HANDLE};
     use windows::Win32::Storage::FileSystem::{
-        FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, GetFileInformationByHandleEx,
-        GetFinalPathNameByHandleW, FILE_ID_BOTH_DIR_INFO, FILE_NAME_NORMALIZED,
+        FileDispositionInfo, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo,
+        GetFileInformationByHandleEx, GetFinalPathNameByHandleW, SetFileInformationByHandle,
+        FILE_DISPOSITION_INFO, FILE_ID_BOTH_DIR_INFO, FILE_NAME_NORMALIZED,
     };
 
+    const DELETE: u32 = 0x0001_0000;
     const FILE_READ_ATTRIBUTES: u32 = 0x80;
     const FILE_LIST_DIRECTORY: u32 = 0x1;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     /// Lesen und Schreiben freigeben, NICHT löschen/umbenennen: ein gehaltener Ordner bleibt, wo er ist.
     const TEILEN_OHNE_LOESCHEN: u32 = 0x1 | 0x2;
     const TEILEN_ALLES: u32 = 0x1 | 0x2 | 0x4;
+    const TEILEN_LESEN: u32 = 0x1;
     /// 100-ns-Schritte zwischen 1601-01-01 und 1970-01-01.
     const FILETIME_BIS_1970: u64 = 116_444_736_000_000_000;
 
@@ -692,6 +831,55 @@ mod sys {
         art: OeffnenArt,
     ) -> io::Result<fs::File> {
         crate::ablage::eintrag::system::hochstufen(eins, pfad, art)
+    }
+
+    pub fn anlegen(d: &Dir, pfad: &Path, name: &OsStr) -> Result<fs::File, OeffnenFehler> {
+        // Solange geschrieben wird, darf niemand sonst schreiben, umbenennen oder ersetzen.
+        let f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(TEILEN_LESEN)
+            .open(pfad)
+            .map_err(oeffnen_io)?;
+        if endgueltig_von(&f).map_err(OeffnenFehler::Io)? != kind_pfad(&d.endgueltig, name) {
+            return Err(umweg());
+        }
+        Ok(f)
+    }
+
+    pub fn loeschen(
+        d: &Dir,
+        pfad: &Path,
+        name: &OsStr,
+        kennung: &str,
+    ) -> Result<Loeschung, OeffnenFehler> {
+        let roh = crate::ablage::eintrag::system::eins(pfad).map_err(oeffnen_io)?;
+        if roh.gattung != Gattung::Datei {
+            return Ok(Loeschung::Anders);
+        }
+        let f = fs::OpenOptions::new()
+            .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+            .share_mode(TEILEN_ALLES)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL)
+            .open(pfad)
+            .map_err(oeffnen_io)?;
+        if endgueltig_von(&f).map_err(OeffnenFehler::Io)? != kind_pfad(&d.endgueltig, name)
+            || crate::ablage::eintrag::bleibende_kennung(&f).map_err(OeffnenFehler::Io)? != kennung
+        {
+            return Ok(Loeschung::Anders);
+        }
+        let weg = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: gültiges Handle mit Löschrecht; `weg` ist ein lesbarer Puffer der angegebenen Größe.
+        unsafe {
+            SetFileInformationByHandle(
+                HANDLE(f.as_raw_handle()),
+                FileDispositionInfo,
+                std::ptr::addr_of!(weg).cast::<c_void>(),
+                std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+            )
+        }
+        .map_err(|e| OeffnenFehler::Io(crate::ablage::eintrag::system::win_io(e)))?;
+        Ok(Loeschung::Geloescht)
     }
 }
 

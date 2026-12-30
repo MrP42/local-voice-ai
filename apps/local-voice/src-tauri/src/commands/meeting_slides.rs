@@ -31,6 +31,7 @@ use tauri_specta::Event;
 
 use crate::commands::meetings::{require_managed, store_err};
 use crate::managers::llm::vision::{self as llm_vision, VisionPlan};
+use crate::managers::meetings::aufnahmequellen;
 use crate::managers::meetings::job::{self, JobGuard};
 use crate::managers::meetings::recorder::MeetingRecorderManager;
 use crate::managers::meetings::slides::ocr::{self, OcrBackend};
@@ -166,6 +167,14 @@ fn execute(
 ) {
     let handle = Arc::clone(job.handle());
     let outcome = catch_unwind(AssertUnwindSafe(|| {
+        // lva#1344: ffmpeg liest nur eine Kopie der App; sie bleibt, solange der Lauf sie braucht.
+        let video = aufnahmequellen::zugang(store, video, &|_, _| handle.is_stopped()).map_err(|_| {
+            if handle.is_stopped() {
+                SlideError::Cancelled
+            } else {
+                SlideError::VideoMissing
+            }
+        })?;
         // Texterkennung des Systems (D2); ohne sie laeuft die Erkennung ohne Folientext.
         let backend = ocr::default_backend(ocr::PREFERRED_LANGUAGES);
         let reader: Option<&dyn OcrBackend> = match &backend {
@@ -192,7 +201,7 @@ fn execute(
             &SlideRun {
                 store,
                 meeting_id,
-                video,
+                video: video.pfad(),
                 meeting_dir,
                 cfg,
                 ocr: reader,

@@ -9,11 +9,12 @@
 
 use std::sync::Arc;
 
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 use crate::managers::meetings::job::{self, JobProgress};
 use crate::managers::meetings::queue::ImportQueue;
 use crate::managers::meetings::recorder::MeetingRecorderManager;
+use crate::managers::meetings::store::MeetingStore;
 
 /// Stand aller laufenden Verarbeitungen. Die Oberflaeche fragt beim Oeffnen
 /// (Liste, Detail, Notizen, Protokoll) und haelt sich danach an
@@ -43,7 +44,13 @@ pub async fn meetings_job_resume(meeting_id: String) -> Result<(), String> {
 /// transkribierte Segmente bleiben; mehrfaches Stoppen ist harmlos.
 #[tauri::command]
 #[specta::specta]
-pub async fn meetings_job_stop(meeting_id: String) -> Result<(), String> {
+pub async fn meetings_job_stop(app: AppHandle, meeting_id: String) -> Result<(), String> {
+    // lva#1344: ein laufender Import bleibt auch dann gestoppt, wenn die App jetzt endet.
+    if let Some(store) = app.try_state::<Arc<MeetingStore>>() {
+        store
+            .queue_mark_stopping(&meeting_id)
+            .map_err(|e| format!("queue_remove_failed: {e}"))?;
+    }
     job::global().stop(&meeting_id).map_err(|e| e.to_string())
 }
 

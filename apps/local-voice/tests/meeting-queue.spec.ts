@@ -137,16 +137,19 @@ test("waehrend A transkribiert: zwei weitere Dateien in einem Zug -> wartend mit
       path: "C:/Audio/Datei A.m4a",
       consentConfirmed: true,
       targetMeetingId: null,
+      folderId: null,
     },
     {
       path: "C:/Audio/Datei B.m4a",
       consentConfirmed: true,
       targetMeetingId: null,
+      folderId: null,
     },
     {
       path: "C:/Audio/Datei C.m4a",
       consentConfirmed: true,
       targetMeetingId: null,
+      folderId: null,
     },
   ]);
   // A laeuft, B und C haben sofort ihre Besprechung mit Status "wartet".

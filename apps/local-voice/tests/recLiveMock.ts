@@ -294,6 +294,7 @@ export const installLiveMock = async (
             mic_audio_path: null,
             system_audio_path: null,
           };
+          if (args.folderId) w.__folderMap[id] = [args.folderId];
           w.__meetings = [created, ...w.__meetings];
           w.__queue.waiting.push(id);
           // Wie das Backend: die Besprechung gibt es sofort, der Verteiler beginnt kurz darauf.

@@ -49,6 +49,57 @@ pub type MsRange = (u64, Option<u64>);
 pub const STATUS_QUEUED: &str = "queued";
 pub const STATE_WAITING: &str = "waiting";
 pub const STATE_RUNNING: &str = "running";
+/// Laufend, vom Nutzer gestoppt. Nach aussen (`queue_rows`) gilt die Zeile noch als laufend.
+const STATE_STOPPING: &str = "stopping";
+
+/// Wohin eine neue Besprechung gehoert.
+#[derive(Clone, Copy, Debug)]
+pub enum Zuordnung<'a> {
+    Ohne,
+    Projekt(&'a str),
+    /// In dieselben Projekte wie diese Besprechung (angehaengte Teile).
+    Wie(&'a str),
+}
+
+pub(super) fn zuordnen_tx(
+    tx: &rusqlite::Connection,
+    id: &str,
+    zuordnung: Zuordnung,
+    now: i64,
+) -> Result<()> {
+    match zuordnung {
+        Zuordnung::Ohne => {}
+        Zuordnung::Projekt(projekt) => {
+            let neu = tx.execute(
+                "INSERT INTO meeting_folder_items (folder_id, meeting_id, added_at)
+                 SELECT id, ?2, ?3 FROM meeting_folders WHERE id = ?1 AND deleted_at IS NULL",
+                params![projekt, id, now],
+            )?;
+            if neu == 0 {
+                return Err(anyhow!("folder_not_found"));
+            }
+        }
+        Zuordnung::Wie(vorbild) => {
+            tx.execute(
+                "INSERT INTO meeting_folder_items (folder_id, meeting_id, added_at)
+                 SELECT folder_id, ?2, ?3 FROM meeting_folder_items WHERE meeting_id = ?1",
+                params![vorbild, id, now],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Was aus einer zurueckgestellten Datei wurde.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PutBack {
+    /// Sie wartet wieder; so viele Versuche zaehlen bisher.
+    Waiting(u32),
+    Cancelled,
+    Failed,
+    /// Sie steht nicht mehr in der Warteschlange.
+    Gone,
+}
 
 /// Eine Zeile der Warteschlange.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,7 +141,87 @@ pub enum CancelWaiting {
     NotWaiting,
 }
 
+/// Eine Aufnahme des Aufnahmen-Imports (lva#1344) mit allem, was ihr Gespraech von Anfang an hat.
+pub(super) struct ImportVorlage {
+    pub titel: String,
+    pub source_path: String,
+    pub started_at: i64,
+    pub projekt_id: Option<String>,
+    pub metadaten: Option<serde_json::Value>,
+}
+
 impl MeetingStore {
+    /// lva#1344: legt alle Gespraeche samt Warteschlangenzeile, Zeitpunkt, Projekt und (bei
+    /// `zusammen`) Vormerkung zum Anhaengen an das erste in EINER Transaktion an. Ein Fehler oder
+    /// Absturz hinterlaesst nichts; niemand sieht einen Teil ohne sein Ziel.
+    pub(super) fn queue_enqueue_all(
+        &self,
+        vorlagen: &[ImportVorlage],
+        consent_confirmed_at: i64,
+        zusammen: bool,
+        freigabe: &dyn Fn(&rusqlite::Connection) -> std::result::Result<(), String>,
+    ) -> Result<Vec<String>> {
+        let mut conn = self.get_connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        freigabe(&tx).map_err(|code| anyhow!(code))?;
+        let now = Utc::now().timestamp();
+        let seq: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM import_queue",
+            [],
+            |row| row.get(0),
+        )?;
+        let mut ids: Vec<String> = Vec::with_capacity(vorlagen.len());
+        for (i, v) in vorlagen.iter().enumerate() {
+            let id = Ulid::new().to_string();
+            tx.execute(
+                "INSERT INTO meetings (id, title, status, source, source_path,
+                     consent_confirmed_at, started_at, metadata_json, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, 'import', ?4, ?5, ?6, ?7, ?8, ?8)",
+                params![
+                    id,
+                    v.titel,
+                    STATUS_QUEUED,
+                    v.source_path,
+                    consent_confirmed_at,
+                    v.started_at,
+                    v.metadaten.as_ref().map(|m| m.to_string()),
+                    now
+                ],
+            )?;
+            tx.execute(
+                "INSERT INTO import_queue (meeting_id, seq, state, enqueued_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![id, seq + i as i64, STATE_WAITING, now],
+            )?;
+            // Die Kopie gehoert ab jetzt dem Gespraech. Jeden Inhalt gibt es nur einmal, auch wenn
+            // zwei Importe ihn gleichzeitig fuer neu hielten.
+            let uebernommen = tx.execute(
+                "UPDATE import_copies SET meeting_id = ?1, state = 'kept'
+                 WHERE path = ?2 AND state = 'writing'
+                   AND NOT EXISTS (SELECT 1 FROM import_deleted d WHERE d.sha256 = import_copies.sha256)
+                   AND NOT EXISTS (SELECT 1 FROM import_copies c
+                       WHERE c.sha256 = import_copies.sha256 AND c.meeting_id IS NOT NULL)",
+                params![id, v.source_path],
+            )?;
+            if uebernommen == 0 {
+                return Err(anyhow!("bestand_geaendert"));
+            }
+            if let Some(projekt) = &v.projekt_id {
+                zuordnen_tx(&tx, &id, Zuordnung::Projekt(projekt), now)?;
+            }
+            if let Some(ziel) = ids.first().filter(|_| zusammen) {
+                tx.execute(
+                    "INSERT INTO meeting_append_pending (meeting_id, target_id, position, created_at)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![id, ziel, i as i64, now],
+                )?;
+            }
+            ids.push(id);
+        }
+        tx.commit()?;
+        Ok(ids)
+    }
+
     /// Legt die Besprechung der Datei an (Status `queued`) und reiht sie hinten
     /// ein: beides in einer Transaktion. Bei einem Fehler (Platte voll, Datei
     /// gesperrt) entsteht weder das eine noch das andere.
@@ -99,6 +230,19 @@ impl MeetingStore {
         title: &str,
         source_path: &str,
         consent_confirmed_at: Option<i64>,
+    ) -> Result<Meeting> {
+        self.queue_enqueue_in(title, source_path, consent_confirmed_at, Zuordnung::Ohne)
+    }
+
+    /// Wie [`Self::queue_enqueue`], mit dem Projekt in derselben Transaktion: dessen
+    /// Datenschutz-Klasse gilt, bevor die Verarbeitung beginnen kann. Laesst es sich nicht
+    /// zuordnen, wird nichts eingereiht.
+    pub fn queue_enqueue_in(
+        &self,
+        title: &str,
+        source_path: &str,
+        consent_confirmed_at: Option<i64>,
+        zuordnung: Zuordnung,
     ) -> Result<Meeting> {
         let mut conn = self.get_connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -127,6 +271,7 @@ impl MeetingStore {
              VALUES (?1, ?2, ?3, ?4)",
             params![id, seq, STATE_WAITING, now],
         )?;
+        zuordnen_tx(&tx, &id, zuordnung, now)?;
         tx.commit()?;
         self.get_meeting(&id)?
             .ok_or_else(|| anyhow!("meeting_not_found"))
@@ -264,11 +409,11 @@ impl MeetingStore {
     pub fn queue_rows(&self) -> Result<Vec<QueueRow>> {
         let conn = self.get_connection()?;
         let mut stmt = conn.prepare(
-            "SELECT q.meeting_id, q.seq, q.state, q.enqueued_at, COALESCE(p.kind, 'meeting')
+            "SELECT q.meeting_id, q.seq, replace(q.state, 'stopping', 'running'), q.enqueued_at, COALESCE(p.kind, 'meeting')
              FROM import_queue q
              JOIN meetings m ON m.id = q.meeting_id AND m.deleted_at IS NULL
              LEFT JOIN import_part p ON p.meeting_id = q.meeting_id
-             ORDER BY (q.state = 'running') DESC, q.seq ASC, q.rowid ASC",
+             ORDER BY (q.state <> 'waiting') DESC, q.seq ASC, q.rowid ASC",
         )?;
         let rows = stmt
             .query_map([], |row| {
@@ -354,22 +499,60 @@ impl MeetingStore {
         Ok(true)
     }
 
-    /// laufend -> wartend (der Lauf konnte nicht beginnen, z. B. kein Speicher
-    /// fuer die zweite Engine): Besprechung wieder `queued`, Platz bleibt.
-    pub fn queue_mark_waiting(&self, meeting_id: &str) -> Result<()> {
+    /// laufend -> wartend (der Lauf konnte nicht beginnen, z. B. kein Speicher fuer die zweite
+    /// Engine): Besprechung wieder `queued`, Platz bleibt. Hat der Nutzer sie inzwischen
+    /// gestoppt, endet sie stattdessen. Mit `hoechstens` zaehlt der Versuch, auch ueber einen
+    /// Neustart hinweg; der letzte erlaubte endet mit einem Fehler.
+    pub fn queue_put_back(&self, meeting_id: &str, hoechstens: Option<u32>) -> Result<PutBack> {
         let mut conn = self.get_connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let zeile: Option<(String, u32)> = tx
+            .query_row(
+                "SELECT state, attempts FROM import_queue WHERE meeting_id = ?1",
+                params![meeting_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((state, attempts)) = zeile else {
+            return Ok(PutBack::Gone);
+        };
+        let attempts = attempts + u32::from(hoechstens.is_some());
+        let (ergebnis, status) = if state == STATE_STOPPING {
+            (PutBack::Cancelled, "cancelled")
+        } else if hoechstens.is_some_and(|n| attempts >= n) {
+            (PutBack::Failed, "failed")
+        } else {
+            (PutBack::Waiting(attempts), STATUS_QUEUED)
+        };
+        if let PutBack::Waiting(_) = ergebnis {
+            tx.execute(
+                "UPDATE import_queue SET state = ?2, attempts = ?3 WHERE meeting_id = ?1",
+                params![meeting_id, STATE_WAITING, attempts],
+            )?;
+        } else {
+            tx.execute(
+                "DELETE FROM import_queue WHERE meeting_id = ?1",
+                params![meeting_id],
+            )?;
+        }
         tx.execute(
-            "UPDATE import_queue SET state = ?2 WHERE meeting_id = ?1",
-            params![meeting_id, STATE_WAITING],
-        )?;
-        tx.execute(
-            "UPDATE meetings SET status = ?2, updated_at = ?3
-             WHERE id = ?1 AND deleted_at IS NULL AND status = 'processing'",
-            params![meeting_id, STATUS_QUEUED, Utc::now().timestamp()],
+            "UPDATE meetings SET status = ?2, updated_at = ?3,
+                 ended_at = CASE WHEN ?2 = 'cancelled' THEN ?3 ELSE ended_at END
+             WHERE id = ?1 AND deleted_at IS NULL AND status IN ('processing', 'queued')",
+            params![meeting_id, status, Utc::now().timestamp()],
         )?;
         tx.commit()?;
-        Ok(())
+        Ok(ergebnis)
+    }
+
+    /// Haelt fest, dass der Nutzer den laufenden Import gestoppt hat. Gilt auch nach einem
+    /// Absturz. `false`: er laeuft nicht.
+    pub fn queue_mark_stopping(&self, meeting_id: &str) -> Result<bool> {
+        let changed = self.get_connection()?.execute(
+            "UPDATE import_queue SET state = ?2 WHERE meeting_id = ?1 AND state IN (?2, ?3)",
+            params![meeting_id, STATE_STOPPING, STATE_RUNNING],
+        )?;
+        Ok(changed > 0)
     }
 
     /// Der Lauf ist zu Ende (fertig, gestoppt, gescheitert): die Zeile entfaellt.
@@ -458,6 +641,7 @@ impl MeetingStore {
     ///
     /// - lief ohne Audio (Dekodieren, vor dem ersten Block): wieder wartend;
     ///   `recover_orphans` sieht die Besprechung dann nicht als Waise.
+    /// - vom Nutzer gestoppt: `cancelled`, kein neuer Anlauf.
     /// - lief mit Audio (Transkription, Sprecher): Zeile weg, die
     ///   Wiederherstellung holt den Rest aus der WAV nach.
     ///
@@ -470,35 +654,38 @@ impl MeetingStore {
             dropped: self.queue_prune()?,
             ..QueueRecovery::default()
         };
-        let running: Vec<(String, bool)> = {
+        let running: Vec<(String, bool, bool)> = {
             let conn = self.get_connection()?;
             let mut stmt = conn.prepare(
                 "SELECT q.meeting_id,
-                        (m.mic_audio_path IS NOT NULL OR m.system_audio_path IS NOT NULL)
+                        (m.mic_audio_path IS NOT NULL OR m.system_audio_path IS NOT NULL),
+                        q.state = 'stopping'
                  FROM import_queue q JOIN meetings m ON m.id = q.meeting_id
-                 WHERE q.state = 'running' AND m.deleted_at IS NULL
+                 WHERE q.state IN ('running', 'stopping') AND m.deleted_at IS NULL
                  ORDER BY q.seq",
             )?;
             let rows = stmt
-                .query_map([], |row| Ok((row.get(0)?, row.get::<_, bool>(1)?)))?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             rows
         };
-        for (id, has_audio) in running {
+        for (id, has_audio, stopping) in running {
             if let Some(ctl) = self.audiobook_control(&id)? {
                 self.audiobook_discard_cancelled(&id)?;
-                if ctl.desired_state == "cancelled" {
+                if stopping || ctl.desired_state == "cancelled" {
                     self.queue_finish(&id)?;
                     self.set_status(&id, MeetingStatus::Cancelled)?;
                 } else {
-                    self.queue_mark_waiting(&id)?;
+                    self.queue_put_back(&id, None)?;
                     report.requeued.push(id);
                 }
+            } else if stopping {
+                self.queue_put_back(&id, None)?;
             } else if has_audio {
                 self.queue_finish(&id)?;
                 report.handed_to_recovery.push(id);
             } else {
-                self.queue_mark_waiting(&id)?;
+                self.queue_put_back(&id, None)?;
                 report.requeued.push(id);
             }
         }
@@ -715,6 +902,83 @@ mod tests {
         let again = s.queue_recover().unwrap();
         assert_eq!(again, QueueRecovery::default());
         assert_eq!(order(&s), vec![decoding, waiting]);
+    }
+
+    /// lva#1344, Abnahme 6: gestoppt, waehrend die Besprechung belegt war; dann endet die App.
+    #[test]
+    fn a_stop_survives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("meetings.db");
+        let s = MeetingStore::open_at(&path).unwrap();
+        let (stopped, waiting) = (enqueue(&s, "stopped"), enqueue(&s, "waiting"));
+        assert!(!s.queue_mark_stopping(&stopped).unwrap(), "wartet noch");
+        s.queue_mark_running(&stopped).unwrap();
+        assert!(s.queue_mark_stopping(&stopped).unwrap());
+        drop(s);
+        let s = MeetingStore::open_at(&path).unwrap();
+        assert!(s.queue_recover().unwrap().requeued.is_empty());
+        assert_eq!(order(&s), vec![waiting]);
+        assert_eq!(status(&s, &stopped), "cancelled");
+        assert_eq!(s.queue_put_back(&stopped, None).unwrap(), PutBack::Gone);
+    }
+
+    /// lva#1344, Abnahme 6: der zehnte belegte Versuch scheitert, auch wenn die App dazwischen
+    /// neu startet.
+    #[test]
+    fn reserved_attempts_are_counted_across_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("meetings.db");
+        let a = enqueue(&MeetingStore::open_at(&path).unwrap(), "a");
+        for n in 1..=10 {
+            let s = MeetingStore::open_at(&path).unwrap();
+            s.queue_recover().unwrap();
+            s.queue_mark_running(&a).unwrap();
+            let erwartet = if n < 10 {
+                PutBack::Waiting(n)
+            } else {
+                PutBack::Failed
+            };
+            assert_eq!(s.queue_put_back(&a, Some(10)).unwrap(), erwartet);
+        }
+        let s = MeetingStore::open_at(&path).unwrap();
+        assert!(order(&s).is_empty());
+        assert_eq!(status(&s, &a), "failed");
+    }
+
+    /// lva#1396: laesst sich das Projekt nicht zuordnen, entsteht weder Besprechung noch Auftrag.
+    #[test]
+    fn a_failed_project_assignment_enqueues_nothing() {
+        let (_dir, s) = tmp_store();
+        let projekt = s.folder_save(None, "Projekt", None).unwrap().id;
+        let einreihen = |projekt: &str| {
+            s.queue_enqueue_in("x", "C:/in/x.wav", Some(1), Zuordnung::Projekt(projekt))
+        };
+        let e = einreihen("fehlt").unwrap_err();
+        assert_eq!(e.to_string(), "folder_not_found");
+        let conn = s.get_connection().unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER halt BEFORE INSERT ON meeting_folder_items
+             BEGIN SELECT RAISE(ABORT, 'test'); END",
+        )
+        .unwrap();
+        assert!(einreihen(&projekt).is_err());
+        let zahl: i64 = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM meetings) + (SELECT COUNT(*) FROM import_queue)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(zahl, 0);
+        conn.execute_batch("DROP TRIGGER halt").unwrap();
+        let a = einreihen(&projekt).unwrap().id;
+        assert_eq!(s.meeting_folder_ids(&a).unwrap(), vec![projekt.clone()]);
+        // Ein angehaengter Teil liegt von Anfang an dort, wo sein Ziel liegt.
+        let teil = s
+            .queue_enqueue_in("y", "C:/in/y.wav", Some(1), Zuordnung::Wie(&a))
+            .unwrap()
+            .id;
+        assert_eq!(s.meeting_folder_ids(&teil).unwrap(), vec![projekt]);
     }
 
     #[test]

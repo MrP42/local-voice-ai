@@ -54,7 +54,7 @@ use super::job::{JobPhase, MeetingJobs};
 #[cfg(test)]
 use super::queue_store::KIND_AUDIOBOOK;
 use super::queue_store::{
-    CancelWaiting, MsRange, QueueRow, KIND_MEETING, STATE_RUNNING, STATE_WAITING,
+    CancelWaiting, MsRange, PutBack, QueueRow, Zuordnung, KIND_MEETING, STATE_RUNNING, STATE_WAITING,
 };
 use super::store::{Meeting, MeetingStore};
 
@@ -515,6 +515,9 @@ pub enum RunOutcome {
     /// Der Lauf konnte nicht beginnen (keine eigene Engine ladbar): die Datei
     /// wartet wieder an ihrer Stelle, die Warteschlange wartet kurz.
     Deferred(DeferReason, String),
+    /// Der Platz der Besprechung war nur kurz intern belegt (lva#1357): die Datei wartet wieder
+    /// an ihrer Stelle. Nach [`MAX_RESERVED`] solchen Versuchen gilt sie als gescheitert.
+    Reserved(String),
 }
 
 /// Meldet das Laden der eigenen Engine.
@@ -608,6 +611,9 @@ impl State {
 
 /// Zurueckstellungen auf Extra-Plaetzen, bevor eine Datei nur noch den gemeinsamen Platz nimmt.
 const MAX_DEFERS: u32 = 5;
+/// Eine Reservierung dauert sonst Bruchteile einer Sekunde. So viele Versuche von je
+/// `RESERVATION_PATIENCE` heissen: sie geht nicht mehr weg.
+const MAX_RESERVED: u32 = 10;
 
 struct Inner {
     deps: QueueDeps,
@@ -747,12 +753,27 @@ impl ImportQueue {
         source_path: &str,
         consent_confirmed_at: Option<i64>,
     ) -> Result<Meeting, String> {
+        self.enqueue_in(title, source_path, consent_confirmed_at, Zuordnung::Ohne)
+    }
+
+    /// Wie [`Self::enqueue`], das Projekt steht mit dem Eintrag fest. `folder_not_found`: es gibt
+    /// das Projekt nicht mehr, eingereiht ist dann nichts.
+    pub fn enqueue_in(
+        &self,
+        title: &str,
+        source_path: &str,
+        consent_confirmed_at: Option<i64>,
+        zuordnung: Zuordnung,
+    ) -> Result<Meeting, String> {
         let meeting = self
             .inner
             .deps
             .store
-            .queue_enqueue(title, source_path, consent_confirmed_at)
-            .map_err(|e| format!("queue_enqueue_failed: {e}"))?;
+            .queue_enqueue_in(title, source_path, consent_confirmed_at, zuordnung)
+            .map_err(|e| match e.to_string() {
+                code if code == "folder_not_found" => code,
+                e => format!("queue_enqueue_failed: {e}"),
+            })?;
         self.inner.notify();
         Ok(meeting)
     }
@@ -860,6 +881,11 @@ impl ImportQueue {
                 RemoveOutcome::Cancelled
             }
             CancelWaiting::NotWaiting => {
+                // Erst festhalten, dann melden: der Stopp gilt auch, wenn die App jetzt endet.
+                let laeuft = deps
+                    .store
+                    .queue_mark_stopping(meeting_id)
+                    .map_err(|e| format!("queue_remove_failed: {e}"))?;
                 let flag = self
                     .inner
                     .lock()
@@ -872,8 +898,16 @@ impl ImportQueue {
                         // dann greift das Merkmal, sobald er da ist.
                         flag.store(true, Ordering::Release);
                         let _ = deps.jobs.stop(meeting_id);
-                        RemoveOutcome::Stopping
+                        // Stellte der Lauf die Datei zurueck, bevor das Merkmal stand, wartet
+                        // sie jetzt: dann nimmt sie dieser zweite Versuch heraus.
+                        if self.inner.cancel_waiting(meeting_id) {
+                            RemoveOutcome::Cancelled
+                        } else {
+                            RemoveOutcome::Stopping
+                        }
                     }
+                    None if self.inner.cancel_waiting(meeting_id) => RemoveOutcome::Cancelled,
+                    None if laeuft => RemoveOutcome::Stopping,
                     None => RemoveOutcome::NotInQueue,
                 }
             }
@@ -1248,7 +1282,7 @@ impl Inner {
             warn!("meetings: import thread not started ({id}): {e}");
             st.running.remove(&id);
             st.loading.remove(&id);
-            let _ = self.deps.store.nonblocking().queue_mark_waiting(&id);
+            let _ = self.deps.store.nonblocking().queue_put_back(&id, None);
             st.cooldown_until = Some(Instant::now() + self.deps.cooldown);
         }
     }
@@ -1307,7 +1341,7 @@ impl Inner {
                 inner: Arc::clone(&self),
                 meeting_id: meeting_id.clone(),
             },
-            stop_requested,
+            stop_requested: Arc::clone(&stop_requested),
         };
         match catch_unwind(AssertUnwindSafe(|| (deps.runner)(request))) {
             Ok(RunOutcome::Yielded) => {
@@ -1340,17 +1374,59 @@ impl Inner {
                 info!(
                     "meetings: queued import deferred ({meeting_id}): {reason} (Versuch {tries}/{MAX_DEFERS})"
                 );
-                if let Err(e) = deps.store.queue_mark_waiting(&meeting_id) {
-                    warn!("meetings: deferred import not re-queued ({meeting_id}): {e}");
-                    self.fail(&meeting_id, "queue_failed");
-                } else {
-                    (deps.state_event)(&meeting_id, "queued");
+                if self.put_back(&meeting_id, None) {
                     self.lock().cooldown_until = Some(Instant::now() + deps.cooldown);
                 }
+            }
+            Ok(RunOutcome::Reserved(reason)) => {
+                info!("meetings: queued import found its meeting reserved ({meeting_id}): {reason}");
+                self.put_back(&meeting_id, Some(MAX_RESERVED));
             }
             Err(_) => {
                 error!("meetings: queued import panicked ({meeting_id})");
                 self.fail(&meeting_id, "import_panicked");
+            }
+        }
+    }
+
+    /// Stellt eine Datei wieder an ihre Stelle (`queue_put_back`). `true`: sie wartet.
+    fn put_back(&self, meeting_id: &str, hoechstens: Option<u32>) -> bool {
+        let ergebnis = match self.deps.store.queue_put_back(meeting_id, hoechstens) {
+            Ok(ergebnis) => ergebnis,
+            Err(e) => {
+                warn!("meetings: deferred import not re-queued ({meeting_id}): {e}");
+                self.fail(meeting_id, "queue_failed");
+                return false;
+            }
+        };
+        let zustand = match ergebnis {
+            PutBack::Waiting(_) => "queued",
+            PutBack::Cancelled => "cancelled",
+            PutBack::Failed => "failed",
+            PutBack::Gone => return false,
+        };
+        (self.deps.state_event)(meeting_id, zustand);
+        if ergebnis == PutBack::Failed {
+            (self.deps.error_event)(meeting_id, "job_reserved");
+        }
+        if zustand != "queued" {
+            self.lock().clear_defer(meeting_id);
+        }
+        zustand == "queued"
+    }
+
+    /// Nimmt eine wartende Datei heraus und meldet es. `false`: sie wartete nicht.
+    fn cancel_waiting(&self, meeting_id: &str) -> bool {
+        match self.deps.store.queue_cancel_waiting(meeting_id) {
+            Ok(CancelWaiting::Cancelled) => {
+                self.lock().clear_defer(meeting_id);
+                (self.deps.state_event)(meeting_id, "cancelled");
+                true
+            }
+            Ok(CancelWaiting::NotWaiting) => false,
+            Err(e) => {
+                warn!("meetings: stopped import not removed ({meeting_id}): {e}");
+                false
             }
         }
     }
@@ -1466,6 +1542,9 @@ const APP_TICK: Duration = Duration::from_secs(1);
 /// So lange wartet die App nach einer Engine, die sich nicht laden liess.
 const APP_COOLDOWN: Duration = Duration::from_secs(30);
 
+/// So lange wartet ein Import, bis eine kurze interne Reservierung seiner Besprechung endet.
+const RESERVATION_PATIENCE: Duration = Duration::from_secs(10);
+
 fn emit_state(app: &AppHandle, meeting_id: &str, status: &str) {
     let _ = (MeetingEvent::State {
         meeting_id: meeting_id.to_string(),
@@ -1506,8 +1585,17 @@ fn run_request(
 
     // Der Auftrag zuerst: waehrend eine eigene Engine laedt (Sekunden), zeigt die
     // Oberflaeche schon "Vorbereitung" statt einer Besprechung ohne Lebenszeichen.
-    let job: JobGuard = match job::global().try_start(&meeting_id, job::app_emit(app)) {
+    let job: JobGuard = match job::global().start_after_reservation(
+        &meeting_id,
+        job::app_emit(app),
+        RESERVATION_PATIENCE,
+        &stop_requested,
+    ) {
         Ok(job) => job,
+        // Nur kurz intern belegt (lva#1357): die Datei wartet wieder an ihrer Stelle.
+        Err(e @ job::JobError::Reserved) => {
+            return RunOutcome::Reserved(e.to_string());
+        }
         Err(e) => {
             emit_error(app, &meeting_id, "import_failed");
             return RunOutcome::Failed(e.to_string());
@@ -1592,7 +1680,33 @@ fn run_request(
         None
     };
     let path = PathBuf::from(&source_path);
-    let result = super::import::run_import(app, store, tm, &meeting_id, &path, range, job.handle());
+    // lva#1344: Dekoder lesen Gespraeche nur aus einer Kopie der App, nie ueber einen Pfad, der
+    // inzwischen ins Netz, auf eine Verknuepfung oder einen Online-Platzhalter zeigen kann.
+    // Hoerbuecher (nur `meetings_import_audiobook_part`) liest ihr eigener Weg aus der Bibliothek.
+    let eigener_weg = audiobook && !super::aufnahmequellen::ist_kopie(store, &path);
+    let kopie = (!eigener_weg)
+        .then(|| {
+            super::aufnahmequellen::zugang(store, &path, &|fertig, gesamt| {
+                job.handle().bytes(fertig, gesamt)
+            })
+        })
+        .transpose();
+    let result = match &kopie {
+        Ok(kopie) => {
+            let path = kopie.as_ref().map_or(path.as_path(), |k| k.pfad());
+            super::import::run_import(app, store, tm, &meeting_id, path, range, job.handle())
+        }
+        Err(_) if job.handle().is_stopped() => {
+            super::import::finish_stopped(app, store, &meeting_id)
+        }
+        Err(code) => {
+            super::import::mark_import_failed(store, &meeting_id);
+            emit_state(app, &meeting_id, "failed");
+            emit_error(app, &meeting_id, code);
+            Err(code.clone())
+        }
+    };
+    drop(kopie);
     if audiobook {
         if let Err(e) = store.audiobook_discard_cancelled(&meeting_id) {
             return RunOutcome::Failed(e.to_string());
@@ -2196,6 +2310,9 @@ mod tests {
         Fail(&'static str),
         Panic,
         Defer,
+        Reserve,
+        /// Zurueckgestellt, nachdem der Nutzer gestoppt hat.
+        ReserveAfterStop,
     }
 
     struct RigOptions {
@@ -2289,6 +2406,15 @@ mod tests {
                 // Wartet auf die Freigabe des Tests oder einen Stopp; ein
                 // angehaltener Lauf (Pause) wacht fuer die Freigabe auf.
                 let outcome = loop {
+                    if request.stop_requested.load(Ordering::Acquire)
+                        && matches!(*slot.lock().unwrap(), Some(Release::ReserveAfterStop))
+                    {
+                        break Release::Reserve;
+                    }
+                    if matches!(*slot.lock().unwrap(), Some(Release::ReserveAfterStop)) {
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
                     if request.stop_requested.load(Ordering::Acquire) {
                         stop_seen.lock().unwrap().push(request.meeting_id.clone());
                         break Release::Done;
@@ -2322,6 +2448,9 @@ mod tests {
                     Release::Panic => panic!("Absturz im Lauf"),
                     Release::Defer => {
                         RunOutcome::Deferred(DeferReason::Memory, "kein Speicher".into())
+                    }
+                    Release::Reserve | Release::ReserveAfterStop => {
+                        RunOutcome::Reserved("belegt".into())
                     }
                 }
             })
@@ -2636,7 +2765,11 @@ mod tests {
             .unwrap_err()
             .contains("locked"));
         assert_eq!(
-            r.store.audiobook_control(&book).unwrap().unwrap().desired_state,
+            r.store
+                .audiobook_control(&book)
+                .unwrap()
+                .unwrap()
+                .desired_state,
             "paused"
         );
         conn.execute_batch("ROLLBACK;").unwrap();
@@ -2644,7 +2777,11 @@ mod tests {
             .control_audiobooks(&[book.clone()], "running", true)
             .unwrap();
         assert_eq!(
-            r.store.audiobook_control(&book).unwrap().unwrap().desired_state,
+            r.store
+                .audiobook_control(&book)
+                .unwrap()
+                .unwrap()
+                .desired_state,
             "running"
         );
     }
@@ -3130,13 +3267,20 @@ mod tests {
         // Welche vier zuerst beginnen, ist nicht zugesagt: Ist die Datenbank in einem
         // Takt belegt, kommt ein Teil erst im nächsten an die Reihe.
         let first = r.started();
-        let rest: Vec<String> = ids.iter().filter(|id| !first.contains(id)).cloned().collect();
+        let rest: Vec<String> = ids
+            .iter()
+            .filter(|id| !first.contains(id))
+            .cloned()
+            .collect();
         assert_eq!(r.queue.snapshot().waiting, rest);
         eventually(
             || r.queue.snapshot().blocked == Some(WaitReason::Slot),
             "Grund: kein freier Platz",
         );
-        let primary = first.iter().filter(|id| r.slot_of(id) == Slot::Primary).count();
+        let primary = first
+            .iter()
+            .filter(|id| r.slot_of(id) == Slot::Primary)
+            .count();
         assert_eq!(primary, 1, "genau einer nutzt den gemeinsamen Platz");
         for id in &first {
             r.finish(id, Release::Done);
@@ -3147,7 +3291,11 @@ mod tests {
         }
         assert!(r.queue.wait_idle(IDLE));
         assert_eq!(r.started().len(), 6);
-        assert_eq!(started_set(&r), ids.iter().cloned().collect(), "jeder Teil genau einmal");
+        assert_eq!(
+            started_set(&r),
+            ids.iter().cloned().collect(),
+            "jeder Teil genau einmal"
+        );
         assert_eq!(r.peak.load(Ordering::SeqCst), 4, "nie mehr als vier");
     }
 
@@ -3175,13 +3323,20 @@ mod tests {
         assert_eq!(r.queue.snapshot().limit, 2, "wirksame Grenze mit Hoerbuch");
         // Die Reihenfolge der Teile ist nicht zugesagt (siehe oben).
         let first = r.started()[1..].to_vec();
-        for id in first.iter().chain(ids.iter().filter(|id| !first.contains(id))) {
+        for id in first
+            .iter()
+            .chain(ids.iter().filter(|id| !first.contains(id)))
+        {
             r.finish(id, Release::Done);
         }
         assert!(r.queue.wait_idle(IDLE));
         let parts: HashSet<String> = r.started()[1..].iter().cloned().collect();
         assert_eq!(r.started().len(), 4);
-        assert_eq!(parts, ids.iter().cloned().collect(), "jeder Teil genau einmal");
+        assert_eq!(
+            parts,
+            ids.iter().cloned().collect(),
+            "jeder Teil genau einmal"
+        );
         assert_eq!(r.peak.load(Ordering::SeqCst), 2, "nie mehr als zwei");
     }
 
@@ -3210,7 +3365,10 @@ mod tests {
             "der andere Teil wartet auf Speicher",
         );
         r.gate.store(true, Ordering::SeqCst);
-        eventually(|| r.started().len() == 2, "Tor offen: der andere Teil beginnt");
+        eventually(
+            || r.started().len() == 2,
+            "Tor offen: der andere Teil beginnt",
+        );
         // Eine Besprechung dahinter wartet bei Einstellung 1, solange Teile laufen.
         let m = r.add("besprechung");
         settle(&r);
@@ -3622,6 +3780,41 @@ mod tests {
         eventually(|| r.started().contains(&c), "c");
         r.finish(&c, Release::Done);
         assert!(r.queue.wait_idle(IDLE));
+    }
+
+    /// lva#1357: Stopp, waehrend die Besprechung intern belegt ist. Frueher ging das Merkmal mit
+    /// dem zurueckgestellten Lauf verloren, und der Import lief beim naechsten Versuch an.
+    #[test]
+    fn a_stop_during_a_reservation_ends_the_file() {
+        let r = rig(RigOptions::default());
+        let a = r.add("a");
+        eventually(|| r.started().len() == 1, "a");
+        r.finish(&a, Release::ReserveAfterStop);
+        assert_ne!(r.queue.remove(&a), Ok(RemoveOutcome::NotInQueue));
+        eventually(|| r.status(&a) == "cancelled", "a endet");
+        settle(&r);
+        assert_eq!(r.started().len(), 1, "kein zweiter Versuch");
+        assert!(r.queue.snapshot().waiting.is_empty());
+        assert!(r
+            .events
+            .lock()
+            .unwrap()
+            .contains(&(a.clone(), "cancelled".into())));
+    }
+
+    /// lva#1357: eine Reservierung, die nie endet, haelt die Datei nicht ewig in der Schleife.
+    #[test]
+    fn a_reservation_that_never_ends_fails_visibly() {
+        let r = rig(RigOptions::default());
+        let a = r.add("a");
+        for n in 1..=MAX_RESERVED as usize {
+            eventually(|| r.started().len() == n, "Versuch");
+            r.finish(&a, Release::Reserve);
+        }
+        eventually(|| r.status(&a) == "failed", "a scheitert sichtbar");
+        settle(&r);
+        assert_eq!(r.started().len(), MAX_RESERVED as usize);
+        assert_eq!(*r.errors.lock().unwrap(), [(a, "job_reserved".to_string())]);
     }
 
     /// lva#681: nach `MAX_DEFERS` Zurueckstellungen bekommt die Datei keinen Extra-Platz mehr,

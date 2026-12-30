@@ -154,6 +154,8 @@ pub enum JobError {
     Stopping,
     /// Fuer diese Besprechung laeuft schon ein Auftrag.
     Busy,
+    /// Der Platz ist nur kurz intern belegt ([`MeetingJobs::try_reserve`]): spaeter erneut.
+    Reserved,
 }
 
 impl JobError {
@@ -163,6 +165,7 @@ impl JobError {
             JobError::NotPausable => "not_pausable",
             JobError::Stopping => "job_stopping",
             JobError::Busy => "job_busy",
+            JobError::Reserved => "job_reserved",
         }
     }
 }
@@ -476,12 +479,18 @@ pub struct JobHandle {
     /// `progress`, das auf einem anderen Thread gleichzeitig mit dem Ende entsteht, geht danach
     /// nie mehr hinaus (sonst haelt die Oberflaeche einen Geister-Auftrag mit laufender Uhr).
     ended: Mutex<bool>,
+    /// lva#1343: nur eine Reservierung ([`MeetingJobs::try_reserve`]), kein sichtbarer Auftrag.
+    reserved: bool,
 }
 
 impl JobHandle {
     /// Neuer Auftrag in der Phase `Prepare` ohne bekannte Groesse. Meldet sich
     /// nicht selbst: das erste Ereignis kommt mit [`JobHandle::begin_phase`].
     pub fn new(meeting_id: &str, emit: EmitFn) -> Arc<Self> {
+        Self::build(meeting_id, emit, false)
+    }
+
+    fn build(meeting_id: &str, emit: EmitFn, reserved: bool) -> Arc<Self> {
         Arc::new(Self {
             meeting_id: meeting_id.to_string(),
             emit,
@@ -498,6 +507,7 @@ impl JobHandle {
             stop_notify: tokio::sync::Notify::new(),
             on_stop: Mutex::new(None),
             ended: Mutex::new(false),
+            reserved,
         })
     }
 
@@ -607,6 +617,16 @@ impl JobHandle {
     }
 
     /// Die Groesse der laufenden Phase wird bekannt.
+    /// Fortschritt beim Pruefen und Kopieren einer Quelle, vor dem Dekodieren. `true`: gestoppt.
+    pub fn bytes(&self, fertig: u64, gesamt: u64) -> bool {
+        if fertig == 0 {
+            self.begin_phase(JobPhase::Prepare, gesamt);
+        } else {
+            self.advance(fertig);
+        }
+        self.is_stopped()
+    }
+
     pub fn set_total(&self, total: u64) {
         let now = Instant::now();
         let progress = {
@@ -848,11 +868,49 @@ impl MeetingJobs {
     /// laeuft: zwei Verarbeitungen derselben Besprechung schreiben sonst
     /// gleichzeitig ins Transkript.
     pub fn try_start(&self, meeting_id: &str, emit: EmitFn) -> Result<JobGuard, JobError> {
+        self.occupy(JobHandle::new(meeting_id, emit))
+    }
+
+    /// Belegt den Platz einer Besprechung fuer kurze interne Arbeit. Sperrt wie ein Auftrag
+    /// (`Busy` in beide Richtungen, `is_running`), meldet aber nichts und fehlt deshalb auch in
+    /// [`MeetingJobs::snapshots`]: die Oberflaeche erfuehre sonst nie vom Ende (lva#1343).
+    pub fn try_reserve(&self, meeting_id: &str) -> Result<JobGuard, JobError> {
+        self.occupy(JobHandle::build(meeting_id, Arc::new(|_| {}), true))
+    }
+
+    /// Wie [`MeetingJobs::try_start`], wartet aber eine kurze interne Reservierung ab (lva#1357):
+    /// wer eine Besprechung oeffnet, darf ihren Import nicht scheitern lassen. Ein echter zweiter
+    /// Auftrag bleibt sofort `Busy`; nach `patience` ohne Freigabe oder bei `stop` gilt `Reserved`.
+    pub fn start_after_reservation(
+        &self,
+        meeting_id: &str,
+        emit: EmitFn,
+        patience: std::time::Duration,
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> Result<JobGuard, JobError> {
+        let since = std::time::Instant::now();
+        loop {
+            match self.try_start(meeting_id, Arc::clone(&emit)) {
+                Err(JobError::Busy) => {}
+                done => return done,
+            }
+            // Ist der Platz inzwischen frei, entscheidet der naechste Versuch.
+            if self.lock().get(meeting_id).is_some_and(|h| !h.reserved) {
+                return Err(JobError::Busy);
+            }
+            if since.elapsed() >= patience || stop.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(JobError::Reserved);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    fn occupy(&self, handle: Arc<JobHandle>) -> Result<JobGuard, JobError> {
+        let meeting_id = handle.meeting_id();
         let mut map = self.lock();
         if map.contains_key(meeting_id) {
             return Err(JobError::Busy);
         }
-        let handle = JobHandle::new(meeting_id, emit);
         map.insert(meeting_id.to_string(), Arc::clone(&handle));
         Ok(JobGuard {
             jobs: self.clone(),
@@ -886,9 +944,14 @@ impl MeetingJobs {
         Some(handle.phase())
     }
 
-    /// Stand aller laufenden Auftraege (Hydrierung der Oberflaeche).
+    /// Stand aller laufenden Auftraege (Hydrierung der Oberflaeche), ohne Reservierungen.
     pub fn snapshots(&self) -> Vec<JobProgress> {
-        let handles: Vec<Arc<JobHandle>> = self.lock().values().cloned().collect();
+        let handles: Vec<Arc<JobHandle>> = self
+            .lock()
+            .values()
+            .filter(|h| !h.reserved)
+            .cloned()
+            .collect();
         let mut out: Vec<JobProgress> = handles.iter().map(|h| h.snapshot()).collect();
         out.sort_by(|a, b| a.meeting_id.cmp(&b.meeting_id));
         out
@@ -1013,6 +1076,47 @@ mod tests {
 
     fn at(base: Instant, ms: u64) -> Instant {
         base + Duration::from_millis(ms)
+    }
+
+    // ---- Reservierung (lva#1357) ---------------------------------------------
+
+    /// Das Oeffnen einer Besprechung reserviert sie kurz. Ihr Import wartet das Ende ab und
+    /// laeuft dann; ein echter zweiter Auftrag bleibt sofort `Busy`.
+    #[test]
+    fn an_import_waits_for_a_short_reservation_but_not_for_a_real_job() {
+        let jobs = MeetingJobs::default();
+        let quiet: EmitFn = Arc::new(|_| {});
+        let long = Duration::from_secs(30);
+
+        let reserved = jobs.try_reserve("m").unwrap();
+        let (tx, rx) = mpsc::channel();
+        let import = {
+            let (jobs, quiet) = (jobs.clone(), Arc::clone(&quiet));
+            thread::spawn(move || {
+                let _ = tx.send(());
+                jobs.start_after_reservation("m", quiet, long, &AtomicBool::new(false))
+            })
+        };
+        rx.recv().unwrap();
+        thread::sleep(Duration::from_millis(50));
+        assert!(!import.is_finished(), "der Import wartet nicht");
+        drop(reserved);
+        let running = import.join().unwrap().expect("der Import laeuft danach");
+
+        let go = AtomicBool::new(false);
+        let second = jobs.start_after_reservation("m", Arc::clone(&quiet), long, &go);
+        assert_eq!(second.err(), Some(JobError::Busy));
+        drop(running);
+
+        let _held = jobs.try_reserve("m").unwrap();
+        let late = jobs.start_after_reservation("m", Arc::clone(&quiet), Duration::ZERO, &go);
+        assert_eq!(late.err(), Some(JobError::Reserved));
+
+        // Ein Stopp wartet die Geduld nicht ab.
+        let since = std::time::Instant::now();
+        let stopped = jobs.start_after_reservation("m", quiet, long, &AtomicBool::new(true));
+        assert_eq!(stopped.err(), Some(JobError::Reserved));
+        assert!(since.elapsed() < long / 2);
     }
 
     // ---- Fortschrittsrechnung ------------------------------------------------

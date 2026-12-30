@@ -271,7 +271,8 @@ releases is coordinated in one place; do not tag a hotfix from a feature thread.
   ignored by the comparison, so neither would ever be offered. Releases keep raising the minor.
 - **Branch `hotfix/X.Y` from tag `app-vX.Y.0`**, only fixes via `git cherry-pick -x` (a merged
   PR: `-m 1` on its merge SHA). Small features are allowed; no database migrations, new models or
-  new dependencies: the hotfix must open the
+  new dependencies. Tables created outside the migration chain (`CREATE TABLE IF NOT EXISTS` at
+  startup) are forbidden in a hotfix too: the hotfix must open the
   database of its line unchanged (`user_version` stays). If a fix needs a helper from a later
   commit, backport only that helper. Regenerate `bindings.ts` against the hotfix tree.
 - **Notes are mandatory:** `docs/releases/X.Y.Z.md` (repo root), first line

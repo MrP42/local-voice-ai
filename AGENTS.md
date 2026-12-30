@@ -47,7 +47,8 @@ bewegt haben.
    **Ausnahme Hotfix (lva#869, 25.11.2026):** Ein Hotfix `X.Y.Z` mit Z ≥ 1 kommt vom
    Zweig `hotfix/X.Y` ab Tag `app-vX.Y.0` und enthält Fehlerbehebungen und kleine Funktionen
    per `git cherry-pick -x` (keine Datenbank-Migrationen, keine neuen Modelle oder
-   Abhängigkeiten). **Seit 26.11.2026 ist der Hotfix der Standardweg** (Patrick: „so viel wie
+   Abhängigkeiten). Auch Tabellen außerhalb der Migrationskette (`CREATE TABLE IF NOT EXISTS`
+   beim Start) sind im Hotfix verboten. **Seit 26.11.2026 ist der Hotfix der Standardweg** (Patrick: „so viel wie
    möglich über Hotfixes und nicht ständig neue Releases“); ein Minor-Release nur, wenn etwas
    nicht hotfix-fähig ist oder Mac/iOS es verlangen. Danach wird
    `hotfix/X.Y` per PR nach `main` zurückgeführt. Ablauf:

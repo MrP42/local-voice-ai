@@ -14,7 +14,7 @@ import { isVideoPath } from "@/lib/meetingSlides";
 import { queueSlideDetection } from "./slides/useSlidesBackground";
 import { PartOrderList } from "./parts/PartOrderList";
 
-const isSubtitlePath = (path: string) => {
+export const isSubtitlePath = (path: string) => {
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
   return ext === "vtt" || ext === "srt";
 };
@@ -49,7 +49,7 @@ const LIST_PAGE = 50;
 
 /**
  * Stellt eine Datei in die Import-Warteschlange und haengt die neue Besprechung
- * an `projectId`.
+ * an `projectId`: das Projekt steht mit dem Eintrag fest, sonst gibt es keinen.
  *
  * Der Befehl kehrt sofort zurueck: die Besprechung gibt es schon (Status
  * "wartet", oder "laeuft", wenn sonst nichts dran ist), ihre ID ist die
@@ -67,14 +67,17 @@ export async function importIntoProject(
   onCreated: (meeting: Meeting) => void,
   targetId: string | null = null,
 ): Promise<{ error: string | null; id: string | null }> {
-  const result = await commands.meetingsImportFile(path, true, targetId);
+  const result = await commands.meetingsImportFile(
+    path,
+    true,
+    targetId,
+    // Ein vorhandener Eintrag behält sein eigenes Projekt.
+    targetId === null ? projectId : null,
+  );
   if (result.status === "error") {
     return { error: result.error, id: null };
   }
   const id = result.data;
-  if (projectId && targetId === null) {
-    await commands.meetingsSetFolders(id, [projectId]);
-  }
   notifyMeetingsChanged();
   // Ein Ziel kann weit hinten in der Liste stehen: gezielt suchen.
   let meeting: Meeting | null | undefined;
@@ -109,6 +112,8 @@ export function useMeetingImport(
   onCreated: (meeting: Meeting) => void,
   /** G1 (#70): ein gewaehlter LEERER Eintrag; die erste Datei fuellt ihn. */
   target: Meeting | null = null,
+  /** lva#1344: Abgleich vor dem Dialog; `true` = das Importfenster übernimmt. */
+  matchFirst?: (paths: string[]) => Promise<boolean>,
 ) {
   const { t } = useTranslation();
   const { projectId } = useSelectedProject();
@@ -116,6 +121,10 @@ export function useMeetingImport(
   projectRef.current = projectId;
   const targetRef = useRef(target);
   targetRef.current = target;
+  const matchRef = useRef(matchFirst);
+  matchRef.current = matchFirst;
+  const tRef = useRef(t);
+  tRef.current = t;
   const createdRef = useRef(onCreated);
   createdRef.current = onCreated;
   const [request, setRequest] = useState<ImportRequest | null>(null);
@@ -127,14 +136,17 @@ export function useMeetingImport(
 
   /** Einwilligung einholen; das Projekt gilt so, wie es jetzt links gewaehlt ist. */
   const ask = useCallback(async (paths: string[]) => {
+    if (await matchRef.current?.(paths)) return;
     let id = projectRef.current;
     let name: string | null = null;
     if (id) {
       const folders = await commands.meetingFoldersList();
-      const folder =
-        folders.status === "ok"
-          ? folders.data.find((f) => f.id === id)
-          : undefined;
+      if (folders.status === "error") {
+        // Ohne Projekt gaelte dessen Datenschutz-Klasse nicht: nicht raten.
+        toast.error(translateMeetingError(folders.error, tRef.current));
+        return;
+      }
+      const folder = folders.data.find((f) => f.id === id);
       // Ein inzwischen geloeschtes Projekt: ohne Projekt importieren.
       if (folder) name = folder.name;
       else id = null;

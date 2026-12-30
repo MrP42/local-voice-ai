@@ -19,6 +19,10 @@ pub fn begin_exit() {
     EXITING.store(true, Ordering::Release);
 }
 
+pub fn is_exiting() -> bool {
+    EXITING.load(Ordering::Acquire)
+}
+
 fn active_target(app: &AppHandle) -> Option<Target> {
     let settings = crate::settings::get_settings(app);
     let provider = settings.active_post_process_provider()?;

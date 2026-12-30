@@ -15,6 +15,7 @@ use std::sync::Arc;
 use tauri::{AppHandle, Manager};
 
 use crate::managers::meetings::parts::{self, PartsInfo};
+use crate::managers::meetings::queue_store::Zuordnung;
 use crate::managers::meetings::queue::{self, ImportQueue};
 use crate::managers::meetings::store::MeetingStore;
 
@@ -115,6 +116,9 @@ pub async fn meetings_append_files(
     if paths.iter().any(|p| queue::is_subtitle(&PathBuf::from(p))) {
         return Err("parts_subtitle".into());
     }
+    for path in &paths {
+        crate::commands::meetings::zugaenglich(PathBuf::from(path)).await?;
+    }
     let consent_at = consent_confirmed.then(|| chrono::Utc::now().timestamp());
     // lva#544: einreihen und vormerken unter dem Einwilligungs-Tor des Ziels (ist das Ziel einer
     // Planung zugeordnet, gilt sie auch fuer jeden angehaengten Teil).
@@ -125,7 +129,9 @@ pub async fn meetings_append_files(
             .ok_or_else(|| "import_path_invalid".to_string())?
             .to_string();
         let title = queue::title_from_path(&path);
-        queue.enqueue(&title, &source, consent_at)
+        // Dieselben Projekte wie das Ziel, von Anfang an: ihre Datenschutz-Klasse gilt auch
+        // fuer den Teil.
+        queue.enqueue_in(&title, &source, consent_at, Zuordnung::Wie(&target_id))
     })?;
     // Ein Teil kann fertig geworden sein, bevor seine Vormerkung stand.
     let group = target_id.clone();

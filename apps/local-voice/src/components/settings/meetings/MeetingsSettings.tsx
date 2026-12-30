@@ -59,6 +59,8 @@ import { ChatPanel } from "./chat/ChatPanel";
 import { EMPTY_SCOPE } from "./chat/ScopeChips";
 import type { PersonRef } from "./people/PersonPopover";
 import { useImportDrop, useMeetingImport } from "./useMeetingImport";
+import { ImportCenterDialog } from "./sources/ImportCenterDialog";
+import { useImportCenter } from "./sources/useImportCenter";
 import { useSlidesBackground } from "./slides/useSlidesBackground";
 import { useSelectedProject } from "./projects/selectedProject";
 import { findMeeting } from "./findMeeting";
@@ -234,7 +236,8 @@ export const MeetingsSettings: React.FC = () => {
   // lva#1026: Platz der schwebenden Wiedergabe-Leiste.
   const [dockEl, setDockEl] = useState<HTMLDivElement | null>(null);
   const [prepSlot, setPrepSlot] = useState<HTMLDivElement | null>(null);
-  const [overviewPrepSlot, setOverviewPrepSlot] = useState<HTMLDivElement | null>(null);
+  const [overviewPrepSlot, setOverviewPrepSlot] =
+    useState<HTMLDivElement | null>(null);
   const overview = useStableSlot("min-h-0 w-full");
 
   // Gemerkte Besprechung beim Start laden; gibt es sie nicht mehr, vergessen.
@@ -318,21 +321,33 @@ export const MeetingsSettings: React.FC = () => {
   // Link ihn statt eine neue Besprechung anzulegen.
   const emptyTarget =
     selected !== null && isEmptyEntry(selected) ? selected : null;
-  const importer = useMeetingImport(
-    useCallback(
-      (meeting: Meeting) => {
-        // Ein Ziel bleibt gewaehlt (und zeigt jetzt den Import), auch waehrend einer
-        // Aufnahme: es ist ja die Besprechung, die der Nutzer ansieht.
-        const isTarget = selectedRef.current?.id === meeting.id;
-        if (recordingActiveRef.current && !isTarget) return;
-        select(meeting);
-        setCenterTab("transcript");
-      },
-      [select, setCenterTab],
-    ),
-    emptyTarget,
+  const showImported = useCallback(
+    (meeting: Meeting) => {
+      // Ein Ziel bleibt gewaehlt (und zeigt jetzt den Import), auch waehrend einer
+      // Aufnahme: es ist ja die Besprechung, die der Nutzer ansieht.
+      const isTarget = selectedRef.current?.id === meeting.id;
+      if (recordingActiveRef.current && !isTarget) return;
+      select(meeting);
+      setCenterTab("transcript");
+    },
+    [select, setCenterTab],
   );
-  const dropOver = useImportDrop(importer.ask);
+  const matchFirst = useRef<(paths: string[]) => Promise<boolean>>(
+    async () => false,
+  );
+  const importer = useMeetingImport(showImported, emptyTarget, (paths) =>
+    matchFirst.current(paths),
+  );
+  // lva#1344: „Importieren“ oben in der Leiste (Dateien und Aufnahmeordner).
+  const importCenter = useImportCenter({
+    onOpenMeeting: showImported,
+    onOther: (paths) => void importer.ask(paths),
+  });
+  matchFirst.current = importCenter.uebernehmen;
+  const dropOver = useImportDrop((paths) => {
+    if (importCenter.offen) importCenter.hinzufuegen(paths);
+    else void importer.ask(paths);
+  });
 
   /**
    * G1 (#70): legt einen leeren Eintrag an (Notizblock ohne Audio und Quelle),
@@ -879,204 +894,214 @@ export const MeetingsSettings: React.FC = () => {
 
   return (
     <PrepSlotContext.Provider value={selected ? prepSlot : overviewPrepSlot}>
-    <PageShell
-      fill
-      title={t("workspace.recordings")}
-      description={
-        layout.mode === "narrow" ? undefined : t("workspace.meetingsHint")
-      }
-      help="aufnahmen"
-      actions={
-        layout.mode === "narrow" ? (
-          <IconButton
-            label={t("meetings.projects.open")}
-            onClick={() => layout.drawer.setOpen(true)}
-            data-testid="sessions-open"
-            size="md"
-            icon={<PanelLeftOpen width={20} height={20} aria-hidden="true" />}
-          />
-        ) : undefined
-      }
-    >
-      <RecWorkspace
-        layout={layout}
-        projectsActionsRef={setProjectsActionsEl}
-        projectsRail={(open) => (
-          <ProjectsRail
-            folders={projects.folders}
-            counts={projects.counts}
-            selection={projects.selection}
-            onPick={(id) => {
-              projects.select(id);
-              showOverview();
-              if (layout.mode === "wide") open();
-            }}
+      <PageShell
+        fill
+        title={t("workspace.recordings")}
+        description={
+          layout.mode === "narrow" ? undefined : t("workspace.meetingsHint")
+        }
+        help="aufnahmen"
+        actions={
+          layout.mode === "narrow" ? (
+            <IconButton
+              label={t("meetings.projects.open")}
+              onClick={() => layout.drawer.setOpen(true)}
+              data-testid="sessions-open"
+              size="md"
+              icon={<PanelLeftOpen width={20} height={20} aria-hidden="true" />}
+            />
+          ) : undefined
+        }
+      >
+        <RecWorkspace
+          layout={layout}
+          projectsActionsRef={setProjectsActionsEl}
+          projectsRail={(open) => (
+            <ProjectsRail
+              folders={projects.folders}
+              counts={projects.counts}
+              selection={projects.selection}
+              onPick={(id) => {
+                projects.select(id);
+                showOverview();
+                if (layout.mode === "wide") open();
+              }}
+            />
+          )}
+          projectsBody={
+            <MeetingList
+              projects={projects}
+              drag={drag}
+              actionsEl={projectsActionsEl}
+              onSelect={(meeting) => {
+                select(meeting);
+                layout.drawer.setOpen(false);
+              }}
+              selected={selected}
+              onDeleted={(id) => {
+                if (selected?.id === id) select(null);
+              }}
+              onAsk={openGlobal}
+              onPrepare={openBrief}
+              liveId={recording.active ? recording.meetingId : null}
+              personFilter={personFilter}
+              onPersonFilterChange={setPersonFilter}
+              onNewMeeting={(folderId, view) =>
+                void createEmpty(folderId, view)
+              }
+              importCenter={{
+                neue: importCenter.neue,
+                onOpen: importCenter.oeffnen,
+              }}
+              onStartProjectMinutes={(request) =>
+                void startProjectMinutes(request)
+              }
+              onOpenProjectMinutes={openPmDoc}
+              onOpenProjectRun={openPmRun}
+              onOpenSuiteProject={openSuiteProject}
+              activeProjectMinutes={openPm}
+              overviewEl={overview.el}
+              onOverviewPrepSlot={setOverviewPrepSlot}
+              onOverview={showOverview}
+              schmal={layout.mode === "narrow"}
+              onAskAll={() => {
+                askAll();
+                layout.drawer.setOpen(false);
+              }}
+              commandSearch={
+                <CommandSearchButton
+                  field
+                  open={command.open}
+                  onOpen={command.openSearch}
+                />
+              }
+            />
+          }
+          detailActive={selected !== null}
+          overview={
+            selected === null &&
+            !suiteContent &&
+            !pmContent &&
+            rightTab !== "chat"
+          }
+          slotRefs={{
+            content: setContentEl,
+            controls: setControlsEl,
+            notes: setNotesEl,
+            dock: setDockEl,
+          }}
+          idleContent={suiteContent ?? pmContent ?? <div ref={overview.host} />}
+          controls={
+            <RecorderCard
+              target={emptyTarget}
+              onStarted={startedHere}
+              importApi={{
+                busy: importer.busy,
+                pick: () => void importer.pick(),
+              }}
+            />
+          }
+          flow={suiteContent !== null && selected === null}
+          rightTab={rightTab}
+          onRightTab={setRightTab}
+          idleNotes={hint(t("meetings.layout.emptyNotes"))}
+          chatBody={chatBody}
+          statusLine={
+            selected ? (
+              <StatusLine
+                meeting={selected}
+                askOpen={ask.open}
+                onAsk={ask.toggleAsk}
+              />
+            ) : null
+          }
+          ask={{ open: ask.open, size: ask.size, onClose: ask.closeAsk }}
+          dropOverlay={
+            dropOver ? (
+              <div
+                data-testid="drop-overlay"
+                className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-lg border-2 border-dashed border-logo-primary bg-background/85 p-4 text-center text-sm font-medium text-logo-primary"
+              >
+                {emptyTarget
+                  ? t("meetings.empty.dropIntoEntry", {
+                      title: emptyTarget.title,
+                    })
+                  : targetName
+                    ? t("meetings.import.dropInto", { name: targetName })
+                    : t("meetings.import.dropIntoNone")}
+              </div>
+            ) : null
+          }
+        />
+        {importer.dialog}
+        <ImportCenterDialog center={importCenter} folders={projects.folders} />
+        <DragGhost drag={drag.drag} />
+        <YoutubeLinkHost onCreated={select} target={emptyTarget} />
+        {command.open && (
+          <CommandSearch
+            onClose={command.closeSearch}
+            actions={commandActions}
+            projects={projects.folders.map((f) => ({ id: f.id, name: f.name }))}
+            onOpenMeeting={openFromCommand}
+            onGoToProject={goToProject}
           />
         )}
-        projectsBody={
-          <MeetingList
-            projects={projects}
-            drag={drag}
-            actionsEl={projectsActionsEl}
-            onSelect={(meeting) => {
-              select(meeting);
-              layout.drawer.setOpen(false);
+        {selected && (
+          <MeetingDetail
+            key={selected.id}
+            meeting={selected}
+            slots={{
+              content: contentEl,
+              controls: controlsEl,
+              notes: notesEl,
+              dock: dockEl,
             }}
-            selected={selected}
-            onDeleted={(id) => {
-              if (selected?.id === id) select(null);
+            centerTab={centerTab}
+            onCenterTab={setCenterTab}
+            notesTab={notesTab}
+            onLowerTab={setRightTab}
+            onPrepSlot={setPrepSlot}
+            chatOpen={chatOpen}
+            onChatToggle={toggleChat}
+            onMeetingChange={setSelected}
+            onDeleted={() => select(null)}
+            jumpRequest={jump}
+            findRequest={findRequest}
+            onPersonFilter={async (person) => {
+              // Wie die Projektwahl: die gefilterte Liste steht in der Übersicht
+              // (Codex zu lva#1259; Merken/Sperre bei Aufnahme: lva#1261).
+              // Vorher sichern; scheitert das oder dauert es zu lange, bleibt die
+              // Besprechung offen. Ein Wechsel zugleich; wurde inzwischen etwas
+              // anderes gewählt (auch A → B → A), gilt er nicht mehr.
+              if (leavingRef.current) return;
+              const attempt = {};
+              leavingRef.current = attempt;
+              const saved = await Promise.race([
+                saveBeforeLeave(),
+                new Promise<false>((resolve) =>
+                  setTimeout(() => resolve(false), LEAVE_SAVE_TIMEOUT_MS),
+                ),
+              ]);
+              if (leavingRef.current !== attempt) return;
+              leavingRef.current = null;
+              if (!saved) {
+                toast.error(t("meetings.people.filter.saveFailed"));
+                return;
+              }
+              setPersonFilter(person);
+              showOverview();
             }}
-            onAsk={openGlobal}
-            onPrepare={openBrief}
-            liveId={recording.active ? recording.meetingId : null}
-            personFilter={personFilter}
-            onPersonFilterChange={setPersonFilter}
-            onNewMeeting={(folderId, view) => void createEmpty(folderId, view)}
-            onStartProjectMinutes={(request) =>
-              void startProjectMinutes(request)
+            onPersonAsk={(person) =>
+              openGlobal({ ...EMPTY_SCOPE, person_id: person.id })
             }
-            onOpenProjectMinutes={openPmDoc}
-            onOpenProjectRun={openPmRun}
-            onOpenSuiteProject={openSuiteProject}
-            activeProjectMinutes={openPm}
-            overviewEl={overview.el}
-            onOverviewPrepSlot={setOverviewPrepSlot}
-            onOverview={showOverview}
-            schmal={layout.mode === "narrow"}
-            onAskAll={() => {
-              askAll();
-              layout.drawer.setOpen(false);
-            }}
-            commandSearch={
-              <CommandSearchButton
-                field
-                open={command.open}
-                onOpen={command.openSearch}
-              />
-            }
+            live={live}
+            compact={layout.mode === "narrow"}
+            fill={fillEntry}
+            autoRename={autoRenameId === selected.id}
+            onAutoRenameStarted={() => setAutoRenameId(null)}
           />
-        }
-        detailActive={selected !== null}
-        overview={selected === null && !suiteContent && !pmContent && rightTab !== "chat"}
-        slotRefs={{
-          content: setContentEl,
-          controls: setControlsEl,
-          notes: setNotesEl,
-          dock: setDockEl,
-        }}
-        idleContent={
-          suiteContent ?? pmContent ?? <div ref={overview.host} />
-        }
-        controls={
-          <RecorderCard
-            target={emptyTarget}
-            onStarted={startedHere}
-            importApi={{
-              busy: importer.busy,
-              pick: () => void importer.pick(),
-            }}
-          />
-        }
-        flow={suiteContent !== null && selected === null}
-        rightTab={rightTab}
-        onRightTab={setRightTab}
-        idleNotes={hint(t("meetings.layout.emptyNotes"))}
-        chatBody={chatBody}
-        statusLine={
-          selected ? (
-            <StatusLine
-              meeting={selected}
-              askOpen={ask.open}
-              onAsk={ask.toggleAsk}
-            />
-          ) : null
-        }
-        ask={{ open: ask.open, size: ask.size, onClose: ask.closeAsk }}
-        dropOverlay={
-          dropOver ? (
-            <div
-              data-testid="drop-overlay"
-              className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-lg border-2 border-dashed border-logo-primary bg-background/85 p-4 text-center text-sm font-medium text-logo-primary"
-            >
-              {emptyTarget
-                ? t("meetings.empty.dropIntoEntry", {
-                    title: emptyTarget.title,
-                  })
-                : targetName
-                  ? t("meetings.import.dropInto", { name: targetName })
-                  : t("meetings.import.dropIntoNone")}
-            </div>
-          ) : null
-        }
-      />
-      {importer.dialog}
-      <DragGhost drag={drag.drag} />
-      <YoutubeLinkHost onCreated={select} target={emptyTarget} />
-      {command.open && (
-        <CommandSearch
-          onClose={command.closeSearch}
-          actions={commandActions}
-          projects={projects.folders.map((f) => ({ id: f.id, name: f.name }))}
-          onOpenMeeting={openFromCommand}
-          onGoToProject={goToProject}
-        />
-      )}
-      {selected && (
-        <MeetingDetail
-          key={selected.id}
-          meeting={selected}
-          slots={{
-            content: contentEl,
-            controls: controlsEl,
-            notes: notesEl,
-            dock: dockEl,
-          }}
-          centerTab={centerTab}
-          onCenterTab={setCenterTab}
-          notesTab={notesTab}
-          onLowerTab={setRightTab}
-          onPrepSlot={setPrepSlot}
-          chatOpen={chatOpen}
-          onChatToggle={toggleChat}
-          onMeetingChange={setSelected}
-          onDeleted={() => select(null)}
-          jumpRequest={jump}
-          findRequest={findRequest}
-          onPersonFilter={async (person) => {
-            // Wie die Projektwahl: die gefilterte Liste steht in der Übersicht
-            // (Codex zu lva#1259; Merken/Sperre bei Aufnahme: lva#1261).
-            // Vorher sichern; scheitert das oder dauert es zu lange, bleibt die
-            // Besprechung offen. Ein Wechsel zugleich; wurde inzwischen etwas
-            // anderes gewählt (auch A → B → A), gilt er nicht mehr.
-            if (leavingRef.current) return;
-            const attempt = {};
-            leavingRef.current = attempt;
-            const saved = await Promise.race([
-              saveBeforeLeave(),
-              new Promise<false>((resolve) =>
-                setTimeout(() => resolve(false), LEAVE_SAVE_TIMEOUT_MS),
-              ),
-            ]);
-            if (leavingRef.current !== attempt) return;
-            leavingRef.current = null;
-            if (!saved) {
-              toast.error(t("meetings.people.filter.saveFailed"));
-              return;
-            }
-            setPersonFilter(person);
-            showOverview();
-          }}
-          onPersonAsk={(person) =>
-            openGlobal({ ...EMPTY_SCOPE, person_id: person.id })
-          }
-          live={live}
-          compact={layout.mode === "narrow"}
-          fill={fillEntry}
-          autoRename={autoRenameId === selected.id}
-          onAutoRenameStarted={() => setAutoRenameId(null)}
-        />
-      )}
-    </PageShell>
+        )}
+      </PageShell>
     </PrepSlotContext.Provider>
   );
 };

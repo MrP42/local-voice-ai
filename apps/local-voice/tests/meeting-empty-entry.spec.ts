@@ -328,6 +328,7 @@ test("Datei importieren fuellt denselben Eintrag (Titel ersetzt, solange er der 
     path: "C:/Audio/Montag Runde.m4a",
     consentConfirmed: true,
     targetMeetingId: FIRST,
+    folderId: null,
   });
   // Derselbe Eintrag, jetzt ein Import mit dem Dateinamen als Titel.
   await expect(page.getByTestId("meeting-title")).toHaveText("Montag Runde");

@@ -29,6 +29,7 @@ use tauri_specta::Event;
 use super::chunker::{ChannelChunker, Chunk};
 use super::empty::{coded_error, EmptyFill};
 use super::job::{self, Gate, JobHandle, JobPhase};
+use super::queue_store::Zuordnung;
 use super::recorder::MeetingEvent;
 use super::retention::MeetingAudioRetention;
 use super::speakers::{self, ApplyOutcome};
@@ -107,7 +108,7 @@ fn import_subtitle_file(
     path: &Path,
     consent_confirmed_at: Option<i64>,
 ) -> Result<String, String> {
-    import_subtitle_file_into(store, title, path, consent_confirmed_at, None)
+    import_subtitle_file_into(store, title, path, consent_confirmed_at, None, None)
 }
 
 /// G1 (#70): Untertitel-Import, auf Wunsch in einen vorhandenen LEEREN Eintrag
@@ -120,11 +121,13 @@ pub fn import_subtitle_file_into(
     path: &Path,
     consent_confirmed_at: Option<i64>,
     target: Option<&str>,
+    projekt: Option<&str>,
 ) -> Result<String, String> {
     // Fehler als Code (#15, `meetingErrors.ts`): `subtitle_unreadable`, `subtitle_invalid`.
-    let content = std::fs::read_to_string(path).map_err(|e| format!("subtitle_unreadable: {e}"))?;
+    let content = super::aufnahmequellen::untertitel(path)?;
     let segments = parse_subtitles(&content)?;
     let segment_count = segments.len();
+    let zuordnung = projekt.map_or(Zuordnung::Ohne, Zuordnung::Projekt);
 
     let meeting = match target {
         Some(target_id) => {
@@ -137,8 +140,16 @@ pub fn import_subtitle_file_into(
                 .map_err(|e| coded_error("meeting_create_failed", &e))?
         }
         None => store
-            .create_meeting(title, MeetingSource::Subtitle, consent_confirmed_at)
-            .map_err(|e| format!("meeting_create_failed: {e}"))?,
+            .create_meeting_in(
+                title,
+                MeetingSource::Subtitle,
+                consent_confirmed_at,
+                zuordnung,
+            )
+            .map_err(|e| match e.to_string() {
+                code if code == "folder_not_found" => code,
+                e => format!("meeting_create_failed: {e}"),
+            })?,
     };
     if let Some(source) = path.to_str() {
         if let Err(e) = store.set_source_path(&meeting.id, source) {
@@ -209,12 +220,17 @@ async fn import_audio_file(
     let status_store = Arc::clone(&store);
     let blocking_meeting_id = meeting_id.clone();
     let join_result = tauri::async_runtime::spawn_blocking(move || {
+        let schritt = |fertig, gesamt| job.handle().bytes(fertig, gesamt);
+        let kopie = super::aufnahmequellen::zugang(&store, &path, &schritt).inspect_err(|_| {
+            mark_import_failed(&store, &blocking_meeting_id);
+            emit_state(&app_owned, &blocking_meeting_id, "failed");
+        })?;
         run_import(
             &app_owned,
             &store,
             &tm,
             &blocking_meeting_id,
-            &path,
+            kopie.pfad(),
             None,
             job.handle(),
         )
@@ -459,25 +475,7 @@ pub(super) fn run_import(
             info!("meetings: import ready ({meeting_id}, {duration_ms} ms)");
             Ok(())
         }
-        Ok(ImportEnd::Stopped) => {
-            let policy = crate::settings::get_meeting_audio_retention(app);
-            match mark_stopped(store, meeting_id, chrono::Utc::now().timestamp(), &policy) {
-                Ok(()) => {
-                    emit_state(app, meeting_id, "cancelled");
-                    Ok(())
-                }
-                // Der Endzustand liess sich nicht schreiben (Platte voll, Datei
-                // gesperrt): wie jeder andere Fehler `failed` statt `processing`,
-                // und das Diktatmodell kommt trotzdem zurueck.
-                Err(e) => {
-                    error!("meetings: import stops not stored: 1");
-                    mark_import_failed(store, meeting_id);
-                    emit_state(app, meeting_id, "failed");
-                    emit_error(app, meeting_id, "import_failed");
-                    Err(e)
-                }
-            }
-        }
+        Ok(ImportEnd::Stopped) => finish_stopped(app, store, meeting_id),
         // lva#544: das Einwilligungs-Tor hat den Import beendet (frueh, an einem Modellaufruf
         // oder beim Speichern). Kein Fehler der Verarbeitung: was gespeichert ist, bleibt, es
         // gibt keine Luecke, und mit eingetragener Audiodatei endet die Besprechung fortsetzbar.
@@ -570,6 +568,30 @@ fn record_import_provenance(
             params: serde_json::json!({ "audio_ms": audio_ms }),
         },
     );
+}
+
+/// Schliesst einen gestoppten Import ab und meldet es.
+pub(super) fn finish_stopped(
+    app: &tauri::AppHandle,
+    store: &MeetingStore,
+    meeting_id: &str,
+) -> Result<(), String> {
+    let policy = crate::settings::get_meeting_audio_retention(app);
+    match mark_stopped(store, meeting_id, chrono::Utc::now().timestamp(), &policy) {
+        Ok(()) => {
+            emit_state(app, meeting_id, "cancelled");
+            Ok(())
+        }
+        // Der Endzustand liess sich nicht schreiben (Platte voll, Datei gesperrt): wie jeder
+        // andere Fehler `failed` statt `processing`.
+        Err(e) => {
+            error!("meetings: import stops not stored: 1");
+            mark_import_failed(store, meeting_id);
+            emit_state(app, meeting_id, "failed");
+            emit_error(app, meeting_id, "import_failed");
+            Err(e)
+        }
+    }
 }
 
 /// P8a: Endzustand nach einem Stopp durch den Nutzer: `cancelled`, mit
@@ -703,7 +725,7 @@ fn mark_import_ready(store: &Arc<MeetingStore>, meeting_id: &str) -> Result<(), 
 /// `AppHandle`, but it sits in the same match arm as this call, so a test
 /// proving this function runs on a genuine failing outcome proves that arm —
 /// and therefore the emit — is reached.
-fn mark_import_failed(store: &Arc<MeetingStore>, meeting_id: &str) {
+pub(super) fn mark_import_failed(store: &MeetingStore, meeting_id: &str) {
     let _ = store.set_status(meeting_id, MeetingStatus::Failed);
 }
 
@@ -1379,11 +1401,15 @@ Guten Tag.
         std::fs::write(&bad, "").unwrap();
 
         // Kaputte Datei: das Ziel bleibt ein leerer Eintrag.
-        assert!(import_subtitle_file_into(&store, "kaputt", &bad, None, Some(&target.id)).is_err());
+        assert!(
+            import_subtitle_file_into(&store, "kaputt", &bad, None, Some(&target.id), None)
+                .is_err()
+        );
         assert!(store.is_empty_meeting(&target.id).unwrap());
 
-        let id = import_subtitle_file_into(&store, "interview", &vtt, Some(3), Some(&target.id))
-            .unwrap();
+        let id =
+            import_subtitle_file_into(&store, "interview", &vtt, Some(3), Some(&target.id), None)
+                .unwrap();
         assert_eq!(id, target.id, "dieselbe Besprechung");
         let m = store.get_meeting(&id).unwrap().unwrap();
         assert_eq!(
@@ -1401,7 +1427,8 @@ Guten Tag.
         );
 
         // Zweiter Versuch: das Ziel ist nicht mehr leer.
-        let err = import_subtitle_file_into(&store, "noch", &vtt, None, Some(&id)).unwrap_err();
+        let err =
+            import_subtitle_file_into(&store, "noch", &vtt, None, Some(&id), None).unwrap_err();
         assert_eq!(err, "target_not_empty");
         assert_eq!(store.get_segments(&id).unwrap().len(), 1);
     }

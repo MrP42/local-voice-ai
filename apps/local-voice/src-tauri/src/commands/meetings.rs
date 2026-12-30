@@ -9,10 +9,11 @@ use std::sync::Arc;
 use tauri::{Manager, State};
 
 use crate::managers::meetings::basis::DocBasis;
-use crate::managers::meetings::import::{import_media_file, import_subtitle_file_into};
+use crate::managers::meetings::import::import_subtitle_file_into;
 use crate::managers::meetings::job;
 use crate::managers::meetings::minutes::latest_minutes_file;
 use crate::managers::meetings::queue::{self, ImportQueue};
+use crate::managers::meetings::queue_store::Zuordnung;
 use crate::managers::meetings::recorder::MeetingRecorderManager;
 use crate::managers::meetings::retention::{delete_audio_files, remove_meeting_dir};
 use crate::managers::meetings::retranscribe::retranscribe_meeting;
@@ -432,6 +433,8 @@ pub async fn meetings_delete(app: tauri::AppHandle, meeting_id: String) -> Resul
     indexer::submit(&app, IndexJob::Deleted(meeting_id.clone())); // M4-P4b
     super::meeting_voiceprint::forget_meeting(&meeting_id); // Stimmprofile 2a
     delete_audio_files(&paths);
+    // lva#1344: Kopie und Name der importierten Aufnahme gehen mit; der Takt holt Reste nach.
+    crate::managers::meetings::aufnahmequellen::nach_loeschen(&store);
     // #15: der Ordner der Besprechung geht mit (Protokoll als Markdown, Reste ohne
     // DB-Eintrag). Die Besprechung ist hier schon geloescht: ein Fehler wird nur
     // geloggt, damit er das Loeschen nicht rueckgaengig aussehen laesst.
@@ -505,6 +508,16 @@ pub async fn meetings_export_document(path: String, body: String) -> Result<(), 
     crate::managers::meetings::export::write_document(&target, &body)
 }
 
+/// lva#1344: nur lokale, vollstaendig vorhandene Dateien kommen in die Warteschlange. Geprueft
+/// werden Eigenschaften, nicht der Inhalt; die Verarbeitung prueft erneut.
+pub(crate) async fn zugaenglich(path: PathBuf) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::managers::meetings::aufnahmequellen::zugaenglich(&path)
+    })
+    .await
+    .map_err(|e| format!("import check panicked: {e}"))?
+}
+
 /// Imports a local audio/video file or a VTT/SRT subtitle file as a new
 /// meeting. Einwilligung (#15): `consent_confirmed = false` wird im Backend
 /// bewusst NICHT abgelehnt (Oberflaechen-Gate; nur die Live-Aufnahme prueft
@@ -524,10 +537,10 @@ pub async fn meetings_export_document(path: String, body: String) -> Result<(), 
 #[specta::specta]
 pub async fn meetings_import_file(
     app: tauri::AppHandle,
-    transcription: State<'_, Arc<TranscriptionManager>>,
     path: String,
     consent_confirmed: bool,
     target_meeting_id: Option<String>,
+    folder_id: Option<String>,
 ) -> Result<String, String> {
     let store = store_of(&app)?;
     let queue = queue_of(&app)?;
@@ -535,31 +548,36 @@ pub async fn meetings_import_file(
     let consent_at = consent_confirmed.then(|| chrono::Utc::now().timestamp());
     if queue::is_subtitle(&path) {
         let store = Arc::clone(&store);
-        if target_meeting_id.is_some() {
-            let title = queue::title_from_path(&path);
-            return tauri::async_runtime::spawn_blocking(move || {
-                import_subtitle_file_into(
-                    &store,
-                    &title,
-                    &path,
-                    consent_at,
-                    target_meeting_id.as_deref(),
-                )
-            })
-            .await
-            .map_err(|e| format!("meetings_import_file panicked: {e}"))?;
-        }
-        let transcription = Arc::clone(&transcription);
-        return import_media_file(&app, store, transcription, path, consent_confirmed).await;
+        let title = queue::title_from_path(&path);
+        return tauri::async_runtime::spawn_blocking(move || {
+            import_subtitle_file_into(
+                &store,
+                &title,
+                &path,
+                consent_at,
+                target_meeting_id.as_deref(),
+                folder_id.as_deref(),
+            )
+        })
+        .await
+        .map_err(|e| format!("meetings_import_file panicked: {e}"))?;
     }
     let source = path
         .to_str()
         .ok_or_else(|| "import_path_invalid".to_string())?
         .to_string();
+    zugaenglich(path.clone()).await?;
     let title = queue::title_from_path(&path);
     match target_meeting_id {
         Some(target) => queue.enqueue_into(&target, &title, &source, consent_at),
-        None => queue.enqueue(&title, &source, consent_at),
+        None => queue.enqueue_in(
+            &title,
+            &source,
+            consent_at,
+            folder_id
+                .as_deref()
+                .map_or(Zuordnung::Ohne, Zuordnung::Projekt),
+        ),
     }
     .map(|meeting| meeting.id)
 }
