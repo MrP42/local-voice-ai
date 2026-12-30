@@ -779,14 +779,10 @@ impl Config {
 /// entfernt das Symbol im Infobereich. Beide Texte sind UTF-16 mit Nullzeichen am Ende.
 #[cfg(windows)]
 #[doc(hidden)]
-pub fn starte_installer(
-    file: &[u16],
-    parameters: &[u16],
-    danach: impl FnOnce(),
-) -> Result<()> {
+pub fn starte_installer(file: &[u16], parameters: &[u16], danach: impl FnOnce()) -> Result<()> {
     use windows_sys::{
-        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOW},
         w,
+        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOW},
     };
 
     let result = unsafe {
