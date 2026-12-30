@@ -183,7 +183,8 @@ export const installProjekteMock = async (page: Page) => {
         contradictions: [],
         followUps: ["Wie hoch war der Leistungspreis 2025?"],
         queries: [frage],
-        readAloud: "Die Netzentgelte werden festgelegt.",
+        readAloud:
+          w.__rechercheVorlesetext ?? "Die Netzentgelte werden festgelegt.",
       };
     };
     const speichern = (frage: string, projectId: string, id?: string) => {

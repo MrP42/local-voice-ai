@@ -11,7 +11,6 @@ import {
   chatErrorCode,
   chatErrorKey,
 } from "../src/lib/meetingChat";
-import { meetingRow, meetingRows } from "./meetingRow";
 
 // M4-P4e: Chat-Oberflaeche (Seitenleiste im Detail, Live-Zeile, "Alle
 // Besprechungen fragen") gegen die Tauri-Attrappe. Jeder Aufruf landet in
@@ -232,6 +231,10 @@ test.beforeEach(async ({ page }) => {
               return w.__position;
             case "meetings_list":
               return w.__meetings;
+            case "meetings_get":
+              return (
+                w.__meetings.find((m: any) => m.id === args.meetingId) ?? null
+              );
             case "meetings_search": {
               const f = args.filter;
               const list = w.__meetings.filter(
@@ -447,12 +450,12 @@ const openRecordings = async (page: Page) => {
   await page.setViewportSize({ width: 1400, height: 900 });
   await page.goto("/");
   await page.getByRole("button", { name: "Gespräche", exact: true }).click();
-  await expect(meetingRows(page, "Kundentermin Meyer")).toBeVisible();
+  await expect(page.getByTestId("meeting-overview").getByText("Kundentermin Meyer")).toBeVisible();
 };
 
 const openDetail = async (page: Page) => {
   await openRecordings(page);
-  await meetingRow(page, "Kundentermin Meyer").click();
+  await page.getByTestId("meeting-overview").getByText("Kundentermin Meyer", { exact: true }).click();
   await expect(
     page.getByTestId("status-ask"),
   ).toBeVisible();
@@ -1173,7 +1176,9 @@ test.describe("Chat über viele Besprechungen", () => {
       .getByTestId("project-row")
       .filter({ hasText: "Vertrieb" })
       .click();
-    await expect(meetingRows(page, "Teamrunde")).toHaveCount(0);
+    const overview = page.getByTestId("meeting-overview");
+    await expect(overview.getByText("Kundentermin Meyer")).toHaveCount(1);
+    await expect(overview.getByText("Teamrunde")).toHaveCount(0);
     await page
       .getByRole("button", { name: "Alle Besprechungen fragen" })
       .click();

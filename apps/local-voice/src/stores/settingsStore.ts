@@ -37,7 +37,8 @@ interface SettingsStore {
     value: Settings[K],
   ) => Promise<void>;
   resetSetting: (key: keyof Settings) => Promise<void>;
-  refreshSettings: () => Promise<void>;
+  /** `true`, wenn der eigene Lesevorgang den Stand gesetzt hat. */
+  refreshSettings: () => Promise<boolean>;
   refreshAudioDevices: () => Promise<void>;
   refreshOutputDevices: () => Promise<void>;
   updateBinding: (id: string, binding: string) => Promise<void>;
@@ -391,10 +392,9 @@ const settingUpdaters: {
     ),
 };
 
-/** Nummer der jüngsten Leseanfrage von `refreshSettings`. */
-let refreshRun = 0;
-/** Nummer der Anfrage, deren Stand gezeigt wird. */
-let shownRun = 0;
+/** Reihenfolge der Lesevorgänge: jüngster begonnener und jüngster gesetzter. */
+let lesung = 0;
+let gelesen = 0;
 
 export const useSettingsStore = create<SettingsStore>()(
   subscribeWithSelector((set, get) => ({
@@ -425,13 +425,13 @@ export const useSettingsStore = create<SettingsStore>()(
 
     // Load settings from store
     refreshSettings: async () => {
-      const run = ++refreshRun;
+      const mein = ++lesung;
       try {
         const result = await commands.getAppSettings();
-        // Ein jüngerer Stand ist schon da: Er gilt.
-        if (run < shownRun) return;
+        // Eine ältere Antwort darf einen neueren Stand nicht überschreiben.
+        if (mein < gelesen) return false;
         if (result.status === "ok") {
-          shownRun = run;
+          gelesen = mein;
           const settings = result.data;
           const normalizedSettings: Settings = {
             ...settings,
@@ -442,6 +442,7 @@ export const useSettingsStore = create<SettingsStore>()(
               settings.selected_output_device ?? "Default",
           };
           set({ settings: normalizedSettings, isLoading: false });
+          return true;
         } else {
           console.error("Failed to load settings:", result.error);
           set({ isLoading: false });
@@ -450,6 +451,7 @@ export const useSettingsStore = create<SettingsStore>()(
         console.error("Failed to load settings:", error);
         set({ isLoading: false });
       }
+      return false;
     },
 
     // Load audio devices

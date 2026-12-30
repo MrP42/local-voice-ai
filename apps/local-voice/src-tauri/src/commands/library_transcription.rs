@@ -90,6 +90,7 @@ pub fn library_transcription_finish(
     token: String,
     segments: Vec<crate::managers::transcription::TimedSegment>,
 ) -> Result<crate::library::LibraryBook, String> {
+    let _schutz = crate::projekte::versandschutz::bibliothek()?;
     let _book = crate::library::lock();
     let ids = job_ids(&app, &book.id)?;
     store

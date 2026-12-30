@@ -96,6 +96,7 @@ test.beforeEach(async ({ page }) => {
       post_process_api_keys: {},
       push_to_talk: true,
       tts_engine: "piper",
+      compliance_profile: "eu",
     };
     const w = window as unknown as Record<string, unknown>;
     w.__calls = [] as unknown[];
@@ -153,8 +154,17 @@ test.beforeEach(async ({ page }) => {
         invoke: async (cmd: string, args?: Record<string, unknown>) => {
           (w.__calls as unknown[]).push([cmd, args]);
           const list = w.__books as Record<string, unknown>[];
+          if (cmd === "get_app_settings" && (w as { __settingsFehler?: boolean }).__settingsFehler)
+            throw "settings_unreadable";
           if (cmd === "get_app_settings" || cmd === "get_default_settings")
             return JSON.parse(JSON.stringify(settings));
+          // Profilwechsel: bis zur Freigabe durch den Test zurückhalten.
+          if (cmd === "compliance_set_profile") {
+            if ((w as { __profilHalten?: boolean }).__profilHalten)
+              await new Promise((r) => ((w as { __profilLos?: unknown }).__profilLos = r));
+            (settings as Record<string, unknown>).compliance_profile = args?.profile;
+            return null;
+          }
           if (cmd === "plugin:os|locale") return "de-DE";
           if (cmd === "plugin:app|version") return "0.23.0";
           if (cmd.includes("permission")) return true;
@@ -313,7 +323,10 @@ test.beforeEach(async ({ page }) => {
           if (cmd === "library_restore") {
             const ids = new Set(args?.ids as string[]);
             const trash = ((w as { __trash?: unknown[] }).__trash ?? []) as Record<string, unknown>[];
-            const back = trash.filter((x) => ids.has(String(x.id)));
+            // `__restoreSkip`: das Backend überspringt diese Bücher ohne Fehler; wie in
+            // `restore_in` liegen sie danach nicht mehr im Papierkorb.
+            const skip = new Set(((w as { __restoreSkip?: string[] }).__restoreSkip ?? []) as string[]);
+            const back = trash.filter((x) => ids.has(String(x.id)) && !skip.has(String(x.id)));
             (w as { __trash?: unknown[] }).__trash = trash.filter((x) => !ids.has(String(x.id)));
             w.__books = [...list, ...back];
             return back;
@@ -391,9 +404,32 @@ test.beforeEach(async ({ page }) => {
             cmd === "llm_ps"
           )
             return [];
-          if (cmd === "library_metadata_search") return [];
+          if (cmd === "library_description") {
+            if ((w as { __beschrHalten?: boolean }).__beschrHalten)
+              await new Promise((r) => ((w as { __beschrLos?: unknown }).__beschrLos = r));
+            return "Klappentext.";
+          }
+          if (cmd === "library_metadata_search") {
+            if ((w as { __metaHalten?: boolean }).__metaHalten)
+              await new Promise((r) => ((w as { __metaLos?: unknown }).__metaLos = r));
+            return (w as { __metaHits?: unknown[] }).__metaHits ?? [];
+          }
+          // Geprüfte Vorschau aus dem Kern: window.__vorschau[cover_id] ist eine
+          // Data-URL oder ein Fehlercode (beginnt mit "!").
+          if (cmd === "library_cover_preview") {
+            const v = ((w as { __vorschau?: Record<string, string> }).__vorschau ?? {})[
+              String(args?.coverId)
+            ];
+            if (v === undefined || v.startsWith("!")) throw v ? v.slice(1) : "library_cover_preview_failed";
+            return v;
+          }
           // Cover ändern: Vorschläge aus window.__coverCandidates.
           if (cmd === "library_cover_candidates") {
+            const sperre = (w as { __coverSperre?: string }).__coverSperre;
+            if (args?.online && sperre) throw sperre;
+            // Netzantwort zurückhalten, bis der Test sie freigibt.
+            if (args?.online && (w as { __coverHalten?: boolean }).__coverHalten)
+              await new Promise((r) => ((w as { __coverLos?: unknown }).__coverLos = r));
             const all = ((w as { __coverCandidates?: Record<string, unknown>[] })
               .__coverCandidates ?? []);
             return args?.online ? all : all.filter((c) => c.source === "audio");
@@ -2417,10 +2453,18 @@ test("Mitlesen: Scrollen des Nutzers pausiert das Mitscrollen, danach „Zur akt
   // Der Nutzer scrollt nach oben: das Hören läuft an eine andere Stelle,
   // die Fläche folgt nicht.
   const text = page.getByTestId("library-follow-text");
-  // Erst das Rad (hält eine noch laufende Fahrt an), dann nach oben.
-  await text.hover();
-  await page.mouse.wheel(0, -2000);
-  await expect.poll(() => text.evaluate((el) => el.scrollTop)).toBe(0);
+  // Das sanfte Mitscrollen erst auslaufen lassen: „im Bild“ ist der Absatz schon
+  // vor dem Ende der Fahrt, und ein Setzen von scrollTop mitten in der Fahrt hält
+  // Chromium nicht zuverlässig auf (blieb bei 12 bis 19 px stehen).
+  await expect
+    .poll(async () => {
+      const a = await text.evaluate((el) => el.scrollTop);
+      await page.waitForTimeout(100);
+      return a === (await text.evaluate((el) => el.scrollTop));
+    })
+    .toBe(true);
+  await text.dispatchEvent("wheel", { deltaY: -200 });
+  await text.evaluate((el) => (el.scrollTop = 0));
   await seekTo(page, 5);
   await expect.poll(() => activeText(page)).toMatch(/^Absatz 3:/);
   await page.waitForTimeout(600);
@@ -3634,6 +3678,33 @@ test("Papierkorb: Liste, Wiederherstellen und einzeln endgültig löschen", asyn
   await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
 });
 
+test("Rückgängig: ein übersprungenes Buch wird nicht als wiederhergestellt gemeldet", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByTestId("library-select-start").click();
+  await page.locator('[data-drop-book="book_1"] [data-testid="library-select"]').check();
+  await page.locator('[data-drop-book="book_2"] [data-testid="library-select"]').check();
+  await page.getByTestId("library-select-remove").click();
+  await page.getByTestId("library-remove-confirm").click();
+  await expect(page.getByTestId("library-card")).toHaveCount(1);
+  await page.evaluate(() => {
+    (window as unknown as { __restoreSkip?: string[] }).__restoreSkip = ["book_2"];
+  });
+  const toast = page.locator(".library-undo-toast");
+  await toast.getByRole("button", { name: "Rückgängig" }).click();
+  await expect(page.getByTestId("library-card")).toHaveCount(2);
+  expect(await calls(page, "library_restore")).toEqual([{ ids: ["book_1", "book_2"] }]);
+  const shown = page.locator("[data-sonner-toast]").filter({ hasText: "nicht wiederhergestellt" });
+  await expect(shown).toContainText("„Effi Briest“ wiederhergestellt.");
+  await expect(shown).toContainText(
+    "„Der Schimmelreiter“ konnte nicht wiederhergestellt werden und liegt nicht mehr im Papierkorb.",
+  );
+  await expect(shown).not.toContainText("im Papierkorb nachsehen");
+  await expect(page.getByText("2 Einträge wiederhergestellt.")).toHaveCount(0);
+});
+
 test("Mehrfachauswahl: drei Einträge entfernen, Leiste zeigt die Zahl", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
@@ -4057,20 +4128,43 @@ test("Cover ändern: Hörbuch-Cover und mehrere Ausgaben zur Wahl, Übernehmen l
   await addBooks(page, [richDad()]);
   await withCandidates(page);
   await serveCovers(page);
+  const netz: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().includes("openlibrary.org")) netz.push(r.url());
+  });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
   await page.getByTestId("library-more-book_rd").click();
   await page.getByTestId("library-cover-book_rd").click();
   const dialog = page.getByTestId("library-cover-dialog");
   await expect(dialog).toBeVisible();
-  // Aktuell + Hörbuch + 5 Ausgaben; das kaputte Bild fällt weg.
-  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(7);
-  await expect(dialog.locator('[data-cover="ol-999"]')).toHaveCount(0);
+  // Beim Öffnen nur lokal: Aktuell + Hörbuch, nichts geht ins Netz.
+  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(2);
+  await expect(dialog.getByRole("status")).toHaveText("1 Cover gefunden.");
+  expect((await calls(page, "library_cover_candidates")).map((a) => a.online)).toEqual([false]);
+  // Vor dem Klick steht da, was wohin geht.
+  await expect(page.getByTestId("library-cover-online-hint")).toHaveText(
+    "Bisher wurde nur im Hörbuch selbst gesucht. Auf Klick fragt die App Open Library an " +
+      "(openlibrary.org, Internet Archive, USA) und sendet dabei der Titel „Rich Dad Poor Dad“ " +
+      "und die Autoren „Robert T. Kiyosaki“. Für die Vorschaubilder sendet die App die Cover-IDs an " +
+      "covers.openlibrary.org und folgt möglichen Weiterleitungen zu archive.org und Servern unter " +
+      "*.us.archive.org. Ohne Klick verlässt nichts dieses Gerät.",
+  );
+  await page.getByTestId("library-cover-online").click();
+  // Aktuell + Hörbuch + 6 Ausgaben, alle als Platzhalter: kein Bild aus dem Netz.
+  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(8);
+  await expect(dialog.getByTestId("library-cover-placeholder")).toHaveCount(6);
   await expect(dialog.locator('[data-cover="audio"]')).toContainText("Aus dem Hörbuch");
-  await expect(dialog.getByRole("status")).toHaveText("6 Cover gefunden.");
-  // Online gesucht wird beim Öffnen genau einmal (dazu einmal lokal).
+  await expect(dialog.getByRole("status")).toHaveText("7 Cover gefunden.");
+  await expect(page.getByTestId("library-cover-online-hint")).toContainText(
+    "Bei Open Library gesucht (openlibrary.org, Internet Archive, USA); gesendet wurden der Titel",
+  );
+  await expect(page.getByTestId("library-cover-online-hint")).not.toContainText("Bisher wurde nur");
+  expect(netz).toEqual([]);
+  // Online gesucht wird genau einmal, und erst nach dem Klick.
   const asked = await calls(page, "library_cover_candidates");
   expect(asked.map((a) => a.online)).toEqual([false, true]);
+  await expect(page.getByTestId("library-cover-online")).toHaveText("Erneut bei Open Library suchen");
   await expect(page.getByTestId("library-cover-apply")).toBeDisabled();
   await dialog.locator('[data-cover="ol-5"]').click();
   await expect(dialog.locator('[data-cover="ol-5"]')).toHaveAttribute("aria-pressed", "true");
@@ -4083,6 +4177,629 @@ test("Cover ändern: Hörbuch-Cover und mehrere Ausgaben zur Wahl, Übernehmen l
     { id: "book_rd", coverId: 5, isbn: null },
   ]);
   await expect(page.getByText("Cover geändert.")).toBeVisible();
+});
+
+for (const fall of [
+  {
+    name: "Profil „Nur lokal“",
+    vorher: (w: Record<string, unknown>) => {
+      (w.__settings as Record<string, unknown>).compliance_profile = "local_only";
+    },
+    online: [false],
+    text: "Die Suche bei Open Library ist gesperrt, weil das Profil „Nur lokal“ eingestellt ist.",
+  },
+  {
+    name: "unbekanntes Profil",
+    vorher: (w: Record<string, unknown>) => {
+      delete (w.__settings as Record<string, unknown>).compliance_profile;
+    },
+    online: [false],
+    text: "Noch steht nicht fest, welches Datenschutzprofil gilt (es wird geladen oder gerade gewechselt). Bis dahin ist die Suche bei Open Library gesperrt.",
+  },
+  {
+    name: "geschütztes Projekt mit Zusatz im Code",
+    vorher: (w: Record<string, unknown>) => {
+      w.__coverSperre = "library_online_blocked_project:proj_7";
+    },
+    online: [false, true],
+    text: "Die Suche bei Open Library ist für diesen Eintrag gesperrt, weil er zu einem geschützten Projekt gehört.",
+  },
+  {
+    name: "geschütztes Projekt (Kern lehnt ab)",
+    vorher: (w: Record<string, unknown>) => {
+      w.__coverSperre = "library_online_blocked_project";
+    },
+    online: [false, true],
+    text: "Die Suche bei Open Library ist für diesen Eintrag gesperrt, weil er zu einem geschützten Projekt gehört.",
+  },
+]) {
+  test(`Cover ändern: ${fall.name} sperrt die Suche bei Open Library mit Hinweis`, async ({ page }) => {
+    await page.addInitScript(`(${fall.vorher.toString()})(window)`);
+    await addBooks(page, [richDad()]);
+    await withCandidates(page);
+    await serveCovers(page);
+    await page.goto("/");
+    await page.getByTestId("library-more-book_rd").click();
+    await page.getByTestId("library-cover-book_rd").click();
+    const dialog = page.getByTestId("library-cover-dialog");
+    const knopf = page.getByTestId("library-cover-online");
+    if (fall.online.length > 1) await knopf.click();
+    await expect(page.getByTestId("library-cover-online-hint")).toContainText(fall.text);
+    if (!fall.name.startsWith("unbekannt"))
+      await expect(page.getByTestId("library-cover-online-hint")).toContainText(
+        "Titel und Autoren bleiben auf diesem Gerät.",
+      );
+    await expect(knopf).toBeDisabled();
+    // Nur lokale Vorschläge, kein Fehler als Meldung.
+    await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(2);
+    await expect(dialog.getByRole("alert")).toHaveCount(0);
+    expect((await calls(page, "library_cover_candidates")).map((a) => a.online)).toEqual(
+      fall.online,
+    );
+    // Das Bild aus der Hördatei geht weiterhin.
+    await dialog.locator('[data-cover="audio"]').click();
+    await page.getByTestId("library-cover-apply").click();
+    await expect.poll(() => calls(page, "library_cover_from_audio")).toEqual([{ id: "book_rd" }]);
+  });
+}
+
+test("Cover ändern: der Hinweis nennt genau, was der Kern sendet (ISBN normalisiert, Titel gekürzt)", async ({
+  page,
+}) => {
+  const lang = "T".repeat(230);
+  await addBooks(page, [
+    baseBook("book_i", lang, {
+      authors: ["Ada Beispiel", "Bo Muster"],
+      isbn: "ISBN 978-3-16-148410-0",
+      ...legacyAudio("book_i"),
+    }),
+    baseBook("book_x", "Ohne gültige ISBN", {
+      authors: [],
+      isbn: "978-3-16-148410-9",
+      ...legacyAudio("book_x"),
+    }),
+  ]);
+  await page.goto("/");
+  await page.getByTestId("library-more-book_i").click();
+  await page.getByTestId("library-cover-book_i").click();
+  const hint = page.getByTestId("library-cover-online-hint");
+  await expect(hint).toContainText(
+    `sendet dabei die ISBN 9783161484100 und in einer zweiten Anfrage der Titel „${"T".repeat(200)}“ und die Autoren „Ada Beispiel Bo Muster“.`,
+  );
+  await page.keyboard.press("Escape");
+  await page.getByTestId("library-more-book_x").click();
+  await page.getByTestId("library-cover-book_x").click();
+  await expect(hint).toContainText("sendet dabei der Titel „Ohne gültige ISBN“. Für die Vorschaubilder sendet");
+  await expect(hint).not.toContainText("ISBN 978");
+});
+
+// 1×1-PNG als geprüfte Vorschau des Kerns.
+const PNG =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+test("Cover ändern: Vorschaubilder kommen geprüft als Daten aus dem Kern, nie direkt aus dem Netz", async ({
+  page,
+}) => {
+  await addBooks(page, [richDad()]);
+  await withCandidates(page);
+  await serveCovers(page);
+  await page.addInitScript((png) => {
+    (window as unknown as { __vorschau: Record<string, string> }).__vorschau = {
+      // Erlaubt: Data-URL; abgelehnt: Webadresse, falsche Bildart, Fehler.
+      "1": png,
+      "2": png.replace("image/png", "image/webp"),
+      "3": "https://covers.openlibrary.org/b/id/3-M.jpg",
+      "5": png.replace("image/png", "image/svg+xml"),
+      "6": "!network_error",
+    };
+  }, PNG);
+  const netz: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().includes("openlibrary.org")) netz.push(r.url());
+  });
+  await page.goto("/");
+  await page.getByTestId("library-more-book_rd").click();
+  await page.getByTestId("library-cover-book_rd").click();
+  const dialog = page.getByTestId("library-cover-dialog");
+  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(2);
+  // Vor dem Klick wird keine Vorschau angefragt.
+  expect(await calls(page, "library_cover_preview")).toEqual([]);
+  await page.getByTestId("library-cover-online").click();
+  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(8);
+  await expect(dialog.getByTestId("library-cover-image")).toHaveCount(2);
+  await expect(dialog.locator('[data-cover="ol-1"] img')).toHaveAttribute("src", PNG);
+  await expect(dialog.getByTestId("library-cover-placeholder")).toHaveCount(4);
+  // Jede Vorschau mit der Kennung des Eintrags.
+  await expect
+    .poll(async () => [
+      ...new Set((await calls(page, "library_cover_preview")).map((a) => `${a.coverId}:${a.id}`)),
+    ].sort())
+    .toEqual(["1:book_rd", "2:book_rd", "3:book_rd", "5:book_rd", "6:book_rd", "999:book_rd"]);
+  // Kein img zeigt auf eine Webadresse (außer der lokalen Hördatei-Vorschau).
+  const quellen = await dialog.locator("img").evaluateAll((l) =>
+    l.map((i) => (i as HTMLImageElement).getAttribute("src") ?? ""),
+  );
+  expect(
+    quellen.filter((q) => /^https?:/i.test(q) && !q.startsWith("https://lva.test/asset/")),
+  ).toEqual([]);
+  await page.waitForTimeout(300);
+  expect(netz).toEqual([]);
+});
+
+test("Cover ändern: sperrt der Kern die Vorschau, steht der Platzhalter und der Hinweis nennt den Grund", async ({
+  page,
+}) => {
+  await addBooks(page, [richDad()]);
+  await withCandidates(page);
+  await serveCovers(page);
+  await page.addInitScript((png) => {
+    (window as unknown as { __vorschau: Record<string, string> }).__vorschau = {
+      "5": png,
+      "6": "!library_online_blocked_project:proj_7",
+    };
+  }, PNG);
+  await page.goto("/");
+  await page.getByTestId("library-more-book_rd").click();
+  await page.getByTestId("library-cover-book_rd").click();
+  await page.getByTestId("library-cover-online").click();
+  const dialog = page.getByTestId("library-cover-dialog");
+  await expect(page.getByTestId("library-cover-online-hint")).toContainText(
+    "für diesen Eintrag gesperrt, weil er zu einem geschützten Projekt gehört",
+  );
+  await expect(page.getByTestId("library-cover-online")).toBeDisabled();
+  await expect(dialog.locator('[data-cover="ol-6"] img')).toHaveCount(0);
+});
+
+test("Cover ändern: Profilwechsel während eine Vorschau lädt, verwirft das späte Bild", async ({
+  page,
+}) => {
+  await addBooks(page, [richDad()]);
+  await withCandidates(page);
+  await serveCovers(page);
+  await page.addInitScript((png) => {
+    const w = window as unknown as {
+      __vorschau: Record<string, string>;
+      __profilHalten: boolean;
+    };
+    w.__vorschau = { "5": png };
+    w.__profilHalten = true;
+  }, PNG);
+  await page.goto("/");
+  await page.getByTestId("library-more-book_rd").click();
+  await page.getByTestId("library-cover-book_rd").click();
+  await page.getByTestId("library-cover-online").click();
+  const dialog = page.getByTestId("library-cover-dialog");
+  await expect(dialog.getByTestId("library-cover-image")).toHaveCount(1);
+  await page.evaluate(() => {
+    void import("/src/stores/complianceStore.ts").then((m) =>
+      m.useComplianceStore.getState().setProfile("local_only"),
+    );
+  });
+  // Ab Beginn des Wechsels kein Netzbild mehr, auch keine Netzkachel.
+  await expect(dialog.getByTestId("library-cover-image")).toHaveCount(0);
+  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(2);
+});
+
+test("Metadaten suchen: Vorschauen kommen aus dem Kern, mit der Kennung des Eintrags", async ({
+  page,
+}) => {
+  await addBooks(page, [richDad()]);
+  await page.addInitScript((png) => {
+    const w = window as unknown as {
+      __vorschau: Record<string, string>;
+      __metaHits: unknown[];
+    };
+    w.__vorschau = { "41": png };
+    const hit = (title: string, cover_id: number | null) => ({
+      title,
+      subtitle: null,
+      authors: ["Robert T. Kiyosaki"],
+      first_publish_year: 1997,
+      publisher: null,
+      isbn: null,
+      language: null,
+      pages: null,
+      cover_id,
+      work_key: `/works/${title}`,
+    });
+    w.__metaHits = [hit("A", 41), hit("B", 42), hit("C", null)];
+  }, PNG);
+  const netz: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().includes("openlibrary.org")) netz.push(r.url());
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "„Rich Dad Poor Dad“: Details öffnen" }).click();
+  await page.getByRole("tab", { name: "Metadaten" }).click();
+  await page.getByTestId("library-detail").getByTestId("library-meta-search").click();
+  await expect(page.getByTestId("library-candidate")).toHaveCount(3);
+  await expect(page.getByTestId("library-candidate-image")).toHaveCount(1);
+  await expect(page.getByTestId("library-candidate-placeholder")).toHaveCount(2);
+  await expect
+    .poll(async () => [
+      ...new Set((await calls(page, "library_cover_preview")).map((a) => `${a.coverId}:${a.id}`)),
+    ].sort())
+    .toEqual(["41:book_rd", "42:book_rd"]);
+  expect(netz).toEqual([]);
+});
+
+test("Metadaten suchen: Buchwechsel während der Suche verwirft die Treffer, keine Vorschau mit fremder Kennung", async ({
+  page,
+}) => {
+  await addBooks(page, [richDad(), baseBook("book_b", "Anderes Buch", { authors: ["Bea Beispiel"] })]);
+  await page.addInitScript((png) => {
+    const w = window as unknown as {
+      __vorschau: Record<string, string>;
+      __metaHits: unknown[];
+      __metaHalten: boolean;
+    };
+    w.__vorschau = { "41": png };
+    w.__metaHalten = true;
+    w.__metaHits = [
+      {
+        title: "A",
+        subtitle: null,
+        authors: ["Robert T. Kiyosaki"],
+        first_publish_year: 1997,
+        publisher: null,
+        isbn: null,
+        language: null,
+        pages: null,
+        cover_id: 41,
+        work_key: "/works/A",
+      },
+    ];
+  }, PNG);
+  await page.goto("/");
+  await page.getByRole("button", { name: "„Rich Dad Poor Dad“: Details öffnen" }).click();
+  await page.getByRole("tab", { name: "Metadaten" }).click();
+  await page.getByTestId("library-detail").getByTestId("library-meta-search").click();
+  await expect.poll(async () => (await calls(page, "library_metadata_search")).length).toBe(1);
+  // Während die Suche für A läuft, wechselt die Seite auf B (Rückweg aus dem Leser).
+  await page.evaluate(async () => {
+    const m = await import("/src/lib/library/readerOrigin.ts");
+    m.requestLibraryBook("book_b");
+  });
+  await expect(
+    page.getByTestId("library-detail").getByRole("heading", { name: "Anderes Buch" }),
+  ).toBeVisible();
+  await page.evaluate(() => (window as unknown as { __metaLos: () => void }).__metaLos());
+  await page.waitForTimeout(300);
+  await expect(page.getByTestId("library-candidate")).toHaveCount(0);
+  expect(await calls(page, "library_cover_preview")).toEqual([]);
+});
+
+test("Cover ändern: erneute Suche räumt alte Netztreffer, eine alte Vorschau erscheint nicht mehr", async ({
+  page,
+}) => {
+  await addBooks(page, [richDad()]);
+  await withCandidates(page);
+  await serveCovers(page);
+  await page.addInitScript((png) => {
+    const w = window as unknown as {
+      __vorschau: Record<string, string>;
+      __vorschauHalten: boolean;
+    };
+    w.__vorschau = { "1": png };
+  }, PNG);
+  await page.goto("/");
+  await page.getByTestId("library-more-book_rd").click();
+  await page.getByTestId("library-cover-book_rd").click();
+  const dialog = page.getByTestId("library-cover-dialog");
+  await page.getByTestId("library-cover-online").click();
+  await expect(dialog.locator('[data-cover="ol-1"] img')).toHaveAttribute("src", PNG);
+  await dialog.locator('[data-cover="ol-1"]').click();
+  await expect(page.getByTestId("library-cover-apply")).toBeEnabled();
+  // Zweite Suche wird zurückgehalten: Die alten Netztreffer und die Wahl sind
+  // sofort weg, nur Aktuell und Hörbuch bleiben.
+  await page.evaluate(() => ((window as unknown as { __coverHalten: boolean }).__coverHalten = true));
+  await page.getByTestId("library-cover-online").click();
+  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(2);
+  await expect(dialog.getByTestId("library-cover-image")).toHaveCount(0);
+  await expect(page.getByTestId("library-cover-apply")).toBeDisabled();
+  // Neue Antwort: jede Vorschau wird neu beim Kern angefragt.
+  const vorher = (await calls(page, "library_cover_preview")).filter((a) => a.coverId === 1).length;
+  await page.evaluate(() => (window as unknown as { __coverLos: () => void }).__coverLos());
+  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(8);
+  await expect
+    .poll(async () => (await calls(page, "library_cover_preview")).filter((a) => a.coverId === 1).length)
+    .toBeGreaterThan(vorher);
+});
+
+const META_HIT = (title: string, cover_id: number | null) => ({
+  title,
+  subtitle: null,
+  authors: ["Robert T. Kiyosaki"],
+  first_publish_year: 1997,
+  publisher: null,
+  isbn: null,
+  language: null,
+  pages: null,
+  cover_id,
+  work_key: `/works/${title}`,
+});
+
+test("Metadaten suchen: nach dem Buchwechsel zeigt schon das erste Bild keine alten Treffer, keine Vorschau mit fremder Kennung", async ({
+  page,
+}) => {
+  await addBooks(page, [richDad(), baseBook("book_b", "Anderes Buch", { authors: ["Bea Beispiel"] })]);
+  await page.addInitScript(
+    ({ png, hits }) => {
+      const w = window as unknown as { __vorschau: Record<string, string>; __metaHits: unknown[] };
+      w.__vorschau = { "41": png };
+      w.__metaHits = hits;
+    },
+    { png: PNG, hits: [META_HIT("A", 41)] },
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "„Rich Dad Poor Dad“: Details öffnen" }).click();
+  await page.getByRole("tab", { name: "Metadaten" }).click();
+  await page.getByTestId("library-detail").getByTestId("library-meta-search").click();
+  await expect(page.getByTestId("library-candidate-image")).toHaveCount(1);
+  await page.evaluate(async () => {
+    const m = await import("/src/lib/library/readerOrigin.ts");
+    m.requestLibraryBook("book_b");
+  });
+  await expect(
+    page.getByTestId("library-detail").getByRole("heading", { name: "Anderes Buch" }),
+  ).toBeVisible();
+  await page.waitForTimeout(300);
+  await expect(page.getByTestId("library-candidate")).toHaveCount(0);
+  const ids = (await calls(page, "library_cover_preview")).map((a) => a.id);
+  expect(ids.length).toBeGreaterThan(0);
+  expect(ids.filter((id) => id !== "book_rd")).toEqual([]);
+});
+
+test("Metadaten übernehmen: eine während des Klappentext-Abrufs verworfene Wahl wird nicht gespeichert", async ({
+  page,
+}) => {
+  await addBooks(page, [richDad()]);
+  await page.addInitScript((hits) => {
+    const w = window as unknown as { __metaHits: unknown[]; __beschrHalten: boolean };
+    w.__metaHits = hits;
+    w.__beschrHalten = true;
+  }, [META_HIT("A", null), META_HIT("B", null)]);
+  await page.goto("/");
+  await page.getByRole("button", { name: "„Rich Dad Poor Dad“: Details öffnen" }).click();
+  await page.getByRole("tab", { name: "Metadaten" }).click();
+  const detail = page.getByTestId("library-detail");
+  await detail.getByTestId("library-meta-search").click();
+  await expect(page.getByTestId("library-candidate")).toHaveCount(2);
+  await page.getByTestId("library-candidate").first().click();
+  await detail.getByRole("button", { name: "Übernehmen", exact: true }).click();
+  await expect.poll(async () => (await calls(page, "library_description")).length).toBe(1);
+  // Während der Klappentext lädt, wählt der Nutzer um.
+  await page.getByTestId("library-candidate").nth(1).click();
+  await page.evaluate(() => (window as unknown as { __beschrLos: () => void }).__beschrLos());
+  await page.waitForTimeout(300);
+  expect(await calls(page, "library_save")).toEqual([]);
+});
+
+test("Metadaten übernehmen: wer den Reiter verlässt, bevor der Klappentext da ist, bekommt später nichts gespeichert (lva#1392)", async ({
+  page,
+}) => {
+  await addBooks(page, [richDad()]);
+  await page.addInitScript((hits) => {
+    const w = window as unknown as { __metaHits: unknown[]; __beschrHalten: boolean };
+    w.__metaHits = hits;
+    w.__beschrHalten = true;
+  }, [META_HIT("A", null)]);
+  await page.goto("/");
+  await page.getByRole("button", { name: "„Rich Dad Poor Dad“: Details öffnen" }).click();
+  await page.getByRole("tab", { name: "Metadaten" }).click();
+  const detail = page.getByTestId("library-detail");
+  await detail.getByTestId("library-meta-search").click();
+  await page.getByTestId("library-candidate").first().click();
+  await detail.getByRole("button", { name: "Übernehmen", exact: true }).click();
+  await expect.poll(async () => (await calls(page, "library_description")).length).toBe(1);
+  // Reiter verlassen: die Suche hängt aus.
+  await page.getByRole("tab", { name: "Übersicht" }).click();
+  await expect(page.getByTestId("library-meta-search")).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as { __beschrLos: () => void }).__beschrLos());
+  await page.waitForTimeout(300);
+  expect(await calls(page, "library_save")).toEqual([]);
+});
+
+test("Cover ändern: Antwort genau zwischen Beginn des Profilwechsels und dem nächsten Zeichnen wird verworfen", async ({
+  page,
+}) => {
+  await addBooks(page, [richDad()]);
+  await withCandidates(page);
+  await serveCovers(page);
+  await page.goto("/");
+  await page.getByTestId("library-more-book_rd").click();
+  await page.getByTestId("library-cover-book_rd").click();
+  const dialog = page.getByTestId("library-cover-dialog");
+  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(2);
+  const m = "/src/stores/complianceStore.ts";
+  await page.evaluate(async (pfad) => {
+    const w = window as unknown as { __coverHalten: boolean; __profilHalten: boolean };
+    w.__coverHalten = true;
+    w.__profilHalten = true;
+    await import(pfad);
+  }, m);
+  await page.getByTestId("library-cover-online").click();
+  await expect
+    .poll(async () => (await calls(page, "library_cover_candidates")).map((a) => a.online))
+    .toEqual([false, true]);
+  // Im selben Takt: Wechsel beginnt, Antwort trifft ein; React hat noch nicht
+  // gezeichnet. Die Antwort darf nicht übernommen werden.
+  const uebernommen = await page.evaluate(async (pfad) => {
+    const w = window as unknown as { __coverLos: () => void };
+    const store = (await import(pfad)).useComplianceStore;
+    // Jede auch nur kurz gezeichnete Netzkachel zählt.
+    let gesehen = 0;
+    const beob = new MutationObserver((liste) => {
+      for (const m of liste)
+        for (const n of Array.from(m.addedNodes))
+          if (
+            n instanceof Element &&
+            (n.matches('[data-testid="library-cover-placeholder"]') ||
+              n.querySelector('[data-testid="library-cover-placeholder"]'))
+          )
+            gesehen++;
+    });
+    beob.observe(document.body, { childList: true, subtree: true });
+    void store.getState().setProfile("none");
+    w.__coverLos();
+    await new Promise((r) => setTimeout(r, 300));
+    beob.disconnect();
+    return gesehen;
+  }, m);
+  expect(uebernommen).toBe(0);
+  await page.waitForTimeout(300);
+  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(2);
+  await expect(dialog.getByTestId("library-cover-placeholder")).toHaveCount(0);
+  await expect(page.getByTestId("library-cover-online")).toBeDisabled();
+});
+
+test("Cover ändern: Profilwechsel sperrt ab Beginn, verwirft die laufende Netzsuche, der Hinweis bleibt wahr", async ({
+  page,
+}) => {
+  await addBooks(page, [richDad()]);
+  await withCandidates(page);
+  await serveCovers(page);
+  await page.goto("/");
+  await page.getByTestId("library-more-book_rd").click();
+  await page.getByTestId("library-cover-book_rd").click();
+  const dialog = page.getByTestId("library-cover-dialog");
+  const knopf = page.getByTestId("library-cover-online");
+  const hint = page.getByTestId("library-cover-online-hint");
+  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(2);
+  await page.evaluate(() => {
+    const w = window as unknown as { __coverHalten: boolean; __profilHalten: boolean };
+    w.__coverHalten = true;
+    w.__profilHalten = true;
+  });
+  await knopf.click();
+  await expect
+    .poll(async () => (await calls(page, "library_cover_candidates")).map((a) => a.online))
+    .toEqual([false, true]);
+  // Wechsel eu → none beginnt; der Kern hat noch nicht geantwortet.
+  await page.evaluate(() => {
+    void import("/src/stores/complianceStore.ts").then((m) =>
+      m.useComplianceStore.getState().setProfile("none"),
+    );
+  });
+  await expect(knopf).toBeDisabled();
+  await expect(hint).toContainText("Noch steht nicht fest, welches Datenschutzprofil gilt");
+  // Die Netzantwort trifft während des Wechsels ein und wird verworfen.
+  await page.evaluate(() => (window as unknown as { __coverLos: () => void }).__coverLos());
+  await page.waitForTimeout(300);
+  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(2);
+  await expect(dialog.getByTestId("library-cover-placeholder")).toHaveCount(0);
+  // Wechsel fertig und neu gelesen: frei, und der Hinweis sagt, dass schon
+  // etwas hinausging (nicht „bisher nur lokal“).
+  await page.evaluate(() => (window as unknown as { __profilLos: () => void }).__profilLos());
+  await expect(knopf).toBeEnabled();
+  await expect(hint).toContainText("Bei Open Library gesucht");
+  await expect(hint).not.toContainText("Bisher wurde nur im Hörbuch selbst gesucht");
+  await expect(knopf).toHaveText("Erneut bei Open Library suchen");
+});
+
+test("Cover ändern: scheitert das Neulesen nach dem Profilwechsel, bleibt die Suche gesperrt", async ({
+  page,
+}) => {
+  await addBooks(page, [richDad()]);
+  await withCandidates(page);
+  await serveCovers(page);
+  await page.goto("/");
+  await page.getByTestId("library-more-book_rd").click();
+  await page.getByTestId("library-cover-book_rd").click();
+  const knopf = page.getByTestId("library-cover-online");
+  await expect(knopf).toBeEnabled();
+  await page.evaluate(async () => {
+    (window as unknown as { __settingsFehler: boolean }).__settingsFehler = true;
+    const m = await import("/src/stores/complianceStore.ts");
+    await m.useComplianceStore.getState().setProfile("none");
+  });
+  await expect(knopf).toBeDisabled();
+  await expect(page.getByTestId("library-cover-online-hint")).toContainText(
+    "Noch steht nicht fest, welches Datenschutzprofil gilt",
+  );
+  await expect
+    .poll(async () => (await calls(page, "library_cover_candidates")).map((a) => a.online))
+    .toEqual([false]);
+});
+
+test("Cover ändern: scheitert die Netzsuche nach dem Versand, sagt der Hinweis nicht „nur lokal“", async ({
+  page,
+}) => {
+  await addBooks(page, [richDad()]);
+  await withCandidates(page);
+  await serveCovers(page);
+  await page.addInitScript(() => {
+    (window as unknown as { __coverSperre: string }).__coverSperre = "network_error";
+  });
+  await page.goto("/");
+  await page.getByTestId("library-more-book_rd").click();
+  await page.getByTestId("library-cover-book_rd").click();
+  const hint = page.getByTestId("library-cover-online-hint");
+  await expect(hint).toContainText("Bisher wurde nur im Hörbuch selbst gesucht");
+  await page.getByTestId("library-cover-online").click();
+  await expect(hint).toContainText("Bei Open Library gesucht");
+  await expect(hint).not.toContainText("Bisher wurde nur im Hörbuch selbst gesucht");
+});
+
+test("Cover ändern: Wechsel auf „Nur lokal“ während der Netzsuche verwirft die späte Antwort, Fokus auf dem Hinweis", async ({
+  page,
+}) => {
+  await addBooks(page, [richDad()]);
+  await withCandidates(page);
+  await serveCovers(page);
+  await page.goto("/");
+  await page.getByTestId("library-more-book_rd").click();
+  await page.getByTestId("library-cover-book_rd").click();
+  const dialog = page.getByTestId("library-cover-dialog");
+  const knopf = page.getByTestId("library-cover-online");
+  const hint = page.getByTestId("library-cover-online-hint");
+  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(2);
+  await page.evaluate(() => ((window as unknown as { __coverHalten: boolean }).__coverHalten = true));
+  // Tastatur: Knopf fokussieren und mit Enter auslösen.
+  await knopf.focus();
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(async () => (await calls(page, "library_cover_candidates")).map((a) => a.online))
+    .toEqual([false, true]);
+  // Profil wechselt, während die Antwort noch aussteht.
+  await page.evaluate(async () => {
+    const w = window as unknown as { __settings: Record<string, unknown> };
+    w.__settings.compliance_profile = "local_only";
+    const mod = await import("/src/stores/settingsStore.ts");
+    await mod.useSettingsStore.getState().refreshSettings();
+  });
+  await expect(knopf).toBeDisabled();
+  await expect(hint).toContainText("weil das Profil „Nur lokal“ eingestellt ist");
+  await expect(hint).toBeFocused();
+  // Die späte Antwort kommt an und wird verworfen.
+  await page.evaluate(() => (window as unknown as { __coverLos: () => void }).__coverLos());
+  await page.waitForTimeout(300);
+  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(2);
+  await expect(dialog.getByTestId("library-cover-placeholder")).toHaveCount(0);
+  await expect(hint).not.toContainText("Bei Open Library gesucht");
+  // Escape schließt den Dialog.
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+});
+
+test("Cover ändern: der Hinweis auf Englisch", async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as { __settings: Record<string, unknown> }).__settings.app_language = "en";
+  });
+  await addBooks(page, [richDad()]);
+  await withCandidates(page);
+  await serveCovers(page);
+  await page.goto("/");
+  await page.getByTestId("library-more-book_rd").click();
+  await page.getByTestId("library-cover-book_rd").click();
+  await expect(page.getByTestId("library-cover-online-hint")).toHaveText(
+    "So far only the audiobook itself was searched. On click the app queries Open Library " +
+      '(openlibrary.org, Internet Archive, USA) and sends the title "Rich Dad Poor Dad" and the authors ' +
+      '"Robert T. Kiyosaki". For the preview images the app sends the cover IDs to ' +
+      "covers.openlibrary.org and follows possible redirects to archive.org and servers under " +
+      "*.us.archive.org. Without a click nothing leaves this device.",
+  );
+  await expect(page.getByTestId("library-cover-online")).toHaveText("Search Open Library");
 });
 
 test("Cover ändern: das Bild aus dem Hörbuch übernehmen, eigenes Bild von der Platte", async ({
@@ -4127,7 +4844,8 @@ test("Produktseite: Klick aufs Cover öffnet die Auswahl, im dunklen Erscheinung
   await page.getByRole("button", { name: "„Rich Dad Poor Dad“: Details öffnen" }).click();
   await page.getByTestId("library-detail-cover").click();
   const dialog = page.getByTestId("library-cover-dialog");
-  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(7);
+  await page.getByTestId("library-cover-online").click();
+  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(8);
   await dialog.locator('[data-cover="ol-1"]').click();
   await expect(page.getByTestId("library-cover-apply")).toBeEnabled();
   await page.waitForTimeout(400); // Übergang der Knopffarbe abwarten
@@ -4240,8 +4958,9 @@ test("390 px: Cover-Auswahl und Titelfeld ohne waagerechte Scrollleiste, Ziele �
   expect(pen.width).toBeGreaterThanOrEqual(44);
   await page.getByTestId("library-detail-cover").click();
   const dialog = page.getByTestId("library-cover-dialog");
-  // Aktuell + Generiert + Hörbuch + 5 Ausgaben.
-  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(8);
+  await page.getByTestId("library-cover-online").click();
+  // Aktuell + Generiert + Hörbuch + 6 Ausgaben (Platzhalter).
+  await expect(dialog.getByTestId("library-cover-tile")).toHaveCount(9);
   await expect(page.getByTestId("library-cover-restore")).toBeVisible();
   expect(await noScroll()).toBe(true);
   // Schließen-X ausdrücklich (Codex-Auflage): ≥ 44 × 44 px bei 390 px.

@@ -371,6 +371,66 @@ test.describe("Projekte als Räume im Chat", () => {
     expect(calls).not.toContain("voice_call_chat");
   });
 
+  for (const [wann, halt, fehler] of [
+    ["während die Übersicht lädt", "__uebersichtHalt", false],
+    ["während das Gespräch angelegt wird", "__createHalt", false],
+    ["und die Übersicht scheitert", "__uebersichtHalt", true],
+  ] as const)
+    test(`App-Ende nach der ersten Frage, ${wann}: sie steht genau einmal im Projekt, ohne Antwort (lva#1367)`, async ({
+      page,
+    }) => {
+      await setup(page);
+      await raumOeffnen(page, "Finanzwissen");
+      await page.evaluate((halt) => {
+        const w = window as any;
+        // Die Attrappe merkt sich keine gesendeten Ereignisse.
+        const tauri = w.__TAURI_INTERNALS__;
+        const invoke = tauri.invoke;
+        tauri.invoke = (cmd: string, args: any, ...rest: any[]) => {
+          if (cmd === "plugin:event|emit") w.__calls.push({ cmd, args });
+          return invoke(cmd, args, ...rest);
+        };
+        w[halt] = new Promise<void>((gut, schlecht) => {
+          w.__weiter = gut;
+          w.__scheitern = schlecht;
+        });
+      }, halt);
+      await page.getByTestId("projekt-raum-eingabe").fill("Letzte Frage");
+      await page.getByTestId("projekt-raum-eingabe").press("Enter");
+      const calls = () => page.evaluate(() => (window as any).__calls as any[]);
+      const befehl =
+        halt === "__createHalt"
+          ? "conversation_create"
+          : "projekt_kontext_uebersicht";
+      await expect
+        .poll(async () => (await calls()).some((c) => c.cmd === befehl))
+        .toBe(true);
+      const antworten = async () =>
+        (await calls())
+          .filter((c) => c.args?.event === "app-quit-ready")
+          .map((c) => c.args.payload);
+      await page.evaluate(() =>
+        (window as any).__emit("app-quit-requested", 1),
+      );
+      await page.waitForTimeout(300);
+      expect(await antworten()).toEqual([]);
+      await page.evaluate((fehler) => {
+        const w = window as any;
+        if (fehler) w.__scheitern(new Error("db"));
+        else w.__weiter();
+      }, fehler);
+      await expect.poll(antworten).toEqual([{ nummer: 1, gesichert: true }]);
+      const alle = await calls();
+      const von = (cmd: string) => alle.filter((c) => c.cmd === cmd);
+      expect(
+        von("conversation_append_entry").map((c) => c.args.entry.text),
+      ).toEqual(["Letzte Frage"]);
+      expect(von("conversation_create").map((c) => c.args.projectId)).toEqual([
+        "p-fin",
+      ]);
+      expect(von("voice_call_chat")).toEqual([]);
+    });
+
   test("Altes Sprungziel mit Projekt öffnet den Raum genau dieses Projekts", async ({
     page,
   }) => {

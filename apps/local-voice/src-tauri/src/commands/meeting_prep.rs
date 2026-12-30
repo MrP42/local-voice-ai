@@ -98,7 +98,7 @@ async fn model_choice(
 }
 
 /// Setzt, ob die Karte „Mit KI zusammenfassen“ anbietet: nur beim Regel-Ergebnis,
-/// ohne Fehlschlag, mit Punkten und wenn ein nicht-lokales Modell bereitstuende.
+/// ohne Fehlschlag, mit Punkten und wenn ein erlaubtes Modell bereitstuende.
 fn finish(mut prep: Prep, decision: Decision, failed: bool) -> Prep {
     prep.summarizable =
         decision.summarizable && prep.mode == PrepMode::Rules && !failed && !prep.points.is_empty();
@@ -186,7 +186,7 @@ async fn run(
     let (choice, resolved) = model_choice(app, &settings).await;
     let decision = prep::decide(trigger, choice);
     // Schluessel: Termin, Fingerabdruck der Quellen, ANGEFRAGTER Modus. Beim
-    // Anzeigen mit nicht-lokalem Modell gilt zusaetzlich ein frueheres Ergebnis
+    // Anzeigen gilt zusaetzlich ein frueheres Ergebnis
     // des Modells (nach Klick): es wird ohne neuen Versand wieder gezeigt.
     let hit = prep::cache_get(event_key, &input.fingerprint, decision.mode).or_else(|| {
         (decision.mode == PrepMode::Rules && decision.summarizable)
@@ -234,7 +234,7 @@ async fn run(
 }
 
 /// Die Vorbereitung zu einem Termin. `view`: die Karte wird angezeigt (nur Regeln
-/// oder ein lokales Modell); `click`: der Nutzer hat „Mit KI zusammenfassen“
+/// oder ein vorhandenes Ergebnis); `click`: der Nutzer hat „Mit KI zusammenfassen“
 /// gedrueckt (erst dann geht etwas an ein nicht-lokales Modell). Leer (`points`
 /// leer), wenn die Funktion aus ist oder es keinen frueheren Stoff gibt: die
 /// Oberflaeche zeigt dann nichts. `calendar_event_not_found` bei unbekanntem Termin.
@@ -251,7 +251,7 @@ pub async fn meeting_prep_get(
         .map(|prep| prep.unwrap_or_else(Prep::empty))
 }
 
-/// Einstellung „Vorbereitung vor dem Termin“ (Standard an).
+/// Einstellung „Vorbereitung vor dem Termin“ (Standard aus).
 #[tauri::command]
 #[specta::specta]
 pub fn change_meeting_prep_enabled_setting(app: AppHandle, enabled: bool) -> Result<(), String> {

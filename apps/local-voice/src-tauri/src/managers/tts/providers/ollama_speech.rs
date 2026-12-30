@@ -78,7 +78,8 @@ use tokio::sync::mpsc;
 
 use super::contract::{
     language_matches, AudioChunk, AudioClip, CancelToken, Device, LicenseInfo, ProviderDescriptor,
-    ProviderHealth, SynthesisOptions, TtsError, TtsProvider, UseSubject, VoiceDescriptor,
+    ProviderHealth, SynthesisOptions, TtsError, TtsErrorKind, TtsProvider, UseSubject,
+    VoiceDescriptor,
 };
 use super::openai_speech::{parse_voices, OpenAiSpeechConfig, OpenAiSpeechProvider};
 use super::policy::UseGate;
@@ -488,7 +489,8 @@ impl OllamaSpeechProvider {
         let inner = self.inner.clone();
         let slot = self.probe.clone();
         let timeout = self.probe_timeout;
-        tokio::spawn(async move {
+        let nachweis = crate::projekte::versandschutz::Nachweis::auftrag();
+        let lauf = nachweis.mit(async move {
             let mut run = ProbeRun {
                 slot: slot.clone(),
                 finished: false,
@@ -501,6 +503,15 @@ impl OllamaSpeechProvider {
             *slot.lock() = ProbeState::Done(Instant::now(), result);
             run.finished = true;
         });
+        #[cfg(test)]
+        if super::openai_speech::TESTSERVER_IM_NETZ
+            .try_with(|_| ())
+            .is_ok()
+        {
+            tokio::spawn(super::openai_speech::TESTSERVER_IM_NETZ.scope((), lauf));
+            return;
+        }
+        tokio::spawn(lauf);
     }
 
     /// Stand der Probe für die Gesundheitsprüfung: erst die Guardrails, dann ein
@@ -728,6 +739,7 @@ impl OllamaSpeechProvider {
             )
             .await;
         let mut voices = match reply {
+            Err(e) if e.kind == TtsErrorKind::PrivacyBlocked => return Err(e),
             Ok(r) if (200..300).contains(&r.status) => match find_voices(&r.json, 0) {
                 // Eine Zuordnung Name → Angaben liefert ihre Namen.
                 Some(Value::Object(map)) => {
@@ -909,6 +921,85 @@ mod tests {
             timeout: Duration::from_secs(20),
             ..Default::default()
         }
+    }
+
+    #[tokio::test]
+    async fn ollama_sperrt_auch_stream_und_probe() {
+        use crate::projekte::versandschutz::Nachweis;
+        let server = Ollama::ok().start().await;
+        Nachweis::geschuetzt()
+            .mit(async {
+                mac(&server)
+                    .synthesize("Text", &opts(), &CancelToken::detached())
+                    .await
+                    .unwrap();
+            })
+            .await;
+        assert!(!server.requests().is_empty());
+        let provider = OllamaSpeechProvider::new(OllamaSpeechConfig {
+            base_url: server.root.clone(),
+            allow_remote: true,
+            ..Default::default()
+        })
+        .with_host_os("macos");
+        let vorher = server.requests().len();
+        super::super::openai_speech::TESTSERVER_IM_NETZ
+            .scope(
+                (),
+                Nachweis::geschuetzt().mit(async {
+                    let cancel = CancelToken::detached();
+                    let err = provider
+                        .synthesize("Text", &opts(), &cancel)
+                        .await
+                        .unwrap_err();
+                    assert_eq!(err.kind, TtsErrorKind::PrivacyBlocked);
+                    let (tx, _rx) = mpsc::channel(8);
+                    let err = provider
+                        .stream_synthesize("Text", &opts(), &cancel, tx)
+                        .await
+                        .unwrap_err();
+                    assert_eq!(err.kind, TtsErrorKind::PrivacyBlocked);
+                    assert!(!provider.health_check().await.available);
+                    assert_eq!(
+                        provider.list_voices(None).await.unwrap_err().kind,
+                        TtsErrorKind::PrivacyBlocked
+                    );
+                    provider.spawn_probe();
+                    tokio::time::timeout(Duration::from_secs(2), async {
+                        while !matches!(&*provider.probe.lock(), ProbeState::Done(_, _)) {
+                            tokio::task::yield_now().await;
+                        }
+                    })
+                    .await
+                    .unwrap();
+                }),
+            )
+            .await;
+        assert_eq!(server.requests().len(), vorher);
+    }
+
+    #[tokio::test]
+    async fn ollama_sprachmodell_mit_cloud_auskunft_sendet_keinen_text() {
+        use crate::projekte::versandschutz::Nachweis;
+        let server = FakeServer::start(|_| {
+            Reply::json(
+                200,
+                json!({
+                    "remote_host": "https://ollama.com",
+                    "remote_model": "cloud"
+                }),
+            )
+        })
+        .await;
+        let provider = mac(&server);
+        let cancel = CancelToken::detached();
+        let opts = opts();
+        let result = Nachweis::geschuetzt()
+            .mit(provider.synthesize("Text", &opts, &cancel))
+            .await;
+        assert_eq!(result.unwrap_err().kind, TtsErrorKind::PrivacyBlocked);
+        assert_eq!(server.count("/api/show"), 1);
+        assert_eq!(server.count("/v1/audio/speech"), 0);
     }
 
     // ---- Vertrag ------------------------------------------------------------

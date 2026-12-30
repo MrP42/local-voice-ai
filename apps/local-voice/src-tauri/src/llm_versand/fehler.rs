@@ -251,7 +251,7 @@ impl VersandFehler {
     /// `exceed_context_size`, `cli_not_logged_in:`, `Zeitlimit`). Sie ist **app-eigen**: nie
     /// Text eines Anbieters oder einer CLI, nur feste Wörter und Zahlen. Die Übergangsfassade
     /// und das Verbrauchs-Ledger benutzen sie; mit #601 lesen die Aufrufer den Typ.
-    pub(in crate::llm_versand) fn alte_textform(&self) -> String {
+    pub(crate) fn alte_textform(&self) -> String {
         match self {
             Self::Kontextueberlauf => "API request failed with status 400 Bad Request \
                 (exceed_context_size_error: context length exceeded)"

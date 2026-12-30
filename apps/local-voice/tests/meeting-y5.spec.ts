@@ -12,6 +12,9 @@ import {
 const installY5 = async (page: Page, recording = true) => {
   await installRecMock(page, { recording });
   await page.addInitScript(() => {
+    (window as any).__settings.meeting_notice = { enabled: true };
+  });
+  await page.addInitScript(() => {
     const w = window as any;
     w.__meetings = w.__meetings.map((meeting: any, i: number) => ({
       ...meeting,

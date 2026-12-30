@@ -30,6 +30,12 @@ const ERSATZ = new Map([
   ],
 ]);
 
+/** `register(…, { data: { echterTon: true } })`: das echte audio.ts statt der Attrappe (für Tests des Mikrofons). */
+export function initialize(data) {
+  if (data?.echterTon)
+    ERSATZ.delete(path.join(SRC, "components/voice-call/audio.ts"));
+}
+
 const ENDUNGEN = ["", ".ts", ".tsx", "/index.ts"];
 
 function datei(basis) {

@@ -13,7 +13,7 @@ import type {
  */
 
 export const DEFAULT_MEETING_NOTICE: MeetingNoticeSettings = {
-  enabled: true,
+  enabled: false,
   required: false,
   export_line: true,
   default_app: "neutral",

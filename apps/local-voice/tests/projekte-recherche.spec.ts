@@ -659,6 +659,33 @@ for (const [breite, hoehe] of [
   });
 }
 
+test("Vorlesen: Kennung und unveränderter Text der Recherche gehen an den Kern", async ({
+  page,
+}) => {
+  await setup(page, 1440, 900, async (p) => {
+    await p.addInitScript(() => {
+      const w = window as any;
+      // Text, den die Aufbereitung für gewöhnliches Markdown verändern würde.
+      w.__rechercheVorlesetext = "Das *Netz* kostet 5 EUR/MWh.  Ohne Quelle: 1_000.";
+    });
+  });
+  await oeffneSuite(page, "f3");
+  await frageStellen(page, FRAGE);
+  const dialog = page.getByRole("alertdialog");
+  await dialog.getByRole("checkbox").nth(0).check();
+  await dialog.getByRole("button", { name: "Ausgewählte senden" }).click();
+  await expect(page.getByTestId("suite-recherche-loeschen")).toBeVisible();
+  await page.getByTestId("suite-readaloud").click();
+  await expect
+    .poll(async () => (await calls(page, "tts_speak_text")).length)
+    .toBe(1);
+  const args = (await calls(page, "tts_speak_text"))[0].args as any;
+  expect(args.text).toBe("Das *Netz* kostet 5 EUR/MWh.  Ohne Quelle: 1_000.");
+  expect(args.herkunft).toEqual({
+    recherche: { recherche_id: "h1" },
+  });
+});
+
 test("Vorlesen: bei PERSONAL und lokaler TTS freigegeben", async ({ page }) => {
   await ergebnisMitTts(page, {
     tts_engine: "provider:lokal1",

@@ -550,6 +550,7 @@ fn ohne_papierkorb(app: &AppHandle, pages: &mut Vec<PageInfo>) {
 #[tauri::command]
 #[specta::specta]
 pub fn pages_create(app: AppHandle, title: String) -> Result<PageInfo, String> {
+    let _schutz = crate::projekte::versandschutz::bibliothek()?;
     let _guard = lock();
     let title = title.trim();
     let page = PageInfo {
@@ -593,6 +594,7 @@ pub fn pages_rename(app: AppHandle, id: String, title: String) -> Result<(), Str
 #[tauri::command]
 #[specta::specta]
 pub fn pages_delete(app: AppHandle, id: String) -> Result<(), String> {
+    let _schutz = crate::projekte::versandschutz::bibliothek()?;
     let _guard = lock();
     // Liegt die Seite doppelt vor, wird nichts gelöscht (Fehler mit allen Pfaden).
     if let Some(dir) = page_lookup(&app, &id)? {

@@ -781,17 +781,25 @@ test("Touchziele bei 390 px: Menüzeilen und Leistenknöpfe sind mindestens 44 p
   };
 
   await expect(editor).toHaveValue("Ein Satz. Noch ein Satz.");
-  // Unter Last kann der erste Rechtsklick vor dem Umbau auf 390 px landen:
-  // wiederholen, bis das Kontextmenü steht.
-  const insertTag = page.getByRole("menuitem", { name: "Tag einfügen" });
-  await expect(async () => {
-    if (!(await insertTag.isVisible())) {
-      await page.keyboard.press("Escape");
-      await editor.click({ button: "right", position: { x: 60, y: 200 } });
-    }
-    await expect(insertTag).toBeVisible({ timeout: 2000 });
-  }).toPass();
-  await insertTag.click();
+  // Das Kontextmenü schließt bei jedem Scrollen (TagContextMenu). Playwright
+  // löst sonst selbst einen Seitenscroll unmittelbar vor dem Klick aus, dessen
+  // Ereignis erst danach eintrifft. Deshalb vorher scrollen und warten, bis der
+  // Editor zwei Messungen lang gleich steht; dann genügt genau ein Rechtsklick.
+  await editor.scrollIntoViewIfNeeded();
+  let zuletzt = "";
+  await expect
+    .poll(
+      async () => {
+        const vorher = zuletzt;
+        const box = await editor.boundingBox();
+        zuletzt = JSON.stringify(box);
+        return box !== null && box.width <= 390 && zuletzt === vorher;
+      },
+      { intervals: [250] },
+    )
+    .toBe(true);
+  await editor.click({ button: "right", position: { x: 60, y: 200 } });
+  await page.getByRole("menuitem", { name: "Tag einfügen" }).click();
   await expect(
     page.getByRole("menuitem", { name: /Langsamer/ }).first(),
   ).toBeVisible();

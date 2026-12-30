@@ -1615,16 +1615,25 @@ test("Phonon-Maske: Reinhoeren spielt die fertige Hoerprobe, eine entstehende is
     // Chromium eine Adresse mit dem Schema "c:": Die Sicherheitspruefung weist
     // sie auch mit preload=none nach wenigen Millisekunden ab und feuert
     // "error", der Spieler beendet die Probe, und die Pruefung unten sieht den
-    // Stoppknopf nur mit Glueck. Darum merkt sich die Attrappe den Pfad und
-    // bekommt eine zulaessige Adresse, die mit preload=none nie geladen wird.
+    // Stoppknopf nur mit Glueck. Darum merkt sich die Attrappe den Pfad, auch
+    // bei jeder spaeteren Zuweisung an `src`, und das Element bekommt eine
+    // zulaessige Adresse, die mit preload=none nie geladen wird.
+    const src = Object.getOwnPropertyDescriptor(
+      HTMLMediaElement.prototype,
+      "src",
+    )!;
     const NativeAudio = window.Audio;
-    window.Audio = function (src?: string) {
+    window.Audio = function (start?: string) {
       const audio = new NativeAudio();
       audio.preload = "none";
-      if (src !== undefined) {
-        audio.dataset.probe = src;
-        audio.src = "/hoerprobe-attrappe.wav";
-      }
+      Object.defineProperty(audio, "src", {
+        get: () => audio.dataset.probe ?? "",
+        set: (value: string) => {
+          audio.dataset.probe = value;
+          src.set!.call(audio, "/hoerprobe-attrappe.wav");
+        },
+      });
+      if (start !== undefined) audio.src = start;
       return audio;
     } as unknown as typeof Audio;
   });

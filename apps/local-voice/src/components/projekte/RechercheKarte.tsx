@@ -132,6 +132,7 @@ export const RechercheKarte: React.FC<Props> = ({
         <ReadAloudButton
           speakKey={`recherche:${doc.id}`}
           getMarkdown={() => doc.readAloud}
+          rechercheId={doc.id}
           testId="recherche-readaloud"
           fileStem={doc.question.slice(0, 40)}
           disabled={vorlesenGesperrt}

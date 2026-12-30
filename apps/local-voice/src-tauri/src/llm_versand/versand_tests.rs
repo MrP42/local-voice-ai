@@ -75,7 +75,7 @@ fn gesperrt(grund: &'static str) -> VersandFehler {
 async fn cloud_server(
     handler: impl Fn(&MockAnfrage) -> RohAntwort + Send + Sync + 'static,
 ) -> Mock {
-    let server = mock(handler).await;
+    let server = mock("m", handler).await;
     testhaken::setze_cloud_proxy(&server.adresse());
     server
 }
@@ -180,7 +180,7 @@ fn chat_anfrage(anbieter: &PostProcessProvider) -> Anfrage<'_> {
 async fn begrenzter_chat_verwirft_grossen_http_koerper() {
     let _wache = testhaken::wache();
     regelwerk(None);
-    let server = mock(|_| RohAntwort::json(&"x".repeat(65536), "stop", 1, 1)).await;
+    let server = mock("m", |_| RohAntwort::json(&"x".repeat(65536), "stop", 1, 1)).await;
     let (ziel, anbieter) = lokal_bei(&server);
     let quelle = quelle_mit_m1();
     let mut anfrage = chat_anfrage(&anbieter);
@@ -500,7 +500,7 @@ async fn beobachten(
     let gesendet = Arc::new(AtomicUsize::new(0));
     let server = {
         let gesendet = Arc::clone(&gesendet);
-        mock(move |_| {
+        mock("m", move |_| {
             let gesendet = Arc::clone(&gesendet);
             let teile: Vec<String> = (0..STUECKE).map(|i| format!("t{i} ")).collect();
             let teile: Vec<&str> = teile.iter().map(String::as_str).collect();
@@ -829,7 +829,7 @@ async fn lokal_und_ohne_quellen_prueft_der_rueckfall_regelwerk_und_budget_erneut
 {
     for lokal in [true, false] {
         let _wache = testhaken::wache();
-        let server = mock(strom_abgelehnt_dann_antwort()).await;
+        let server = mock("m", strom_abgelehnt_dann_antwort()).await;
         let (ziel, anbieter, quellen) = if lokal {
             let (ziel, anbieter) = lokal_bei(&server);
             (ziel, anbieter, besprechung())
@@ -1164,7 +1164,7 @@ async fn anbietertext_gelangt_auch_durch_versenden_in_keinen_fehler() {
 #[tokio::test]
 async fn compliance_und_budget_laufen_bei_jedem_ziel_und_jeder_quellenart() {
     let _wache = testhaken::wache();
-    let server = mock(|_| RohAntwort::json("ok", "stop", 1, 1)).await;
+    let server = mock("m", |_| RohAntwort::json("ok", "stop", 1, 1)).await;
     testhaken::setze_cloud_proxy(&server.adresse());
     let pruefungen = regelwerk(None);
     let quelle = quelle_mit_m1();
@@ -1359,7 +1359,7 @@ async fn cloud_mit_kundenprofil_nur_lokal_meldet_besprechung_cloud_gesperrt() {
     assert_eq!(server.treffer(), 0);
 
     // Dieselbe Quelle, lokal: erlaubt.
-    let lokaler_server = mock(|_| RohAntwort::json("lokal", "stop", 1, 1)).await;
+    let lokaler_server = mock("m", |_| RohAntwort::json("lokal", "stop", 1, 1)).await;
     let (lokal, lokaler_anbieter) = lokal_bei(&lokaler_server);
     let antwort = versenden(
         &quelle,
@@ -1787,4 +1787,83 @@ async fn vorpruefung_sperrt_jeden_weiteren_versuch() {
     })
     .await;
     assert_eq!(gesendet.load(Ordering::SeqCst), 1, "null weitere Sendungen");
+}
+
+#[tokio::test]
+async fn geschuetzt_kein_cli_start_auch_ueber_die_fassade() {
+    use crate::projekte::versandschutz::Nachweis;
+    let _wache = testhaken::wache();
+    let _pruefungen = regelwerk(None);
+    let (ziel, anbieter) = cli();
+    let updates = cli_veraltet_dann_antwort(true);
+    let ergebnis = Nachweis::geschuetzt()
+        .mit(super::ausfuehren(
+            super::Pruefung::Uebergang,
+            &ziel,
+            &Quellen::unbestimmt(),
+            chat_anfrage(&anbieter),
+        ))
+        .await;
+    assert_eq!(ergebnis, Err(gesperrt(grund::NUR_LOKAL)));
+    assert_eq!(testhaken::cli_versuche(), 0);
+    assert_eq!(updates.get(), 0);
+}
+
+#[tokio::test]
+async fn bestandssperre_und_neuversuch_nach_zuordnung_am_transport() {
+    use crate::projekte::versandschutz::TESTBESTAND;
+    let _wache = testhaken::wache();
+    let _pruefungen = regelwerk(None);
+    let (dir, _meetings, dienst, projekt) = crate::projekte::tests_p4::versandumgebung().await;
+    let server = cloud_server(|_| RohAntwort::json("ok", "stop", 1, 1)).await;
+    let (ziel, anbieter) = cloud();
+    let (seite, _) = crate::projekte::zustand::Seitenbindung::test(wai_projekte::Klasse::Public);
+    let nachweis = seite.nachweis();
+    let quellen = Quellen::unbestimmt();
+    let anfrage = || {
+        super::ausfuehren(
+            super::Pruefung::Uebergang,
+            &ziel,
+            &quellen,
+            chat_anfrage(&anbieter),
+        )
+    };
+    TESTBESTAND
+        .scope((dienst.clone(), dir.path().to_owned()), async {
+            assert!(anfrage().await.is_ok());
+            assert_eq!(server.treffer(), 1);
+            assert!(nachweis.clone().mit(anfrage()).await.is_ok());
+            assert_eq!(server.treffer(), 2);
+            let versuch = mit_wiederholung(2, |nr| {
+                let dienst = &dienst;
+                let projekt = &projekt;
+                let nachweis = &nachweis;
+                let anfrage = &anfrage;
+                async move {
+                    if nr == 1 {
+                        dienst.seite_zuordnen(projekt, "page_test").await.unwrap();
+                    }
+                    let antwort = nachweis.clone().mit(anfrage()).await?;
+                    if nr == 0 {
+                        return Err(VersandFehler::Zeitueberschreitung);
+                    }
+                    Ok(antwort)
+                }
+            })
+            .await;
+            assert_eq!(versuch, Err(gesperrt(grund::NUR_LOKAL)));
+            assert_eq!(anfrage().await, Err(gesperrt(grund::NUR_LOKAL)));
+            assert_eq!(
+                nachweis.mit(anfrage()).await,
+                Err(gesperrt(grund::NUR_LOKAL))
+            );
+            assert_eq!(server.treffer(), 3);
+            let (seite, _) = crate::projekte::zustand::Seitenbindung::test_mit_id(
+                "page_frei",
+                wai_projekte::Klasse::Internal,
+            );
+            assert!(seite.nachweis().mit(anfrage()).await.is_ok());
+            assert_eq!(server.treffer(), 4);
+        })
+        .await;
 }

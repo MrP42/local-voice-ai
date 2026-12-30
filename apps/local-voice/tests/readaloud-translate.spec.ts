@@ -226,6 +226,7 @@ test("Übersetzung zeigt den Fortschritt in Abschnitten und lässt sich abbreche
   await emit(page, "tts-transform-progress", { kind: "translation", done: 1, total: 4 });
   // Heutige Anzeige: Balken mit Prozent und „Abschnitt x von y fertig“.
   await expect(fortschritt.getByRole("progressbar")).toBeVisible();
+  await expect(fortschritt.getByText("25 % des Buchtexts", { exact: true })).toBeVisible();
   await expect(fortschritt.getByText("Abschnitt 1 von 4 fertig")).toBeVisible();
   await page.getByRole("button", { name: "Abbrechen" }).first().click();
   expect((await calls(page)).filter(([c]) => c === "tts_transform_cancel")).toEqual([

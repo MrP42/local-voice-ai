@@ -293,6 +293,121 @@ pub fn buecher(data: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Prüfsumme je gelesener Datei, `None` je Verzeichnis.
+pub(crate) type Fingerabdruck = BTreeMap<PathBuf, Option<[u8; 32]>>;
+
+#[cfg(test)]
+thread_local! {
+    /// Läuft vor jedem Lesen einer Datei in `versand_stand`.
+    pub(crate) static VOR_DEM_LESEN: std::cell::RefCell<Option<Box<dyn FnMut(&Path)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn versand_eintrag(stand: &mut Fingerabdruck, pfad: &Path, datei: bool) -> Option<Option<Vec<u8>>> {
+    let meta = match fs::symlink_metadata(pfad) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(None),
+        Err(_) => return None,
+    };
+    if !datei {
+        if !meta.is_dir() {
+            return None;
+        }
+        stand.insert(pfad.to_owned(), None);
+        return Some(Some(Vec::new()));
+    }
+    if !meta.is_file() {
+        return None;
+    }
+    #[cfg(test)]
+    VOR_DEM_LESEN.with(|haken| {
+        if let Some(haken) = haken.borrow_mut().as_mut() {
+            haken(pfad);
+        }
+    });
+    let bytes = fs::read(pfad).ok()?;
+    stand.insert(pfad.to_owned(), Some(Sha256::digest(&bytes).into()));
+    Some(Some(bytes))
+}
+
+/// Nur der Seitenindex und die Buchdateien tragen Zuordnungen im Inhalt, bei
+/// Fassungen zählen die Namen der Seitenverzeichnisse. Mit `buecher` wertet
+/// derselbe Durchgang genau die Bytes aus, die in die Prüfsumme eingehen.
+/// Ein Lesefehler darf keine leere Zuordnung vortäuschen. Auch ältere, noch
+/// nicht umgezogene Seiten und geteilte Fassungen erfassen.
+pub(crate) fn versand_stand(
+    data: &Path,
+    mut buecher: Option<&mut BTreeMap<String, BTreeSet<String>>>,
+) -> Option<Fingerabdruck> {
+    let mut stand = Fingerabdruck::new();
+    let index = versand_eintrag(&mut stand, &index_pfad(data), true)?;
+    if let (Some(roh), Some(buecher)) = (index, buecher.as_deref_mut()) {
+        let index: crate::commands::pages::PagesIndex = serde_json::from_slice(&roh).ok()?;
+        for seite in index.pages {
+            if let Some(buch) = seite.buch {
+                // Eine beschädigte Kennung träfe keine Seite, die Seite gälte als frei.
+                if !gueltiges_buch(&buch) || !gueltige_seite(&seite.id) {
+                    return None;
+                }
+                buecher.entry(buch).or_default().insert(seite.id);
+            }
+        }
+    }
+    for ordner in [BIBLIOTHEK, "books"] {
+        let wurzel = data.join(ordner);
+        if versand_eintrag(&mut stand, &wurzel, false)?.is_none() {
+            continue;
+        }
+        for eintrag in fs::read_dir(wurzel).ok()? {
+            let eintrag = eintrag.ok()?;
+            let name = eintrag.file_name().into_string().ok()?;
+            if !gueltiges_buch(&name) {
+                continue;
+            }
+            let pfad = eintrag.path();
+            versand_eintrag(&mut stand, &pfad, false)??;
+            let roh = versand_eintrag(&mut stand, &pfad.join(BUCH_JSON), true)??;
+            let mut seiten = BTreeSet::new();
+            if ordner == "books" {
+                if buecher.is_some() {
+                    let buch: crate::books::Book = serde_json::from_slice(&roh).ok()?;
+                    if buch.id != name || buch.page_ids.iter().any(|id| !gueltige_seite(id)) {
+                        return None;
+                    }
+                    seiten.extend(buch.page_ids);
+                }
+            } else {
+                if buecher.is_some() {
+                    let buch: crate::library::LibraryBook = serde_json::from_slice(&roh).ok()?;
+                    if buch.id != name {
+                        return None;
+                    }
+                    let wert = serde_json::from_slice(&roh).ok()?;
+                    seiten.extend(seiten_aus_buch(&wert));
+                    if seiten.iter().any(|id| !gueltige_seite(id)) {
+                        return None;
+                    }
+                }
+                let fassungen = pfad.join(FASSUNGEN);
+                if versand_eintrag(&mut stand, &fassungen, false)?.is_some() {
+                    for fassung in fs::read_dir(fassungen).ok()? {
+                        let fassung = fassung.ok()?;
+                        let seite = fassung.file_name().into_string().ok()?;
+                        if gueltige_seite(&seite) && fassung.file_type().ok()?.is_dir() {
+                            versand_eintrag(&mut stand, &fassung.path(), false)??;
+                            seiten.insert(seite);
+                        }
+                    }
+                }
+            }
+            if let Some(buecher) = buecher.as_deref_mut() {
+                buecher.entry(name).or_default().extend(seiten);
+            }
+        }
+    }
+    Some(stand)
+}
+
 /// Seiten eines Buchs laut `buch.json`: `text.page_id` und `editions[].text.page_id`.
 /// Ungültige Kennungen werden übergangen; ein unlesbares `buch.json` liefert nichts.
 pub fn buch_seiten(data: &Path, buch: &str) -> Vec<String> {
@@ -603,7 +718,7 @@ fn layout_setzen(data: &Path, wert: u32) -> Result<(), String> {
 // Seitenindex (nur das Feld `buch`, alles andere bleibt unangetastet)
 // ---------------------------------------------------------------------------
 
-fn index_pfad(data: &Path) -> PathBuf {
+pub(crate) fn index_pfad(data: &Path) -> PathBuf {
     data.join(PROJEKTE).join(INDEX)
 }
 

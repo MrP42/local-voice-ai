@@ -585,8 +585,11 @@ pub async fn run_tasks(
     model: &str,
     mut progress: impl FnMut(&TaskOutcome),
 ) -> Result<Vec<TaskOutcome>, String> {
+    if !crate::llm_client::is_loopback_url(base_url) {
+        return Err("Lokales Modell nicht auf Loopback".into());
+    }
     let today = dataset.today_date()?;
-    let client = reqwest::Client::builder()
+    let client = crate::llm_client::lokaler_client()
         .timeout(REQUEST_TIMEOUT)
         .build()
         .map_err(|e| format!("HTTP-Client: {e}"))?;
@@ -694,7 +697,7 @@ pub fn summary_lines(payload: &Value) -> Vec<String> {
 /// Build-Info und Kontext des laufenden Servers (`/props`), fuer den Bericht.
 async fn server_props(base_url: &str) -> Value {
     let root = base_url.trim_end_matches('/').trim_end_matches("/v1");
-    let Ok(client) = reqwest::Client::builder()
+    let Ok(client) = crate::llm_client::lokaler_client()
         .timeout(Duration::from_secs(10))
         .build()
     else {
@@ -746,7 +749,9 @@ pub async fn run_cli(model: &str) -> (i32, Value) {
                 "Anfrage: Hallo.",
                 &schema::choice_schema(&offered),
             );
-            let client = reqwest::Client::builder().timeout(REQUEST_TIMEOUT).build();
+            let client = crate::llm_client::lokaler_client()
+                .timeout(REQUEST_TIMEOUT)
+                .build();
             let t = Instant::now();
             match client {
                 Ok(c) => post_chat(&c, &base_url, &body)

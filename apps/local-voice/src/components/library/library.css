@@ -1672,6 +1672,15 @@
   border-radius: 3px;
   background: var(--lib-line);
 }
+.library-cover-pick__placeholder {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  border-radius: 3px;
+  background: var(--lib-line);
+  color: var(--lib-muted, currentColor);
+}
 .library-cover-pick__check {
   position: absolute;
   top: 6px;

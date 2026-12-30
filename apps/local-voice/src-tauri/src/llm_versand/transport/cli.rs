@@ -18,8 +18,8 @@ use std::time::Duration;
 use crate::managers::llm::cli::{
     ancestors_clean, args_with, check_usage, classify_error, codex_isolation_args, launcher,
     locate_native_claude, max_tokens_args, parse_claude, parse_claude_stream, parse_codex,
-    run_cancellable_in, run_mit_abgriff, split_fast, split_spec, valid_effort, valid_model_name,
-    CallOptions, Cli, CliReply, CALL_TIMEOUT, CLAUDE_PREVIEW_ARGS, CLAUDE_PREVIEW_ENV,
+    run_mit_schutz, split_fast, split_spec, valid_effort, valid_model_name, CallOptions, Cli,
+    CliReply, CALL_TIMEOUT, CLAUDE_PREVIEW_ARGS, CLAUDE_PREVIEW_ENV,
 };
 use crate::managers::llm::preview;
 
@@ -37,6 +37,7 @@ pub(super) fn call(
 
 /// Wie [`call`] mit eigener Zeitgrenze (der Probelauf fuer neue Modelle
 /// wartet hoechstens Sekunden, nicht Minuten).
+#[cfg(test)]
 pub(super) fn call_with_timeout(
     cli: Cli,
     binary: &Path,
@@ -57,6 +58,7 @@ pub(super) fn call_with_timeout(
 }
 
 /// Wie [`call_with_timeout`], mit [`CallOptions`].
+#[cfg(test)]
 pub(super) fn call_with_options(
     cli: Cli,
     binary: &Path,
@@ -66,7 +68,20 @@ pub(super) fn call_with_options(
     timeout: Duration,
     opts: &CallOptions,
 ) -> Result<CliReply, String> {
-    let result = call_inner(cli, binary, model, system, user, timeout, opts);
+    call_mit_schutz(cli, binary, model, system, user, timeout, opts, None)
+}
+
+pub(super) fn call_mit_schutz(
+    cli: Cli,
+    binary: &Path,
+    model: &str,
+    system: Option<&str>,
+    user: &str,
+    timeout: Duration,
+    opts: &CallOptions,
+    schutz: Option<crate::projekte::versandschutz::Versandschutz>,
+) -> Result<CliReply, String> {
+    let result = call_inner(cli, binary, model, system, user, timeout, opts, schutz);
     if let (Some(check), Err(e)) = (&opts.preview, &result) {
         // Ablehnungen sind schon im Audit; hier die uebrigen Fehler (nur der Code).
         if !e.starts_with(preview::REJECTED_PREFIX) {
@@ -224,6 +239,7 @@ fn call_inner(
     user: &str,
     timeout: Duration,
     opts: &CallOptions,
+    schutz: Option<crate::projekte::versandschutz::Versandschutz>,
 ) -> Result<CliReply, String> {
     let requested = model.to_string();
     let input_bytes = system.map_or(0, str::len) + user.len();
@@ -327,15 +343,26 @@ fn call_inner(
             return Err(crate::managers::llm::cli::VORSTART_ABGELEHNT.into());
         }
     }
+    #[cfg(not(test))]
+    if schutz.is_none() {
+        return Err(crate::llm_versand::VersandFehler::gesperrt(
+            crate::llm_versand::fehler::grund::NUR_LOKAL,
+        )
+        .alte_textform());
+    }
+    if let Some(schutz) = &schutz {
+        schutz.vor_prozess(timeout)?;
+    }
     let child = cmd.spawn().map_err(|e| format!("cli_missing: {e}"))?;
     let Some(check) = &opts.preview else {
-        let output = run_mit_abgriff(
+        let output = run_mit_schutz(
             child,
             Some(stdin_text.into_bytes()),
             timeout,
             opts.cancel.as_deref(),
             false,
             opts.stdout_zeile.as_ref(),
+            schutz,
         )?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let reply = match cli {
@@ -360,12 +387,14 @@ fn call_inner(
         .as_ref()
         .and_then(|p| p.check_paths().err())
         .inspect(|_| watch.kill.store(true, std::sync::atomic::Ordering::SeqCst));
-    let ran = run_cancellable_in(
+    let ran = run_mit_schutz(
         child,
         Some(stdin_text.into_bytes()),
         timeout,
         Some(watch.kill.as_ref()),
         true,
+        None,
+        schutz,
     );
     let switched = watch.stop();
     let reject = |r: preview::Rejection, actual: Option<&str>| {

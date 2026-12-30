@@ -150,3 +150,76 @@ contract(
   checkProvisional,
   "live && ",
 );
+
+const notesSpec = readFileSync(
+  new URL("../tests/meeting-notes.spec.ts", import.meta.url),
+  "utf8",
+);
+const y5Spec = readFileSync(
+  new URL("../tests/meeting-y5.spec.ts", import.meta.url),
+  "utf8",
+);
+const headerSpec = readFileSync(
+  new URL("../tests/meeting-header.spec.ts", import.meta.url),
+  "utf8",
+);
+// Die Funktion ist seit dem Hotfix standardmaessig aus. Diese Faelle
+// pruefen bewusst den eingeschalteten Hinweis, nicht die einfache Kopierzeile.
+for (const [name, source, start, end] of [
+  ["Y5 (1440 und 390)", y5Spec, "const installY5 =", "const openLive ="],
+  ["Startdialog", headerSpec, '  test("Startdialog: Titel,', '  test("Startdialog: Abbrechen'],
+  ["Laufende Aufnahme", headerSpec, '  test("laufende Aufnahme: Zeile', '  test("laufende Aufnahme: Pegel'],
+]) {
+  const setup = source.slice(source.indexOf(start), source.indexOf(end));
+  contract(
+    `${name}: Hinweis wird vor der Navigation eingeschaltet`,
+    setup,
+    (body) => {
+      const init = body.match(/await page\.addInitScript\(\(\) => \{(\s*\(window as any\)\.__settings\.meeting_notice = \{ enabled: (?:true|false) \};\s*)\}\);/);
+      assert.ok(init, "Hinweis braucht eine eigene Initialisierung");
+      const window = { __settings: {} };
+      Function("window", init[1].replace("(window as any)", "window"))(window);
+      assert.equal(window.__settings.meeting_notice.enabled, true);
+      const navigation = body.indexOf("await openRecordings(");
+      if (navigation >= 0) {
+        assert.ok(body.indexOf("__settings.meeting_notice") < navigation);
+      }
+    },
+    "meeting_notice = { enabled: true }",
+    "meeting_notice = { enabled: false }",
+  );
+}
+contract(
+  "Hinweistests schalten die Funktion vor dem Seitenaufruf ein",
+  notesSpec,
+  (source) => {
+    const helper = source.slice(source.indexOf("const withNotice ="), source.indexOf("const NOTICE_TEXT ="));
+    assert.match(helper, /meeting_notice = \{\s*enabled: true,/);
+    assert.match(source, /test\.describe\("Hinweis an Teilnehmende", \(\) => \{[^]{0,200}?test\.beforeEach\(async \(\{ page \}\) => \{\s*await withNotice\(page, \{\}\);/);
+  },
+  "await withNotice(page, {});",
+  "await withNotice(page, { enabled: false });",
+);
+contract(
+  "Hinweistests oeffnen den Knopf innerhalb der laufenden Kapsel",
+  notesSpec,
+  (source) => {
+    assert.equal(
+      source.split('page.getByTestId("rec-live").getByTestId("recording-notice-open").click()').length - 1,
+      1,
+    );
+  },
+  'page.getByTestId("rec-live").getByTestId("recording-notice-open").click()',
+  'page.getByTestId("rec-content").getByTestId("recording-notice-open").click()',
+);
+contract(
+  "Blatttests importieren den Ereignishelfer fuer Pause und Aufnahmeende",
+  readFileSync(new URL("../tests/meeting-one-sheet.spec.ts", import.meta.url), "utf8"),
+  (source) => {
+    assert.match(source, /import \{[^}]*\bemitMeeting\b[^}]*\} from "\.\/recLayoutMock"/);
+    assert.match(source, /for \(const enabled of \[true, false\]\)/);
+    assert.match(source, /__settings.meeting_notice = \{ enabled \}/);
+  },
+  "calls, emitMeeting, installRecMock",
+  "calls, installRecMock",
+);

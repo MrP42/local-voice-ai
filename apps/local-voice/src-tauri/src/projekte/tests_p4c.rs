@@ -301,7 +301,7 @@ pub(crate) fn szene() -> Szene {
     szene_mit(suite_projekt("INTERNAL"), ziel(false), None)
 }
 
-fn szene_mit(projekt: SuiteProjekt, z: Ziel, register_ordner: Option<PathBuf>) -> Szene {
+pub(crate) fn szene_mit(projekt: SuiteProjekt, z: Ziel, register_ordner: Option<PathBuf>) -> Szene {
     let dir = tempfile::tempdir().unwrap();
     let kontext = Arc::new(FakeKontext {
         frei: AtomicBool::new(true),
@@ -605,6 +605,17 @@ pub(crate) fn seite(e: &Env, id: &str, text: &str) {
         .insert(format!("wai://lva/seite/{id}"), text.into());
 }
 
+/// Die Buchdatei neben dem Projektordner, wie in der App. Ohne sie gilt die Klasse des Buchs als unklar.
+pub(crate) fn buch_auf_platte(e: &Env, id: &str) {
+    let ordner = e.ordner.parent().unwrap().join("library").join(id);
+    std::fs::create_dir_all(&ordner).unwrap();
+    let meta = crate::library::LibraryBook {
+        id: id.into(),
+        ..Default::default()
+    };
+    std::fs::write(ordner.join("buch.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+}
+
 /// Ein Buch im Bestand der Bibliothek (`wai://lva/buch/<id>`). `kurzbuch` ist der Text der Form Kurzbuch
 /// (`None`: es gibt keins), `volltext` der Rohtext des Buchs. Zugeordnet wird es mit `buch_zuordnen`.
 pub(crate) fn buch(e: &Env, id: &str, kurzbuch: Option<&str>, volltext: &str) {
@@ -638,6 +649,69 @@ pub(crate) async fn projekt(e: &Env, klasse: Klasse) -> String {
         .await
         .unwrap()
         .id
+}
+
+#[tokio::test]
+async fn seitenklasse_strengstes_projekt_und_art9() {
+    let e = env().await;
+    let id = "page_test";
+    seite(&e, id, "Text");
+    let klasse = || e.dienst.seitenklasse(&e.ordner, id);
+    assert_eq!(klasse().await, Klasse::Public);
+    for k in [Klasse::Personal, Klasse::Internal] {
+        let p = projekt(&e, k).await;
+        e.dienst.seite_zuordnen(&p, id).await.unwrap();
+        assert_eq!(klasse().await, Klasse::Personal);
+    }
+    let p = e
+        .dienst
+        .anlegen("Art. 9", Klasse::Internal, true)
+        .await
+        .unwrap();
+    e.dienst.seite_zuordnen(&p.id, id).await.unwrap();
+    assert_eq!(klasse().await, Klasse::Special);
+}
+
+#[tokio::test]
+async fn seitenklasse_buch_fassungen_teile_und_lesefehler() {
+    let e = env().await;
+    let id = "book_123";
+    buch(&e, id, None, "Text");
+    let p = projekt(&e, Klasse::Personal).await;
+    e.dienst.buch_zuordnen(&p, id).await.unwrap();
+    let dir = e.ordner.join("library").join(id);
+    std::fs::create_dir_all(dir.join("fassungen/page_unterseite")).unwrap();
+    let buch = crate::library::LibraryBook {
+        id: id.into(),
+        text: Some(crate::library::TextVersion {
+            page_id: "page_lesen".into(),
+            ..Default::default()
+        }),
+        audio: Some(crate::library::AudioVersion {
+            transcript_page_id: Some("page_hoerbuch".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let pfad = dir.join("buch.json");
+    std::fs::write(&pfad, serde_json::to_vec(&buch).unwrap()).unwrap();
+    for seite in [id, "page_lesen", "page_hoerbuch", "page_unterseite"] {
+        assert_eq!(
+            e.dienst.seitenklasse(&e.ordner, seite).await,
+            Klasse::Personal
+        );
+    }
+    assert_eq!(
+        e.dienst.seitenklasse(&e.ordner, "page_frei").await,
+        Klasse::Public
+    );
+    let schutz = super::versandschutz::bibliothek_schreiben().await;
+    std::fs::write(&pfad, b"{").unwrap();
+    drop(schutz);
+    assert_eq!(
+        e.dienst.seitenklasse(&e.ordner, "page_lesen").await,
+        Klasse::Restricted
+    );
 }
 
 fn real_auftrag<'a>(
@@ -755,6 +829,12 @@ async fn ausschalten_mitten_im_gespraech_ersetzt_antwort() {
 #[tokio::test]
 async fn unbekannte_antwort_wird_ersetzt() {
     let s = szene();
+    let erste = s
+        .tor
+        .vor_versand(auftrag("r0", "g1", vec![], "Frage"))
+        .await
+        .unwrap();
+    s.tor.verwerfen(erste.schein);
     let f = s
         .tor
         .vor_versand(auftrag(
@@ -831,7 +911,7 @@ async fn register_defekt_setzt_zurueck() {
     assert_eq!(std::fs::read(beiseite[0].path()).unwrap(), b"{ kaputt");
     // Danach läuft das Register wieder.
     s.tor.abschliessen(f2.schein, "Antwort 2").await.unwrap();
-    assert_eq!(Register::neu(s.dir.path()).laden().unwrap().anzahl(), 1);
+    assert_eq!(Register::neu(s.dir.path()).laden().unwrap().anzahl(), 2);
 }
 
 #[tokio::test]
@@ -871,6 +951,7 @@ async fn register_schreibfehler_meldet_register_defekt() {
         .unwrap();
     // Zwischen Freigabe und Abschluss wird der Ordnerpfad zu einer ins Leere zeigenden Verknüpfung:
     // Lesen meldet „fehlt“, Anlegen scheitert.
+    std::fs::rename(&ordner, tmp.path().join("vorher")).unwrap();
     std::os::unix::fs::symlink(tmp.path().join("nirgendwo"), &ordner).unwrap();
     assert_eq!(
         s.tor.abschliessen(f.schein, "Antwort").await,
@@ -903,8 +984,9 @@ async fn gleichzeitiges_abschliessen_verliert_keinen_registereintrag() {
         t.await.unwrap().unwrap();
     }
     let b = Register::neu(s.dir.path()).laden().unwrap();
-    assert_eq!(b.anzahl(), 12);
+    assert_eq!(b.anzahl(), 24);
     for i in 0..12 {
+        assert!(b.finden("g1", &format!("Frage {i}")).unwrap().frage);
         assert!(b.finden("g1", &format!("Antwort {i}")).is_some());
     }
 }
@@ -933,8 +1015,8 @@ async fn versandrennen_widerruf_zwischen_freigabe_und_abschluss() {
     );
     assert_eq!(
         Register::neu(s.dir.path()).laden().unwrap().anzahl(),
-        0,
-        "nichts registriert"
+        1,
+        "nur die Frage registriert"
     );
     assert_eq!(s.tor.offene_laeufe(), 0);
 }
@@ -1219,7 +1301,7 @@ async fn aenderung_des_stands_verwirft_die_antwort_beim_abschluss() {
         s.tor.abschliessen(f.schein, "Antwort").await,
         Err(Abbruch::Verspaetet)
     );
-    assert_eq!(Register::neu(s.dir.path()).laden().unwrap().anzahl(), 0);
+    assert_eq!(Register::neu(s.dir.path()).laden().unwrap().anzahl(), 1);
     // Auch die Klasse des Projekts zählt.
     let f = s
         .tor
@@ -1339,17 +1421,26 @@ async fn antwort_aus_persoenlichen_inhalten_wird_bei_wechsel_zur_cloud_ersetzt()
         .unwrap();
     let a1 = format!("Persönliche Antwort: {GEHEIM}");
     s.tor.abschliessen(f1.schein, &a1).await.unwrap();
-    // Der Inhalt bleibt an, aber das Gespräch wechselt zur Cloud und der persönliche Eintrag wird
-    // ausgeschaltet (sonst gäbe es `klasse_ziel`).
+    // Der persönliche Eintrag ist aus. Die frühere Frage setzt den Verlauf zurück.
     s.kontext
         .setzen(&[("t1", Klasse::Internal, "Erlaubter Text")], &[], "st1");
     s.ziele.setzen(ziel(false));
+    let vorher = s
+        .tor
+        .vor_versand(auftrag("r2a", "g1", vec![nutzer("F1"), antwort(&a1)], "F2"))
+        .await
+        .unwrap();
+    assert!(vorher.zurueckgesetzt);
+    assert_eq!(vorher.nachrichten.len(), 2);
+    assert!(!alle_texte(&vorher).contains(GEHEIM));
+    s.tor.verwerfen(vorher.schein);
     let f2 = s
         .tor
-        .vor_versand(auftrag("r2", "g1", vec![nutzer("F1"), antwort(&a1)], "F2"))
+        .vor_versand(auftrag("r2", "g1", vec![antwort(&a1)], "F2"))
         .await
         .unwrap();
     assert!(!alle_texte(&f2).contains(GEHEIM));
+    assert!(alle_texte(&f2).contains(ENTZOGEN_ANTWORT_PROJEKT));
     assert_eq!(f2.entzogen, 1);
 }
 
@@ -1392,6 +1483,8 @@ async fn ablage_marke_entzogen_wird_bereinigt() {
         antwort("Antwort mit Beleg [Q:1]"),
         nutzer(&format!("Ich habe das hier kopiert:\n{block}")),
     ];
+    // Die kopierte Nachricht ist ein unverzeichneter Alttext. Lokal greift die Markenprüfung.
+    s.ziele.setzen(ziel(true));
     let f2 = s
         .tor
         .vor_versand(auftrag("r2", "g1", verlauf.clone(), "Frage 2"))
@@ -1420,6 +1513,7 @@ async fn ablage_marke_entzogen_wird_bereinigt() {
 #[tokio::test]
 async fn abgeleitete_zusammenfassung_wird_verworfen() {
     let s = szene();
+    s.ziele.setzen(ziel(true));
     let (_, m) = auszug("internal", GEHEIM);
     s.ablage.urteil(&m, Urteil::Entzogen);
     // Der unabhängige Zwischenstand stammt von einer früheren Stufe, die das Tor freigegeben hat.
@@ -1834,7 +1928,7 @@ async fn projekt_loeschen_widerruft_und_vergisst_antworten() {
         .await
         .unwrap();
     e.tor.abschliessen(f.schein, "Antwort").await.unwrap();
-    assert_eq!(Register::neu(&e.ordner).laden().unwrap().anzahl(), 1);
+    assert_eq!(Register::neu(&e.ordner).laden().unwrap().anzahl(), 2);
     let lauf = e
         .tor
         .vor_versand(real_auftrag("r2", &p, "g1", vec![], "F"))
@@ -2287,15 +2381,28 @@ async fn persoenliche_herkunft_aus_turn_1_lebt_in_a2_und_wird_bei_cloud_ersetzt(
         AblageKlasse::Personal
     );
 
-    // Turn 3 an die Cloud, A1 gar nicht mehr im Verlauf: A2 allein trägt die persönliche Herkunft.
+    // Turn 3 an die Cloud: die Frage setzt zurück, A2 allein trägt die persönliche Herkunft.
     s.ziele.setzen(ziel(false));
     *s.ablage.auszuege.lock().unwrap() = leere_auszuege();
+    let mit_frage = s
+        .tor
+        .vor_versand(auftrag(
+            "r3a",
+            "g1",
+            vec![nutzer("F2"), antwort("A2 fasst A1 zusammen")],
+            "F3",
+        ))
+        .await
+        .unwrap();
+    assert!(mit_frage.zurueckgesetzt);
+    assert_eq!(mit_frage.nachrichten.len(), 2);
+    s.tor.verwerfen(mit_frage.schein);
     let f3 = s
         .tor
         .vor_versand(auftrag(
             "r3",
             "g1",
-            vec![nutzer("F2"), antwort("A2 fasst A1 zusammen")],
+            vec![antwort("A2 fasst A1 zusammen")],
             "F3",
         ))
         .await
@@ -2303,6 +2410,7 @@ async fn persoenliche_herkunft_aus_turn_1_lebt_in_a2_und_wird_bei_cloud_ersetzt(
     let t = alle_texte(&f3);
     assert!(!t.contains(GEHEIM));
     assert!(!t.contains("A2 fasst A1 zusammen"), "A2 ist ersetzt: {t}");
+    assert!(t.contains(ENTZOGEN_ANTWORT_PROJEKT));
     assert_eq!(f3.entzogen, 1);
 }
 
@@ -2341,14 +2449,18 @@ async fn ablage_klasse_im_register_wird_gegen_das_ziel_geprueft() {
         .unwrap();
     assert_eq!(f.entzogen, 0);
     s.tor.verwerfen(f.schein);
-    // Cloud: beide fallen, nur wegen der Klasse.
+    // Cloud: Antworten und frühere Fragen fallen wegen der Klasse. Die Fragen lösen zusätzlich den Reset
+    // aus. Die aktuelle Frage bleibt, obwohl derselbe Text oben lokal gestellt wurde.
     s.ziele.setzen(ziel(false));
     let f = s
         .tor
         .vor_versand(auftrag("r4", "g1", verlauf, "F3"))
         .await
         .unwrap();
-    assert_eq!(f.entzogen, 2);
+    assert_eq!(f.entzogen, 4);
+    assert!(f.zurueckgesetzt);
+    assert_eq!(f.nachrichten.len(), 2);
+    assert!(alle_texte(&f).contains("F3"));
     assert!(!alle_texte(&f).contains("A1 aus persönlicher Datei"));
     assert!(!alle_texte(&f).contains("A2 baut auf A1"));
 }
@@ -2381,7 +2493,7 @@ async fn abschliessen_prueft_auch_vererbte_ablage_marken_neu() {
     );
     assert_eq!(
         Register::neu(s.dir.path()).laden().unwrap().anzahl(),
-        1,
+        3,
         "A2 ist nicht eingetragen"
     );
 }
@@ -2391,6 +2503,7 @@ async fn abschliessen_prueft_auch_vererbte_ablage_marken_neu() {
 #[tokio::test]
 async fn marken_aus_nutzer_und_fragetext_gehen_in_den_schein() {
     let s = szene();
+    s.ziele.setzen(ziel(true));
     let (_, m1) = auszug("internal", "A");
     let (_, m2) = auszug("internal", "B");
     let f = s
@@ -2517,7 +2630,22 @@ async fn umetikettierte_antwort_gilt_wie_die_antwort() {
         .setzen(&[("t1", Klasse::Internal, GEHEIM)], &[], "st1");
     turn(&s, "r1", "g1", vec![], "F1", &a1).await;
 
-    // Solange sie gilt, bleibt sie (auch mit der Rolle Nutzer).
+    // Ein reiner Antworttreffer belegt keine frühere Nutzerfrage.
+    let f = s
+        .tor
+        .vor_versand(auftrag("r0", "g1", vec![nutzer(&a1)], "Weiter"))
+        .await
+        .unwrap();
+    assert!(f.zurueckgesetzt);
+    assert!(!alle_texte(&f).contains(&a1));
+    s.tor.verwerfen(f.schein);
+    // Nach einer gleichlautenden Frage bleibt die Herkunft der Antwort maßgeblich.
+    let f = s
+        .tor
+        .vor_versand(auftrag("r0", "g1", vec![], &a1))
+        .await
+        .unwrap();
+    s.tor.verwerfen(f.schein);
     let f = s
         .tor
         .vor_versand(auftrag("r2", "g1", vec![nutzer(&a1)], "F2"))
@@ -2551,13 +2679,15 @@ async fn umetikettierte_antwort_gilt_wie_die_antwort() {
     assert!(!alle_texte(&f).contains(GEHEIM));
     assert!(alle_texte(&f).contains(ENTZOGEN_ANTWORT_PROJEKT));
     assert_eq!(f.entzogen, 1);
-    // Und in einem anderen Gespräch ist sie unbekannt und damit nur ein Nutzertext.
+    // In einem anderen Gespräch fehlt der Eintrag für die Frage.
     let f = s
         .tor
         .vor_versand(auftrag("r5", "g2", vec![nutzer(&a1)], "F"))
         .await
         .unwrap();
     assert_eq!(f.entzogen, 0, "fremdes Gespräch: kein Treffer");
+    assert!(f.zurueckgesetzt);
+    assert!(!alle_texte(&f).contains(&a1));
 }
 
 // ---------------------------------------------------------------- Register: Lesefehler, Altformat, ohne Gespräch
@@ -2609,21 +2739,16 @@ async fn marke_im_alten_format_mit_16_hex_gilt_als_entzogen() {
     let vorher = std::fs::read(s.dir.path().join(tor_herkunft::DATEI)).unwrap();
     let f = s
         .tor
-        .vor_versand(auftrag(
-            "r1",
-            "g1",
-            vec![nutzer("F"), antwort("Alte Antwort")],
-            "F2",
-        ))
+        .vor_versand(auftrag("r1", "g1", vec![antwort("Alte Antwort")], "F2"))
         .await
         .unwrap();
     assert!(!alle_texte(&f).contains("Alte Antwort"));
     assert_eq!(f.entzogen, 1);
-    assert_eq!(
-        std::fs::read(s.dir.path().join(tor_herkunft::DATEI)).unwrap(),
-        vorher,
-        "das Register bleibt, wie es ist"
-    );
+    let nachher = std::fs::read(s.dir.path().join(tor_herkunft::DATEI)).unwrap();
+    let vorher: serde_json::Value = serde_json::from_slice(&vorher).unwrap();
+    let nachher: serde_json::Value = serde_json::from_slice(&nachher).unwrap();
+    assert_eq!(nachher["eintraege"][0], vorher["eintraege"][0]);
+    assert_eq!(nachher["eintraege"].as_array().unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -3296,4 +3421,196 @@ async fn nach_verlust_der_bestaetigung_sperren_http_und_cli_den_versand() {
     })
     .await;
     e.tor.verwerfen(f.schein);
+}
+
+// ---------------------------------------------------------------- Raumklasse ohne Kontext (lva#1324)
+
+/// (Datenklasse, Art.-9-Kennzeichen, Cloud erlaubt, Mindestklasse eines Entwurfs)
+pub(crate) const RAUM_FAELLE: [(&str, bool, bool, AblageKlasse); 7] = [
+    ("PUBLIC", false, true, AblageKlasse::Public),
+    ("INTERNAL", false, true, AblageKlasse::Internal),
+    ("PERSONAL", false, false, AblageKlasse::Personal),
+    ("SPECIAL", false, false, AblageKlasse::Personal),
+    ("RESTRICTED", false, false, AblageKlasse::Personal),
+    ("PUBLIC", true, false, AblageKlasse::Personal),
+    ("INTERNAL", true, false, AblageKlasse::Personal),
+];
+
+/// Ein Raum dieser Klasse ohne Quellen, Ablage-Verweise und Anweisungen.
+pub(crate) fn leerer_raum(klasse: &str, art9: bool, z: Ziel) -> Szene {
+    let mut p = suite_projekt(klasse);
+    p.special_category = art9;
+    let s = szene_mit(p, z, None);
+    s.kontext.setzen(&[], &[], "st1");
+    s
+}
+
+#[tokio::test]
+async fn leerer_raum_je_klasse_cloud_gesperrt_lokal_frei() {
+    for (klasse, art9, cloud, _) in RAUM_FAELLE {
+        let s = leerer_raum(klasse, art9, ziel(false));
+        let r = s.tor.vor_versand(auftrag("r1", "g1", vec![], "F")).await;
+        assert_eq!(
+            r.as_ref().err(),
+            (!cloud).then_some(&Abbruch::Klasse { code: CODE_KLASSE }),
+            "Cloud: {klasse}, Art. 9: {art9}"
+        );
+        drop(r);
+        assert_eq!(s.tor.offene_laeufe(), 0);
+        s.ziele.setzen(ziel(true));
+        assert!(
+            s.tor
+                .vor_versand(auftrag("r2", "g1", vec![], "F"))
+                .await
+                .is_ok(),
+            "lokal: {klasse}, Art. 9: {art9}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn antwort_aus_leerem_raum_traegt_die_raumklasse() {
+    for (klasse, art9, _, mindest) in RAUM_FAELLE {
+        let s = leerer_raum(klasse, art9, ziel(true));
+        let f = s
+            .tor
+            .vor_versand(auftrag("r1", "g1", vec![], "F"))
+            .await
+            .unwrap();
+        s.tor
+            .abschliessen(f.schein, "Antwort aus dem Raum.")
+            .await
+            .unwrap();
+        assert_eq!(
+            s.tor.mindestklasse(&bindung("g1")).await.unwrap(),
+            mindest,
+            "{klasse}, Art. 9: {art9}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn cloud_setzt_alte_fragen_und_zwischenstaende_zurueck_lokal_bleiben_sie() {
+    let s = leerer_raum("INTERNAL", false, ziel(false));
+    turn(&s, "r1", "g1", vec![], "Frage", "Bekannte Antwort").await;
+    let mut a = auftrag(
+        "r2",
+        "g1",
+        vec![nutzer(GEHEIM), antwort("Bekannte Antwort")],
+        "Weiter",
+    );
+    a.teile.zwischenstaende = vec!["Bekannte Antwort".into()];
+    let f = s.tor.vor_versand(a).await.unwrap();
+    assert!(f.zurueckgesetzt);
+    assert_eq!(f.nachrichten.len(), 2);
+    assert_eq!(f.budget.zwischen, 0);
+    assert!(f.nachrichten[1].text.ends_with("Weiter"));
+    s.tor.verwerfen(f.schein);
+    s.ziele.setzen(ziel(true));
+    let mut a = auftrag(
+        "r3",
+        "g1",
+        vec![nutzer(GEHEIM), antwort("Bekannte Antwort")],
+        "Weiter",
+    );
+    a.teile.zwischenstaende = vec!["Bekannte Antwort".into()];
+    let f = s.tor.vor_versand(a).await.unwrap();
+    assert!(!f.zurueckgesetzt);
+    assert!(alle_texte(&f).contains(GEHEIM));
+    assert!(f.budget.zwischen > 0);
+}
+
+#[tokio::test]
+async fn frage_allein_gibt_keine_antwort_und_keinen_zwischenstand_frei() {
+    let s = leerer_raum("INTERNAL", false, ziel(false));
+    let f = s
+        .tor
+        .vor_versand(auftrag("r1", "g1", vec![], GEHEIM))
+        .await
+        .unwrap();
+    s.tor.verwerfen(f.schein);
+    let mut a = auftrag("r2", "g1", vec![antwort(GEHEIM)], "Weiter");
+    a.teile.zwischenstaende = vec![GEHEIM.into()];
+    let f = s.tor.vor_versand(a).await.unwrap();
+    assert!(!f.zurueckgesetzt);
+    assert_eq!(f.entzogen, 2);
+    assert_eq!(f.budget.zwischen, 0);
+    assert!(!alle_texte(&f).contains(GEHEIM));
+    assert!(alle_texte(&f).contains(ENTZOGEN_ANTWORT_PROJEKT));
+}
+
+#[tokio::test]
+async fn frage_bleibt_nach_abbruch_herabstufung_und_neustart_geschuetzt() {
+    for (klasse, art9, erwartet) in [
+        ("PERSONAL", false, Klasse::Personal),
+        ("INTERNAL", true, Klasse::Special),
+    ] {
+        let s = leerer_raum(klasse, art9, ziel(true));
+        let f = s
+            .tor
+            .vor_versand(auftrag("r1", "g1", vec![], GEHEIM))
+            .await
+            .unwrap();
+        s.tor.verwerfen(f.schein);
+        let pfad = s.dir.path().to_path_buf();
+        let neu = szene_mit(suite_projekt("INTERNAL"), ziel(true), Some(pfad.clone()));
+        neu.kontext.setzen(&[], &[], "st2");
+        turn(&neu, "r2", "g1", vec![], GEHEIM, GEHEIM).await;
+        neu.tor.antwort_vergessen("g1", GEHEIM);
+        let b = Register::neu(&pfad).laden().unwrap();
+        let e = b.finden("g1", GEHEIM).unwrap();
+        assert!(e.frage && !e.antwort);
+        assert_eq!(e.klasse_projekt, erwartet);
+        assert_eq!(e.projekt, P);
+        let roh = std::fs::read_to_string(pfad.join(tor_herkunft::DATEI)).unwrap();
+        assert!(!roh.contains(GEHEIM));
+        neu.ziele.setzen(ziel(false));
+        let f = neu
+            .tor
+            .vor_versand(auftrag("r3", "g1", vec![nutzer(GEHEIM)], "Weiter"))
+            .await
+            .unwrap();
+        assert!(f.zurueckgesetzt);
+        assert_eq!(f.nachrichten.len(), 2);
+        assert!(!alle_texte(&f).contains(GEHEIM));
+        assert!(f.nachrichten[1].text.ends_with("Weiter"));
+        neu.tor.verwerfen(f.schein);
+        neu.tor.gespraech_vergessen("g1");
+        assert_eq!(Register::neu(&pfad).laden().unwrap().anzahl(), 0);
+    }
+}
+
+#[tokio::test]
+async fn antwort_aus_leerem_personal_raum_geht_nach_herabstufung_nicht_an_die_cloud() {
+    const ANTWORT: &str = "Erika Mustermann wohnt im Musterweg 1.";
+    let s = leerer_raum("PERSONAL", false, ziel(true));
+    let f = s
+        .tor
+        .vor_versand(auftrag("r1", "g1", vec![], "F"))
+        .await
+        .unwrap();
+    s.tor.abschliessen(f.schein, ANTWORT).await.unwrap();
+    *s.kontext.projekt.lock().unwrap() = suite_projekt("INTERNAL");
+    s.ziele.setzen(ziel(false));
+    let mit_frage = s
+        .tor
+        .vor_versand(auftrag(
+            "r2a",
+            "g1",
+            vec![nutzer("F"), antwort(ANTWORT)],
+            "weiter",
+        ))
+        .await
+        .unwrap();
+    assert!(mit_frage.zurueckgesetzt);
+    assert_eq!(mit_frage.nachrichten.len(), 2);
+    assert!(!alle_texte(&mit_frage).contains(ANTWORT));
+    s.tor.verwerfen(mit_frage.schein);
+    let f = s
+        .tor
+        .vor_versand(auftrag("r2", "g1", vec![antwort(ANTWORT)], "weiter"))
+        .await
+        .unwrap();
+    assert!(!alle_texte(&f).contains(ANTWORT), "{}", alle_texte(&f));
+    assert!(alle_texte(&f).contains(ENTZOGEN_ANTWORT_PROJEKT));
 }

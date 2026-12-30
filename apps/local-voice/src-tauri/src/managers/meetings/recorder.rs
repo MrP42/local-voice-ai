@@ -3591,6 +3591,7 @@ mod tests {
     fn notice_evidence_with_the_obligation_refuses_a_start_without_a_token() {
         use crate::managers::compliance::notice::MeetingNoticeSettings;
         let required = MeetingNoticeSettings {
+            enabled: true,
             required: true,
             ..Default::default()
         };

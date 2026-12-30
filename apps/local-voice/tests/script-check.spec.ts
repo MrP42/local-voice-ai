@@ -631,6 +631,8 @@ test("the context menu reads from here or only this sentence", async ({
         text: "Erster Satz hier. Zweiter Satz da. Dritter Satz dort.",
         charOffset: "Erster Satz hier. Zweiter Satz da.".indexOf("Zweiter") + 3,
         onlyOne: true,
+        // Der Kern erfährt, welcher Seite der Text gehört.
+        herkunft: { seite: { page_id: "p1" } },
       },
     ]);
   await editor.dispatchEvent("contextmenu", { clientX: 200, clientY: 200 });
@@ -693,8 +695,7 @@ test("exporting a page asks for the voice rights before it packs voices", async 
   // Die Zeile in der Seitenliste, nicht der gleichnamige Titel in der Kopfzeile.
   const row = page
     .getByTestId("tts-pages")
-    .getByText("Der Sturm", { exact: true })
-    .first();
+    .getByText("Der Sturm", { exact: true });
   // Am linken Rand des Titels: die Aktionen schweben rechts über der Zeile und
   // decken deren Mitte ab, sobald sie eingeblendet sind.
   await row.hover({ position: { x: 4, y: 4 } });
