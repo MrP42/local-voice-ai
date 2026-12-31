@@ -42,7 +42,10 @@ import { JobBar } from "./JobProgress";
 import { deleteErrorText, translateMeetingError } from "./meetingErrors";
 import { useMeetingProgress } from "@/hooks/useMeetingJobs";
 import { useImportQueue } from "@/hooks/useImportQueue";
+import { useLeistenDarstellung } from "@/hooks/useLeistenDarstellung";
 import { useOrdnerListe } from "@/hooks/useOrdnerListe";
+import { kurzDatum } from "@/lib/kurzDatum";
+import { darstellungsEintraege } from "../../leiste/DarstellungsMenue";
 import { heldForRecording, queuePlace } from "@/lib/meetingQueue";
 import { QueueChip } from "./QueueStatus";
 import { isSettledStatus } from "./MeetingHeader";
@@ -271,6 +274,11 @@ export const MeetingList: React.FC<MeetingListProps> = ({
     setOffen: setListOpen,
     umschalten: toggleList,
   } = useOrdnerListe("gespraeche");
+  // Nur die Zeilen der Leiste; die Übersicht rechts bleibt ausführlich.
+  const [darstellung, setDarstellung] = useLeistenDarstellung(
+    "gespraeche",
+    "standard",
+  );
   const [creating, setCreating] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [projectMenu, setProjectMenu] = useState<{
@@ -650,7 +658,13 @@ export const MeetingList: React.FC<MeetingListProps> = ({
   ) => {
     const timestamp = meeting.started_at ?? meeting.created_at;
     const date = new Date(timestamp * 1000);
-    const dateLabel = formatMeetingDate(date, i18n.language, "compact");
+    const stufe = nested || isRecent ? darstellung : "standard";
+    const kompakt = stufe === "kompakt";
+    const dateLabel = formatMeetingDate(
+      date,
+      i18n.language,
+      stufe === "detailliert" ? "full" : "compact",
+    );
     const isSelected = selected?.id === meeting.id;
     const progress = progressMap[meeting.id];
     const place =
@@ -749,10 +763,19 @@ export const MeetingList: React.FC<MeetingListProps> = ({
           <p className="min-w-0 flex-1 truncate text-sm font-medium">
             {meeting.title}
           </p>
+          {kompakt && (
+            <time
+              dateTime={date.toISOString()}
+              title={dateLabel}
+              className="shrink-0 text-xs tabular-nums text-text/60"
+            >
+              {kurzDatum(date.getTime(), Date.now(), i18n.language)}
+            </time>
+          )}
         </div>
         {/* The file an import came from, kept visible even after the title
             was renamed away from it. */}
-        {meeting.source_path && (
+        {!kompakt && meeting.source_path && (
           <p
             className="truncate text-xs text-text/50"
             title={meeting.source_path}
@@ -761,17 +784,21 @@ export const MeetingList: React.FC<MeetingListProps> = ({
           </p>
         )}
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-text/60">
-          <span>
-            {dateLabel} · {formatDuration(meeting.duration_ms)}
+          {(!kompakt || hit_source) && <span>
+            {!kompakt && (
+              <>
+                {dateLabel} · {formatDuration(meeting.duration_ms)}
+              </>
+            )}
             {hit_source && (
               <>
-                {" · "}
+                {!kompakt && " · "}
                 {t("meetings.search.hitIn", {
                   source: t(`meetings.search.hitSource.${hit_source}`),
                 })}
               </>
             )}
-          </span>
+          </span>}
           {reason && (
             <span
               className="inline-flex items-center rounded-full border border-mid-gray/40 px-2 text-[11px] font-medium text-text/70"
@@ -815,6 +842,14 @@ export const MeetingList: React.FC<MeetingListProps> = ({
               className="mt-1 w-full"
             />
           )}
+        {stufe === "detailliert" && meeting.description && (
+          <p
+            data-testid="row-description"
+            className="line-clamp-3 text-xs text-text/70"
+          >
+            {meeting.description}
+          </p>
+        )}
         {snippet && <SearchSnippet snippet={snippet} />}
       </div>
     );
@@ -1030,6 +1065,9 @@ export const MeetingList: React.FC<MeetingListProps> = ({
                 },
               ]
             : []),
+          ...darstellungsEintraege(t, darstellung, setDarstellung).map(
+            (eintrag, i) => (i === 0 ? { ...eintrag, dividerBefore: true } : eintrag),
+          ),
         ]}
       />
     </>

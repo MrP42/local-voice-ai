@@ -398,6 +398,10 @@ test("no text in the side bars is smaller than 11 px, meta text is readable", as
   page,
 }) => {
   await openReadAloud(page);
+  // Vorgabe „Kompakt“ zeigt nur Titel und Datum (lva#1419): für den kleinsten
+  // Text die Stufe mit Textanfang wählen.
+  await page.getByTestId("tts-pages").getByTestId("darstellung-menue").click();
+  await page.getByTestId("darstellung-detailliert").click();
   // Aufnahme aufklappen: Herkunft, Zeit und Satzliste sind die kleinsten Texte.
   await page
     .getByTestId("tts-files")

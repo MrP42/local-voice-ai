@@ -1475,6 +1475,26 @@ test.describe("Sprachgespraech", () => {
     await expect(page.getByRole("menu")).toHaveCount(0);
   });
 
+  test("Verlauf: Kompakt zeigt Titel und Datum, Standard und Detailliert den Text (lva#1419)", async ({
+    page,
+  }) => {
+    await openPage(page);
+    await exchange(page, "Hallo KI", "Hallo zurück.");
+    const zeile = historyItem(page, "Hallo KI");
+    await expect(zeile.locator("time")).toBeVisible();
+    await expect(page.getByTestId("history-text")).toHaveCount(0);
+    for (const name of ["Standard", "Detailliert"]) {
+      await page.getByTestId("darstellung-menue").click();
+      await page
+        .getByRole("menuitemcheckbox", { name: new RegExp(`^${name}`) })
+        .click();
+      await expect(zeile.getByTestId("history-text")).toHaveText(
+        "Hallo zurück.",
+      );
+      await expect(zeile.locator("time")).toBeVisible();
+    }
+  });
+
   test("Verlaufsspalte lässt sich einklappen, die Wahl bleibt", async ({
     page,
   }) => {

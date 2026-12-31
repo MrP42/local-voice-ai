@@ -11963,5 +11963,17 @@
       "keine_besprechungserkennung": "Blocked by company policy: the app does not detect running meetings automatically. Start recordings yourself.",
       "kein_systemton": "Blocked by company policy: only the microphone is recorded, not the computer's audio."
     }
+  },
+  "leiste": {
+    "darstellung": {
+      "titel": "List view",
+      "hinweis": "Compact, Standard or Detailed, set per module",
+      "kompakt": "Compact",
+      "kompaktHinweis": "Title and date",
+      "standard": "Standard",
+      "standardHinweis": "With key details",
+      "detailliert": "Detailed",
+      "detailliertHinweis": "With more content"
+    }
   }
 }
