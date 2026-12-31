@@ -657,28 +657,37 @@ test("Ohne lokales Modell: nichts ändert sich (nur der Denker)", async () => {
   assert.equal(t.log.denken.includes("sofort"), false);
 });
 
-test("Textmodus: weitersprechen und nachreichen in einer Antwort", async () => {
-  const s = lokal("WEITER: Schauen wir in die Mails.");
+test("Textmodus: immer das gewählte Modell, der Sofort-Sprecher wird nicht gefragt (lva#1345)", async () => {
+  const s = lokal("ANTWORT: Hallo vom lokalen Modell!");
   const t = neu({ voice_call_chat: denker(40, ANTWORT) }, s);
   t.engine.state = "idle";
-  await t.engine.sendText("Was steht in meinen Mails?");
-  const letzte = t.log.assistant.at(-1);
-  assert.equal(letzte.final, true);
-  assert.equal(letzte.t, `Schauen wir in die Mails. ${ANTWORT}`);
+  await t.engine.sendText("Hallo");
+  assert.equal(t.log.assistant.at(-1).final, true);
+  assert.equal(t.log.assistant.at(-1).t, ANTWORT);
+  assert.equal(s.aufrufe.length, 0);
+  assert.equal(t.log.denken.includes("sofort"), false);
 });
 
-test("Textmodus: Sprecher antwortet allein, kein Fehlertext trotz abgebrochenem Denker", async () => {
-  const s = lokal("ANTWORT: Hallo!");
-  const t = neu({ voice_call_chat: denker(undefined) }, s);
-  const alt = TUNING.modelFristMs;
-  TUNING.modelFristMs = 100;
-  try {
-    t.engine.state = "idle";
-    await t.engine.sendText("Hallo");
-    assert.equal(t.log.assistant.at(-1).t, "Hallo!");
-  } finally {
-    TUNING.modelFristMs = alt;
-  }
+test("Getippt im Anruf: hörbar antwortet nur das gewählte Modell, gesprochen wieder zuerst der Sofort-Sprecher (lva#1345)", async () => {
+  const s = lokal("ANTWORT: Hallo vom lokalen Modell!");
+  const t = neu({ voice_call_chat: denker(40, ANTWORT) }, s);
+  await t.engine.sendText("Hallo");
+  assert.deepEqual(t.player.enqueued, [`wav:${ANTWORT}`]);
+  assert.equal(s.aufrufe.length, 0);
+  assert.equal(t.log.denken.includes("sofort"), false);
+  t.player.finish();
+  await t.start("Hallo");
+  assert.equal(s.aufrufe.length, 1);
+  assert.equal(t.player.enqueued.at(-1), "wav:Hallo vom lokalen Modell!");
+});
+
+test("Getippt im Anruf: scheitert das gewählte Modell, springt der Sofort-Sprecher nicht ein (lva#1345)", async () => {
+  const s = lokal("ANTWORT: Gern geschehen!");
+  const t = neu({ voice_call_chat: () => Promise.reject("offline") }, s);
+  await t.engine.sendText("Danke");
+  await settle(100);
+  assert.equal(s.aufrufe.length, 0);
+  assert.deepEqual(t.player.enqueued, []);
 });
 
 test("Weitersprechen ist keine Antwort: bleibt der Denker aus, keine Ersatzantwort und kein Verlauf", async () => {
@@ -711,14 +720,17 @@ test("Denker scheitert, bevor der Sprecher entscheidet: seine Antwort gilt statt
   assert.equal(t.log.assistant.at(-1).final, true);
 });
 
-test("Textmodus: Denker scheitert, Sprecher antwortet danach: nur seine Antwort", async () => {
+test("Textmodus: scheitert das gewählte Modell, springt kein anderes ein", async () => {
   const s = lokal("ANTWORT: Gern geschehen!", 60);
   const t = neu({ voice_call_chat: () => Promise.reject("offline") }, s);
   t.engine.state = "idle";
   await t.engine.sendText("Danke");
-  assert.equal(t.log.assistant.at(-1).t, "Gern geschehen!");
-  assert.equal(t.log.assistant.at(-1).final, true);
-  assert.deepEqual(t.verlauf(), ["user:Danke", "assistant:Gern geschehen!"]);
+  await settle(100);
+  assert.equal(s.aufrufe.length, 0);
+  assert.equal(
+    t.log.assistant.some((a) => a.t.includes("Gern geschehen")),
+    false,
+  );
 });
 
 test("Alleinantwort des Sprechers: „Wiederholen“ kennt keine ältere Ausgabe mehr", async () => {
@@ -729,21 +741,11 @@ test("Alleinantwort des Sprechers: „Wiederholen“ kennt keine ältere Ausgabe
   assert.equal(t.aufrufe("assistent_ausgabe_vergessen").length, 1);
 });
 
-test("Floskel des Sprechers wird weder gesprochen noch angezeigt (Sprache und Text)", async () => {
+test("Floskel des Sprechers wird weder gesprochen noch angezeigt", async () => {
   const s = lokal("ANTWORT: Ich denke kurz nach.");
   const t = neu({ voice_call_chat: denker(40, ANTWORT) }, s);
   await t.start("Was steht in meinen Mails?");
   assert.deepEqual(t.player.enqueued, [`wav:${ANTWORT}`]);
-
-  const s2 = lokal("WEITER: Ich denke kurz nach.");
-  const t2 = neu({ voice_call_chat: denker(40, ANTWORT) }, s2);
-  t2.engine.state = "idle";
-  await t2.engine.sendText("Was steht in meinen Mails?");
-  assert.equal(t2.log.assistant.at(-1).t, ANTWORT);
-  assert.equal(
-    t2.log.assistant.some((a) => a.t.includes("denke kurz nach")),
-    false,
-  );
 });
 
 test("Datenabsicht: falsche Sachauskunft beim Weitersprechen wird nicht gesprochen", async () => {
@@ -1492,7 +1494,11 @@ const TRIGGER = {
 for (const [name, ausloeser] of Object.entries(TRIGGER)) {
   test(`${name} verwirft den Auftrag: ein Abbruch, späte Sätze ohne Ausgabe`, async () => {
     await mitTuning({ nachreichenStilleMs: 100 }, async () => {
-      const { t, a1 } = await aufbau({ denker: denker(300, ANTWORT) });
+      // Nur der erste Lauf liefert das alte Ergebnis; getippter Text fragt den Denker neu.
+      const laeufe = [denker(300, ANTWORT), denker(20, "Hallo zurück.")];
+      const { t, a1 } = await aufbau({
+        denker: (args) => (laeufe.length > 1 ? laeufe.shift() : laeufe[0])(args),
+      });
       assert.ok(t.engine.auftrag && !t.engine.auftrag.verworfen);
       await ausloeser(t, a1);
       assert.equal(t.engine.auftrag, null);
@@ -1921,19 +1927,14 @@ test("Im Projekt: kein Sprecher, kein Auftrag, die Äußerung verwirft den Schri
   );
 });
 
-test("Textmodus ohne Anruf: kein Auftrag, Sprecher und Denker wie bisher", async () => {
+test("Textmodus ohne Anruf: kein Auftrag, nur das gewählte Modell", async () => {
   const s = lokalFolge(["WEITER: Schauen wir in die Mails."]);
   const t = neu({ voice_call_chat: denker(40, ANTWORT) }, s);
   t.engine.state = "idle";
   await t.engine.sendText(FRAGE);
   assert.ok(!t.engine.auftrag);
-  assert.equal(
-    t.log.assistant.at(-1).t,
-    `Schauen wir in die Mails. ${ANTWORT}`,
-  );
-  assert.ok(
-    s.aufrufe.every((a) => !/Offener Suchauftrag/.test(a.messages[0].content)),
-  );
+  assert.equal(t.log.assistant.at(-1).t, ANTWORT);
+  assert.equal(s.aufrufe.length, 0);
 });
 
 // -- Denker über `side` (Orchestrator im Prozess) -------------------------------------------------
@@ -2147,9 +2148,11 @@ function neustart(t) {
 // G1 ----------------------------------------------------------------------------------------------
 
 test("G1 späte Erkennung: getippter Text währenddessen bleibt unberührt (kein Abbruch, kein eigener Schritt)", async () => {
-  const { s, t, frei } = await mitOffenerErkennung();
+  const { d, s, t, frei } = await mitOffenerErkennung();
   void t.engine.sendText(FOLGE);
   const id = t.engine.turn.id;
+  assert.equal(await bis(() => d.laeufe.length === 2), true);
+  d.liefere(1, "Es ist kurz nach drei.");
   assert.equal(await bis(() => t.player.gespielt.includes(ZWEITE_SATZ)), true);
   frei();
   await settle(60);
@@ -2160,8 +2163,8 @@ test("G1 späte Erkennung: getippter Text währenddessen bleibt unberührt (kein
   );
   assert.equal(
     s.aufrufe.length,
-    2,
-    "der Sprecher wurde nicht noch einmal gefragt",
+    1,
+    "der Sprecher wurde weder für den getippten Text noch für die Erkennung gefragt",
   );
   assert.equal(t.engine.turn?.id, id, "der getippte Schritt läuft weiter");
   assert.equal(t.engine.turn.cancelled, false);
@@ -2249,14 +2252,12 @@ test("G1 späte Erkennung ohne Zwischenfall: der Schritt endet als Auftrag, die 
 
 test("G4 getippte Frage im Anruf wird nie zum Auftrag: die gesprochene Äußerung ersetzt sie wie bisher", async () => {
   const d = denkerSteuerbar();
-  const s = lokalFolge(["WEITER:", ZWEITE_ZEILE]);
+  const s = lokalFolge([ZWEITE_ZEILE]);
   const t = neu({ voice_call_chat: d.chat, voice_call_cancel: d.cancel }, s);
   void t.engine.sendText(FRAGE);
   const id = t.engine.turn.id;
-  assert.equal(
-    await bis(() => d.laeufe.length === 1 && t.engine.turn?.sprecher?.weiter()),
-    true,
-  );
+  assert.equal(await bis(() => d.laeufe.length === 1), true);
+  assert.equal(s.aufrufe.length, 0, "getippt: der Sprecher wird nicht gefragt");
   t.aeussere(FOLGE, { mitBarge: false });
   assert.equal(await bis(() => t.player.gespielt.includes(ZWEITE_SATZ)), true);
   assert.ok(!t.engine.auftrag, "kein Auftrag");
@@ -2273,14 +2274,12 @@ test("G4 getippte Frage im Anruf wird nie zum Auftrag: die gesprochene Äußerun
 test("G4 getippte Frage, Ergebnis schon fertig, aber ungehört: die Äußerung ersetzt sie, die Antwortzeile bleibt die einzige", async () => {
   await mitTuning({ nachreichenStilleMs: 100 }, async () => {
     const d = denkerSteuerbar();
-    const s = lokalFolge([WEITER_ZEILE, ZWEITE_ZEILE]);
+    const s = lokalFolge([ZWEITE_ZEILE]);
     const t = neu({ voice_call_chat: d.chat, voice_call_cancel: d.cancel }, s);
     void t.engine.sendText(FRAGE);
-    assert.equal(
-      await bis(() => t.player.gespielt.includes(WEITER_SATZ)),
-      true,
-    );
-    d.liefere(0, ANTWORT);
+    assert.equal(await bis(() => d.laeufe.length === 1), true);
+    // Der erste Satz spielt, das Ergebnis dahinter ist noch ungehört.
+    d.liefere(0, "Zu deinen Mails.", ANTWORT);
     // Getippt geht die Antwortzeile gleich hinaus (nicht erst nach dem ersten Satz).
     assert.equal(
       await bis(() =>
@@ -2288,6 +2287,7 @@ test("G4 getippte Frage, Ergebnis schon fertig, aber ungehört: die Äußerung e
       ),
       true,
     );
+    assert.equal(t.player.gespielt.includes(ERGEBNIS), false);
     t.aeussere(FOLGE);
     assert.equal(
       await bis(() => t.player.gespielt.includes(ZWEITE_SATZ)),
@@ -2801,8 +2801,10 @@ const stand = (t, s) => ({
 });
 
 test("H1 späte Erkennung: ein neuerer Schritt, der gestartet und ganz beendet wurde (getippt), hebt die Überholung nicht auf", async () => {
-  const { s, t, frei } = await kandidatEndetVonSelbst();
+  const { d, s, t, frei } = await kandidatEndetVonSelbst();
   const getippt = t.engine.sendText(FOLGE);
+  assert.equal(await bis(() => d.laeufe.length === 2), true);
+  d.liefere(1, "Es ist kurz nach drei.");
   assert.equal(await bis(() => t.player.gespielt.includes(ZWEITE_SATZ)), true);
   t.player.finish();
   await getippt;

@@ -429,6 +429,8 @@ interface Turn {
   startFrame: number;
   /** Der Schritt entstand aus gesprochener Eingabe (nur dann gilt Ergänzen, lva#485). */
   fromSpeech?: boolean;
+  /** Der Schritt entstand aus getipptem Text: Der Sofort-Sprecher wird nicht gefragt. */
+  getippt?: boolean;
   /** Lokaler Bedienbefehl oder Wechsel: wirkt sofort, wird nie mit einer Ergänzung neu gestellt. */
   noMerge?: boolean;
   /** Der erste Inhaltssatz ist zu Ende gesprochen: ab jetzt ist ein Unterbrechen ein neuer Beitrag. */
@@ -672,6 +674,11 @@ interface Erkennung {
 
 export class VoiceCallEngine {
   private modellFehlerId: string | null = null;
+  /** Schritt → Ziel seiner am Limit gescheiterten Anfrage (nur die jüngsten Schritte). */
+  private readonly versandziele = new Map<
+    string,
+    { anfrage: string; ziel: Promise<string | null> }
+  >();
   private cb: CallCallbacks;
   private cfg: CallConfig;
   private ctx: AudioContext | null = null;
@@ -809,10 +816,14 @@ export class VoiceCallEngine {
       },
       onUsage: (u) => this.cb.onUsage?.(u),
       onStatus: (s) => this.statusWeiter(s),
-      onFehler: (e, id) => {
+      onFehler: (e, id, anfrage) => {
+        const h = hinweisAusFehler(e);
+        // Vor der Prüfung: Ein Auftrag im Hintergrund meldet denselben Fehler später selbst.
+        if (h?.code === "voiceCall.fehler.cli_limit" && anfrage)
+          void this.versandziel(id, anfrage);
         if (this.textRun?.id !== id && this.turn?.id !== id) return;
         this.modellFehlerId = id;
-        this.meldeProjekt(hinweisAusFehler(e));
+        this.meldeProjekt(h, id);
       },
       conversationId: async () => (await this.cb.conversationId?.()) ?? null,
       ausgabeKey: () => this.ausgabeSchluessel(),
@@ -1052,7 +1063,34 @@ export class VoiceCallEngine {
     h: ProjektHinweis | null,
     turnId = this.textRun?.id ?? this.turn?.id,
   ): void {
-    if (h) this.cb.onProjekt?.({ ...h, turnId });
+    if (!h) return;
+    const versandziel =
+      h.code === "voiceCall.fehler.cli_limit" && turnId
+        ? (this.versandziele.get(turnId)?.ziel ?? this.versandziel(turnId, turnId))
+        : undefined;
+    this.cb.onProjekt?.({ ...h, turnId, ...(versandziel ? { versandziel } : {}) });
+  }
+
+  /**
+   * Wohin die gescheiterte Anfrage eines Schritts wirklich ging. Das weiß nur der Kern: Die Auswahl kann seit
+   * dem Absenden gewechselt haben. Gefragt wird einmal je Anfrage, je Schritt gilt
+   * die zuletzt gescheiterte; ohne Antwort `null` (keine Nutzung statt
+   * einer falschen).
+   */
+  private versandziel(id: string, anfrage: string): Promise<string | null> {
+    const bekannt = this.versandziele.get(id);
+    if (bekannt?.anfrage === anfrage) return bekannt.ziel;
+    const ziel = invoke<string | null>("voice_call_versandziel", {
+      requestId: anfrage,
+    }).then(
+      (art) => art ?? null,
+      () => null,
+    );
+    this.versandziele.delete(id);
+    this.versandziele.set(id, { anfrage, ziel });
+    const [aeltestes] = this.versandziele.keys();
+    if (this.versandziele.size > 8) this.versandziele.delete(aeltestes);
+    return ziel;
   }
 
   /** Kontext für einen Schritt; `null`, wenn er nicht gilt (siehe `globalContext`). */
@@ -2360,6 +2398,7 @@ export class VoiceCallEngine {
     this.setState("thinking");
     const turn = this.newTurn(this.frameIndex, performance.now());
     turn.committed = true;
+    turn.getippt = true;
     turn.commit();
     if (ersetzt) turn.ersetzt = { id: ersetzt, text: clean };
     this.turn = turn;
@@ -2769,16 +2808,15 @@ export class VoiceCallEngine {
         this.cb.onAssistant(run.partial, true, false);
         return;
       }
-      const { side, blocked, systemPrompt, sofort, sofortRolle } =
-        await this.orchestrate();
+      const { side, blocked, systemPrompt } = await this.orchestrate();
       if (stale() || blocked) return;
       // Ab S1: die Ansage ist nur ein Schritt der Denk-Anzeige, nie Chat oder Stimme.
       if (plan.kind === "ansage") this.denkSchritt(plan.absicht, plan.text);
       let fristStop = () => undefined as void;
       let denkerLaeuft = false;
       const sofortLauf = this.sofortStarten({
-        model: sofort,
-        rolle: sofortRolle,
+        // Getippter Text wartet nicht auf eine Stimme: Es antwortet immer das gewählte Modell (lva#1345).
+        model: null,
         text,
         id,
         datenAbsicht: plan.kind === "ansage" && plan.absicht !== "allgemein",
@@ -3261,7 +3299,8 @@ export class VoiceCallEngine {
     // Offener Auftrag: Die Äußerung geht zuerst NUR an den lokalen Sprecher (mit dem Block „offener
     // Suchauftrag“), ein neuer Denker startet erst bei „SUCHE“. Ohne lokalen Sprecher gilt sie wie „SUCHE“.
     const offen = this.offenerAuftrag();
-    const sprecherModell = blocked ? null : sofort;
+    // Auf getippten Text antwortet immer das gewählte Modell, auch bei offenem Mikrofon (lva#1345).
+    const sprecherModell = blocked || turn.getippt ? null : sofort;
     const mitAuftrag =
       !!offen && sprecherModell?.local === true && !this.projekt();
     if (offen && !mitAuftrag) this.verwerfeAuftrag(offen, !blocked);

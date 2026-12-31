@@ -1137,26 +1137,6 @@ test("Engine: der Sofort-Sprecher bekommt die Rolle vor seinen Regeln, ohne Assi
   );
 });
 
-test("Engine (Textmodus): auch dort bekommt der Sofort-Sprecher die Rolle vor seinen Regeln", async () => {
-  const { sofortPrompt } = await import(`${BASIS}sofort.ts`);
-  const spaet = () => new Promise((r) => echtesTimeout(() => r("Ja."), 100));
-  const ohne = sofortModell("ANTWORT: Hallo!");
-  const t0 = neu({ sofort: ohne, handlers: { voice_call_chat: spaet } });
-  t0.engine.state = "idle";
-  await t0.engine.sendText("Hallo");
-  assert.equal(ohne.aufrufe[0].messages[0].content, sofortPrompt("de"));
-  const mit = sofortModell("ANTWORT: Hallo!");
-  const t1 = neu({ sofort: mit, handlers: { voice_call_chat: spaet } });
-  const lp = wirkungVon("vorlage-lernpartner");
-  t1.engine.setAssistent(lp);
-  t1.engine.state = "idle";
-  await t1.engine.sendText("Hallo");
-  assert.equal(
-    mit.aufrufe[0].messages[0].content,
-    `${wirkung.rolle(lp, lp.werte(), 1200).text}\n\n${sofortPrompt("de")}`,
-  );
-});
-
 test("Engine: ein Wechsel des Assistenten wirft den vorbereiteten Abrufkontext weg (er gehört zur alten Rolle)", async () => {
   const frage = { turnId: "x", transcript: "Wer übernimmt das Protokoll?" };
   const mitWechsel = neu({ kontext: true });

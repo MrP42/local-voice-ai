@@ -1661,3 +1661,19 @@ fn ablehnungen_der_vorschau_sind_llm_failed() {
         assert_eq!(map_error(&r.error()), ERR_LLM_FAILED);
     }
 }
+
+/// lva#1405: „Nur lokal“ gilt nicht als gemerkte Absage, sonst fehlte die CLI nach dem
+/// Rueckwechsel noch bis zu fuenf Minuten.
+#[tokio::test]
+async fn nur_lokal_ist_nie_bereit_und_wird_nicht_gemerkt() {
+    let ordner = tempfile::tempdir().unwrap();
+    let pfad = ordner.path().join("profil.json");
+    let roh = json!({ "settings": { "compliance_profile": "local_only" } });
+    std::fs::write(&pfad, roh.to_string()).unwrap();
+    crate::projekte::versandschutz::testprofil(&pfad);
+    let gemerkt = || READY_CACHE.lock().unwrap().len();
+    let vorher = gemerkt();
+    let bereit = ready_now().await;
+    assert!(!bereit.claude && !bereit.codex);
+    assert_eq!(gemerkt(), vorher);
+}

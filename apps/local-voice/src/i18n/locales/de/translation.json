@@ -4226,6 +4226,7 @@
               "anmelden": "Das Programm ist installiert, aber die Anmeldung ließ sich nicht öffnen. Klick auf „Anmelden“."
             }
           },
+          "localOnly": "Unter dem Regelwerk „Nur lokal“ startet die App das Abo-Programm nicht. Den Anmeldestatus zeigt sie wieder, sobald ein anderes Regelwerk gilt.",
           "loggedIn": "Angemeldet.",
           "loggedOut": "Nicht angemeldet. Die Anmeldung öffnet ein Fenster und danach den Browser.",
           "unknown": "Die Anmeldung ließ sich nicht prüfen.",
@@ -4383,9 +4384,10 @@
         "priceOut": "Preis Ausgabe / Mio.",
         "effort": "Effort",
         "effortDefault": "Standard ({{level}})",
-        "fast": "Fast-Modus",
-        "fastOn": "Fast-Modus an: 1,5–2× schneller, verbraucht mehr vom Abo-Kontingent. Klicken zum Ausschalten.",
-        "fastOff": "Fast-Modus aus. Klicken: 1,5–2× schneller, verbraucht dafür mehr vom Abo-Kontingent."
+        "fast": "Schnellmodus",
+        "fastOn": "Schnellmodus an: 1,5–2× schneller, verbraucht das 2- bis 2,5-Fache vom Abo-Kontingent. Klicken zum Ausschalten.",
+        "fastOff": "Schnellmodus aus. Klicken: 1,5–2× schneller, verbraucht dafür das 2- bis 2,5-Fache vom Abo-Kontingent.",
+        "fastHint": "1,5–2× schneller, verbraucht das 2- bis 2,5-Fache vom Abo-Kontingent. Gilt überall, wo dieses Modell läuft."
       },
       "usage": {
         "title": "Verbrauch",
@@ -9210,6 +9212,27 @@
       "stop": "Vorlesen beenden"
     }
   },
+  "aboNutzung": {
+    "titel": "Nutzung deiner Abos",
+    "laedt": "Nutzung wird abgefragt …",
+    "prozent": "{{prozent}} % genutzt",
+    "erreicht": "Limit erreicht",
+    "zurueck": "Wird zurückgesetzt: {{zeit}}",
+    "stand": "Gemessen: {{zeit}}",
+    "fenster": {
+      "sitzung": "Aktuelle Sitzung",
+      "woche": "Diese Woche",
+      "woche_modell": "Diese Woche, {{modell}}",
+      "woche_modell_ohne_name": "Diese Woche, einzelnes Modell",
+      "sonstig": "Weiteres Limit"
+    },
+    "status": {
+      "nicht_verfuegbar": "Der Anbieter meldet gerade keine Nutzung.",
+      "nicht_angemeldet": "Nicht angemeldet, daher keine Angaben zur Nutzung.",
+      "fehlt": "Das Programm des Anbieters ist nicht installiert.",
+      "veraltet": "Das Programm des Anbieters ist zu alt, um die Nutzung zu melden. Bitte aktualisieren."
+    }
+  },
   "voiceCall": {
     "aufnahmen": {
       "titel": "Sprachbeitrag nicht erkannt",
@@ -9454,9 +9477,11 @@
       "tokens": "Token Eingabe / Ausgabe",
       "tokensHint": "Eingabe {{input}} · Ausgabe {{output}}",
       "cost": "Kosten",
-      "latency": "Erster Ton, letzte Antwort",
+      "latency": "Aufteilung, letzte Antwort",
       "recognitionVoice": "Spracherkennung · Stimme",
-      "model": "Antwortmodell"
+      "model": "Antwortmodell",
+      "firstSound": "Zeit bis zum ersten Ton",
+      "firstSoundValue": "{{last}} · Median {{median}}"
     },
     "empty": {
       "title": "Worüber möchtest du sprechen?",
@@ -9606,14 +9631,19 @@
       "reset": "Zurücksetzen",
       "voice": "Stimme",
       "voiceHint": "Dieselbe Auswahl wie unter „Vorlesen“; sie gilt auch dort.",
-      "note": "Das Antwortmodell wählst du im Eingabefeld des Chats, die Stimme gilt auch für „Vorlesen“ (Standard: Phonon, Anton).",
+      "note": "Das Antwortmodell wählst du oben links im Chat, die Stimme gilt auch für „Vorlesen“ (Standard: Phonon, Anton).",
       "recognitionModel": "Spracherkennungsmodell",
       "answerModel": "Antwortmodell",
-      "answerModelHint": "Wählst du unten im Eingabefeld des Chats, links neben dem Mikrofon.",
+      "answerModelHint": "Wählst du oben links in der Kopfzeile des Chats.",
       "denker": "Denker-Modell",
       "denkerHint": "Ein zweites, stärkeres Modell für Fragen, die Wissen oder längeres Nachdenken brauchen. Der Sprecher bleibt schnell und fragt den Denker nur bei Bedarf.",
       "denkerOff": "Aus",
       "denkerBlocked": "Bei „nur lokal“ wird dieses Cloud-Modell nicht genutzt. Wähle eine freiere Stufe oder ein lokales Modell.",
+      "sofort": "Sofort-Sprecher",
+      "sofortHint": "Nur im Sprachgespräch: Ein schnelles lokales Modell überbrückt die Wartezeit und beantwortet einfache Fragen selbst. Auf getippten Text antwortet immer das Antwortmodell.",
+      "sofortNone": "Dafür brauchst du ein freigegebenes lokales Modell.",
+      "sofortModel": "Modell des Sofort-Sprechers",
+      "sofortAuto": "Automatisch ({{model}})",
       "sovereignty": "Souveränität",
       "sovereigntyHint": {
         "nur_lokal": "Nur lokale Modelle: Cloud-Modelle sprechen nicht mit und bekommen keine Werkzeugdaten.",
@@ -9627,7 +9657,7 @@
       },
       "transcripts": "Transkripte im Chat lesen",
       "transcriptsHint": "Standardmäßig aus. Ist es an, darf die KI Transkripte von Besprechungen lesen und in ihnen suchen. Der Inhalt geht dann an das Antwortmodell, bei „nur lokal“ also nur an ein lokales.",
-      "speakerBlocked": "Das Antwortmodell ist bei dieser Souveränität nicht zulässig. Wähle im Eingabefeld des Chats ein lokales Modell oder hier eine freiere Stufe, sonst antwortet die KI nicht.",
+      "speakerBlocked": "Das Antwortmodell ist bei dieser Souveränität nicht zulässig. Wähle oben links im Chat ein lokales Modell oder hier eine freiere Stufe, sonst antwortet die KI nicht.",
       "tools": "LVA-Werkzeuge nutzen",
       "toolsHint": "Nur lesend: Die KI schlägt in den Bereichen nach, die du unter „Wissen“ freigibst. Sie ändert nichts, jeder Aufruf steht im Protokoll der Integrationen."
     },

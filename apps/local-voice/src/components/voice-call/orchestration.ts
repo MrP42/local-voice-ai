@@ -54,8 +54,10 @@ export interface OrchestrationConfig {
   souveraenitaet: Souveraenitaet;
   /** Lesende LVA-Werkzeuge nutzen. */
   useTools: boolean;
-  /** Sofort-Sprecher: ein lokales Modell antwortet zuerst (Standard: an). */
+  /** Sofort-Sprecher im Sprachgespräch: ein lokales Modell antwortet zuerst (Standard: an). */
   sofort?: boolean;
+  /** Lokales Modell des Sofort-Sprechers (`llm_models[].id`); fehlt = das erste lokale Modell. */
+  sofortModellId?: string;
 }
 
 export const DEFAULT_ORCHESTRATION: OrchestrationConfig = {
@@ -117,7 +119,12 @@ export interface TurnEvent {
 
 export interface OrchestrationDeps {
   /** Typisierte Ablehnung; auch wenn der Orchestrator danach noch einen Rückfall versucht. */
-  onFehler?(fehler: unknown, requestId: string): void;
+  onFehler?(
+    fehler: unknown,
+    requestId: string,
+    /** Kennung, unter der die Anfrage an den Kern ging (je Durchgang eine eigene). */
+    anfrage?: string,
+  ): void;
   /** Hört auf die Ereignisse einer Anfrage (`voice-call`); gibt die Abmeldung zurück. */
   subscribe(
     requestId: string,
@@ -491,7 +498,7 @@ function makeModel(
         onText = () => undefined;
         return { text, toolCalls: [] };
       } catch (e) {
-        if (!req.signal.aborted && !ohneGespraech) deps.onFehler?.(e, req.requestId);
+        if (!req.signal.aborted && !ohneGespraech) deps.onFehler?.(e, req.requestId, turnId);
         throw e;
       } finally {
         clearTimeout(timer);
@@ -571,7 +578,6 @@ interface LoadedModels {
   active: ModelDescription | null;
   all: ModelDescription[];
   /** Lokales Modell für den Sofort-Sprecher; nur, wenn das Modell des Gesprächs nicht lokal ist. */
-  sofort: ModelDescription | null;
   /** Freigegebene Wissensbereiche (Einstellungen), gelesen mit den Modellen. */
   knowledge: KnowledgeState;
 }
@@ -582,24 +588,16 @@ async function loadModels(): Promise<LoadedModels> {
     commands.complianceAssessModels().catch(() => null),
   ]);
   if (!settings || settings.status !== "ok")
-    return { active: null, all: [], sofort: null, knowledge: NO_KNOWLEDGE };
+    return { active: null, all: [], knowledge: NO_KNOWLEDGE };
   const all = describeModels(settings.data, assessedById(compliance));
   const speakerId = speakerModelId(settings.data);
   const active = all.find((m) => m.id === speakerId) ?? null;
   return {
     active,
     all,
-    sofort: sofortModell(
-      active,
-      all,
-      settings.data.function_models?.[VOICE_SOFORT]?.model_id ?? null,
-    ),
     knowledge: knowledgeFrom(settings.data),
   };
 }
-
-/** Funktion des Sofort-Sprechers in `function_models` (optional; sonst das erste lokale Modell). */
-export const VOICE_SOFORT = "voice_sofort";
 
 /** Fehlertext eines Werkzeugs für das Modell: kurz, ohne Steuerzeichen. */
 function errorText(e: unknown): string {
@@ -717,7 +715,10 @@ export class OrchestrationSession {
       deps.onStatus({ kind: "notice", code: "speaker_blocked" });
       return { side: null, blocked: true, systemPrompt };
     }
-    const sofortInfo = cfg.sofort === false ? null : this.models.sofort;
+    const sofortInfo =
+      cfg.sofort === false
+        ? null
+        : sofortModell(active, all, cfg.sofortModellId ?? null);
     this.sofort =
       sofortInfo && this.sofort?.id === sofortInfo.id
         ? this.sofort

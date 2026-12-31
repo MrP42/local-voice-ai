@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fehlerAktion, hinweisAusFehler } from "../../src/components/voice-call/projekt.ts";
+import { fehlerAktion, hinweisAusFehler, zusammen } from "../../src/components/voice-call/projekt.ts";
 
 test("Turnfehler bleiben als inhaltsfreie Hinweise sichtbar", () => {
   for (const code of [
@@ -31,4 +31,13 @@ test("Jeder Fehler hat eine konkrete Aktion, Abbruch keinen Hinweis", () => {
   assert.deepEqual(hinweisAusFehler("voiceCall.fehler.cli_login: GEHEIM"), {
     code: "voiceCall.fehler.unbekannt",
   });
+});
+
+test("Limit: das Versandziel bleibt beim Turn, der gescheitert ist", () => {
+  const code = "voiceCall.fehler.cli_limit";
+  const a = Promise.resolve("claude_cli"), b = Promise.resolve("codex_cli");
+  assert.equal(zusammen({ code, turnId: "1", versandziel: a }, { code, turnId: "1", versandziel: b }).versandziel, b);
+  assert.equal(zusammen({ code, turnId: "1", versandziel: a }, { code, turnId: "1" }).versandziel, a);
+  assert.equal(zusammen({ code, turnId: "1", versandziel: a }, { code, turnId: "2", versandziel: b }).versandziel, b);
+  assert.equal(zusammen({ code, turnId: "1", versandziel: a }, { code, turnId: "2" }).versandziel, undefined);
 });

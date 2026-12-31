@@ -13,6 +13,10 @@ export function useNetzprofil(): ComplianceProfile | undefined {
   return isLoading || wechselt ? undefined : settings?.compliance_profile;
 }
 
+/** Darf unter diesem Regelwerk etwas ins Netz? Unbekannt heißt nein. */
+export const erlaubtNetz = (profil: ComplianceProfile | undefined): boolean =>
+  profil !== undefined && profil !== "local_only";
+
 /**
  * Derselbe Stand ohne React, für die Prüfung direkt nach einem `await`: Der
  * Wechsel gilt sofort, nicht erst nach dem nächsten Zeichnen.

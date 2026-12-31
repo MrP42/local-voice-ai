@@ -4,7 +4,6 @@ import { useSettings } from "@/hooks/useSettings";
 import { modelLabel } from "@/lib/modelNames";
 import { useModelStore } from "@/stores/modelStore";
 import type { CallUsage } from "@/stores/voiceCallStore";
-import { SUBSCRIPTION_PROVIDERS } from "../settings/meetings/DocUsageLine";
 import { speakerModelId } from "./orchestration";
 
 export interface ActiveLlm {
@@ -46,18 +45,16 @@ export function useSttModelName(): string | null {
 
 export type CallCost =
   | { kind: "subscription" }
-  | { kind: "local" }
   | { kind: "usd"; usd: number }
   | { kind: "unknown" }
   | { kind: "none" };
 
 /**
- * Kosten des Gesprächs. Abo und lokal kosten nichts; nur API-Aufrufe werden
- * über das Ledger abgefragt. Ein API-Aufruf ohne Preis (Kosten 0 bei Token > 0)
- * gilt als „nicht erfasst“, nicht als kostenlos.
+ * Nur erfasste Cloud-Aufrufe anzeigen. Der gesammelte Verbrauch belegt nicht,
+ * dass zu jeder Antwort alle Meldungen vorliegen.
  */
-export function useCallCost(usage: CallUsage, llm: ActiveLlm): CallCost {
-  const { subscription, local, api } = usage.calls;
+export function useCallCost(usage: CallUsage): CallCost {
+  const { subscription, api } = usage.calls;
   const key = usage.billableEventIds.join(",");
   const [micro, setMicro] = useState<number | null>(null);
 
@@ -77,17 +74,8 @@ export function useCallCost(usage: CallUsage, llm: ActiveLlm): CallCost {
     };
   }, [key, api]);
 
-  if (subscription + local + api === 0) {
-    // Noch keine Antwort: das aktive Modell sagt, was zu erwarten ist.
-    if (llm.kind !== null && SUBSCRIPTION_PROVIDERS.has(llm.kind))
-      return { kind: "subscription" };
-    return llm.local ? { kind: "local" } : { kind: "none" };
-  }
-  if (api === 0) {
-    if (local === 0) return { kind: "subscription" };
-    if (subscription === 0) return { kind: "local" };
-    return { kind: "usd", usd: 0 };
-  }
+  if (api === 0)
+    return subscription > 0 ? { kind: "subscription" } : { kind: "none" };
   if (
     micro === null ||
     (micro === 0 && usage.promptTokens + usage.completionTokens > 0)

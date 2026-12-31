@@ -1,6 +1,7 @@
 //! Sichtbarer Direktdownload nach Klick (lva#831). Keine Installer oder Skripte.
 //! Fehler enthalten nur feste Kennungen und den Zielhost, nie Antworten oder URLs mit Token.
 use super::cli::Cli;
+use crate::projekte::versandschutz::{profil_abbruch, profilstand};
 use futures_util::{Stream, StreamExt};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -168,24 +169,43 @@ trait Quelle: Sync {
     async fn get(&self, url: &str) -> Result<Antwort, InstallFehler>;
 }
 
-struct Http { cli: Cli }
+struct Http {
+    cli: Cli,
+}
+
+fn profil_pruefen(stand: u64) -> Result<(), InstallFehler> {
+    if profilstand() == Some(stand) {
+        Ok(())
+    } else {
+        Err(InstallFehler::Richtlinie)
+    }
+}
 
 #[async_trait::async_trait]
 impl Quelle for Http {
     async fn get(&self, url: &str) -> Result<Antwort, InstallFehler> {
-        http_get(self.cli, url, |current| async move {
+        let stand = profilstand().ok_or(InstallFehler::Richtlinie)?;
+        http_get(self.cli, url, stand, |current| async move {
             let builder = crate::netz::proxy::client_fuer(current.as_str()).await;
             let client = builder.redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(10))
                 .timeout(Duration::from_secs(180))
                 .user_agent("Local-Voice-CLI-Setup")
                 .build().map_err(|_| netzfehler(current.as_str()))?;
-            client.get(current.clone()).send().await.map_err(|_| netzfehler(current.as_str()))
+            crate::projekte::versandschutz::beginnen(stand, client.get(current.clone()).send())
+                .await
+                .ok_or(InstallFehler::Richtlinie)?
+                .map_err(|_| netzfehler(current.as_str()))
         }).await
     }
 }
 
-async fn http_get<F, Fut>(cli: Cli, url: &str, mut send: F) -> Result<Antwort, InstallFehler>
+async fn http_get<F, Fut>(
+    cli: Cli,
+    url: &str,
+    stand: u64,
+    mut send: F,
+) -> Result<Antwort, InstallFehler>
 where
     F: FnMut(url::Url) -> Fut,
     Fut: std::future::Future<Output = Result<reqwest::Response, InstallFehler>>,
@@ -193,6 +213,7 @@ where
     let mut current = erlaubte_url(cli, url)?;
     // Jede Weiterleitung vor der Anfrage pruefen UND den Proxy fuer das neue Ziel aufloesen.
     for _ in 0..=5 {
+        profil_pruefen(stand)?;
         let response = send(current.clone()).await?;
         if response.status().is_redirection() {
             let location = response.headers().get(reqwest::header::LOCATION)
@@ -412,6 +433,7 @@ async fn provision_inner(cli: Cli, arch: &str, target: &Path, source: &impl Quel
             let version = std::str::from_utf8(&version).map_err(|_| InstallFehler::Ungueltig)?.trim();
             // Version pruefen, bevor sie in eine Adresse eingeht.
             version_pruefen(version)?;
+            kontrollieren(cancel, disabled)?;
             let manifest = metadata(source, &format!("{CLAUDE_BASE}/{version}/manifest.json")).await?;
             let manifest = serde_json::from_slice(&manifest).map_err(|_| InstallFehler::Ungueltig)?;
             claude_asset(version, &manifest, arch)?
@@ -428,6 +450,7 @@ async fn provision_inner(cli: Cli, arch: &str, target: &Path, source: &impl Quel
     sichere_ablage(target)?;
     let mut temp = NamedTempFile::new_in(parent).map_err(io_fehler)?;
     progress("laden", 0, None);
+    kontrollieren(cancel, disabled)?;
     let actual = laden(source, &asset.url, &mut temp, MAX_BINARY, cancel,
         &|n, total| progress("laden", n, total)).await?;
     progress("pruefsumme", 0, None);
@@ -474,10 +497,35 @@ pub async fn download(cli: Cli, target: &Path, cancel: &Abbruch,
     crate::richtlinie::programm_download_pruefen(target.exists())
         .map_err(|meldung| InstallFehler::Firmenrichtlinie { meldung })?;
     let source = Http { cli };
-    let operation = provision(cli, std::env::consts::ARCH, target, &source, cancel, &disabled, &progress);
+    download_mit_profil(
+        cli,
+        std::env::consts::ARCH,
+        target,
+        &source,
+        cancel,
+        &disabled,
+        &progress,
+    )
+    .await
+}
+
+async fn download_mit_profil(
+    cli: Cli,
+    arch: &str,
+    target: &Path,
+    source: &impl Quelle,
+    cancel: &Abbruch,
+    disabled: &impl Fn() -> bool,
+    progress: &impl Fn(&str, u64, Option<u64>),
+) -> Result<Geprueft, InstallFehler> {
+    let stand = profilstand().ok_or(InstallFehler::Richtlinie)?;
+    let abbruch = profil_abbruch(stand);
+    let gesperrt = || profilstand() != Some(stand) || disabled();
+    let operation = provision(cli, arch, target, source, cancel, &gesperrt, progress);
     tokio::select! {
         biased;
         _ = cancel.warten() => Err(InstallFehler::Abgebrochen),
+        _ = abbruch => Err(InstallFehler::Richtlinie),
         result = tokio::time::timeout(GESAMTFRIST, operation) =>
             result.map_err(|_| netzfehler(match cli {
                 Cli::Claude => CLAUDE_BASE, Cli::Codex => CODEX_RELEASE,
