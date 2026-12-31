@@ -1862,6 +1862,71 @@ async fn herabstufung_von_aussen_ohne_vorherigen_versand() {
     }
 }
 
+/// Ein gelöschtes Projekt lässt seine Gespräche zurück (lva#1439). Sie bleiben gesperrt und gelten als
+/// geschützter Bestand, der freie Chat läuft weiter: neben einem anderen Projekt, nach einem Neustart und
+/// ohne ein einziges Projekt.
+#[tokio::test]
+async fn verwaistes_projektgespraech_sperrt_nur_sich_selbst() {
+    use super::versandschutz::{Nachweis, TESTBESTAND};
+    use crate::conversations::{frei_anlegen, loeschen, store::ConversationStore};
+    use crate::voice_call::freigabe::app_bezug_merken;
+
+    let ordner = tempfile::tempdir().unwrap();
+    let pfad = ordner.path().join("gespraeche.db");
+    let mut e = env().await;
+    let data = e._dir.path().to_owned();
+    let mut s = Arc::new(ConversationStore::open(&pfad).unwrap());
+    Arc::get_mut(&mut e.projekte).unwrap().gespraeche = Some(s.clone());
+    let mut projekte = Vec::new();
+    for name in ["A", "B"] {
+        let p = e.projekte.anlegen(name, Klasse::Internal, false).await;
+        projekte.push(p.unwrap().id);
+    }
+    let frei = frei_anlegen(s.clone(), None).await.unwrap().id;
+    let bezug = frei_anlegen(s.clone(), None).await.unwrap().id;
+    let waise = s
+        .create_in_project_class(None, &projekte[0], "INTERNAL", false)
+        .unwrap()
+        .id;
+    for projekt in projekte {
+        e.projekte.loeschen(&projekt).await.unwrap();
+        for _neustart in 0..2 {
+            let d = e.projekte.clone();
+            TESTBESTAND
+                .scope((d.clone(), data.clone()), async {
+                    assert!(d.geschuetzter_bestand(&data).await);
+                    let nachweis = Nachweis::gespraech_fuer_test;
+                    assert!(nachweis(&frei).pruefen().await.is_ok());
+                    let neu = frei_anlegen(s.clone(), None).await.unwrap().id;
+                    assert!(nachweis(&neu).pruefen().await.is_ok());
+                    app_bezug_merken(&s, &bezug).await.unwrap();
+                    assert!(nachweis(&bezug).pruefen().await.is_err());
+                    assert!(nachweis(&waise).pruefen().await.is_err());
+                    assert!(Nachweis::ohne().pruefen().await.is_err());
+                })
+                .await;
+            drop(d);
+            s = Arc::new(ConversationStore::open(&pfad).unwrap());
+            Arc::get_mut(&mut e.projekte).unwrap().gespraeche = Some(s.clone());
+            drop(super::versandschutz::bibliothek_schreiben().await);
+        }
+    }
+    // Mit dem letzten verwaisten Gespräch fällt der geschützte Bestand weg, die Sperre bleibt.
+    TESTBESTAND
+        .scope((e.projekte.clone(), data.clone()), async {
+            // Ein zweites, das erst nach der letzten Prüfung unfrei wird.
+            let alt = frei_anlegen(s.clone(), None).await.unwrap().id;
+            s.vermerk_fuer_test(&alt, None);
+            loeschen(s.clone(), waise.clone()).await.unwrap();
+            assert!(!e.projekte.geschuetzter_bestand(&data).await);
+            assert!(Nachweis::ohne().pruefen().await.is_ok());
+            for id in [&bezug, &alt] {
+                assert!(Nachweis::gespraech_fuer_test(id).pruefen().await.is_err());
+            }
+        })
+        .await;
+}
+
 /// Die Gesprächsdatenbank ging nicht auf: Keine Änderung, die den Schutz mindern kann, denn die Sperren
 /// lassen sich nicht sichern.
 #[tokio::test]

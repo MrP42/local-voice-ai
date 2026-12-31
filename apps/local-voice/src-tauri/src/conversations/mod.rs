@@ -132,11 +132,16 @@ pub async fn conversation_delete(app: AppHandle, id: String) -> Result<(), Strin
 }
 
 /// Löscht unter der Schreibsperre: Eine laufende Übergabe endet zuerst, jede spätere sieht das Gespräch
-/// nicht mehr. War es geschützt, werden vorher die nicht freien Gespräche dauerhaft gesperrt.
+/// nicht mehr. War es geschützt, werden vorher die nicht freien Gespräche dauerhaft gesperrt. Das gilt auch
+/// für das Gespräch eines gelöschten Projekts, gleich welcher Klasse.
 pub(crate) async fn loeschen(store: Arc<ConversationStore>, id: String) -> Result<bool, String> {
-    let _schutz = crate::projekte::versandschutz::schreiben().await;
+    use crate::projekte::versandschutz::{gespraech_geschuetzt, schreiben, Bestandslage};
+    let lage = Bestandslage::holen().await;
+    let _schutz = schreiben().await;
+    let bestand = lage.geschuetzt().await;
     tauri::async_runtime::spawn_blocking(move || {
-        if crate::projekte::versandschutz::gespraech_geschuetzt(&store, &id)
+        let im_projekt = !matches!(store.project_binding(&id), Ok(store::ProjectBinding::None));
+        if (gespraech_geschuetzt(&store, &id) || im_projekt && bestand)
             && !store.unfreie_sperren()?
         {
             anyhow::bail!("Die Gesprächssperren ließen sich nicht sichern.");

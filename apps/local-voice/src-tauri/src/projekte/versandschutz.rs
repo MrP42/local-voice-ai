@@ -419,6 +419,12 @@ impl ProjektDienst {
             );
         }
         if k.projekte.is_empty() {
+            // Auch ohne ein einziges Projekt können Gespräche gelöschter Projekte übrig sein.
+            if let Some(store) = &self.gespraeche {
+                for (id, projekt) in store.projektgespraeche().ok()? {
+                    k.gespraeche.insert(id, (Some(projekt), Klasse::Restricted));
+                }
+            }
             return Some(Bestand {
                 fassung,
                 klassen: k,
@@ -452,15 +458,20 @@ impl ProjektDienst {
         }
         if let Some(store) = &self.gespraeche {
             for (id, scope) in store.versandbereiche().ok()? {
-                let klasse = klasse_wirksam(
+                let mut klasse = klasse_wirksam(
                     klasse_aus_text(&scope.data_class)?,
                     Klasse::Public,
                     scope.special_category,
                 );
                 if let Some(projekt) = &scope.project_id {
-                    let raum = k.projekte.get_mut(projekt)?;
-                    *raum = (*raum).max(klasse);
-                    k.befuellt.insert(projekt.clone());
+                    // Das Gespräch eines gelöschten Projekts (lva#1439): selbst gesperrt und geschützter
+                    // Bestand, aber kein Grund, alles andere für unlesbar zu halten.
+                    if let Some(raum) = k.projekte.get_mut(projekt) {
+                        *raum = (*raum).max(klasse);
+                        k.befuellt.insert(projekt.clone());
+                    } else {
+                        klasse = Klasse::Restricted;
+                    }
                 }
                 k.gespraeche.insert(id, (scope.project_id, klasse));
             }
@@ -521,7 +532,7 @@ impl ProjektDienst {
             return true;
         };
         if klassen.projekte.is_empty() {
-            return false;
+            return klassen.geschuetzt();
         }
         if let Some(ablage) = &self.ablage {
             let Some(lebend) = ablagebestand(ablage).await else {
@@ -695,7 +706,7 @@ pub(crate) async fn freigabe_entziehen(
 }
 
 /// Der Projektbestand, wie ihn auch der Versand prüft.
-enum Bestandslage {
+pub(crate) enum Bestandslage {
     Dienst(Arc<ProjektDienst>),
     /// Nicht erreichbar: gilt als geschützt.
     Unbekannt,
@@ -705,7 +716,7 @@ enum Bestandslage {
 }
 
 impl Bestandslage {
-    async fn holen() -> Self {
+    pub(crate) async fn holen() -> Self {
         #[cfg(test)]
         if let Ok((dienst, _)) = TESTBESTAND.try_with(Clone::clone) {
             return Self::Dienst(dienst);
@@ -727,7 +738,7 @@ impl Bestandslage {
         }
     }
 
-    async fn geschuetzt(&self) -> bool {
+    pub(crate) async fn geschuetzt(&self) -> bool {
         match self {
             Self::Dienst(d) => d.bestand_geschuetzt().await,
             Self::Unbekannt => true,

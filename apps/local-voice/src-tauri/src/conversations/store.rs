@@ -1169,6 +1169,24 @@ impl ConversationStore {
         Ok(bereiche)
     }
 
+    /// Alle an ein Projekt gebundenen Gespräche; ein unlesbarer `scope` zählt nicht als Bindung.
+    pub(crate) fn projektgespraeche(&self) -> Result<Vec<(String, String)>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare("SELECT id, scope FROM conversations")?;
+        let mut rows = stmt.query([])?;
+        let mut gebunden = Vec::new();
+        while let Some(row) = rows.next()? {
+            let scope: String = row.get(1)?;
+            if let Ok(NurBindung {
+                project_id: Some(projekt),
+            }) = from_json(&scope)
+            {
+                gebunden.push((row.get(0)?, projekt));
+            }
+        }
+        Ok(gebunden)
+    }
+
     /// Versandbereich und Freigabevermerk eines Gesprächs; `None`, wenn es das Gespräch nicht gibt.
     pub(crate) fn versandbereich(
         &self,
