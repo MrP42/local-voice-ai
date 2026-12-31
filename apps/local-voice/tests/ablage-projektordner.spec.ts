@@ -243,6 +243,7 @@ test("Baum: Projekte, Archiv zugeklappt, eigene Ordner getrennt", async ({
   await expect(page.getByTestId("ablage-projektzeile")).toContainText(
     "Ordner eines archivierten Projekts",
   );
+  await expect(page.getByTestId("ablage-projekt-oeffnen")).toHaveCount(0);
   // Auch der offene Zweig lässt sich schließen.
   await page.getByText("Archivierte Projekte").click();
   await expect(page.getByTestId("ablage-ordner-o_alt")).toBeHidden();
@@ -256,7 +257,7 @@ test("Umbenennen benennt das Projekt um, Unterordner bleiben gewöhnlich", async
   await page.getByTestId("ablage-ordner-umbenennen").click();
   const dlg = page.getByRole("dialog");
   await expect(dlg).toContainText("Projekt umbenennen");
-  await expect(dlg).toContainText("Der Ordner heißt danach wie das Projekt.");
+  await expect(dlg).toContainText("Der Ordner bekommt denselben Namen.");
   await bild(page, "projekt-umbenennen", 1440, "light");
   await page.getByTestId("ablage-name-feld").fill("Brücke Süd");
   await dlg.getByRole("button", { name: "Speichern" }).click();

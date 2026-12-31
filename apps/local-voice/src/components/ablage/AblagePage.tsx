@@ -1020,18 +1020,21 @@ export const AblagePage: React.FC = () => {
               }),
             })}
           </span>
-          <Button
-            onClick={() =>
-              window.dispatchEvent(
-                new CustomEvent("lv-navigate", {
-                  detail: { section: "projekte", projektId: aktProjekt.id },
-                }),
-              )
-            }
-            data-testid="ablage-projekt-oeffnen"
-          >
-            {t("ablage.projekt.oeffnen")}
-          </Button>
+          {/* Der Projektraum zeigt nur aktive Projekte. */}
+          {!aktProjekt.archiviert && (
+            <Button
+              onClick={() =>
+                window.dispatchEvent(
+                  new CustomEvent("lv-navigate", {
+                    detail: { section: "projekte", projektId: aktProjekt.id },
+                  }),
+                )
+              }
+              data-testid="ablage-projekt-oeffnen"
+            >
+              {t("ablage.projekt.oeffnen")}
+            </Button>
+          )}
         </div>
       )}
       {aktVerknuepft && (

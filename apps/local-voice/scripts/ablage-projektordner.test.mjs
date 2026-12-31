@@ -4,7 +4,7 @@ import test from "node:test";
 
 import {
   ersterOrdner,
-  projektInhalt,
+  kenntProjektordner,
   projektVon,
   wurzelnTeilen,
 } from "../src/components/ablage/projektordner.ts";
@@ -45,22 +45,7 @@ test("Start im ersten eigenen Ordner, sonst im ersten Ordner", () => {
   assert.equal(ersterOrdner([]), null);
 });
 
-test("Inhalt zählt den ganzen Unterbaum, unabhängig von der Reihenfolge", () => {
-  const liste = [
-    o("enkel", "kind", 4),
-    o("kind", "wurzel", 2),
-    o("wurzel", null, 1, p("x")),
-    o("fremd", null, 9),
-  ];
-  const r = projektInhalt(liste, "x");
-  assert.deepEqual([r.ordner.id, r.dateien, r.unterordner], ["wurzel", 7, 2]);
-  assert.equal(projektInhalt(liste, "y"), null);
-  // Ein Kreis in den Daten beendet die Zählung trotzdem.
-  assert.equal(
-    projektInhalt(
-      [o("w", null, 1, p("x")), o("a", "b", 5), o("b", "a", 5)],
-      "x",
-    ).dateien,
-    1,
-  );
+test("Ohne Meldung des Kerns gilt der bisherige Löschweg", () => {
+  assert.equal(kenntProjektordner({ id: "x" }), false);
+  assert.equal(kenntProjektordner({ id: "x", projektordner: true }), true);
 });

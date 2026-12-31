@@ -14,6 +14,7 @@ import {
   type EintragSicht,
   type LibraryBook,
   type RechercheStatus,
+  type LoeschErgebnis,
   type SuiteProjekt,
 } from "@/bindings";
 import {
@@ -38,7 +39,6 @@ import {
   type RechercheErgebnis,
 } from "../../vendor/wai-ui/projekt";
 import { Button } from "../ui/Button";
-import { Dialog } from "../ui/Dialog";
 import { Input } from "../ui/Input";
 import { Select } from "../ui/Select";
 import { ToggleSwitch } from "../ui/ToggleSwitch";
@@ -46,11 +46,7 @@ import { ReadAloudButton } from "../settings/meetings/ReadAloudButton";
 import { useOrdnerLabels, useRechercheLabels } from "./labels";
 import { useRechercheStart } from "./useRechercheStart";
 import { useVorlesenGesperrt } from "./vorlesen";
-import {
-  projektInhalt,
-  projektLoeschenMitOrdner,
-  type OrdnerVerbleib,
-} from "../ablage/projektordner";
+import { ProjektLoeschenDialog } from "./ProjektLoeschenDialog";
 
 export interface OrdnerRef {
   id: string;
@@ -101,10 +97,6 @@ export const SuiteProjektSeite: React.FC<Props> = ({
   const [buecher, setBuecher] = useState<LibraryBook[]>([]);
   const [buchWahl, setBuchWahl] = useState<string | null>(null);
   const [loeschen, setLoeschen] = useState(false);
-  // Projektordner unter „Dateien“; `null`: keiner bekannt, dann entscheidet der Kern (behalten).
-  const [ordnerInhalt, setOrdnerInhalt] =
-    useState<ReturnType<typeof projektInhalt>>(null);
-  const [verbleib, setVerbleib] = useState<OrdnerVerbleib>("behalten");
   const [adresse, setAdresse] = useState("");
   const rechercheRef = useRef<HTMLDivElement>(null);
   const ergebnisRef = useRef<HTMLDivElement>(null);
@@ -241,46 +233,18 @@ export const SuiteProjektSeite: React.FC<Props> = ({
       meldeProjekte("projekte");
     });
 
-  const ordnerFrage =
-    !!ordnerInhalt && ordnerInhalt.dateien + ordnerInhalt.unterordner > 0;
-  const loeschenFragen = async () => {
-    if (!suite) return;
-    setVerbleib("behalten");
-    try {
-      const stand = auspacken(await commands.ablageStand());
-      setOrdnerInhalt(projektInhalt(stand.ordner, suite.id));
-    } catch {
-      setOrdnerInhalt(null);
-    }
-    setLoeschen(true);
+  const geloescht = async (r: LoeschErgebnis) => {
+    toast.success(
+      t("projekte.seite.geloescht", { count: r.recherchenGeloescht }),
+    );
+    setErgebnis(undefined);
+    setRechercheId(null);
+    setVorlese("");
+    setErgebnisKlasse(null);
+    erwartung.leeren();
+    await aenderung();
+    setFehler(null);
   };
-
-  const projektLoeschen = () =>
-    tun(async () => {
-      if (!suite) return;
-      const r = ordnerFrage
-        ? await projektLoeschenMitOrdner(suite.id, verbleib, {
-            dateien: ordnerInhalt.dateien,
-            unterordner: ordnerInhalt.unterordner,
-          }).catch((e) => {
-            // Der gezeigte Stand gilt nicht mehr: nichts gelöscht, neu fragen lassen.
-            setLoeschen(false);
-            throw String(e).includes("ablage.projektordner_geaendert")
-              ? new Error(t("ablage.fehler.projektordner_geaendert"))
-              : e;
-          })
-        : auspacken(await commands.projektLoeschen(suite.id));
-      setLoeschen(false);
-      toast.success(
-        t("projekte.seite.geloescht", { count: r.recherchenGeloescht }),
-      );
-      setErgebnis(undefined);
-      setRechercheId(null);
-      setVorlese("");
-      setErgebnisKlasse(null);
-      erwartung.leeren();
-      await aenderung();
-    });
 
   const rechercheLoeschen = () =>
     tun(async () => {
@@ -499,7 +463,7 @@ export const SuiteProjektSeite: React.FC<Props> = ({
             <Button
               size="sm"
               variant="danger-ghost"
-              onClick={() => void loeschenFragen()}
+              onClick={() => setLoeschen(true)}
               icon={<Trash2 width={14} height={14} aria-hidden="true" />}
             >
               {t("projekte.seite.loeschen")}
@@ -608,49 +572,13 @@ export const SuiteProjektSeite: React.FC<Props> = ({
         </>
       )}
 
-      <Dialog
+      <ProjektLoeschenDialog
+        suite={suite}
         open={loeschen}
-        onOpenChange={setLoeschen}
-        title={t("projekte.seite.loeschenTitel")}
-        closeLabel={t("projekte.seite.abbrechen")}
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setLoeschen(false)}>
-              {t("projekte.seite.abbrechen")}
-            </Button>
-            <Button variant="danger" onClick={() => void projektLoeschen()}>
-              {t("projekte.seite.loeschen")}
-            </Button>
-          </>
-        }
-      >
-        <p className="text-sm text-text/80">
-          {t("projekte.seite.loeschenText", { name: suite?.title ?? "" })}
-        </p>
-        {ordnerFrage && (
-          <fieldset
-            className="mt-4 flex flex-col text-sm"
-            data-testid="projekt-loeschen-ordner"
-          >
-            <legend className="mb-1 font-semibold">
-              {t("projekte.seite.ordnerFrage", { count: ordnerInhalt.dateien })}
-            </legend>
-            {(["behalten", "papierkorb"] as const).map((wahl) => (
-              <label key={wahl} className="flex min-h-11 items-center gap-3">
-                <input
-                  type="radio"
-                  name="projekt-ordner-verbleib"
-                  className="h-[18px] w-[18px] shrink-0"
-                  checked={verbleib === wahl}
-                  onChange={() => setVerbleib(wahl)}
-                  data-testid={`projekt-ordner-${wahl}`}
-                />
-                <span>{t(`projekte.seite.ordner_${wahl}`)}</span>
-              </label>
-            ))}
-          </fieldset>
-        )}
-      </Dialog>
+        onClose={() => setLoeschen(false)}
+        onGeloescht={geloescht}
+        onFehler={(e) => setFehler(fehlerText(e, t))}
+      />
     </section>
   );
 };

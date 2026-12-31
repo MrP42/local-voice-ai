@@ -49,27 +49,6 @@ export const ersterOrdner = (ordner: AblageOrdner[]): AblageOrdner | null =>
   ordner[0] ??
   null;
 
-/** Ordner eines Projekts mit der Zahl aller Dateien und Unterordner darin. */
-export function projektInhalt(
-  ordner: AblageOrdner[],
-  projektId: string,
-): { ordner: AblageOrdner; dateien: number; unterordner: number } | null {
-  const wurzel = ordner.find((o) => projektVon(o)?.id === projektId);
-  if (!wurzel) return null;
-  const gesehen = new Set([wurzel.id]);
-  let dateien = wurzel.dateien;
-  for (let neu = true; neu;) {
-    neu = false;
-    for (const o of ordner) {
-      if (!o.eltern || gesehen.has(o.id) || !gesehen.has(o.eltern)) continue;
-      gesehen.add(o.id);
-      dateien += o.dateien;
-      neu = true;
-    }
-  }
-  return { ordner: wurzel, dateien, unterordner: gesehen.size - 1 };
-}
-
 /** Fehlt die Zuordnung der Projektordner oder stimmt sie nicht, ruhen die betroffenen Ordner. */
 export const zuordnungUnklar = (sicht: object): boolean =>
   (sicht as { projektordner_unklar?: boolean }).projektordner_unklar === true;
@@ -82,11 +61,24 @@ export const projektOrdnerUmbenennen = (
 ) => invoke<null>("ablage_ordner_umbenennen", { id, name, revision });
 
 /**
- * Projekt löschen und sagen, was mit dem Ordner geschieht. `erwartet` ist der Inhalt, den der Dialog
- * gezeigt hat; hat er sich geändert, löscht der Kern nichts.
+ * Der Kern meldet am Projekt, dass er Projektordner kennt. Fehlt das Feld, bleibt es beim bisherigen
+ * Löschen ohne Frage nach dem Ordner.
  */
+export const kenntProjektordner = (projekt: object): boolean =>
+  (projekt as { projektordner?: boolean }).projektordner === true;
+
+/** Was der Löschdialog zeigt. `stand` erzeugt der Kern; die Oberfläche deutet ihn nicht. */
+export type OrdnerVorschau =
+  | { zustand: "bereit"; dateien: number; unterordner: number; stand: string }
+  | { zustand: "unklar" };
+
+/** Nur lesend: räumt nichts auf, legt nichts an, startet keine Verarbeitung. */
+export const projektOrdnerVorschau = (id: string) =>
+  invoke<OrdnerVorschau>("projekt_ordner_vorschau", { id });
+
+/** Löschen gegen den gezeigten Stand; weicht er ab, löscht der Kern nichts. */
 export const projektLoeschenMitOrdner = (
   id: string,
   ordner: OrdnerVerbleib,
-  erwartet: { dateien: number; unterordner: number },
+  erwartet: string,
 ) => invoke<LoeschErgebnis>("projekt_loeschen", { id, ordner, erwartet });
