@@ -17,6 +17,7 @@ import {
   type ProjectPages,
 } from "@/lib/reader/folders";
 import { buchIdVon, seiteIdVon } from "@/lib/projekteKontext";
+import { useReaderOrigin } from "@/lib/library/readerOrigin";
 import { useProjekteStand } from "../../projekte/useProjekte";
 
 /**
@@ -198,6 +199,16 @@ export function useReaderFolders(
     setStored,
     setListOpen,
   ]);
+
+  // Ein Buch aus der Bibliothek geöffnet (auch dasselbe noch einmal, die offene
+  // Seite wechselt dann nicht): sein Ordner ist gewählt und zeigt die Fassungen.
+  // Jedes Öffnen setzt eine neue Herkunft.
+  const origin = useReaderOrigin();
+  useEffect(() => {
+    if (!origin) return;
+    setStored(bookFolderKey(origin.bookId));
+    setListOpen(true);
+  }, [origin, setStored, setListOpen]);
 
   /**
    * Ordner wählen; liegt die offene Seite nicht darin, öffnet die erste.

@@ -5391,6 +5391,7 @@
         "none": "Keine",
         "noneHint": "Die Auswahl aufheben",
         "start": "Gemeinsam protokollieren …",
+        "folderLocked": "Beende zuerst die Auswahl für das gemeinsame Protokoll.",
         "needTwo": "Wähle mindestens zwei Aufnahmen.",
         "cancel": "Abbrechen",
         "loading": "Aufnahmen werden geprüft …",

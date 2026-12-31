@@ -5391,6 +5391,7 @@
         "none": "None",
         "noneHint": "Clear the selection",
         "start": "Create joint minutes …",
+        "folderLocked": "Finish selecting for the joint minutes first.",
         "needTwo": "Pick at least two recordings.",
         "cancel": "Cancel",
         "loading": "Checking recordings …",

@@ -614,6 +614,14 @@ export const MeetingList: React.FC<MeetingListProps> = ({
     setListOpen(true);
   };
 
+  // Die Auswahl fuer ein gemeinsames Protokoll gilt nur im gewaehlten Projekt.
+  // Der Pfeil eines anderen Ordners wuerde sie nebenbei verwerfen; der Klick auf
+  // den Namen wechselt weiterhin bewusst.
+  const pfeilSperre = (id: string) =>
+    pmMode && id !== selection
+      ? t("meetings.projectMinutes.bar.folderLocked")
+      : undefined;
+
   const activate = (id: string) => {
     // Zweiter Klick auf das gewaehlte Projekt: Steht seine Uebersicht schon da,
     // klappt er die Liste um; sonst fuehrt er erst dorthin.
@@ -1242,6 +1250,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
                   editing={renamingId === folder.id}
                   onActivate={() => activate(folder.id)}
                   onToggle={() => toggleRow(folder.id)}
+                  toggleGesperrt={pfeilSperre(folder.id)}
                   onRenameStart={() => {
                     setCreating(false);
                     setRenamingId(folder.id);
@@ -1316,6 +1325,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
               dropActive={dragging && dropId === NO_PROJECT}
               onActivate={() => activate(NO_PROJECT)}
               onToggle={() => toggleRow(NO_PROJECT)}
+              toggleGesperrt={pfeilSperre(NO_PROJECT)}
               onContextMenu={
                 onNewMeeting
                   ? (x, y) => setPlainMenu({ x, y, id: NO_PROJECT })

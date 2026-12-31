@@ -39,6 +39,8 @@ interface ProjectRowProps {
    * Arbeitsfläche etwas ändert. Pflicht, sobald die Zeile `expandable` ist.
    */
   onToggle?: () => void;
+  /** Grund, warum der Pfeil gerade nichts tut (z. B. laufende Auswahl). */
+  toggleGesperrt?: string;
   /** Umbenennen erlaubt (nur echte Projekte). */
   onContextMenu?: (x: number, y: number) => void;
   onRenameStart?: () => void;
@@ -78,6 +80,7 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
   dropTarget,
   onActivate,
   onToggle,
+  toggleGesperrt,
   onContextMenu,
   onRenameStart,
   onMove,
@@ -228,6 +231,7 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
             onRenameStart();
           } else if (
             klappbar &&
+            !toggleGesperrt &&
             !e.altKey &&
             e.key === (aufgeklappt ? "ArrowLeft" : "ArrowRight")
           ) {
@@ -272,12 +276,13 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
           type="button"
           data-testid="project-toggle"
           aria-label={pfeilName}
-          title={pfeilName}
+          title={toggleGesperrt ?? pfeilName}
+          aria-disabled={toggleGesperrt ? true : undefined}
           aria-expanded={aufgeklappt}
-          onClick={onToggle}
+          onClick={toggleGesperrt ? undefined : onToggle}
           className={`group/pfeil absolute inset-y-0 start-0 flex cursor-pointer items-center rounded-lg ps-[7px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-logo-primary/60 ${tall ? "w-[44px]" : "w-[30px]"}`}
         >
-          <span className="grid h-5 w-5 -ms-0.5 place-items-center rounded text-text/60 transition-colors group-hover/pfeil:bg-mid-gray/25 group-hover/pfeil:text-text">
+          <span className="grid h-5 w-5 -ms-0.5 place-items-center rounded text-text/60 transition-colors group-aria-disabled/pfeil:opacity-40 group-hover/pfeil:bg-mid-gray/25 group-hover/pfeil:text-text">
             <Chevron width={16} height={16} aria-hidden="true" />
           </span>
         </button>

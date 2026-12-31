@@ -513,6 +513,43 @@ test("Ordner im Vorlesen lassen sich zuklappen, auch der aktive", async ({
   await expect(rows(page)).toHaveText(["Der Sturm", "The Tempest"]);
 });
 
+test("Dasselbe Buch erneut aus der Bibliothek geöffnet: der Ordner geht wieder auf", async ({
+  page,
+}) => {
+  await openReadAloud(page);
+  const folders = page.getByTestId("reader-folders");
+  // Aus der Bibliothek steht der Leser ohne Seitenliste da (lva#1011); sie
+  // erscheint mit „Vorlesen“ in der Seitenleiste.
+  const oeffne = async () => {
+    await page.evaluate(async (book) => {
+      const pfad = "/src/lib/library/books.ts";
+      const m = await import(/* @vite-ignore */ pfad);
+      m.openInReader("p1", false, book);
+    }, BOOKS[0]);
+    await expect(folders).toHaveCount(0);
+    await page
+      .getByRole("navigation")
+      .getByRole("button", { name: "Vorlesen", exact: true })
+      .click();
+  };
+  await oeffne();
+  await expect(rows(page)).toHaveText(["Der Sturm", "The Tempest"]);
+
+  // Ordner geschlossen, gleiche Seite noch einmal geöffnet.
+  await folders.getByRole("button", { name: "Der Sturm zuklappen" }).click();
+  await expect(rows(page)).toHaveCount(0);
+  await oeffne();
+  await expect(rows(page)).toHaveText(["Der Sturm", "The Tempest"]);
+
+  // Auch wenn inzwischen ein anderer Ordner aufgeklappt war.
+  await folders
+    .getByRole("button", { name: "Ohne Projekt aufklappen" })
+    .click();
+  await expect(rows(page)).toHaveText(["Zweite Seite"]);
+  await oeffne();
+  await expect(rows(page)).toHaveText(["Der Sturm", "The Tempest"]);
+});
+
 test("Ein gewählter leerer Ordner bleibt gewählt", async ({ page }) => {
   // Der lose Text p2 gehört hier als dritte Fassung ebenfalls zum Buch:
   // „Ohne Buch“ ist leer.
