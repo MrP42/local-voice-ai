@@ -41,7 +41,13 @@ const useStyles = makeStyles({
     maxWidth: "calc(100vw - 16px)",
     overflowY: "auto",
   },
-  liste: { minHeight: "160px", flexShrink: 1, overflowY: "auto" },
+  // Die Trennlinien von Fluent ragen seitlich 5 px hinaus, ohne `hidden` steht unten ein Rollbalken.
+  liste: {
+    minHeight: "160px",
+    flexShrink: 1,
+    overflowX: "hidden",
+    overflowY: "auto",
+  },
 });
 
 const isCli = (c: LlmConnection) =>

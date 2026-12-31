@@ -6762,6 +6762,8 @@ test.describe("Modellmenü, Schnellmodus und Abo-Nutzung (lva#1345)", () => {
     expect(
       await menue(page).evaluate((e) => e.scrollWidth - e.clientWidth),
     ).toBeLessThanOrEqual(0);
+    // Auch die Liste darin rollt nur senkrecht.
+    await expect(menue(page).getByRole("menu")).toHaveCSS("overflow-x", "hidden");
     const letzter = page.getByRole("menuitem", { name: "Alle Modelle …" });
     await letzter.scrollIntoViewIfNeeded();
     await expect(letzter).toBeInViewport({ ratio: 0.98 });
