@@ -83,7 +83,7 @@ Der Ordner hat mindestens die Klasse des Projekts. Steigt sie, steigt der Ordner
 **Lebenszyklus und Sicherung** (Codex, HOCH)
 - Beide Anlagewege in `projekte/dienst.rs` sind eingebunden.
 - Umbenennen prüft die erwartete Revision des Projekts. Trägt schon ein anderer Ordner den Namen, bekommt der Projektordner beim Anlegen und Umbenennen einen Zusatz.
-- Löschen prüft den Unterbaum gegen den Stand, den der Dialog gezeigt hat. Weicht er ab, wird nichts gelöscht, und der Dialog fragt neu. Ein Abbruch nach der Datenbanklöschung wird beim nächsten Start fortgesetzt.
+- Löschen prüft den Unterbaum gegen den Stand des Kerns, der dem Dialog zugrunde lag, nicht gegen Anzahlen. Weicht er ab, wird nichts gelöscht, und der Dialog fragt neu. Ein Abbruch nach der Datenbanklöschung wird beim nächsten Start fortgesetzt.
 - Zuordnung, Projektbestand, Journal und Originale werden zusammen gesichert und zusammen wiederhergestellt. Die Kontosicherung umfasst sie heute nicht.
 - Für #1243 werden zuerst die Projektidentitäten vereinigt. Danach folgt ein bestätigter Übergang mit neuen Kennungen, Weiterleitungen und angepassten Bindungen, Freigaben und Verweisen.
 
@@ -92,7 +92,11 @@ Der Ordner hat mindestens die Klasse des Projekts. Steigt sie, steigt der Ordner
 - `AblageSicht.projektordner_unklar`: `true`, wenn die Zuordnung fehlt oder nicht stimmt; die Seite zeigt dann einen Hinweis.
 - `ablage_ordner_umbenennen` erhält zusätzlich `revision` und benennt am Projektordner das Projekt um.
 - `ablage_in_papierkorb` und `ablage_ordner_verschieben` weisen Projektordner mit `ablage.projektordner` ab.
-- `projekt_loeschen` erhält zusätzlich `ordner` (`behalten`, auch bei fehlender Angabe, oder `papierkorb`) und `erwartet` (`{ dateien, unterordner }`, der gezeigte Stand). Abweichung: Fehler `ablage.projektordner_geaendert`.
+- `SuiteProjekt.projektordner`: `true`, sobald der Kern Projektordner kennt. Fehlt das Feld, bleibt das Löschen wie bisher.
+- `projekt_ordner_vorschau(id)`: nur lesend, ohne Wartung, Aufräumen, Anlegen oder Textverarbeitung. Ergebnis: `{ zustand: "bereit", dateien, unterordner, stand }` oder `{ zustand: "unklar" }`. Auch ein leerer oder noch fehlender Ordner bekommt einen Stand.
+- `stand` ist ein undurchsichtiger Unterbaumstand des Kerns. Er umfasst Bindung, Ordner- und Dateikennungen, Elternbeziehungen und Fassungen.
+- `projekt_loeschen` erhält zusätzlich `ordner` (`behalten`, auch bei fehlender Angabe, oder `papierkorb`) und `erwartet` (der gezeigte `stand`). Der Kern vergleicht ihn unter der gemeinsamen Sperre unmittelbar vor der ersten Löschwirkung und berücksichtigt offene Aufträge. Weicht er ab, löscht er nichts und meldet `ablage.projektordner_geaendert`; die Oberfläche fragt neu.
+- Bei unklarer Zuordnung oder Lesefehler verweigert der Kern betroffene Änderungen mit `ablage.projektordner_unklar`, und die Oberfläche sperrt das Löschen.
 
 **Abnahme A1** (Wortlaut im Codex-Kommentar)
 1. Zwei Starts und zwei gleichzeitige Fenster ergeben genau eine Bindung.
