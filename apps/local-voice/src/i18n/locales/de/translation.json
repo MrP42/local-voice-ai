@@ -10919,6 +10919,10 @@
       "loeschen": "Suite-Projekt löschen",
       "loeschenTitel": "Suite-Projekt löschen?",
       "loeschenText": "„{{name}}“ wird mit allen Einträgen und Recherchen gelöscht. Besprechungen und Bücher bleiben erhalten.",
+      "ordnerFrage_one": "Was soll mit dem Projektordner und {{count}} Datei geschehen?",
+      "ordnerFrage_other": "Was soll mit dem Projektordner und {{count}} Dateien geschehen?",
+      "ordner_behalten": "Behalten, er steht dann unter „Meine Ordner“",
+      "ordner_papierkorb": "In den Papierkorb, nach 30 Tagen endgültig gelöscht",
       "adresse": "Adresse des Suchdienstes",
       "adresseSpeichern": "Speichern",
       "verknuepft_one": "Verknüpft. 1 Besprechung zugeordnet.",
@@ -11176,6 +11180,19 @@
     "abbrechen": "Abbrechen",
     "speichern": "Speichern",
     "zurueck": "Zurück",
+    "projekt": {
+      "gruppe": "Projekte",
+      "unklar": "Die Zuordnung der Projektordner ist unklar. Bis das geklärt ist, bleiben diese Ordner unverändert und werden nicht verwendet.",
+      "archivGruppe": "Archivierte Projekte",
+      "chip": "Ordner des Projekts",
+      "chipArchiv": "Ordner eines archivierten Projekts",
+      "schutz": "Schutz: {{klasse}}",
+      "oeffnen": "Projekt öffnen",
+      "umbenennen": "Projekt umbenennen",
+      "name": "Name des Projekts",
+      "umbenennenHinweis": "Der Ordner heißt danach wie das Projekt.",
+      "nurGeraet": "Projektordner bleiben vorerst auf diesem Gerät."
+    },
     "baum": {
       "knopf": "Ordner wählen",
       "label": "Ordner",
@@ -11538,6 +11555,8 @@
       "unterordnerLeer": "Keine Unterordner und keine Dateien in diesem Ordner"
     },
     "fehler": {
+      "projektordner": "Dieser Ordner gehört zu einem Projekt. Er lässt sich nur zusammen mit dem Projekt löschen.",
+      "projektordner_geaendert": "Der Projektordner hat sich inzwischen geändert. Es wurde nichts gelöscht. Öffne das Löschen bitte noch einmal.",
       "verknuepft_defekt": "Die Liste der verknüpften Ordner ist beschädigt.",
       "verknuepft_nur_lesen": "Verknüpfte Ordner sind nur lesbar und bleiben auf diesem Gerät.",
       "verknuepft_doppelt": "Der Ordner ist schon verknüpft oder liegt in bzw. über einem verknüpften Ordner.",

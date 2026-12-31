@@ -46,6 +46,11 @@ import { ReadAloudButton } from "../settings/meetings/ReadAloudButton";
 import { useOrdnerLabels, useRechercheLabels } from "./labels";
 import { useRechercheStart } from "./useRechercheStart";
 import { useVorlesenGesperrt } from "./vorlesen";
+import {
+  projektInhalt,
+  projektLoeschenMitOrdner,
+  type OrdnerVerbleib,
+} from "../ablage/projektordner";
 
 export interface OrdnerRef {
   id: string;
@@ -96,6 +101,10 @@ export const SuiteProjektSeite: React.FC<Props> = ({
   const [buecher, setBuecher] = useState<LibraryBook[]>([]);
   const [buchWahl, setBuchWahl] = useState<string | null>(null);
   const [loeschen, setLoeschen] = useState(false);
+  // Projektordner unter „Dateien“; `null`: keiner bekannt, dann entscheidet der Kern (behalten).
+  const [ordnerInhalt, setOrdnerInhalt] =
+    useState<ReturnType<typeof projektInhalt>>(null);
+  const [verbleib, setVerbleib] = useState<OrdnerVerbleib>("behalten");
   const [adresse, setAdresse] = useState("");
   const rechercheRef = useRef<HTMLDivElement>(null);
   const ergebnisRef = useRef<HTMLDivElement>(null);
@@ -232,10 +241,35 @@ export const SuiteProjektSeite: React.FC<Props> = ({
       meldeProjekte("projekte");
     });
 
+  const ordnerFrage =
+    !!ordnerInhalt && ordnerInhalt.dateien + ordnerInhalt.unterordner > 0;
+  const loeschenFragen = async () => {
+    if (!suite) return;
+    setVerbleib("behalten");
+    try {
+      const stand = auspacken(await commands.ablageStand());
+      setOrdnerInhalt(projektInhalt(stand.ordner, suite.id));
+    } catch {
+      setOrdnerInhalt(null);
+    }
+    setLoeschen(true);
+  };
+
   const projektLoeschen = () =>
     tun(async () => {
       if (!suite) return;
-      const r = auspacken(await commands.projektLoeschen(suite.id));
+      const r = ordnerFrage
+        ? await projektLoeschenMitOrdner(suite.id, verbleib, {
+            dateien: ordnerInhalt.dateien,
+            unterordner: ordnerInhalt.unterordner,
+          }).catch((e) => {
+            // Der gezeigte Stand gilt nicht mehr: nichts gelöscht, neu fragen lassen.
+            setLoeschen(false);
+            throw String(e).includes("ablage.projektordner_geaendert")
+              ? new Error(t("ablage.fehler.projektordner_geaendert"))
+              : e;
+          })
+        : auspacken(await commands.projektLoeschen(suite.id));
       setLoeschen(false);
       toast.success(
         t("projekte.seite.geloescht", { count: r.recherchenGeloescht }),
@@ -465,7 +499,7 @@ export const SuiteProjektSeite: React.FC<Props> = ({
             <Button
               size="sm"
               variant="danger-ghost"
-              onClick={() => setLoeschen(true)}
+              onClick={() => void loeschenFragen()}
               icon={<Trash2 width={14} height={14} aria-hidden="true" />}
             >
               {t("projekte.seite.loeschen")}
@@ -593,6 +627,29 @@ export const SuiteProjektSeite: React.FC<Props> = ({
         <p className="text-sm text-text/80">
           {t("projekte.seite.loeschenText", { name: suite?.title ?? "" })}
         </p>
+        {ordnerFrage && (
+          <fieldset
+            className="mt-4 flex flex-col text-sm"
+            data-testid="projekt-loeschen-ordner"
+          >
+            <legend className="mb-1 font-semibold">
+              {t("projekte.seite.ordnerFrage", { count: ordnerInhalt.dateien })}
+            </legend>
+            {(["behalten", "papierkorb"] as const).map((wahl) => (
+              <label key={wahl} className="flex min-h-11 items-center gap-3">
+                <input
+                  type="radio"
+                  name="projekt-ordner-verbleib"
+                  className="h-[18px] w-[18px] shrink-0"
+                  checked={verbleib === wahl}
+                  onChange={() => setVerbleib(wahl)}
+                  data-testid={`projekt-ordner-${wahl}`}
+                />
+                <span>{t(`projekte.seite.ordner_${wahl}`)}</span>
+              </label>
+            ))}
+          </fieldset>
+        )}
       </Dialog>
     </section>
   );

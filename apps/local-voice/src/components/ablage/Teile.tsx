@@ -50,6 +50,7 @@ import {
   type BaumKnoten,
   type UnterKnoten,
 } from "./logik";
+import { enthaelt, wurzelnTeilen } from "./projektordner";
 
 export const KORB = "korb";
 
@@ -198,6 +199,7 @@ export const OrdnerBaum: React.FC<{
 }) => {
   const { t } = useTranslation();
   const { wurzeln, wiederhergestellt } = baumBauen(ordner);
+  const { projekte, archivierte, meine } = wurzelnTeilen(wurzeln);
   const zeile = (k: BaumKnoten): React.ReactNode => {
     const cloud = cloudAlle(k.ordner.cloud);
     const cloudTitel = (anbieterNamen?.(cloud) ?? cloud).join(", ");
@@ -401,8 +403,26 @@ export const OrdnerBaum: React.FC<{
           />
         </div>
       </div>
+      {projekte.length > 0 && (
+        <details className="ablage-klapp" open data-testid="ablage-projekte">
+          <summary className="ablage-grp">{t("ablage.projekt.gruppe")}</summary>
+          {projekte.map(zeile)}
+        </details>
+      )}
+      {archivierte.length > 0 && (
+        <details
+          className="ablage-klapp"
+          open={archivierte.some((k) => enthaelt(k, gewaehlt))}
+          data-testid="ablage-projekte-archiv"
+        >
+          <summary className="ablage-grp">
+            {t("ablage.projekt.archivGruppe")}
+          </summary>
+          {archivierte.map(zeile)}
+        </details>
+      )}
       <div className="ablage-grp">{t("ablage.baum.meine")}</div>
-      {wurzeln.map(zeile)}
+      {meine.map(zeile)}
       {wiederhergestellt.length > 0 && (
         <>
           <div className="ablage-grp">{t("ablage.baum.wiederhergestellt")}</div>

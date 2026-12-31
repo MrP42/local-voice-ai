@@ -740,3 +740,81 @@ for (const [breite, hoehe] of [
     await shoot(page, "sprache-recherche-ergebnis");
   });
 }
+
+// Paket A1: Das Löschen fragt nach dem Projektordner unter „Dateien“ (Vorgabe: behalten).
+for (const [titel, dateien, wahl, ordner, geaendert] of [
+  ["Vorgabe behalten", 3, null, "behalten", false],
+  ["Papierkorb gewählt", 3, "papierkorb", "papierkorb", false],
+  ["leerer Ordner fragt nicht", 0, null, undefined, false],
+  ["Inhalt inzwischen geändert", 3, "papierkorb", "papierkorb", true],
+] as const)
+  test(`Projekt löschen mit Projektordner: ${titel}`, async ({ page }) => {
+    await setup(page, 1440, 900, async (p) => {
+      await p.addInitScript(
+        ([anzahl, geaendert]) => {
+          const tauri = (window as any).__TAURI_INTERNALS__;
+          const alt = tauri.invoke;
+          const w = window as any;
+          w.__geloescht = [];
+          tauri.invoke = async (cmd: string, args?: any, opt?: any) => {
+            if (cmd === "ablage_stand")
+              return {
+                ordner: [
+                  {
+                    id: "o1",
+                    name: "Kunde Stadtwerke",
+                    eltern: null,
+                    dateien: anzahl,
+                    projekt: {
+                      id: "sp2",
+                      titel: "Kunde Stadtwerke",
+                      archiviert: false,
+                    },
+                  },
+                ],
+                dateien: [],
+                papierkorb: [],
+                belegt: 0,
+              };
+            if (cmd === "projekt_loeschen") {
+              w.__geloescht.push(args);
+              if (geaendert)
+                throw "ablage.projektordner_geaendert: neuer Stand";
+              return null;
+            }
+            return alt(cmd, args, opt);
+          };
+        },
+        [dateien, geaendert] as const,
+      );
+    });
+    await oeffneSuite(page, "f3");
+    await page.getByRole("button", { name: "Suite-Projekt löschen" }).click();
+    const dlg = page.getByRole("dialog");
+    await expect(dlg).toBeVisible();
+    const frage = dlg.getByTestId("projekt-loeschen-ordner");
+    if (dateien) {
+      await expect(frage).toContainText("3 Dateien");
+      await expect(dlg.getByTestId("projekt-ordner-behalten")).toBeChecked();
+    } else await expect(frage).toHaveCount(0);
+    if (wahl) await dlg.getByTestId(`projekt-ordner-${wahl}`).check();
+    if (wahl && process.env.LV_SHOT_DIR)
+      await page.screenshot({
+        path: path.join(process.env.LV_SHOT_DIR, "projekt-loeschen-1440.png"),
+        animations: "disabled",
+      });
+    await dlg.getByRole("button", { name: "Suite-Projekt löschen" }).click();
+    await expect
+      .poll(() => page.evaluate(() => (window as any).__geloescht))
+      .toEqual([
+        ordner
+          ? { id: "sp2", ordner, erwartet: { dateien, unterordner: 0 } }
+          : { id: "sp2" },
+      ]);
+    if (geaendert) {
+      await expect(dlg).toHaveCount(0);
+      await expect(page.getByTestId("suite-projekt")).toContainText(
+        "Es wurde nichts gelöscht.",
+      );
+    }
+  });
