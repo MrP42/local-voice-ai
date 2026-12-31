@@ -395,6 +395,7 @@ export const VoiceCallPage: React.FC = () => {
         : undefined;
       void store.getState().sendText(
         body,
+        "selbst",
         display,
         files.map((f) => ({
           id: f.id,
@@ -700,7 +701,7 @@ export const VoiceCallPage: React.FC = () => {
                     onStory={(prompt, display) =>
                       void store
                         .getState()
-                        .sendText(prompt, display, [])
+                        .sendText(prompt, "app", display)
                         .catch((e: unknown) =>
                           console.warn("story send failed", e),
                         )

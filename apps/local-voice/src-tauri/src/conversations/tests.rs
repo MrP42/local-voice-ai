@@ -681,5 +681,66 @@ fn freigabevermerk_nur_ohne_projekt_und_endgueltig_entzogen() {
     assert_eq!(stand(&s, &frei.id), Versandstand::AppBezug);
     s.app_bezug_setzen(&projekt).unwrap();
     assert_eq!(stand(&s, &projekt), Versandstand::Fehlt);
+
+    // Fehlend und beschädigt sind verschieden.
+    let c = s.create(None).unwrap().id;
+    for (ext, soll) in [
+        (None, Versandstand::Fehlt),
+        (Some("{}"), Versandstand::Fehlt),
+        (Some("{\"local-voice-ai\":{}}"), Versandstand::Fehlt),
+        (Some("{"), Versandstand::Ungueltig),
+        (Some("[]"), Versandstand::Ungueltig),
+        (
+            Some("{\"local-voice-ai\":{\"versand\":{\"version\":2,\"stand\":\"frei\"}}}"),
+            Versandstand::Ungueltig,
+        ),
+        (
+            Some("{\"local-voice-ai\":{\"versand\":{\"version\":1,\"stand\":\"offen\"}}}"),
+            Versandstand::Ungueltig,
+        ),
+    ] {
+        s.vermerk_fuer_test(&c, ext);
+        assert_eq!(stand(&s, &c), soll, "{ext:?}");
+    }
     assert!(s.app_bezug_setzen("gibt_es_nicht").is_err());
+}
+
+/// Die Sperrliste steht neben der Datenbank, enthält nur Kennungen und überlebt Vermerk und Neustart.
+#[test]
+fn sperrliste_ueberlebt_neustart_und_ist_beschaedigt_ein_fehler() {
+    let dir = tempfile::tempdir().unwrap();
+    let pfad = dir.path().join("gespraeche.db");
+    let liste = dir.path().join("gespraeche.versandsperren.json");
+    let s = ConversationStore::open(&pfad).unwrap();
+    let frei = s.create(None).unwrap().id;
+    s.unfreie_sperren().unwrap();
+    assert!(!liste.exists());
+    let alt = s.create(Some("GEHEIMER TITEL".into())).unwrap().id;
+    s.vermerk_fuer_test(&alt, None);
+    let projekt = s.create_in_project(None, "projekt_x").unwrap().id;
+    s.unfreie_sperren().unwrap();
+    let roh = std::fs::read_to_string(&liste).unwrap();
+    assert!(roh.contains(&alt) && !roh.contains("GEHEIM"));
+    assert!(!roh.contains(&frei) && !roh.contains(&projekt));
+
+    // Auch ein nachträglich gefälschter Vermerk hebt die Sperre nicht auf.
+    s.vermerk_fuer_test(
+        &alt,
+        Some("{\"local-voice-ai\":{\"versand\":{\"version\":1,\"stand\":\"frei\"}}}"),
+    );
+    drop(s);
+    let s = ConversationStore::open(&pfad).unwrap();
+    let stand = |id: &str| s.versandbereich(id).map(|b| b.unwrap().1);
+    assert_eq!(
+        stand(&alt).unwrap(),
+        Versandstand::Gesperrt { app_bezug: false }
+    );
+    assert_eq!(stand(&frei).unwrap(), Versandstand::Frei);
+
+    for kaputt in ["{", "{\"version\":2,\"gesperrt\":[]}"] {
+        std::fs::write(&liste, kaputt).unwrap();
+        assert!(stand(&frei).is_err());
+        assert!(s.unfreie_sperren().is_err());
+        assert_eq!(std::fs::read_to_string(&liste).unwrap(), kaputt);
+    }
 }

@@ -307,6 +307,23 @@ pub(crate) fn werkzeug_infos(app: &AppHandle) -> Vec<VoiceToolInfo> {
     voice::list(bridge.server().bridge().registry(), opts)
 }
 
+/// Alle lesenden Werkzeuge, gleich welche Bereiche gerade frei sind. Nur zum Erkennen der Werkzeugliste im
+/// Systemtext: Zwischen Aufbau und Prüfung kann sich die Freigabe geändert haben, aufrufen lässt sich
+/// damit nichts.
+pub(crate) fn werkzeug_katalog(app: &AppHandle) -> Vec<VoiceToolInfo> {
+    let Ok((bridge, _)) = parts(app) else {
+        return Vec::new();
+    };
+    voice::list(bridge.server().bridge().registry(), alle_bereiche())
+}
+
+pub(crate) fn alle_bereiche() -> VoiceOptions {
+    let alle = crate::agent_bridge::voice::areas::Area::ALL.map(|a| a.key().to_owned());
+    VoiceOptions {
+        areas: Areas::from_settings(&alle, true),
+    }
+}
+
 /// Die Werkzeuge, die der Orchestrator jetzt aufrufen darf, samt Schema (fuer das Ausgabetor:
 /// nur ein Aufruf eines hier genannten Werkzeugs mit gueltigen Argumenten geht roh durch).
 pub fn werkzeug_register(app: &AppHandle) -> Vec<crate::assistent::tor::Werkzeug> {

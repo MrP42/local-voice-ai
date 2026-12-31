@@ -72,69 +72,210 @@ fn nimm(rest: &mut &str, teil: &str) -> bool {
     }
 }
 
-/// `Anfang <Bereiche> Ende` mit einer Aufzählung aus den festen Bereichsnamen.
-fn nimm_bereiche(rest: &mut &str, [anfang, ende]: [&str; 2]) -> bool {
-    let Some(r) = rest.strip_prefix(anfang) else {
+/// `Anfang <Bereiche> Ende`. Die Aufzählung wird aus den erkannten Bereichen neu erzeugt und muss
+/// bytegenau passen; jeder Bereich kommt höchstens einmal und in fester Reihenfolge vor.
+fn nimm_bereiche(rest: &mut &str, [anfang, ende]: [&str; 2], frei: &mut Vec<&str>) -> bool {
+    let Some((liste, danach)) = rest.strip_prefix(anfang).and_then(|r| r.split_once(ende)) else {
         return false;
     };
-    let Some((liste, danach)) = r.split_once(ende) else {
-        return false;
+    let teile: Vec<&str> = liste.split(", ").flat_map(|t| t.split(" und ")).collect();
+    let genannt: Vec<&str> = BEREICHE
+        .into_iter()
+        .filter(|b| teile.contains(b) && frei.contains(b))
+        .collect();
+    let erwartet = match genannt.as_slice() {
+        [] => return false,
+        [einer] => (*einer).to_owned(),
+        [vorn @ .., letzter] => format!("{} und {letzter}", vorn.join(", ")),
     };
-    if !liste
-        .split(", ")
-        .flat_map(|t| t.split(" und "))
-        .all(|n| BEREICHE.contains(&n))
-    {
+    if liste != erwartet {
         return false;
     }
+    frei.retain(|b| !genannt.contains(b));
     *rest = danach;
     true
 }
 
-/// Alle Schlüssel, Texte und Zahlen eines Schemas.
-fn bestandteile(wert: &serde_json::Value, in_: &mut BTreeSet<String>) {
-    match wert {
-        serde_json::Value::Object(o) => {
-            for (k, v) in o {
-                in_.insert(k.clone());
-                bestandteile(v, in_);
+/// Namen, die nur der Host setzt (`RESERVED_NAMES` in `schema.ts`).
+const RESERVIERT: [&str; 7] = [
+    "bereich",
+    "tenant",
+    "mandant",
+    "scope",
+    "souveraenitaet",
+    "user",
+    "nutzer",
+];
+const MAX_TIEFE: usize = 6;
+const MAX_TEXTLAENGE: u64 = 2000;
+const MAX_EINTRAEGE: u64 = 50;
+
+fn json_text(text: &str) -> String {
+    serde_json::Value::from(text).to_string()
+}
+
+/// Zahl wie `JSON.stringify`: ganze Werte ohne Nachkommastelle.
+fn json_zahl(wert: &serde_json::Value) -> Option<String> {
+    let n = wert.as_number()?;
+    let f = n.as_f64()?;
+    if f.fract() == 0.0 && f.abs() < 9_007_199_254_740_992.0 {
+        return Some((f as i64).to_string());
+    }
+    Some(n.to_string())
+}
+
+/// Grenze ab 0 oder die Vorgabe, wenn der Schlüssel fehlt.
+fn json_grenze(wert: Option<&serde_json::Value>, vorgabe: u64) -> Option<u64> {
+    let Some(wert) = wert else {
+        return Some(vorgabe);
+    };
+    let f = wert.as_f64()?;
+    (f.fract() == 0.0 && (0.0..9_007_199_254_740_992.0).contains(&f)).then_some(f as u64)
+}
+
+/// Die Fassung eines registrierten Schemas, die `validateToolSchema` (`schema.ts`) erzeugt und die
+/// Oberfläche verschickt. `None`: außerhalb der erlaubten Teilmenge, die Oberfläche bietet das
+/// Werkzeug dann nicht an.
+pub(crate) fn schema_normalisiert(roh: &str) -> Option<String> {
+    let wert: serde_json::Value = serde_json::from_str(roh).ok()?;
+    (wert.get("type")?.as_str()? == "object").then_some(())?;
+    schemaknoten(&wert, 0)
+}
+
+fn schemaknoten(wert: &serde_json::Value, tiefe: usize) -> Option<String> {
+    let o = wert.as_object()?;
+    if tiefe > MAX_TIEFE {
+        return None;
+    }
+    let art = o.get("type")?.as_str()?;
+    let erlaubt: &[&str] = match art {
+        "string" => &["enum", "maxLength"],
+        "number" | "integer" => &["enum", "minimum", "maximum"],
+        "boolean" => &[],
+        "array" => &["items", "maxItems"],
+        "object" => &["properties", "required", "additionalProperties"],
+        _ => return None,
+    };
+    if o.keys()
+        .any(|k| k != "type" && k != "description" && !erlaubt.contains(&k.as_str()))
+    {
+        return None;
+    }
+    let mut felder = vec![format!("\"type\":\"{art}\"")];
+    if let Some(d) = o.get("description") {
+        felder.push(format!("\"description\":{}", json_text(d.as_str()?)));
+    }
+    let auswahl = |als: &dyn Fn(&serde_json::Value) -> Option<String>| -> Option<Option<String>> {
+        let Some(liste) = o.get("enum") else {
+            return Some(None);
+        };
+        let werte = liste
+            .as_array()?
+            .iter()
+            .map(als)
+            .collect::<Option<Vec<_>>>()?;
+        (!werte.is_empty()).then(|| Some(format!("\"enum\":[{}]", werte.join(","))))
+    };
+    match art {
+        "string" => {
+            let laenge = json_grenze(o.get("maxLength"), MAX_TEXTLAENGE)?;
+            felder.push(format!("\"maxLength\":{laenge}"));
+            felder.extend(auswahl(&|v| v.as_str().map(json_text))?);
+        }
+        "number" | "integer" => {
+            felder.extend(auswahl(&json_zahl)?);
+            for grenze in ["minimum", "maximum"] {
+                if let Some(v) = o.get(grenze) {
+                    felder.push(format!("\"{grenze}\":{}", json_zahl(v)?));
+                }
+            }
+            let zahl = |k: &str| o.get(k).and_then(serde_json::Value::as_f64);
+            if zahl("minimum")
+                .zip(zahl("maximum"))
+                .is_some_and(|(a, b)| a > b)
+            {
+                return None;
             }
         }
-        serde_json::Value::Array(a) => a.iter().for_each(|v| bestandteile(v, in_)),
-        serde_json::Value::String(s) => {
-            in_.insert(s.clone());
+        "array" => {
+            felder.push(format!(
+                "\"items\":{}",
+                schemaknoten(o.get("items")?, tiefe + 1)?
+            ));
+            let anzahl = json_grenze(o.get("maxItems"), MAX_EINTRAEGE)?;
+            felder.push(format!("\"maxItems\":{anzahl}"));
         }
-        serde_json::Value::Number(n) => {
-            in_.insert(n.to_string());
+        "object" => {
+            let eigenschaften = o.get("properties")?.as_object()?;
+            if o.get("additionalProperties")
+                .is_some_and(|v| *v != serde_json::Value::Bool(false))
+            {
+                return None;
+            }
+            let mut teile = Vec::new();
+            for (name, unter) in eigenschaften {
+                // Ziffern am Anfang ordnet JavaScript um; solche Namen gibt es hier nicht.
+                if RESERVIERT.contains(&name.to_lowercase().as_str())
+                    || name == "__proto__"
+                    || name.chars().next().is_none_or(|c| c.is_ascii_digit())
+                {
+                    return None;
+                }
+                teile.push(format!(
+                    "{}:{}",
+                    json_text(name),
+                    schemaknoten(unter, tiefe + 1)?
+                ));
+            }
+            felder.push(format!("\"properties\":{{{}}}", teile.join(",")));
+            felder.push("\"additionalProperties\":false".to_owned());
+            if let Some(pflicht) = o.get("required") {
+                let namen = pflicht
+                    .as_array()?
+                    .iter()
+                    .map(|n| {
+                        n.as_str()
+                            .filter(|n| eigenschaften.contains_key(*n))
+                            .map(json_text)
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                felder.push(format!("\"required\":[{}]", namen.join(",")));
+            }
         }
         _ => {}
     }
+    Some(format!("{{{}}}", felder.join(",")))
 }
 
-/// Eine Zeile der Werkzeugliste. Die Oberfläche normalisiert das Schema, deshalb zählt, dass es
-/// nichts enthält, was die eigene Registrierung nicht kennt.
-fn nimm_werkzeug(rest: &mut &str, name: &str, beschreibung: &str, schema: &str) -> bool {
-    let Some(r) = rest.strip_prefix(&format!("- {name}: {beschreibung}{ARGUMENTE}")) else {
-        return false;
+/// Die Zeilen der Werkzeugliste, aus der eigenen Registrierung erzeugt.
+fn werkzeugzeilen(eigene: &[VoiceToolInfo]) -> Vec<String> {
+    let zeile = |name: &str, beschreibung: &str, schema: &str| {
+        schema_normalisiert(schema).map(|s| format!("- {name}: {beschreibung}{ARGUMENTE}{s}"))
     };
-    let mut werte = serde_json::Deserializer::from_str(r).into_iter::<serde_json::Value>();
-    let (Some(Ok(gesendet)), Ok(eigen)) = (
-        werte.next(),
-        serde_json::from_str::<serde_json::Value>(schema),
-    ) else {
-        return false;
-    };
-    let ende = werte.byte_offset();
-    let (mut a, mut b) = (BTreeSet::new(), BTreeSet::new());
-    bestandteile(&gesendet, &mut a);
-    bestandteile(&eigen, &mut b);
-    // Ergänzt die Oberfläche bei jedem Schema (`additionalProperties: false`).
-    b.insert("additionalProperties".to_owned());
-    if !a.is_subset(&b) {
-        return false;
+    let mut namen = BTreeSet::new();
+    eigene
+        .iter()
+        .filter(|w| w.name != DENKER_NAME && namen.insert(w.name.as_str()))
+        .filter_map(|w| zeile(&w.name, &w.description, &w.parameters_json))
+        .chain(zeile(DENKER_NAME, DENKER_BESCHREIBUNG, DENKER_SCHEMA))
+        .collect()
+}
+
+/// Verbraucht die Werkzeugliste: mindestens eine Zeile, jede bytegenau und höchstens einmal, in der
+/// Reihenfolge der Registrierung, der Denker zuletzt.
+fn nimm_werkzeuge(rest: &mut &str, eigene: &[VoiceToolInfo]) -> bool {
+    let mut gefunden = false;
+    for zeile in werkzeugzeilen(eigene) {
+        let mut r = *rest;
+        if (!gefunden || nimm(&mut r, "\n"))
+            && nimm(&mut r, &zeile)
+            && (r.is_empty() || r.starts_with('\n'))
+        {
+            *rest = r;
+            gefunden = true;
+        }
     }
-    *rest = &r[ende..];
-    true
+    gefunden
 }
 
 /// Besteht der Systemtext nur aus den festen Bausteinen der App? Eine eigene Rolle, ein geänderter
@@ -145,11 +286,16 @@ fn fester_systemtext(text: &str, werkzeuge: &dyn Fn() -> Vec<VoiceToolInfo>) -> 
         return false;
     }
     if nimm(&mut rest, &format!("\n\n{WISSEN}")) {
+        let mut frei = BEREICHE.to_vec();
         for satz in [FEHLT, AUSGESCHLOSSEN] {
             let mut r = rest;
-            if nimm(&mut r, " ") && nimm_bereiche(&mut r, satz) {
+            if nimm(&mut r, " ") && nimm_bereiche(&mut r, satz, &mut frei) {
                 rest = r;
             }
+        }
+        // Ohne fehlenden Bereich schreibt die Oberfläche auch den einleitenden Satz nicht.
+        if frei.len() == BEREICHE.len() {
+            return false;
         }
     }
     for hinweis in UNTERBROCHEN {
@@ -160,33 +306,104 @@ fn fester_systemtext(text: &str, werkzeuge: &dyn Fn() -> Vec<VoiceToolInfo>) -> 
     if nimm(&mut rest, &format!("\n\n{}", SPRECHREGELN.concat())) {
         let mut r = rest;
         if nimm(&mut r, &format!("\n{}", DENKER_LAENGE[0])) {
-            let ziffern = r.chars().take_while(char::is_ascii_digit).count();
-            if !(1..=2).contains(&ziffern) || r[ziffern..] != *DENKER_LAENGE[1] {
-                return false;
-            }
-            return true;
+            return r
+                .strip_suffix(DENKER_LAENGE[1])
+                .and_then(|zahl| zahl.parse::<u8>().ok().filter(|n| n.to_string() == zahl))
+                .is_some_and(|n| (1..=99).contains(&n));
         }
         nimm(
             &mut rest,
             &format!("\n\n{}{DENKER_NAME}{}", DENKER_SATZ[0], DENKER_SATZ[1]),
         );
-        if nimm(&mut rest, &format!("\n\n{}\n", WERKZEUGFORMAT.join("\n"))) {
-            let eigene = werkzeuge();
-            loop {
-                if !nimm_werkzeug(&mut rest, DENKER_NAME, DENKER_BESCHREIBUNG, DENKER_SCHEMA)
-                    && !eigene.iter().any(|w| {
-                        nimm_werkzeug(&mut rest, &w.name, &w.description, &w.parameters_json)
-                    })
-                {
-                    return false;
-                }
-                if !nimm(&mut rest, "\n") {
-                    break;
-                }
-            }
+        if nimm(&mut rest, &format!("\n\n{}\n", WERKZEUGFORMAT.join("\n")))
+            && !nimm_werkzeuge(&mut rest, &werkzeuge())
+        {
+            return false;
         }
     }
     rest.is_empty()
+}
+
+/// Leerraum zusammengefasst, Belegmarken entfernt: so unterscheiden sich gespeicherter Beitrag und
+/// Verlauf der Oberfläche höchstens.
+fn vergleichsform(text: &str) -> String {
+    super::projekt::sprechfassung(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Ganze Sätze einer Vergleichsform.
+fn saetze(text: &str) -> Vec<&str> {
+    text.split_inclusive(' ')
+        .fold((Vec::new(), 0, 0), |(mut aus, anfang, pos), wort| {
+            let ende = pos + wort.len();
+            if ende == text.len() || wort.trim_end().ends_with(['.', '!', '?', '…']) {
+                aus.push(text[anfang..ende].trim_end());
+                (aus, ende, ende)
+            } else {
+                (aus, anfang, ende)
+            }
+        })
+        .0
+}
+
+/// Ist `gesendet` der gespeicherte Beitrag, eine geordnete Folge seiner ganzen Sätze (eine Ansage kann
+/// fehlen) oder, mit dem Zeichen der Unterbrechung am Ende, dessen gehörter Anfang?
+fn aus_beitrag(gesendet: &str, beitrag: &str) -> bool {
+    if gesendet == beitrag {
+        return true;
+    }
+    let (gesendet, abgebrochen) = match gesendet.strip_suffix('…') {
+        Some("") => return true,
+        Some(r) if r.ends_with(' ') => (r.trim_end(), true),
+        _ => (gesendet, false),
+    };
+    let teile = saetze(gesendet);
+    let mut quelle = saetze(beitrag).into_iter();
+    !teile.is_empty()
+        && teile.iter().enumerate().all(|(i, teil)| {
+            let angefangen = abgebrochen && i + 1 == teile.len();
+            quelle.any(|satz| {
+                satz == *teil
+                    || (angefangen
+                        && satz
+                            .strip_prefix(teil)
+                            .is_some_and(|danach| danach.starts_with(' ')))
+            })
+        })
+}
+
+// Der Sofort-Sprecher läuft nur lokal. Seine festen Texte zählen nicht als fremde Anweisung; der Test
+// `sofort_texte_stimmen_mit_der_oberflaeche_ueberein` vergleicht sie mit `sofort.ts`.
+static SOFORT: Lazy<Vec<[String; 5]>> = Lazy::new(|| {
+    serde_json::from_str(include_str!("freigabe/sofort.json")).expect("Texte des Sofort-Sprechers")
+});
+const SOFORT_FRAGE_MAX: usize = 400;
+
+/// Feste Anweisung des Sofort-Sprechers, dahinter höchstens der Block mit einer eigenen Frage.
+fn sofort_systemtext(text: &str, eigene: &[String]) -> bool {
+    SOFORT.iter().any(|[prompt, vorn, mitte, hinten, ja_nein]| {
+        let Some(rest) = text.strip_prefix(prompt.as_str()) else {
+            return false;
+        };
+        rest.is_empty()
+            || eigene.iter().any(|frage| {
+                // Wie `auftragsBlock`: Länge und Schnitt in UTF-16-Einheiten.
+                let einheiten: Vec<u16> = frage.encode_utf16().collect();
+                let kurz = if einheiten.len() > SOFORT_FRAGE_MAX {
+                    format!(
+                        "{}…",
+                        String::from_utf16_lossy(&einheiten[..SOFORT_FRAGE_MAX])
+                    )
+                } else {
+                    frage.clone()
+                };
+                ja_nein
+                    .split('/')
+                    .any(|e| rest == format!("\n\n{vorn}{kurz}{mitte}{e}{hinten}"))
+            })
+    })
 }
 
 const MAX_AUFTRAEGE: usize = 64;
@@ -217,6 +434,26 @@ pub(super) fn auftraege_merken(gespraech: Option<&str>, ausgabe: &str) {
     }
 }
 
+const MAX_AUSGABEN: usize = 256;
+
+/// Von Rust herausgegebene Antworten je Gespräch. Der gespeicherte Beitrag kann noch unterwegs sein
+/// oder die Antwort zusammen mit einer Ansage enthalten.
+static AUSGABEN: Lazy<Mutex<VecDeque<(String, String)>>> =
+    Lazy::new(|| Mutex::new(VecDeque::new()));
+
+pub(super) fn ausgabe_merken(gespraech: Option<&str>, prosa: &str) {
+    let Some(id) = gespraech else { return };
+    let text = vergleichsform(prosa);
+    if text.is_empty() {
+        return;
+    }
+    let mut a = AUSGABEN.lock().unwrap_or_else(|e| e.into_inner());
+    a.push_back((id.to_owned(), text));
+    while a.len() > MAX_AUSGABEN {
+        a.pop_front();
+    }
+}
+
 fn auftrag_bekannt(id: &str, frage: &str) -> bool {
     AUFTRAEGE
         .lock()
@@ -233,56 +470,67 @@ pub(crate) struct Unbelegt {
     pub fremdtext: bool,
 }
 
-/// Ordnet jede Nachricht einem erlaubten Ursprung zu.
+/// Ordnet jede Nachricht einem erlaubten Ursprung zu. `sofort`: Durchgang des lokalen Sofort-Sprechers.
 pub(crate) fn belegt(
     gespraech: &ConversationDetail,
     nachrichten: &[VoiceCallMessage],
     werkzeuge: &dyn Fn() -> Vec<VoiceToolInfo>,
+    sofort: bool,
 ) -> Result<(), Unbelegt> {
     let id = gespraech.conversation.id.as_str();
-    let kerne = |rolle: &str| -> Vec<String> {
+    let beitraege = |rolle: &str| -> Vec<String> {
         gespraech
             .entries
             .iter()
             .filter(|e| e.role == rolle && e.attachments.is_empty() && e.untrusted != Some(true))
-            .map(|e| tor::kern(&super::projekt::sprechfassung(&e.text)))
+            .map(|e| vergleichsform(&e.text))
             .collect()
     };
-    let (nutzer, mut antworten) = (kerne("user"), kerne("assistant"));
-    // Die letzte Antwort kann noch auf dem Weg in den Speicher sein.
+    let (nutzer, mut antworten) = (beitraege("user"), beitraege("assistant"));
     antworten.extend(
-        tor::letzte_ausgabe(Some(id)).map(|t| tor::kern(&super::projekt::sprechfassung(&t))),
+        AUSGABEN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(g, _)| g == id)
+            .map(|(_, t)| t.clone()),
     );
-    // Unterbrochene oder zusammengeführte Beiträge sind Teile der gespeicherten, und eine Ansage kann
-    // dazwischen stehen. Deshalb zählt jeder Satz für sich.
-    let enthalten = |kerne: &[String], text: &str| {
-        super::projekt::sprechfassung(text)
-            .split(['.', '!', '?', '…', '\n'])
-            .map(tor::kern)
-            .all(|satz| kerne.iter().any(|g| g.contains(&satz)))
-    };
+    antworten.extend(tor::letzte_ausgabe(Some(id)).map(|t| vergleichsform(&t)));
     let fehler = |grund, fremdtext| Err(Unbelegt { grund, fremdtext });
-    if nachrichten.is_empty() {
+    // Genau eine Systemnachricht, und sie steht vorn.
+    if nachrichten.first().is_none_or(|n| n.role != "system") {
         return fehler(grund::UNBESTIMMT, false);
     }
     // Nur die letzte eigene Eingabe darf neu sein; Werkzeugdaten und Denkerauftrag folgen ihr.
     let letzte = nachrichten.iter().rposition(|n| {
         n.role == "user"
             && tor::datenbloecke(&n.content).is_empty()
-            && !n.content.starts_with(DENKER_AUFGABE)
+            && (n.selbst || !n.content.starts_with(DENKER_AUFGABE))
     });
     let mut ergebnis = Ok(());
     for (i, n) in nachrichten.iter().enumerate() {
         let daten = !tor::datenbloecke(&n.content).is_empty();
         let urteil = match n.role.as_str() {
             _ if n.derived => fehler(grund::APP_BEZUG, true),
-            "system" if fester_systemtext(&n.content, werkzeuge) => Ok(()),
-            // Der Unterbrechungshinweis kommt auf einem Weg als eigene Nachricht.
-            "system" if UNTERBROCHEN.contains(&n.content.as_str()) => Ok(()),
-            "system" => fehler(grund::ANWEISUNG, false),
+            "system" if i == 0 && fester_systemtext(&n.content, werkzeuge) => Ok(()),
+            // Bleibt lokal und gibt nichts frei, macht das Gespräch aber auch nicht unfrei.
+            "system" if i == 0 && sofort && sofort_systemtext(&n.content, &nutzer) => {
+                fehler(grund::ANWEISUNG, false)
+            }
+            "system" => fehler(grund::ANWEISUNG, true),
             // Echte Werkzeugdaten vermerkt `voice_tool_call` selbst am Gespräch.
             _ if daten => fehler(grund::APP_BEZUG, false),
-            "user" if (n.selbst && Some(i) == letzte) || enthalten(&nutzer, &n.content) => Ok(()),
+            // Die neue Eingabe zählt nur mit dem Kennzeichen der Oberfläche, auch wenn sie schon
+            // gespeichert ist: Ein Beitrag der App steht ebenfalls als Nutzerzeile im Gespräch.
+            "user" if Some(i) == letzte => {
+                if n.selbst {
+                    Ok(())
+                } else {
+                    let gespeichert = nutzer.contains(&vergleichsform(&n.content));
+                    fehler(grund::UNBESTIMMT, !gespeichert)
+                }
+            }
+            "user" if nutzer.contains(&vergleichsform(&n.content)) => Ok(()),
             "user"
                 if n.content
                     .strip_prefix(DENKER_AUFGABE)
@@ -290,8 +538,14 @@ pub(crate) fn belegt(
             {
                 Ok(())
             }
-            "user" => fehler(grund::UNBESTIMMT, Some(i) == letzte),
-            "assistant" if enthalten(&antworten, &n.content) => Ok(()),
+            "assistant" => {
+                let text = vergleichsform(&n.content);
+                if antworten.iter().any(|a| aus_beitrag(&text, a)) {
+                    Ok(())
+                } else {
+                    fehler(grund::UNBESTIMMT, false)
+                }
+            }
             _ => fehler(grund::UNBESTIMMT, false),
         };
         match (&ergebnis, &urteil) {
@@ -310,6 +564,7 @@ pub(super) async fn nachweis(
     id: Option<&str>,
     nachrichten: &[VoiceCallMessage],
     app_kontext: bool,
+    sofort: bool,
 ) -> Result<Nachweis, String> {
     let gesperrt = || super::diagnose::Code::SchutzGesperrt.fehler();
     let Some(id) = id else {
@@ -320,8 +575,8 @@ pub(super) async fn nachweis(
         .ok_or_else(gesperrt)?
         .inner()
         .clone();
-    let werkzeuge = || crate::commands::voice_tools::werkzeug_infos(app);
-    aus_speicher(&store, id, nachrichten, app_kontext, &werkzeuge)
+    let werkzeuge = || crate::commands::voice_tools::werkzeug_katalog(app);
+    aus_speicher(&store, id, nachrichten, app_kontext, sofort, &werkzeuge)
         .await
         .map_err(|_| gesperrt())
 }
@@ -331,9 +586,10 @@ pub(crate) async fn aus_speicher(
     id: &str,
     nachrichten: &[VoiceCallMessage],
     app_kontext: bool,
+    sofort: bool,
     werkzeuge: &(dyn Fn() -> Vec<VoiceToolInfo> + Sync),
 ) -> Result<Nachweis, String> {
-    let (nachweis, fremdtext) = Nachweis::gespraech(store, id, nachrichten, werkzeuge);
+    let (nachweis, fremdtext) = Nachweis::gespraech(store, id, nachrichten, werkzeuge, sofort);
     if app_kontext || fremdtext {
         app_bezug_merken(store, id).await?;
     }

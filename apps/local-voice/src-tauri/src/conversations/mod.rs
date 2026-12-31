@@ -21,16 +21,19 @@ use store::{
     NewEntry,
 };
 
+fn speicher(app: &AppHandle) -> Result<Arc<ConversationStore>, String> {
+    app.try_state::<Arc<ConversationStore>>()
+        .map(|s| s.inner().clone())
+        .ok_or_else(|| "Der Gesprächsverlauf ist nicht verfügbar.".to_string())
+}
+
 /// Führt `f` auf einem Blockier-Thread gegen den Speicher aus.
 async fn run<T, F>(app: &AppHandle, f: F) -> Result<T, String>
 where
     T: Send + 'static,
     F: FnOnce(&ConversationStore) -> anyhow::Result<T> + Send + 'static,
 {
-    let store = app
-        .try_state::<Arc<ConversationStore>>()
-        .map(|s| s.inner().clone())
-        .ok_or_else(|| "Der Gesprächsverlauf ist nicht verfügbar.".to_string())?;
+    let store = speicher(app)?;
     tauri::async_runtime::spawn_blocking(move || f(&store))
         .await
         .map_err(|e| e.to_string())?
@@ -68,11 +71,7 @@ pub async fn conversation_create(
     project_id: Option<String>,
 ) -> Result<Conversation, String> {
     let Some(projekt) = project_id else {
-        let store = app
-            .try_state::<Arc<ConversationStore>>()
-            .map(|s| s.inner().clone())
-            .ok_or_else(|| "Der Gesprächsverlauf ist nicht verfügbar.".to_string())?;
-        return frei_anlegen(store, title).await;
+        return frei_anlegen(speicher(&app)?, title).await;
     };
     let _schutz = crate::projekte::versandschutz::schreiben().await;
     let (klasse, besonders) =
@@ -125,16 +124,45 @@ pub async fn conversation_set_pinned(
 #[tauri::command]
 #[specta::specta]
 pub async fn conversation_delete(app: AppHandle, id: String) -> Result<(), String> {
-    // Der Grabstein eines Projektgesprächs steht vor dem Löschen (`gespraech_loeschen`).
-    let id_loeschen = id.clone();
-    let war_projekt = run(&app, move |s| {
-        crate::voice_call::projekt::gespraech_loeschen(s, &id_loeschen)
-    })
-    .await?;
+    let war_projekt = loeschen(speicher(&app)?, id.clone()).await?;
     if war_projekt {
         crate::voice_call::projekt::gespraech_vergessen(&app, &id).await;
     }
     Ok(())
+}
+
+/// Löscht unter der Schreibsperre: Eine laufende Übergabe endet zuerst, jede spätere sieht das Gespräch
+/// nicht mehr. War es geschützt, werden vorher die nicht freien Gespräche dauerhaft gesperrt.
+pub(crate) async fn loeschen(store: Arc<ConversationStore>, id: String) -> Result<bool, String> {
+    let _schutz = crate::projekte::versandschutz::schreiben().await;
+    tauri::async_runtime::spawn_blocking(move || {
+        if crate::projekte::versandschutz::gespraech_geschuetzt(&store, &id) {
+            store.unfreie_sperren()?;
+        }
+        // Der Grabstein eines Projektgesprächs steht vor dem Löschen (`gespraech_loeschen`).
+        crate::voice_call::projekt::gespraech_loeschen(&store, &id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+/// Hängt einen Beitrag an. Entzieht er dem Gespräch die Freigabe (Anhang, fremder Text), wartet er auf
+/// eine laufende Übergabe; ein gewöhnlicher Beitrag nicht.
+pub(crate) async fn anhaengen(
+    store: Arc<ConversationStore>,
+    conversation_id: String,
+    entry: NewEntry,
+) -> Result<ConversationEntry, String> {
+    let _schutz = if entry.entzieht_freigabe() {
+        Some(crate::projekte::versandschutz::schreiben().await)
+    } else {
+        None
+    };
+    tauri::async_runtime::spawn_blocking(move || store.append_entry(&conversation_id, entry))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 /// Hängt einen Beitrag an und setzt `updated_at` der Unterhaltung.
@@ -145,7 +173,7 @@ pub async fn conversation_append_entry(
     conversation_id: String,
     entry: NewEntry,
 ) -> Result<ConversationEntry, String> {
-    run(&app, move |s| s.append_entry(&conversation_id, entry)).await
+    anhaengen(speicher(&app)?, conversation_id, entry).await
 }
 
 /// Ändert Text und Status eines Beitrags (unterbrochene, schon gespeicherte Antwort).

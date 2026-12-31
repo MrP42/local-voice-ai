@@ -161,9 +161,9 @@ const Hinweis: React.FC<{ hinweis: ProjektHinweis; projektId: string }> = ({
     if (aktion === "erneut") {
       const s = useVoiceCallStore.getState();
       const frage = wiederholungsFrage(hinweis, s.conversationId, s.lines);
-      if (frage && !busy) {
+      if (frage?.herkunft && !busy) {
         setBusy(true);
-        void s.sendText(frage, undefined, undefined, hinweis.turnId).finally(() => setBusy(false)).catch(() => undefined);
+        void s.sendText(frage.text, frage.herkunft, undefined, frage.attachments, hinweis.turnId).finally(() => setBusy(false)).catch(() => undefined);
       }
     } else if (aktion === "neu") {
       void useVoiceCallStore.getState().newConversation();

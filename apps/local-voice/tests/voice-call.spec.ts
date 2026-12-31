@@ -1983,6 +1983,112 @@ test.describe("Sprachgespraech Orchestrator", () => {
     expect(texte).toEqual(JSON.parse(readFileSync(datei, "utf8")));
   });
 
+  // Der vierte Aufrufer, die Projektfrage, steht in projekt-raum.spec.ts unter demselben Namen.
+  test("sendText_alle_vier_aufrufer_mit_umbenannten_stimmen_und_wiederholung", async ({
+    page,
+  }) => {
+    await install(page, "light", {
+      settings: { ...LOCAL_SPEAKER, llm_active_model_id: "cli:sonnet" },
+      config: orchestration({ souveraenitaet: "frei", useTools: false }),
+    });
+    await openPage(page);
+    const chats = () => calls(page, "voice_call_chat");
+    /** Wartet auf die n-te Anfrage; liefert ihre letzte Nachricht und wie viele als selbst eingegeben gelten. */
+    const anfrage = async (n: number) => {
+      await expect.poll(async () => (await chats()).length).toBe(n);
+      const m = (await chats())[n - 1].args.messages as any[];
+      return {
+        text: m[m.length - 1].content as string,
+        selbst: m[m.length - 1].selbst === true,
+        anzahl: m.filter((x) => x.selbst).length,
+      };
+    };
+    const frist = () =>
+      page.evaluate(() =>
+        (window as any).__chat.reject("voiceCall.fehler.zeitueberschreitung"),
+      );
+    const nochmal = () => page.getByTestId("turn-fehler-aktion").click();
+    const neu = async () => {
+      await page.evaluate(() =>
+        import("/src/stores/voiceCallStore.ts" as string).then((m) =>
+          m.useVoiceCallStore.getState().newConversation(),
+        ),
+      );
+    };
+
+    // Eingabezeile: selbst, auch bei der Wiederholung.
+    await send(page, "Was ist ein Qubit?");
+    const getippt = { text: "Was ist ein Qubit?", selbst: true, anzahl: 1 };
+    expect(await anfrage(1)).toEqual(getippt);
+    await frist();
+    await nochmal();
+    expect(await anfrage(2)).toEqual(getippt);
+    await frist();
+
+    // Mit Anhang nicht, und die Wiederholung wertet ihn nicht auf.
+    await neu();
+    await page.getByRole("button", { name: "Hinzufügen" }).click();
+    await page.getByRole("menuitem", { name: /Dateien anhängen/ }).click();
+    await expect(page.getByText("Protokoll.pdf")).toBeVisible();
+    await send(page, "Fasse das zusammen");
+    const mitDatei = await anfrage(3);
+    expect(mitDatei.text).toContain("Fasse das zusammen");
+    expect(mitDatei.anzahl).toBe(0);
+    await frist();
+    await nochmal();
+    expect((await anfrage(4)).anzahl).toBe(0);
+    await frist();
+
+    // Geschichte: Der Auftrag kommt aus der App und nennt die Stimmen, wie die Person sie benannt hat.
+    await neu();
+    await page.evaluate(async () => {
+      const t = (window as any).__TAURI_INTERNALS__;
+      const invoke = t.invoke;
+      t.invoke = (cmd: string, ...rest: unknown[]) =>
+        cmd === "tts_provider_speakers"
+          ? Promise.resolve(
+              ["Oma Beispiel", "Käpt’n Muster"].map((name, i) => ({
+                id: `s${i}`,
+                name,
+                provider: "phonon",
+                language: "de",
+                gender: null,
+              })),
+            )
+          : invoke(cmd, ...rest);
+      const m = await import("/src/stores/introTourStore.ts" as string);
+      m.useIntroTourStore.getState().setChatGuidePending(true);
+    });
+    const guide = page.getByTestId("chat-guide");
+    const los = guide.getByRole("button", { name: "Geschichte erzählen" });
+    while (!(await los.isVisible()))
+      await guide.getByRole("button", { name: "Weiter" }).click();
+    await los.click();
+    const geschichte = await anfrage(5);
+    expect(geschichte.text).toContain("Oma Beispiel");
+    expect(geschichte.anzahl).toBe(0);
+    await expect
+      .poll(async () =>
+        (await calls(page, "conversation_append_entry"))
+          .map((c) => c.args.entry)
+          .filter((e) => e.role === "user")
+          .map((e) => e.untrusted === true),
+      )
+      .toContain(true);
+    await frist();
+    await nochmal();
+    expect((await anfrage(6)).anzahl).toBe(0);
+    await frist();
+
+    // Danach selbst Getipptes ist wieder selbst, die Geschichte davor bleibt es nicht.
+    await send(page, "Und jetzt etwas anderes");
+    expect(await anfrage(7)).toEqual({
+      text: "Und jetzt etwas anderes",
+      selbst: true,
+      anzahl: 1,
+    });
+  });
+
   test("Modell je Funktion: der Sprecher folgt function_models.voice_speaker", async ({
     page,
   }) => {

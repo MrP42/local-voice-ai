@@ -36,14 +36,16 @@ export interface ProjektHinweis {
 }
 
 /** Wiederholt ausschließlich die Nutzerzeile des fehlgeschlagenen Turns im selben Gespräch. */
-export function wiederholungsFrage(
+export function wiederholungsFrage<
+  T extends { role: string; turnId?: string; text: string },
+>(
   h: ProjektHinweis,
   conversationId: string | null,
-  lines: readonly { role: string; turnId?: string; text: string }[],
-): string | null {
+  lines: readonly T[],
+): T | null {
   if (!h.turnId || (h.conversationId != null && h.conversationId !== conversationId))
     return null;
-  return lines.find((l) => l.role === "user" && l.turnId === h.turnId)?.text ?? null;
+  return lines.find((l) => l.role === "user" && l.turnId === h.turnId) ?? null;
 }
 
 /** Das Projekt des offenen Gesprächs und der Stand der Auswahl, den die Person gesehen hat. */

@@ -614,6 +614,7 @@ pub async fn voice_call_chat(
         conversation_id.as_deref(),
         &messages,
         context.is_some(),
+        false,
     )
     .await?;
     let pruefung =
@@ -865,6 +866,7 @@ pub async fn voice_call_chat(
                 lauf.text_freigeben(&freigegeben, projekt::StimmText::Zeile);
             }
             tor::ausgabe_merken(conversation_id.as_deref(), &freigegeben);
+            freigabe::ausgabe_merken(conversation_id.as_deref(), &freigegeben);
             let _ = app.emit(
                 EVENT,
                 serde_json::json!({

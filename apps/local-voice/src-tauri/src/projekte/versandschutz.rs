@@ -472,28 +472,84 @@ impl ProjektDienst {
         })
     }
 
-    /// Der Freigabevermerk zählt frisch unter der Lesesperre, nicht aus dem geteilten Bestand:
-    /// App-Inhalte können seit der Zuordnung der Nachrichten dazugekommen sein.
-    fn gespraechssperre(&self, id: &str) -> Option<&'static str> {
+    /// Schreibsperre für jede Änderung am Bestand. Solange es geschützte Inhalte gibt, werden vorher alle
+    /// nicht freien Gespräche dauerhaft gesperrt: Fällt mit der Änderung der letzte geschützte Inhalt weg,
+    /// darf sein Text nicht über ein altes Gespräch hinausgehen. Misslingt das, unterbleibt die Änderung.
+    pub(super) async fn schreiben_gesichert(
+        &self,
+    ) -> Result<RwLockWriteGuard<'static, ()>, super::Fehler> {
+        let guard = schreiben().await;
+        let Some(store) = self.gespraeche.clone() else {
+            return Ok(guard);
+        };
+        if self.bestand_geschuetzt().await {
+            tokio::task::spawn_blocking(move || store.unfreie_sperren())
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.to_string()))
+                .map_err(|e| super::Fehler::neu("projekte.storage", e))?;
+        }
+        Ok(guard)
+    }
+
+    /// Wie `geschuetzt()` auf dem Bestand des Versands, ohne Buchindex: Er gibt nur Klassen weiter, die es
+    /// schon gibt. Der geteilte Bestand bleibt unberührt, denn die Änderung folgt erst. Unlesbar gilt als
+    /// geschützt.
+    async fn bestand_geschuetzt(&self) -> bool {
+        let Some(Bestand { mut klassen, .. }) = self.datenbank(0).await else {
+            return true;
+        };
+        if klassen.projekte.is_empty() {
+            return false;
+        }
+        if let Some(ablage) = &self.ablage {
+            let Some(lebend) = ablagebestand(ablage).await else {
+                return true;
+            };
+            klassen.befuellt.extend(lebend);
+        }
+        klassen.geschuetzt()
+    }
+
+    /// Vermerk und Zuordnung zählen frisch unter der Lesesperre, nicht aus dem geteilten Bestand:
+    /// App-Inhalte können seit der Zuordnung der Nachrichten dazugekommen sein. `unbelegt` nennt, warum
+    /// der Verlauf nicht als eigene Eingabe gilt; das zählt nur neben geschütztem Bestand.
+    fn gespraechssperre(
+        &self,
+        id: &str,
+        unbelegt: Option<&'static str>,
+        geschuetzt: bool,
+    ) -> Option<&'static str> {
         use crate::conversations::store::Versandstand;
         let Some(store) = &self.gespraeche else {
             return Some(grund::UNBESTIMMT);
         };
+        // Die Klasse eines Projekts kann auch außerhalb dieser App sinken. Deshalb sichert jede Prüfung
+        // neben geschütztem Bestand die Sperren, nicht erst die nächste eigene Änderung.
+        if geschuetzt && store.unfreie_sperren().is_err() {
+            return Some(grund::LESEFEHLER);
+        }
         let Ok(bereich) = store.versandbereich(id) else {
             return Some(grund::LESEFEHLER);
         };
         let Some((scope, stand)) = bereich else {
             return Some(grund::UNBESTIMMT);
         };
-        if scope.project_id.is_some()
-            || scope.special_category
-            || klasse_aus_text(&scope.data_class).is_none_or(|k| k > Klasse::Internal)
-        {
+        if !bereich_frei(&scope) {
             return Some(grund::NUR_LOKAL);
         }
+        let app_bezug = unbelegt
+            .filter(|g| *g == grund::ANWEISUNG)
+            .or(Some(grund::APP_BEZUG));
         match stand {
-            Versandstand::Frei => None,
-            Versandstand::AppBezug => Some(grund::APP_BEZUG),
+            // Eine eigene Rolle ist auch vermerkt; der genauere Grund bleibt sichtbar.
+            Versandstand::Gesperrt { app_bezug: true } => app_bezug,
+            Versandstand::Gesperrt { app_bezug: false } | Versandstand::Ungueltig => {
+                Some(grund::ALTBESTAND)
+            }
+            _ if !geschuetzt => None,
+            Versandstand::Frei => unbelegt,
+            Versandstand::AppBezug => app_bezug,
             Versandstand::Fehlt => Some(grund::ALTBESTAND),
         }
     }
@@ -576,6 +632,28 @@ impl ProjektDienst {
         self.versandklassen(data, None)
             .await
             .is_none_or(|k| k.geschuetzt())
+    }
+}
+
+/// Gewöhnliches Gespräch: ohne Projekt und ohne geschützte Datenklasse.
+fn bereich_frei(scope: &crate::conversations::store::ConversationScope) -> bool {
+    scope.project_id.is_none() && !klasse_geschuetzt(scope)
+}
+
+fn klasse_geschuetzt(scope: &crate::conversations::store::ConversationScope) -> bool {
+    klasse_aus_text(&scope.data_class).is_none_or(|k| {
+        klasse_wirksam(k, Klasse::Public, scope.special_category) > Klasse::Internal
+    })
+}
+
+/// Zählt das Gespräch selbst zum geschützten Bestand? Unlesbar gilt als geschützt.
+pub(crate) fn gespraech_geschuetzt(
+    store: &crate::conversations::store::ConversationStore,
+    id: &str,
+) -> bool {
+    match store.versandbereich(id) {
+        Ok(bereich) => bereich.is_some_and(|(scope, _)| klasse_geschuetzt(&scope)),
+        Err(_) => true,
     }
 }
 
@@ -783,7 +861,8 @@ pub(crate) struct Nachweis(Herkunft);
 
 #[derive(Clone)]
 enum Herkunft {
-    Geschuetzt,
+    /// Gesperrt; der Text nennt, warum.
+    Geschuetzt(&'static str),
     /// Ohne eigene Herkunft; der Text nennt, warum.
     Ohne(&'static str),
     Buch(String),
@@ -791,7 +870,8 @@ enum Herkunft {
     Leseseite(Seitenbindung, Option<[u8; 32]>),
     Recherche(String, [u8; 32]),
     Stimme(Arc<crate::voice_call::projekt::StimmPruefung>),
-    Gespraech(String),
+    /// Gewöhnliches Gespräch; der zweite Wert nennt, warum sein Verlauf nicht belegt ist.
+    Gespraech(String, Option<&'static str>),
     Projekt(super::tor::Projektbindung),
     Besprechungen(Vec<String>),
     Gemischt(Box<Herkunft>),
@@ -815,7 +895,7 @@ impl Nachweis {
     }
 
     pub(crate) fn geschuetzt() -> Self {
-        Self(Herkunft::Geschuetzt)
+        Self(Herkunft::Geschuetzt(grund::NUR_LOKAL))
     }
 
     pub(crate) fn seite(seite: &Seitenbindung) -> Self {
@@ -848,40 +928,48 @@ impl Nachweis {
         id: &str,
         nachrichten: &[crate::voice_call::VoiceCallMessage],
         werkzeuge: &dyn Fn() -> Vec<crate::agent_bridge::voice::VoiceToolInfo>,
+        sofort: bool,
     ) -> (Self, bool) {
         use crate::conversations::store::Versandstand;
-        let (Ok(gespraech), Ok(Some((scope, stand)))) = (store.get(id), store.versandbereich(id))
-        else {
-            return (Self::ohne(), false);
+        let (scope, stand) = match store.versandbereich(id) {
+            Ok(Some(bereich)) => bereich,
+            // Eine Kennung aus dem Fenster allein belegt nichts.
+            Ok(None) => return (Self::ohne(), false),
+            Err(_) => return (Self(Herkunft::Geschuetzt(grund::LESEFEHLER)), false),
         };
-        if scope.project_id.is_some()
-            || scope.special_category
-            || klasse_aus_text(&scope.data_class).is_none_or(|k| k > Klasse::Internal)
-        {
+        if !bereich_frei(&scope) {
             return (Self::geschuetzt(), false);
         }
-        // Eine Kennung aus dem Fenster allein belegt den Verlauf nicht.
-        let belegt = crate::voice_call::freigabe::belegt(&gespraech, nachrichten, werkzeuge);
-        let fremdtext = belegt.as_ref().is_err_and(|u| u.fremdtext);
-        let nachweis = match (stand, belegt) {
-            (Versandstand::Fehlt, _) => Self(Herkunft::Ohne(grund::ALTBESTAND)),
-            (Versandstand::AppBezug, _) => Self(Herkunft::Ohne(grund::APP_BEZUG)),
-            (Versandstand::Frei, Err(u)) => Self(Herkunft::Ohne(u.grund)),
-            (Versandstand::Frei, Ok(())) => Self(Herkunft::Gespraech(id.to_owned())),
+        let Ok(gespraech) = store.get(id) else {
+            // Mit einem beschädigten Vermerk lässt sich das Gespräch nicht mehr lesen; ein neues hilft.
+            let warum = match stand {
+                Versandstand::Ungueltig | Versandstand::Gesperrt { app_bezug: false } => {
+                    grund::ALTBESTAND
+                }
+                _ => grund::LESEFEHLER,
+            };
+            return (Self(Herkunft::Geschuetzt(warum)), false);
         };
-        (nachweis, fremdtext)
+        let belegt =
+            crate::voice_call::freigabe::belegt(&gespraech, nachrichten, werkzeuge, sofort);
+        let fremdtext = belegt.as_ref().is_err_and(|u| u.fremdtext);
+        let unbelegt = belegt.err().map(|u| u.grund);
+        (
+            Self(Herkunft::Gespraech(id.to_owned(), unbelegt)),
+            fremdtext,
+        )
     }
 
     #[cfg(test)]
     pub(super) fn gespraech_fuer_test(id: &str) -> Self {
-        Self(Herkunft::Gespraech(id.to_owned()))
+        Self(Herkunft::Gespraech(id.to_owned(), None))
     }
 
     /// Freie Frage und unbelegter Verlauf haben wie im Sprachgespräch ohne
     /// Gesprächskennung keine eigene Herkunft. Der belegte Teil bleibt prüfbar.
     pub(crate) fn mit_freitext(self) -> Self {
         match self.0 {
-            Herkunft::Ohne(_) | Herkunft::Geschuetzt | Herkunft::Gemischt(_) => self,
+            Herkunft::Ohne(_) | Herkunft::Geschuetzt(_) | Herkunft::Gemischt(_) => self,
             teil => Self(Herkunft::Gemischt(Box::new(teil))),
         }
     }
@@ -907,7 +995,7 @@ impl Nachweis {
     pub(crate) fn aktuell(quellen: &crate::llm_versand::Quellen) -> Self {
         let scope = Self::auftrag();
         let ids: Vec<_> = quellen.besprechungs_ids().map(str::to_owned).collect();
-        if matches!(scope.0, Herkunft::Geschuetzt) {
+        if matches!(scope.0, Herkunft::Geschuetzt(_)) {
             return scope;
         }
         if !ids.is_empty() {
@@ -920,14 +1008,11 @@ impl Nachweis {
     }
 
     pub(crate) async fn mit<T>(self, lauf: impl std::future::Future<Output = T>) -> T {
-        let nachweis = if HERKUNFT
-            .try_with(|n| matches!(n.0, Herkunft::Geschuetzt))
-            .unwrap_or(false)
-        {
-            Self::geschuetzt()
-        } else {
-            self
-        };
+        let nachweis = HERKUNFT
+            .try_with(Clone::clone)
+            .ok()
+            .filter(|n| matches!(n.0, Herkunft::Geschuetzt(_)))
+            .unwrap_or(self);
         HERKUNFT.scope(nachweis, lauf).await
     }
 
@@ -991,8 +1076,8 @@ impl Nachweis {
     }
 
     async fn pruefen_fuer(self, web: Option<&str>) -> Result<Versandschutz, VersandFehler> {
-        if matches!(self.0, Herkunft::Geschuetzt) {
-            return Err(gesperrt());
+        if let Herkunft::Geschuetzt(warum) = self.0 {
+            return Err(VersandFehler::gesperrt(warum));
         }
         #[cfg(test)]
         if let Ok((dienst, data)) = TESTBESTAND.try_with(Clone::clone) {
@@ -1072,17 +1157,21 @@ impl Nachweis {
         }
         let ist_buch = buch.is_some();
         let freitext_frei = || !k.geschuetzt();
+        let gespraechssperre = match &herkunft {
+            Herkunft::Gespraech(id, unbelegt) => {
+                dienst.gespraechssperre(id, *unbelegt, k.geschuetzt())
+            }
+            _ => None,
+        };
         // Unbelegter Text neben geschütztem Bestand: den Grund nennen, nicht „nur lokal“.
         let sperrgrund = match &herkunft {
             _ if freitext && !freitext_frei() => grund::UNBESTIMMT,
             Herkunft::Ohne(warum) if !freitext_frei() => warum,
-            Herkunft::Gespraech(id) if !k.projekte.is_empty() => {
-                dienst.gespraechssperre(id).unwrap_or(grund::NUR_LOKAL)
-            }
+            Herkunft::Gespraech(..) => gespraechssperre.unwrap_or(grund::NUR_LOKAL),
             _ => grund::NUR_LOKAL,
         };
         let frei = match herkunft {
-            Herkunft::Geschuetzt | Herkunft::Gemischt(_) => false,
+            Herkunft::Geschuetzt(_) | Herkunft::Gemischt(_) => false,
             Herkunft::Ohne(_) => freitext_frei(),
             Herkunft::Buch(id) => {
                 k.buchklasse(&id) <= Klasse::Internal
@@ -1097,9 +1186,7 @@ impl Nachweis {
             }
             Herkunft::Recherche(id, text) => k.recherche_frei(dienst, &id, text).await,
             Herkunft::Stimme(p) => p.unter_sperre(dienst, &k).await,
-            Herkunft::Gespraech(id) => {
-                k.projekte.is_empty() || dienst.gespraechssperre(&id).is_none()
-            }
+            Herkunft::Gespraech(..) => gespraechssperre.is_none(),
             Herkunft::Projekt(b) => {
                 k.projekt(&b.projekt)
                     .is_some_and(|klasse| klasse <= Klasse::Internal)
