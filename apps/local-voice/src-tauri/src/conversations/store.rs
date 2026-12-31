@@ -1169,8 +1169,11 @@ impl ConversationStore {
         Ok(bereiche)
     }
 
-    /// Alle an ein Projekt gebundenen Gespräche; ein unlesbarer `scope` zählt nicht als Bindung.
-    pub(crate) fn projektgespraeche(&self) -> Result<Vec<(String, String)>> {
+    /// Alle an ein Projekt gebundenen Gespräche mit ihrem Bereich, soweit er lesbar ist. Ist schon die
+    /// Bindung unlesbar, zählt das Gespräch nicht.
+    pub(crate) fn projektgespraeche(
+        &self,
+    ) -> Result<Vec<(String, String, Option<ConversationScope>)>> {
         let conn = self.lock();
         let mut stmt = conn.prepare("SELECT id, scope FROM conversations")?;
         let mut rows = stmt.query([])?;
@@ -1181,7 +1184,7 @@ impl ConversationStore {
                 project_id: Some(projekt),
             }) = from_json(&scope)
             {
-                gebunden.push((row.get(0)?, projekt));
+                gebunden.push((row.get(0)?, projekt, from_json(&scope).ok()));
             }
         }
         Ok(gebunden)

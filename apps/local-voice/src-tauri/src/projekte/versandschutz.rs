@@ -419,10 +419,16 @@ impl ProjektDienst {
             );
         }
         if k.projekte.is_empty() {
-            // Auch ohne ein einziges Projekt können Gespräche gelöschter Projekte übrig sein.
+            // Auch ohne ein einziges Projekt können Gespräche gelöschter Projekte übrig sein. Zum
+            // geschützten Bestand zählen sie nur mit ihrer eigenen Klasse.
             if let Some(store) = &self.gespraeche {
-                for (id, projekt) in store.projektgespraeche().ok()? {
-                    k.gespraeche.insert(id, (Some(projekt), Klasse::Restricted));
+                for (id, projekt, scope) in store.projektgespraeche().ok()? {
+                    let klasse = scope
+                        .and_then(|s| Some((klasse_aus_text(&s.data_class)?, s.special_category)))
+                        .map_or(Klasse::Restricted, |(klasse, art9)| {
+                            klasse_wirksam(klasse, Klasse::Public, art9)
+                        });
+                    k.gespraeche.insert(id, (Some(projekt), klasse));
                 }
             }
             return Some(Bestand {
@@ -458,19 +464,17 @@ impl ProjektDienst {
         }
         if let Some(store) = &self.gespraeche {
             for (id, scope) in store.versandbereiche().ok()? {
-                let mut klasse = klasse_wirksam(
+                let klasse = klasse_wirksam(
                     klasse_aus_text(&scope.data_class)?,
                     Klasse::Public,
                     scope.special_category,
                 );
                 if let Some(projekt) = &scope.project_id {
-                    // Das Gespräch eines gelöschten Projekts (lva#1439): selbst gesperrt und geschützter
-                    // Bestand, aber kein Grund, alles andere für unlesbar zu halten.
+                    // Das Gespräch eines gelöschten Projekts (lva#1439) sperrt nur sich selbst: Ohne sein
+                    // Projekt gibt es `gespraech_frei` nie frei, zum Bestand zählt nur seine eigene Klasse.
                     if let Some(raum) = k.projekte.get_mut(projekt) {
                         *raum = (*raum).max(klasse);
                         k.befuellt.insert(projekt.clone());
-                    } else {
-                        klasse = Klasse::Restricted;
                     }
                 }
                 k.gespraeche.insert(id, (scope.project_id, klasse));
