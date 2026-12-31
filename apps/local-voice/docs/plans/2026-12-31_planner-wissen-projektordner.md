@@ -66,6 +66,17 @@ Der Ordner hat mindestens die Klasse des Projekts. Steigt sie, steigt der Ordner
 
 **Abnahme A1:** zwei Starts erzeugen keinen zweiten Ordner; Abbruch zwischen Projekt und Ordner heilt beim nächsten Start; gleichnamiger eigener Ordner bleibt unberührt; Löschen mit Dateien verliert keine Datei; Klassenanstieg hebt den Ordner; Chat ohne Projekt verhält sich vor und nach dem Anlegen gleich; ältere App-Fassung liest den Bestand weiter.
 
+## Paket N: „Ablage“ heißt „Dateien“
+
+Vorschlag nach Patricks Frage vom 31.12.2026; Umsetzung erst, wenn Patrick der Vorschau nicht widerspricht.
+
+- Geändert werden nur sichtbare Namen: Menü, Seitentitel, Suche, Meldungen, Einstellungen und Hilfe in allen Sprachen, am PC, Mac und iPhone.
+- Interne Bezeichner, Befehle, Fehlercodes, Pfade, Speicherorte und Abgleichdaten behalten `ablage`.
+- Texte einzeln anpassen, nicht blind ersetzen: „in der Ablage“ wird „unter Dateien“, „Ablage“ als Speicherort im Fließtext wird „Dateibereich“.
+- Hotfix zusammen mit B1. Die iPhone-Texte kommen mit dem nächsten iPhone-Bau.
+
+In diesem Plan steht „Ablage“ weiter für den internen Baustein.
+
 ## Paket B: Planung wird Planner
 
 - **B1 Name (Hotfix):** Menü, Seitentitel und Texte „Planner“ in allen Sprachen. Interne Kennungen (`planung`, Links aus E-Mails, Marke `lva-plan:<id>` im Termin) bleiben, sonst brechen bestehende Termine und Links.
@@ -113,7 +124,7 @@ Reiter Alles, Gespräche, Dokumente, Wissen, Aufgaben, Recherchen; ein Eingabefe
 
 | Schritt | Pakete | Lieferweg |
 |---|---|---|
-| 1 | A1, B1 | Hotfix |
+| 1 | A1, B1, N | Hotfix |
 | 2 | A2, A3 | Hotfix, nach #1414 |
 | 3 | B2 bis B5 | Minor-Release (neue Abhängigkeit, neuer Speicher) |
 | 4 | C1, B6 | Minor-Release |
