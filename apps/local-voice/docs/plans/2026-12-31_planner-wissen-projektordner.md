@@ -1,6 +1,6 @@
 # Planner, Wissen und Projektordner in Local Voice
 
-Stand 31.12.2026. Codex: JA MIT AUFLAGEN (Kommentar 8253374256 an #1416, maßgeblich im Wortlaut); Auflagen unten eingearbeitet. Paket N ist noch nicht geprüft. Geprüft an `hotfix/0.31` @f2e00222 (0.31.34) und wai-sdk `main`.
+Stand 31.12.2026. Codex: JA MIT AUFLAGEN (Kommentar 8253374256 an #1416, maßgeblich im Wortlaut); Auflagen unten eingearbeitet. Nachprüfung (Kommentar 8253615251): Plan JA MIT AUFLAGEN, Paket N JA; die Punkte KRITISCH und HOCH stehen unten. Geprüft an `hotfix/0.31` @f2e00222 (0.31.34) und wai-sdk `main`.
 Datenmodell: wai-sdk ADR-0047 (Entwurf, wai-sdk#1510). Vorschau: `docs/vorschau/planner-wissen/vorschau.html`. Die fünf Architekturentscheidungen stehen am Ende.
 
 ## Auftrag (Patrick, 31.12.2026)
@@ -56,9 +56,9 @@ Hotfix ohne Datenbank-Migration und ohne neue Abhängigkeit (Codex bestätigt). 
 | Personal, Special, Restricted, Art. 9 | `personal` |
 | unbekannt | gesperrt |
 
-Der Ordner hat mindestens die Klasse des Projekts. Steigt sie, steigt der Ordner sofort mit; zuerst wird der Ordner gesichert, dann verfallen Cloud-Ausnahmen im Unterbaum und laufende Zugriffe. Sinkt sie, bleibt der Ordner, bis der Nutzer ihn ausdrücklich senkt. Dateien im Ordner erhalten nie eine niedrigere Klasse und behalten diesen Mindestschutz beim Herausverschieben. Eine unklare Bindung sperrt.
+Der Ordner hat mindestens die Klasse des Projekts. Steigt sie, steigt der Ordner sofort mit; zuerst verfallen Cloud-Ausnahmen im Unterbaum und laufende Zugriffe, dann wird der Ordner gesichert. Sinkt sie, bleibt der Ordner, bis der Nutzer ihn ausdrücklich senkt. Dateien im Ordner erhalten nie eine niedrigere Klasse und behalten diesen Mindestschutz beim Herausverschieben. Eine unklare Bindung sperrt.
 
-**Abhängigkeit #1414:** Ein leerer Ordner darf keine Sperre auslösen. Die automatische Zuordnung von Dateien erhöht aber die Zahl geschützter Projektinhalte und würde den heutigen Fehler verschärfen. Deshalb A1 (Ordner) sofort, A2 (automatische Zuordnung) erst nach #1414.
+**Abhängigkeit #1414:** Ein leerer Ordner darf keine Sperre auslösen. Die automatische Zuordnung von Dateien erhöht aber die Zahl geschützter Projektinhalte und würde den heutigen Fehler verschärfen. Der Kern zu A1 beginnt deshalb erst nach #1414 und #1415, A2 (automatische Zuordnung) danach.
 
 **Teilpakete**
 
@@ -68,13 +68,31 @@ Der Ordner hat mindestens die Klasse des Projekts. Steigt sie, steigt der Ordner
 | A2 | Automatische Zuordnung der Dateien im Ordner | Kern Codex |
 | A3 | Alte Projektdateien in die Ablage übernehmen: kopieren, Prüfsumme vergleichen, erst danach Verweis umstellen, Original in den Papierkorb | Kern Codex |
 
-**Speicherort der Bindung:** Codex lässt zwei Wege zu: eine versionierte Marke `lva_projekt_v1` in `Ordner.extra` oder eine atomare lokale Zuordnungsdatei außerhalb des Abgleichs. Gewählt ist die Zuordnungsdatei (nicht unter `projekte/`), weil eine ältere App-Fassung die Lokalregel ausschalten und die Marke dann abgleichen könnte.
+**Bindung und Wiederanlauf** (Codex, KRITISCH)
+- **Ort:** `app_data_dir/ablage/projektbindungen.json`, neben dem Journal der Ablage, ausdrücklich außerhalb der Abgleichobjekte. `Ordner.extra` scheidet aus, weil es zusammengeführt und übertragen wird. Unter `projekte/` entsteht nichts, dort kann schon ein unlesbares Verzeichnis den Versand sperren.
+- **Schreibfolge:** Unter der gemeinsamen Ablagesperre beide Bestände frisch laden. Zuerst die versionierte Zuordnung mit Projekt-ID, Geräte-ID und reservierter zufälliger Ordner-ID atomar sichern. Danach den Ordner mit genau dieser ID, der Klasse und `nur_geraet=true` im Journal speichern (der heutige Konstruktor setzt `false`). Nach einem Abbruch setzt der Angleich dieselbe Reservierung fort.
+- **Verlust:** Die Ersteinrichtung ist unabhängig von der Datei erkennbar. Eine fehlende, beschädigte, veraltete oder widersprüchliche Zuordnung führt weder zu Neuanlage noch zu Löschung noch zu einer Zuordnung über den Namen. Betroffene Dateizugriffe und der Abgleich ruhen, der gewöhnliche Chat bleibt unverändert. Ohne unabhängigen Nachweis wird nichts automatisch rekonstruiert.
+- **Zwei Fenster:** Die vorhandene Sperre umfasst beide Schreibvorgänge. Weitere schreibende Prozesse sind ausgeschlossen.
 
-**Schnittstelle zur Oberfläche**
-- `AblageOrdner.projekt`: `{ id, titel, archiviert }` oder `null`; nur für den gebundenen Wurzelordner gesetzt.
-- `ablage_ordner_umbenennen` am Projektordner benennt das Projekt um (mit erwarteter Revision).
+**Abgleich und Klasse absichern** (Codex, KRITISCH)
+- Drei Wege dürfen die Lokalregel nicht aufheben: `ordner_einstellungen` am Projektordner, befreite Nachkommen im Unterbaum und entfernte Änderungen, die lokale Register überschreiben.
+- Grenze: Eine ältere App-Fassung liest den Ordner als gewöhnlichen Ordner und kann seine Inhalte wieder freigeben. Die getrennte Datei schützt nur die Bindungsdaten.
+- Steigt die Klasse, gilt diese Folge: Ausnahmen entziehen, laufende Zugriffe widerrufen, Ordner sichern, erst danach die Projektänderung freigeben.
+- Herausverschobene Dateien und Unterordner behalten den Mindestschutz. Eine unbekannte Projektklasse zählt als `Restricted`.
+
+**Lebenszyklus und Sicherung** (Codex, HOCH)
+- Beide Anlagewege in `projekte/dienst.rs` sind eingebunden.
+- Umbenennen prüft die erwartete Revision des Projekts. Trägt schon ein anderer Ordner den Namen, bekommt der Projektordner beim Anlegen und Umbenennen einen Zusatz.
+- Löschen prüft den Unterbaum gegen den Stand, den der Dialog gezeigt hat. Weicht er ab, wird nichts gelöscht, und der Dialog fragt neu. Ein Abbruch nach der Datenbanklöschung wird beim nächsten Start fortgesetzt.
+- Zuordnung, Projektbestand, Journal und Originale werden zusammen gesichert und zusammen wiederhergestellt. Die Kontosicherung umfasst sie heute nicht.
+- Für #1243 werden zuerst die Projektidentitäten vereinigt. Danach folgt ein bestätigter Übergang mit neuen Kennungen, Weiterleitungen und angepassten Bindungen, Freigaben und Verweisen.
+
+**Schnittstelle zur Oberfläche** (umgesetzt gegen Attrappe, der Kern liefert sie mit A1)
+- `AblageOrdner.projekt`: `{ id, titel, archiviert, revision }` oder `null`; nur für den gebundenen Wurzelordner gesetzt.
+- `AblageSicht.projektordner_unklar`: `true`, wenn die Zuordnung fehlt oder nicht stimmt; die Seite zeigt dann einen Hinweis.
+- `ablage_ordner_umbenennen` erhält zusätzlich `revision` und benennt am Projektordner das Projekt um.
 - `ablage_in_papierkorb` und `ablage_ordner_verschieben` weisen Projektordner mit `ablage.projektordner` ab.
-- `projekt_loeschen` erhält zusätzlich `ordner`: `behalten` (auch bei fehlender Angabe) oder `papierkorb`.
+- `projekt_loeschen` erhält zusätzlich `ordner` (`behalten`, auch bei fehlender Angabe, oder `papierkorb`) und `erwartet` (`{ dateien, unterordner }`, der gezeigte Stand). Abweichung: Fehler `ablage.projektordner_geaendert`.
 
 **Abnahme A1** (Wortlaut im Codex-Kommentar)
 1. Zwei Starts und zwei gleichzeitige Fenster ergeben genau eine Bindung.
@@ -84,7 +102,7 @@ Der Ordner hat mindestens die Klasse des Projekts. Steigt sie, steigt der Ordner
 5. Namenskollision, Umbenennen und Archivieren erhalten Identität und fremde Ordner.
 6. Löschen mit Unterordnern, Dateien oder Abbruch verliert keine Datei.
 7. Klassenanstieg einschließlich Art. 9 entzieht Ausnahmen; Fehler verhindern unsicheren Zugriff.
-8. Gewöhnlicher Chat trifft vor und nach A1 dieselbe Versandentscheidung, kalt und warm, für alle Klassen samt Archiv.
+8. Gewöhnlicher Chat trifft vor und nach A1 dieselbe Versandentscheidung mit derselben Zahl an Modellaufrufen (gesperrt: null), kalt und warm, für alle Klassen samt Archiv.
 9. Eine defekte Ablage erzeugt keine zusätzliche Chatsperre; unklare alte Projektdateien bleiben gesperrt; keine A1-Mitgliedschaft.
 
 ## Paket N: „Ablage“ heißt „Dateien“
@@ -94,7 +112,7 @@ Nach Patricks Frage vom 31.12.2026. Er hat die Vorschau gesehen und am 31.12.202
 - Geändert werden nur sichtbare Namen: Menü, Seitentitel, Suche, Meldungen, Einstellungen und Hilfe in allen Sprachen, am PC, Mac und iPhone.
 - Interne Bezeichner, Befehle, Fehlercodes, Pfade, Speicherorte und Abgleichdaten behalten `ablage`.
 - Texte einzeln anpassen, nicht blind ersetzen: „in der Ablage“ wird „unter Dateien“, „Ablage“ als Speicherort im Fließtext wird „Dateibereich“.
-- Hotfix zusammen mit B1. Die iPhone-Texte kommen mit dem nächsten iPhone-Bau.
+- Hotfix zusammen mit B1 (#1417). Am PC und Mac stehen die Texte auf Deutsch und Englisch; die übrigen 22 Sprachen zeigen für diese Seite Englisch. Die Texte aus dem Rust-Teil folgen als eigenes Paket, die iPhone-Texte mit dem nächsten iPhone-Bau.
 
 In diesem Plan steht „Ablage“ weiter für den internen Baustein.
 
@@ -159,5 +177,5 @@ Schwere Bauten und Testläufe am PC beginnen nach der Vorführung am 1.1.2027.
 1. **Planner-Speicher:** gemeinsamer Speicher nur am Einzelplatz und nur über den SDK-Schreibweg. Vorher nötig: Revision auch beim Löschen, Dublettenprüfung über Prozesse hinweg, gemeinsamer Schalter, Anhänge, Statusrückweg, abgesicherter Umzug, Local Voice in der Quellenliste.
 2. **Wissensordner:** `wai-wissen` führt die Dateien. „Dateien“ zeigt eine reservierte virtuelle Wurzel, ohne zweiten Bestand und ohne automatischen Abgleich. Der gemeinsame Pfad wird ausdrücklich aufgelöst.
 3. **Automatisches Merken:** nur bei eingeschalteter Automatik und eindeutig eigenen Aussagen mit Beleg; sichtbar, korrigierbar, rückgängig. Sonst Vorschlag. Löschung und Widerruf erfassen Gedächtnis und Index.
-4. **Zurückhalten:** nur für zusätzlich abgerufenes Wissen; keine Lockerung für Texte ohne belegte Herkunft. Vorbehalt: Die Grundentscheidung zu #1414 steht noch aus.
+4. **Zurückhalten:** nur für zusätzlich abgerufenes Wissen; keine Lockerung für Texte ohne belegte Herkunft. Zur Grundfrage aus #1414 hat Patrick am 31.12.2026 zugestimmt: Selbst getippter, eingefügter oder diktierter Text darf im gewöhnlichen Chat an das gewählte Cloudmodell. Beiträge der App bleiben geschützt.
 5. **Projektordner:** zufällige Kennung statt Ableitung aus dem Kontoschlüssel; „nur dieses Gerät“ bis #1243.
