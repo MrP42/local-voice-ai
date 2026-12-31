@@ -1893,10 +1893,12 @@ async fn verwaistes_projektgespraech_sperrt_nur_sich_selbst() {
         }
         Arc::get_mut(&mut e.projekte).unwrap().gespraeche = Some(s.clone());
 
-        for schritt in 0..3 {
-            match schritt {
-                0 | 1 => drop(e.projekte.loeschen(&projekte[schritt]).await.unwrap()),
-                _ => {
+        // Erst jedes Projekt, zuletzt die verwaisten Gespräche.
+        let schritte = projekte.into_iter().map(Some).chain([None]);
+        for (schritt, projekt) in schritte.enumerate() {
+            match projekt {
+                Some(p) => drop(e.projekte.loeschen(&p).await.unwrap()),
+                None => {
                     let scope = (e.projekte.clone(), data.clone());
                     for id in std::mem::take(&mut waisen) {
                         let s = s.clone();
