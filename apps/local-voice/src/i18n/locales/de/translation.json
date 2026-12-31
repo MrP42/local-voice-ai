@@ -4830,6 +4830,8 @@
       "close": "Projekte schließen",
       "resize": "Breite der Projekte-Spalte",
       "nameLabel": "Name des Projekts",
+      "openFolder": "{{name}} aufklappen",
+      "closeFolder": "{{name}} zuklappen",
       "namePlaceholder": "Neues Projekt",
       "new": "Neues Projekt",
       "newHint": "Ein Projekt wie „Privat“ oder „Kunde Stadtwerke“ anlegen",

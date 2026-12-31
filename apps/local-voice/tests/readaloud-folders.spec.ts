@@ -469,6 +469,50 @@ test("Ordnerleiste: Texte, offenes Buch aus der Bibliothek, Weg zur Bibliothek (
     .toBe("library");
 });
 
+test("Ordner im Vorlesen lassen sich zuklappen, auch der aktive", async ({
+  page,
+}) => {
+  await openReadAloud(page);
+  const folders = page.getByTestId("reader-folders");
+  const all = folders.locator('[data-folder="all"]');
+  const pfeil = folders.getByRole("button", {
+    name: /^Alle Texte (auf|zu)klappen$/,
+  });
+  await all.click();
+  await expect(rows(page)).toHaveCount(1);
+  await expect(pfeil).toHaveAttribute("aria-expanded", "true");
+  await pfeil.click();
+  await expect(rows(page)).toHaveCount(0);
+  await expect(all).toHaveAttribute("aria-current", "true");
+  await expect(pfeil).toHaveAttribute("aria-expanded", "false");
+
+  // Der Klick auf den Namen klappt ebenso um.
+  await all.click();
+  await expect(rows(page)).toHaveCount(1);
+  await all.click();
+  await expect(rows(page)).toHaveCount(0);
+
+  // Der Pfeil eines anderen Ordners öffnet dessen Liste, die Seite bleibt.
+  const seite = await page.evaluate(() =>
+    localStorage.getItem("lva.ui.tts.activePage"),
+  );
+  await folders
+    .getByRole("button", { name: /^Ohne Projekt aufklappen$/ })
+    .click();
+  await expect(rows(page)).toHaveCount(1);
+  expect(
+    await page.evaluate(() => localStorage.getItem("lva.ui.tts.activePage")),
+  ).toBe(seite);
+
+  // Ein Buch aus der Bibliothek zeigt seine Fassungen, auch wenn vorher zu war.
+  await folders
+    .getByRole("button", { name: /^Ohne Projekt zuklappen$/ })
+    .click();
+  await expect(rows(page)).toHaveCount(0);
+  await pickBook(folders, "b1");
+  await expect(rows(page)).toHaveText(["Der Sturm", "The Tempest"]);
+});
+
 test("Ein gewählter leerer Ordner bleibt gewählt", async ({ page }) => {
   // Der lose Text p2 gehört hier als dritte Fassung ebenfalls zum Buch:
   // „Ohne Buch“ ist leer.
@@ -1006,9 +1050,6 @@ test("Buch-Ordner: Kopf, Gruppen und Beschriftungen", async ({ page }) => {
   await expect(bookHead(page)).toHaveCount(0);
   await expect(page.getByTestId("book-ai-doc")).toHaveCount(0);
   // lva#784: „Texte“ zeigt nur die eigenen Texte.
-  await expect(rows(page)).toHaveCount(1);
-  await folders.locator('[data-folder="all"]').click();
-  await expect(bookHead(page)).toHaveCount(0);
   await expect(rows(page)).toHaveText(["Zweite Seite"]);
 });
 

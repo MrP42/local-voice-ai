@@ -4830,6 +4830,8 @@
       "close": "Close projects",
       "resize": "Width of the projects column",
       "nameLabel": "Project name",
+      "openFolder": "Expand {{name}}",
+      "closeFolder": "Collapse {{name}}",
       "namePlaceholder": "New project",
       "new": "New project",
       "newHint": "Create a project such as “Private” or “Client Utilities”",

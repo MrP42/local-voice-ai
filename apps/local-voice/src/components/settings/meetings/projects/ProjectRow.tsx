@@ -34,6 +34,11 @@ interface ProjectRowProps {
   /** Nimmt abgelegte Besprechungen an (nicht "Alle Aufnahmen"). */
   dropTarget: boolean;
   onActivate: () => void;
+  /**
+   * Pfeil: klappt die Liste unter der Zeile auf oder zu, ohne dass sich an der
+   * Arbeitsfläche etwas ändert. Pflicht, sobald die Zeile `expandable` ist.
+   */
+  onToggle?: () => void;
   /** Umbenennen erlaubt (nur echte Projekte). */
   onContextMenu?: (x: number, y: number) => void;
   onRenameStart?: () => void;
@@ -50,8 +55,9 @@ const ICONS = {
 } as const;
 
 /**
- * Eine Zeile der Projekte-Spalte. Klick waehlt (und klappt auf bzw. zu),
- * Doppelklick und F2 benennen um, Alt+Pfeil hoch/runter sortiert, die
+ * Eine Zeile der Projekte-Spalte. Klick waehlt, der Pfeil davor klappt
+ * die Liste auf und zu (auch bei der gewaehlten Zeile; Tastatur: Pfeil rechts
+ * und links auf der Zeile), Doppelklick und F2 benennen um, Alt+Pfeil hoch/runter sortiert, die
  * Kontexttaste oeffnet das Menue. Beim Umbenennen und Anlegen ersetzt eine
  * Eingabe den Namen: Enter speichert, Escape verwirft, ein Klick daneben
  * speichert (leer = verwerfen).
@@ -71,6 +77,7 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
   dropActive,
   dropTarget,
   onActivate,
+  onToggle,
   onContextMenu,
   onRenameStart,
   onMove,
@@ -126,7 +133,15 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
         ? FolderOpen
         : FolderIcon
       : ICONS[kind];
-  const Chevron = open && selected ? ChevronDown : ChevronRight;
+  const aufgeklappt = open && selected;
+  const Chevron = aufgeklappt ? ChevronDown : ChevronRight;
+  const klappbar = expandable && onToggle !== undefined;
+  const pfeilName = t(
+    aufgeklappt
+      ? "meetings.projects.closeFolder"
+      : "meetings.projects.openFolder",
+    { name },
+  );
 
   if (editing) {
     return (
@@ -173,27 +188,11 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
   }
 
   return (
-    <button
-      type="button"
-      data-testid="project-row"
-      data-project-id={id}
-      data-folder={folderKey}
+    // Der Pfeil liegt als eigener Knopf ueber dem Anfang der Zeile (kein Knopf
+    // im Knopf); Ablegeziel und Kontextmenue gelten fuer beide.
+    <div
+      className="group/ordner relative"
       {...(dropTarget ? { [DROP_ATTR]: id } : {})}
-      aria-current={selected ? "true" : undefined}
-      aria-expanded={selected && expandable ? open : undefined}
-      className={`flex ${tall ? "min-h-[44px]" : "min-h-[32px]"} w-full cursor-pointer items-center gap-1.5 rounded-lg border px-2 text-start text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-logo-primary/60 ${
-        dropActive
-          ? "border-logo-primary bg-logo-primary/15"
-          : selected
-            ? "border-transparent bg-logo-primary/15 font-semibold"
-            : "border-transparent hover:bg-mid-gray/10"
-      }`}
-      // Der zweite Klick eines Doppelklicks waehlt nicht noch einmal (sonst
-      // klappte die Zeile genau beim Umbenennen wieder zu).
-      onClick={(e) => {
-        if (e.detail < 2) onActivate();
-      }}
-      onDoubleClick={onRenameStart}
       onContextMenu={
         onContextMenu
           ? (e) => {
@@ -202,51 +201,87 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
             }
           : undefined
       }
-      onKeyDown={(e) => {
-        if (e.key === "F2" && onRenameStart) {
-          e.preventDefault();
-          onRenameStart();
-        } else if (e.altKey && onMove && /^Arrow(Up|Down)$/.test(e.key)) {
-          e.preventDefault();
-          onMove(e.key === "ArrowUp" ? -1 : 1);
-          // Der Fokus bleibt an der Zeile, auch wenn React sie umhaengt.
-          window.setTimeout(() => {
-            document
-              .querySelector<HTMLElement>(`[data-project-id="${id}"]`)
-              ?.focus();
-          }, 0);
-        }
-      }}
     >
-      {expandable ? (
-        <Chevron
-          width={16}
-          height={16}
-          aria-hidden="true"
-          className="shrink-0 text-text/40"
-        />
-      ) : (
+      <button
+        type="button"
+        data-testid="project-row"
+        data-project-id={id}
+        data-folder={folderKey}
+        aria-current={selected ? "true" : undefined}
+        aria-expanded={selected && expandable ? open : undefined}
+        className={`flex ${tall ? "min-h-[44px]" : "min-h-[32px]"} w-full cursor-pointer items-center gap-1.5 rounded-lg border px-2 text-start text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-logo-primary/60 ${
+          dropActive
+            ? "border-logo-primary bg-logo-primary/15"
+            : selected
+              ? "border-transparent bg-logo-primary/15 font-semibold"
+              : "border-transparent group-hover/ordner:bg-mid-gray/10"
+        }`}
+        // Der zweite Klick eines Doppelklicks waehlt nicht noch einmal (sonst
+        // klappte die Zeile genau beim Umbenennen wieder zu).
+        onClick={(e) => {
+          if (e.detail < 2) onActivate();
+        }}
+        onDoubleClick={onRenameStart}
+        onKeyDown={(e) => {
+          if (e.key === "F2" && onRenameStart) {
+            e.preventDefault();
+            onRenameStart();
+          } else if (
+            klappbar &&
+            !e.altKey &&
+            e.key === (aufgeklappt ? "ArrowLeft" : "ArrowRight")
+          ) {
+            e.preventDefault();
+            onToggle();
+          } else if (e.altKey && onMove && /^Arrow(Up|Down)$/.test(e.key)) {
+            e.preventDefault();
+            onMove(e.key === "ArrowUp" ? -1 : 1);
+            // Der Fokus bleibt an der Zeile, auch wenn React sie umhaengt.
+            window.setTimeout(() => {
+              document
+                .querySelector<HTMLElement>(`[data-project-id="${id}"]`)
+                ?.focus();
+            }, 0);
+          }
+        }}
+      >
+        {/* Platz des Pfeils (eigener Knopf, siehe unten). */}
         <span className="w-4 shrink-0" aria-hidden="true" />
-      )}
-      {icon ?? (
-        <Icon
-          width={16}
-          height={16}
-          aria-hidden="true"
-          className="shrink-0 text-text/60"
-          data-testid={kind === "project" ? "project-color" : undefined}
-          style={color ? { color } : undefined}
-        />
-      )}
-      <span className="min-w-0 flex-1 truncate">{name}</span>
-      {count !== null && (
-        <span
-          className="shrink-0 text-xs font-medium tabular-nums text-text/50"
-          data-testid="project-count"
+        {icon ?? (
+          <Icon
+            width={16}
+            height={16}
+            aria-hidden="true"
+            className="shrink-0 text-text/60"
+            data-testid={kind === "project" ? "project-color" : undefined}
+            style={color ? { color } : undefined}
+          />
+        )}
+        <span className="min-w-0 flex-1 truncate">{name}</span>
+        {count !== null && (
+          <span
+            className="shrink-0 text-xs font-medium tabular-nums text-text/50"
+            data-testid="project-count"
+          >
+            {count}
+          </span>
+        )}
+      </button>
+      {klappbar && (
+        <button
+          type="button"
+          data-testid="project-toggle"
+          aria-label={pfeilName}
+          title={pfeilName}
+          aria-expanded={aufgeklappt}
+          onClick={onToggle}
+          className={`group/pfeil absolute inset-y-0 start-0 flex cursor-pointer items-center rounded-lg ps-[7px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-logo-primary/60 ${tall ? "w-[44px]" : "w-[30px]"}`}
         >
-          {count}
-        </span>
+          <span className="grid h-5 w-5 -ms-0.5 place-items-center rounded text-text/60 transition-colors group-hover/pfeil:bg-mid-gray/25 group-hover/pfeil:text-text">
+            <Chevron width={16} height={16} aria-hidden="true" />
+          </span>
+        </button>
       )}
-    </button>
+    </div>
   );
 };

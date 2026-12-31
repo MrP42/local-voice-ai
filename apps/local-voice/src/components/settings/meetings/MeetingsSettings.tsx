@@ -940,6 +940,13 @@ export const MeetingsSettings: React.FC = () => {
     hint(t("meetings.layout.emptyChat"))
   );
 
+  // Rechts steht die Übersicht der Auswahl, nichts anderes.
+  const uebersichtOffen =
+    selected === null &&
+    !suiteContent &&
+    !pmContent &&
+    rightTab !== "chat";
+
   return (
     <PrepSlotContext.Provider value={selected ? prepSlot : overviewPrepSlot}>
     <PageShell
@@ -1011,6 +1018,7 @@ export const MeetingsSettings: React.FC = () => {
             overviewEl={overview.el}
             onOverviewPrepSlot={setOverviewPrepSlot}
             onOverview={showOverview}
+            uebersichtOffen={uebersichtOffen}
             schmal={layout.mode === "narrow"}
             onAskAll={() => {
               askAll();
@@ -1026,7 +1034,7 @@ export const MeetingsSettings: React.FC = () => {
           />
         }
         detailActive={selected !== null}
-        overview={selected === null && !suiteContent && !pmContent && rightTab !== "chat"}
+        overview={uebersichtOffen}
         slotRefs={{
           content: setContentEl,
           controls: setControlsEl,
