@@ -11423,7 +11423,7 @@
       "titel": "Die Dateien können nicht geöffnet werden",
       "fehlt": "Das Dateiverzeichnis fehlt, es liegen aber Dateien vor.",
       "defekt": "Das Dateiverzeichnis ist beschädigt.",
-      "neuer": "Die Dateien stammen von einer neueren Version der App.",
+      "neuer": "Das Dateiverzeichnis stammt aus einer neueren App-Version.",
       "nicht_lesbar": "Das Dateiverzeichnis lässt sich nicht lesen.",
       "neuAufbauen": "Bestand neu aufbauen",
       "aufgebaut_one": "{{count}} Datei wieder aufgenommen",

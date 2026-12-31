@@ -11423,7 +11423,7 @@
       "titel": "The files cannot be opened",
       "fehlt": "The file index is missing, but files exist.",
       "defekt": "The file index is damaged.",
-      "neuer": "The files come from a newer version of the app.",
+      "neuer": "The file index comes from a newer version of the app.",
       "nicht_lesbar": "The file index cannot be read.",
       "neuAufbauen": "Rebuild index",
       "aufgebaut_one": "{{count}} file recovered",
