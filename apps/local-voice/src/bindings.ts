@@ -17406,7 +17406,12 @@ role: string; content: string;
  * Aus App-Kontext entstanden (Frage oder Antwort eines Schritts mit
  * Auszügen): geht nur an einen lokalen Empfänger (Codex M6).
  */
-derived?: boolean }
+derived?: boolean; 
+/**
+ * Von der Person selbst getippt, eingefügt oder diktiert, ohne Anhang (lva#1414). Gilt nur für die
+ * letzte Nutzernachricht; der Verlauf wird am gespeicherten Gespräch geprüft.
+ */
+selbst?: boolean }
 export type VoiceCallReady = { 
 /**
  * Anzeigename des Sprachmodells (`Anbieter · Modell`), leer wenn keins eingerichtet ist.

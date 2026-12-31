@@ -76,15 +76,17 @@ export function hinweisAusFehler(e: unknown): ProjektHinweis | null {
   if (code) return { code };
   const text = e instanceof Error ? e.message : String(e ?? "");
   if (text === "voiceCall.fehler.abgebrochen") return null;
-  const name = /^voiceCall\.fehler\.(cli_missing|cli_login|cli_limit|zeitueberschreitung|tor_verworfen|schutz_gesperrt|nur_lokal|einstufung|anbieter_fehlt|netz|unbekannt|http_status=[1-5][0-9]{2})$/.exec(text)?.[1];
+  const name = /^voiceCall\.fehler\.(cli_missing|cli_login|cli_limit|zeitueberschreitung|tor_verworfen|schutz_gesperrt|schutz_herkunft|schutz_lesefehler|schutz_zeit|schutz_altbestand|schutz_app_bezug|schutz_anweisung|nur_lokal|einstufung|anbieter_fehlt|netz|unbekannt|http_status=[1-5][0-9]{2})$/.exec(text)?.[1];
   return { code: `voiceCall.fehler.${name ?? "unbekannt"}` };
 }
 
 /** Aktion der Hinweisleiste; es werden ausschließlich Codes ausgewertet. */
-export function fehlerAktion(code: string): "anmelden" | "einrichten" | "erneut" | "modell" {
+export function fehlerAktion(code: string): "anmelden" | "einrichten" | "erneut" | "modell" | "neu" {
   if (code === "voiceCall.fehler.cli_login") return "anmelden";
   if (code === "voiceCall.fehler.cli_missing") return "einrichten";
-  return ["nur_lokal", "anbieter_fehlt", "schutz_gesperrt", "einstufung"].some(
+  // Diese Gespräche bleiben gesperrt, ein neues nicht (lva#1414).
+  if (["schutz_altbestand", "schutz_app_bezug"].some((c) => code === `voiceCall.fehler.${c}`)) return "neu";
+  return ["nur_lokal", "anbieter_fehlt", "schutz_gesperrt", "schutz_herkunft", "schutz_anweisung", "einstufung"].some(
     (c) => code === `voiceCall.fehler.${c}`,
   ) ? "modell" : "erneut";
 }

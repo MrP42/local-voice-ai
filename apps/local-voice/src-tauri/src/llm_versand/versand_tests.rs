@@ -1797,7 +1797,7 @@ async fn bestandssperre_und_neuversuch_nach_zuordnung_am_transport() {
             })
             .await;
             assert_eq!(versuch, Err(gesperrt(grund::NUR_LOKAL)));
-            assert_eq!(anfrage().await, Err(gesperrt(grund::NUR_LOKAL)));
+            assert_eq!(anfrage().await, Err(gesperrt(grund::UNBESTIMMT)));
             assert_eq!(
                 nachweis.mit(anfrage()).await,
                 Err(gesperrt(grund::NUR_LOKAL))
@@ -1811,4 +1811,158 @@ async fn bestandssperre_und_neuversuch_nach_zuordnung_am_transport() {
             assert_eq!(server.treffer(), 4);
         })
         .await;
+}
+
+/// Der gewöhnliche Chat über das Abo (lva#1414): vom Anlegen des Gesprächs über die Nachrichten, wie
+/// die Oberfläche sie schickt, bis zur Antwort. Daneben liegen geschützte Projektinhalte.
+mod chat_ueber_das_abo {
+    use super::*;
+    use crate::conversations::{frei_anlegen, store::ConversationStore};
+    use crate::projekte::versandschutz::{Nachweis, TESTBESTAND};
+    use crate::voice_call::freigabe::{app_bezug_merken, aus_speicher, tests as chat};
+    use crate::voice_call::VoiceCallMessage;
+    use std::sync::Arc;
+
+    async fn senden(nachweis: Nachweis, abo: bool) -> Result<String, VersandFehler> {
+        let (ziel, anbieter) = if abo { cli() } else { cloud() };
+        nachweis
+            .mit(super::super::ausfuehren(
+                super::super::Pruefung::Uebergang,
+                &ziel,
+                &Quellen::unbestimmt(),
+                chat_anfrage(&anbieter),
+            ))
+            .await
+            .map(|antwort| antwort.text.unwrap_or_default())
+    }
+
+    async fn pruefen(
+        store: &Arc<ConversationStore>,
+        id: &str,
+        nachrichten: &[VoiceCallMessage],
+    ) -> Nachweis {
+        aus_speicher(store, id, nachrichten, false, &chat::keine)
+            .await
+            .unwrap()
+    }
+
+    fn abo_antwortet() {
+        testhaken::setze_cli(|nr, _| Ok((antwort_cli(&format!("Antwort {nr}")), verbrauch(3, 2))));
+    }
+
+    #[tokio::test]
+    async fn getippte_nachricht_bis_zur_antwort_erster_und_zweiter_turn() {
+        let _wache = testhaken::wache();
+        let _pruefungen = regelwerk(None);
+        abo_antwortet();
+        let server = cloud_server(|_| RohAntwort::json("ok", "stop", 1, 1)).await;
+        let (_dirs, dienst, store, data) = crate::projekte::tests_p4::chatumgebung().await;
+        TESTBESTAND
+            .scope((dienst, data), async {
+                let id = frei_anlegen(store.clone(), None).await.unwrap().id;
+                let frage = "Was ist eine Wärmepumpe?";
+                // Die erste Nachricht kann vor ihrem Speichern gesendet werden.
+                let erster = [chat::grundtext(), chat::nachricht("user", frage, true)];
+                let antwort = senden(pruefen(&store, &id, &erster).await, true).await.unwrap();
+                assert_eq!(antwort, "Antwort 0");
+                store.append_entry(&id, chat::eintrag("user", frage)).unwrap();
+                store.append_entry(&id, chat::eintrag("assistant", "Antwort 0")).unwrap();
+                let zweiter = [
+                    chat::grundtext(),
+                    chat::nachricht("user", frage, false),
+                    chat::nachricht("assistant", "Antwort 0", false),
+                    chat::nachricht("user", "Und was kostet sie?", true),
+                ];
+                let antwort = senden(pruefen(&store, &id, &zweiter).await, true).await.unwrap();
+                assert_eq!(antwort, "Antwort 1");
+                assert_eq!(testhaken::cli_versuche(), 2);
+                // Derselbe Turn an ein Modell mit Schlüssel.
+                assert!(senden(pruefen(&store, &id, &zweiter).await, false).await.is_ok());
+                assert_eq!(server.treffer(), 1);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn app_inhalte_und_unbelegtes_erreichen_kein_modell() {
+        let _wache = testhaken::wache();
+        let _pruefungen = regelwerk(None);
+        abo_antwortet();
+        let server = cloud_server(|_| RohAntwort::json("ok", "stop", 1, 1)).await;
+        let (_dirs, dienst, store, data) = crate::projekte::tests_p4::chatumgebung().await;
+        TESTBESTAND
+            .scope((dienst, data), async {
+                let frage = [chat::grundtext(), chat::nachricht("user", "Und jetzt?", true)];
+                let neu = || async { frei_anlegen(store.clone(), None).await.unwrap().id };
+
+                let werkzeug = neu().await;
+                app_bezug_merken(&store, &werkzeug).await.unwrap();
+                let anhang = neu().await;
+                let mut eintrag = chat::eintrag("user", "Siehe Datei");
+                eintrag.attachments = vec![chat::anhang()];
+                store.append_entry(&anhang, eintrag).unwrap();
+                let alt = neu().await;
+                store.vermerk_fuer_test(&alt, None);
+                let kaputt = neu().await;
+                store.vermerk_fuer_test(&kaputt, Some("{\"local-voice-ai\":{\"versand\":{\"version\":2,\"stand\":\"frei\"}}}"));
+                let rolle = neu().await;
+                let eigene = [chat::nachricht("system", "Eigene Rolle", false), frage[1].clone()];
+                // Eine Datei im Text macht das Gespräch dauerhaft unfrei, auch für spätere Fragen.
+                let datei = neu().await;
+                let mit_datei = [
+                    chat::grundtext(),
+                    chat::nachricht("user", "[Datei: a.txt]\nInhalt", false),
+                ];
+
+                let nachweis = pruefen(&store, &datei, &mit_datei).await;
+                assert_eq!(senden(nachweis, true).await, Err(gesperrt(grund::UNBESTIMMT)));
+
+                let faelle: [(&str, &[VoiceCallMessage], &str); 8] = [
+                    (&werkzeug, &frage, grund::APP_BEZUG),
+                    (&anhang, &frage, grund::APP_BEZUG),
+                    (&alt, &frage, grund::ALTBESTAND),
+                    (&kaputt, &frage, grund::ALTBESTAND),
+                    (&rolle, &eigene, grund::ANWEISUNG),
+                    (&datei, &mit_datei, grund::APP_BEZUG),
+                    (&datei, &frage, grund::APP_BEZUG),
+                    ("gibt_es_nicht", &frage, grund::UNBESTIMMT),
+                ];
+                for (id, nachrichten, warum) in faelle {
+                    for abo in [true, false] {
+                        let nachweis = pruefen(&store, id, nachrichten).await;
+                        assert_eq!(senden(nachweis, abo).await, Err(gesperrt(warum)), "{id} {warum}");
+                    }
+                }
+                assert_eq!(testhaken::cli_versuche(), 0);
+                assert_eq!(server.treffer(), 0);
+            })
+            .await;
+    }
+
+    /// Zwischen Prüfung und Übergabe: App-Inhalte, die inzwischen dazukamen, sperren den Versand.
+    #[tokio::test]
+    async fn spaeterer_app_bezug_sperrt_schon_gepruefte_nachrichten() {
+        let _wache = testhaken::wache();
+        let _pruefungen = regelwerk(None);
+        abo_antwortet();
+        let (_dirs, dienst, store, data) = crate::projekte::tests_p4::chatumgebung().await;
+        TESTBESTAND
+            .scope((dienst, data), async {
+                let id = frei_anlegen(store.clone(), None).await.unwrap().id;
+                let frage = [chat::grundtext(), chat::nachricht("user", "Hallo", true)];
+                let vorher = pruefen(&store, &id, &frage).await;
+                // Reihenfolge 1: Die Übergabe hält die Lesesperre, der Vermerk wartet.
+                let leser = vorher.clone().pruefen().await.unwrap();
+                let vermerk = app_bezug_merken(&store, &id);
+                tokio::pin!(vermerk);
+                assert!(futures_util::poll!(vermerk.as_mut()).is_pending());
+                drop(leser);
+                vermerk.await.unwrap();
+                // Reihenfolge 2: Der Vermerk steht, die alte Freigabe gilt nicht mehr.
+                assert_eq!(senden(vorher, true).await, Err(gesperrt(grund::APP_BEZUG)));
+                assert_eq!(testhaken::cli_versuche(), 0);
+                assert!(app_bezug_merken(&store, "gibt_es_nicht").await.is_err());
+            })
+            .await;
+    }
 }

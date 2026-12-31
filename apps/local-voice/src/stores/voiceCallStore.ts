@@ -1671,12 +1671,13 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
         return;
       }
       const e = getEngine();
+      const selbst = !attachments?.length;
       set({ error: null });
       typedNext = true;
       attachmentsNext = attachments?.length ? attachments : undefined;
       if (e.inCall) {
         try {
-          await e.sendText(clean, display, ersetzt);
+          await e.sendText(clean, display, ersetzt, selbst);
         } finally {
           typedNext = false;
           attachmentsNext = undefined;
@@ -1686,7 +1687,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       const run = ++textRun;
       set({ textBusy: true });
       try {
-        await e.sendText(clean, display, ersetzt);
+        await e.sendText(clean, display, ersetzt, selbst);
       } finally {
         typedNext = false;
         attachmentsNext = undefined;

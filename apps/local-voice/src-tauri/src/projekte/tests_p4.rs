@@ -1607,3 +1607,82 @@ async fn buchindex_erkennt_ersatz_bei_gleicher_groesse_und_zeit() {
     assert_eq!(testfassung(), vorher);
     drop(schutz);
 }
+
+/// Bestand wie beim gemeldeten Fehler: ein Projekt PERSONAL mit einer Besprechung, daneben der
+/// Gesprächsspeicher der App.
+async fn personal_bestand_mit_gespraechen() -> (
+    Env,
+    Arc<crate::conversations::store::ConversationStore>,
+    PathBuf,
+) {
+    let mut e = env().await;
+    let gespraeche =
+        Arc::new(crate::conversations::store::ConversationStore::open_in_memory().unwrap());
+    Arc::get_mut(&mut e.projekte).unwrap().gespraeche = Some(gespraeche.clone());
+    let p = e
+        .projekte
+        .anlegen("P", Klasse::Personal, false)
+        .await
+        .unwrap()
+        .id;
+    seite(&e, "page_test", "Beleg");
+    e.projekte.seite_zuordnen(&p, "page_test").await.unwrap();
+    let data = e._dir.path().to_owned();
+    assert!(e.projekte.geschuetzter_bestand(&data).await);
+    (e, gespraeche, data)
+}
+
+/// Umgebung des gemeldeten Fehlers für die Tests des Versands.
+pub(crate) async fn chatumgebung() -> (
+    (tempfile::TempDir, tempfile::TempDir),
+    Arc<ProjektDienst>,
+    Arc<crate::conversations::store::ConversationStore>,
+    PathBuf,
+) {
+    let (e, gespraeche, data) = personal_bestand_mit_gespraechen().await;
+    ((e._dir, e._mdir), e.projekte, gespraeche, data)
+}
+
+/// Kalter und warmer Bestand: Ein neues Gespräch ohne Projekt ist sofort bekannt und frei.
+#[tokio::test]
+async fn neues_gespraech_ohne_projekt_ist_bei_kaltem_und_warmem_bestand_frei() {
+    use super::versandschutz::{testfassung, Nachweis, TESTBESTAND};
+    use crate::conversations::frei_anlegen;
+    let (e, gespraeche, data) = personal_bestand_mit_gespraechen().await;
+    let erstes = frei_anlegen(gespraeche.clone(), None).await.unwrap().id;
+    TESTBESTAND
+        .scope((e.projekte.clone(), data), async {
+            // Erste Prüfung liest den Bestand, danach ist er geteilt.
+            assert!(Nachweis::gespraech_fuer_test(&erstes)
+                .pruefen()
+                .await
+                .is_ok());
+            let vorher = testfassung();
+            let zweites = frei_anlegen(gespraeche.clone(), None).await.unwrap().id;
+            assert!(testfassung() > vorher);
+            assert!(Nachweis::gespraech_fuer_test(&zweites)
+                .pruefen()
+                .await
+                .is_ok());
+            let geschuetzt = gespraeche
+                .create_in_project_class(None, "projekt_x", "PERSONAL", false)
+                .unwrap()
+                .id;
+            for id in [geschuetzt.as_str(), "gibt_es_nicht"] {
+                assert!(Nachweis::gespraech_fuer_test(id).pruefen().await.is_err());
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn unbelegter_text_neben_geschuetztem_bestand_nennt_den_grund() {
+    use super::versandschutz::{Nachweis, TESTBESTAND};
+    use crate::llm_versand::{fehler::grund, VersandFehler};
+    let (e, _gespraeche, data) = personal_bestand_mit_gespraechen().await;
+    let fehler = TESTBESTAND
+        .scope((e.projekte.clone(), data), Nachweis::ohne().pruefen())
+        .await
+        .err();
+    assert_eq!(fehler, Some(VersandFehler::gesperrt(grund::UNBESTIMMT)));
+}

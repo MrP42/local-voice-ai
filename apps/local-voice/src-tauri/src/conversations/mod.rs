@@ -68,7 +68,11 @@ pub async fn conversation_create(
     project_id: Option<String>,
 ) -> Result<Conversation, String> {
     let Some(projekt) = project_id else {
-        return run(&app, move |s| s.create(title)).await;
+        let store = app
+            .try_state::<Arc<ConversationStore>>()
+            .map(|s| s.inner().clone())
+            .ok_or_else(|| "Der Gesprächsverlauf ist nicht verfügbar.".to_string())?;
+        return frei_anlegen(store, title).await;
     };
     let _schutz = crate::projekte::versandschutz::schreiben().await;
     let (klasse, besonders) =
@@ -77,6 +81,19 @@ pub async fn conversation_create(
         s.create_in_project_class(title, &projekt, &klasse, besonders)
     })
     .await
+}
+
+/// Gespräch ohne Projekt. Die Schreibsperre erneuert den geteilten Versandbestand, sonst fehlte ihm
+/// das neue Gespräch (lva#1414).
+pub(crate) async fn frei_anlegen(
+    store: Arc<ConversationStore>,
+    title: Option<String>,
+) -> Result<Conversation, String> {
+    let _schutz = crate::projekte::versandschutz::schreiben().await;
+    tauri::async_runtime::spawn_blocking(move || store.create(title))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 /// Ändert Titel, Anheften und Archiv; nicht gesetzte Felder bleiben.

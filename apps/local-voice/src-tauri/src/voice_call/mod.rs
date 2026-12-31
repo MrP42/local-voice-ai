@@ -22,6 +22,7 @@
 
 pub mod assistenten;
 mod diagnose;
+pub(crate) mod freigabe;
 pub mod projekt;
 pub(crate) mod schnittstellen;
 pub mod sentences;
@@ -249,6 +250,10 @@ pub struct VoiceCallMessage {
     /// Auszügen): geht nur an einen lokalen Empfänger (Codex M6).
     #[serde(default)]
     pub derived: bool,
+    /// Von der Person selbst getippt, eingefügt oder diktiert, ohne Anhang (lva#1414). Gilt nur für die
+    /// letzte Nutzernachricht; der Verlauf wird am gespeicherten Gespräch geprüft.
+    #[serde(default)]
+    pub selbst: bool,
 }
 
 fn pcm16_b64_to_f32(b64: &str) -> Result<Vec<f32>, String> {
@@ -453,6 +458,7 @@ fn with_context_message(
             role: "user".into(),
             content: context,
             derived: true,
+            selbst: false,
         }),
     }
     messages
@@ -603,11 +609,13 @@ pub async fn voice_call_chat(
     let sprache = assistent::sprache_der_app(&app);
     // Notizbuchdaten (Codex lva#414): auch der alte Weg ersetzt entzogene Inhalte und schickt
     // geschützte nur an einen lokalen Empfänger.
-    let nachweis = crate::projekte::versandschutz::Nachweis::gespraech(
+    let nachweis = freigabe::nachweis(
         &app,
         conversation_id.as_deref(),
         &messages,
-    );
+        context.is_some(),
+    )
+    .await?;
     let pruefung =
         crate::commands::voice_tools::schutz_pruefen(&app, messages, conversation_id.as_deref());
     if pruefung.gesperrt {
@@ -1235,6 +1243,7 @@ mod tests {
             role: r.into(),
             content: c.into(),
             derived: false,
+            selbst: false,
         };
         let msgs = vec![
             m("system", "S"),
@@ -1278,6 +1287,7 @@ mod tests {
             role: role.into(),
             content: content.into(),
             derived,
+            selbst: false,
         }
     }
 

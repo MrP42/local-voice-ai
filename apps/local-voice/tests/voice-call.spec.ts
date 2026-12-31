@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 
@@ -809,6 +809,8 @@ test.describe("Sprachgespraech", () => {
   for (const code of [
     "cli_missing", "cli_login", "cli_limit", "zeitueberschreitung",
     "tor_verworfen", "schutz_gesperrt", "nur_lokal", "einstufung",
+    "schutz_herkunft", "schutz_lesefehler", "schutz_zeit",
+    "schutz_altbestand", "schutz_app_bezug", "schutz_anweisung",
     "anbieter_fehlt", "netz", "http_status=407", "unbekannt",
   ]) {
     test(`Turnfehler ${code} zeigt Hinweis und Aktion ohne Floskel`, async ({ page }) => {
@@ -821,6 +823,12 @@ test.describe("Sprachgespraech", () => {
       await expect(leiste).toHaveAttribute("data-code", `voiceCall.fehler.${code}`);
       await expect(leiste.getByTestId("turn-fehler-aktion")).toBeVisible();
       await expect(page.getByRole("log")).not.toContainText("Das kann ich gerade nicht sicher beantworten");
+      if (code === "schutz_altbestand" || code === "schutz_app_bezug") {
+        await leiste.getByRole("button", { name: "Neues Gespräch" }).click();
+        await expect(leiste).toBeHidden();
+        await expect(page.getByRole("log").getByText("Synthetische Frage")).toBeHidden();
+        await expect(message(page)).toBeEditable();
+      }
     });
   }
 
@@ -1904,6 +1912,75 @@ test.describe("Sprachgespraech Orchestrator", () => {
     expect(await calls(page, "voice_call_chat")).toHaveLength(0);
     // Beide Durchgänge laufen in die Infozeile ein.
     await expect(page.getByText("220 Token")).toBeVisible();
+  });
+
+  // Rust gibt nur frei, was es zuordnen kann (lva#1414). Diese Texte liest auch der Rust-Test
+  // `systemtexte_der_oberflaeche_sind_bekannt`. Neu schreiben: SYSTEMTEXTE_SCHREIBEN=1.
+  test("Selbst Getipptes ist gekennzeichnet, der Systemtext entspricht der Freigabe in Rust", async ({
+    page,
+  }) => {
+    const SONNET = { ...LOCAL_SPEAKER, llm_active_model_id: "cli:sonnet" };
+    const texte: Record<string, unknown> = { werkzeuge: [MEETINGS_TOOL] };
+    const eigene = (messages: any[]) =>
+      messages.filter((m) => m.selbst).map((m) => m.content);
+
+    await install(page, "light", {
+      settings: SONNET,
+      config: orchestration({ souveraenitaet: "frei", useTools: false }),
+    });
+    await openPage(page);
+    await exchange(page, "Erste Frage", "Erste Antwort.");
+    await exchange(page, "Zweite Frage", "Zweite Antwort.");
+    const gesendet = await calls(page, "voice_call_chat");
+    // Ohne Gesprächskennung kann Rust nichts zuordnen, auch nicht bei der ersten Nachricht.
+    for (const c of gesendet) expect(c.args.conversationId).toBeTruthy();
+    const chat = gesendet.map((c) => c.args.messages);
+    texte.ohne_werkzeuge = chat[0][0].content;
+    expect(eigene(chat[0])).toEqual(["Erste Frage"]);
+    expect(eigene(chat[1])).toEqual(["Zweite Frage"]);
+    expect(chat[1].map((m: any) => m.content).slice(1)).toEqual([
+      "Erste Frage",
+      "Erste Antwort.",
+      "Zweite Frage",
+    ]);
+
+    const orchestriert = async (denkerModelId: string, antworten: string[]) => {
+      const seite = await page.context().newPage();
+      await install(seite, "light", {
+        settings: { ...SONNET, voice_call_knowledge: ["meetings"] },
+        tools: [MEETINGS_TOOL],
+        config: orchestration({ denkerModelId, souveraenitaet: "frei" }),
+      });
+      await openPage(seite);
+      await replies(seite, antworten);
+      await send(seite, "Was ist ein Qubit?");
+      await expect(
+        seite.getByRole("log").getByText("Eine Recheneinheit."),
+      ).toBeVisible();
+      const gesendet = await calls(seite, "voice_call_turn");
+      for (const c of gesendet) expect(c.args.conversationId).toBeTruthy();
+      const turns = gesendet.map((c) => c.args.messages);
+      for (const m of turns) expect(eigene(m)).toEqual(["Was ist ein Qubit?"]);
+      await seite.close();
+      return turns;
+    };
+    texte.mit_werkzeugen = (
+      await orchestriert("", ["Eine Recheneinheit."])
+    )[0][0].content;
+    const [sprecher, denker] = await orchestriert("loc:gemma", [
+      '\u27e6werkzeug denker_fragen {"frage":"Was ist ein Qubit genau?"}\u27e7',
+      "Eine Recheneinheit.",
+    ]);
+    texte.mit_denker = sprecher[0].content;
+    texte.denker = denker[0].content;
+    expect(denker[denker.length - 1].content).toBe(
+      "Aufgabe vom Sprecher: Was ist ein Qubit genau?",
+    );
+
+    const datei = join("tests", "fixtures", "voice-systemtexte.json");
+    if (process.env.SYSTEMTEXTE_SCHREIBEN)
+      writeFileSync(datei, `${JSON.stringify(texte, null, 2)}\n`);
+    expect(texte).toEqual(JSON.parse(readFileSync(datei, "utf8")));
   });
 
   test("Modell je Funktion: der Sprecher folgt function_models.voice_speaker", async ({

@@ -1620,7 +1620,7 @@ async fn unbelegt_bei_geschuetztem_bestand_und_ollama_ohne_auskunft() {
             Nachweis::ohne().mit(chat(&ziel, &provider)),
         )
         .await;
-    assert_eq!(fehler(antwort), VersandFehler::gesperrt(grund::NUR_LOKAL));
+    assert_eq!(fehler(antwort), VersandFehler::gesperrt(grund::UNBESTIMMT));
     assert_eq!(server.count("/api/show"), 1);
     assert_eq!(server.count("/v1/chat/completions"), 0);
 }

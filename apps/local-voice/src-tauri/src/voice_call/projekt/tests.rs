@@ -219,6 +219,7 @@ fn nm(rolle: &str, text: &str) -> VoiceCallMessage {
         role: rolle.into(),
         content: text.into(),
         derived: false,
+        selbst: false,
     }
 }
 

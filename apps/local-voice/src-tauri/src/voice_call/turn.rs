@@ -207,11 +207,8 @@ pub async fn voice_call_turn(
     }
     // Notizbuchdaten (Codex lva#414): Widerruf nachpruefen, entzogene Inhalte ersetzen, geschuetzte
     // Inhalte erkennen. Sind welche dabei, ist nur ein lokales Modell zulaessig, gleich welche Stufe.
-    let nachweis = crate::projekte::versandschutz::Nachweis::gespraech(
-        &app,
-        conversation_id.as_deref(),
-        &messages,
-    );
+    let nachweis =
+        super::freigabe::nachweis(&app, conversation_id.as_deref(), &messages, false).await?;
     let pruefung =
         crate::commands::voice_tools::schutz_pruefen(&app, messages, conversation_id.as_deref());
     if pruefung.gesperrt {
@@ -404,6 +401,7 @@ pub async fn voice_call_turn(
             }
             if !nur_sprecher {
                 tor::ausgabe_merken(conversation_id.as_deref(), &prosa);
+                super::freigabe::auftraege_merken(conversation_id.as_deref(), &ausgabe);
             }
             Ok(ausgabe)
         }

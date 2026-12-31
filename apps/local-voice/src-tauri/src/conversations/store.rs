@@ -456,6 +456,59 @@ fn opt_to_json<T: Serialize>(value: &Option<T>) -> Result<Option<String>> {
     value.as_ref().map(to_json).transpose()
 }
 
+/// Freigabevermerk eines Gesprächs in `ext["local-voice-ai"].versand`. Nur dieser Speicher schreibt
+/// ihn; er steht bewusst nicht im Typ `VoiceExt`, den auch die Oberfläche für Beiträge benutzt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Versandstand {
+    /// Ohne Projekt angelegt, bisher ohne App-Inhalte.
+    Frei,
+    /// Werkzeugdaten, App-Kontext oder Anhänge waren im Spiel.
+    AppBezug,
+    /// Vermerk fehlt (älteres Gespräch) oder ist nicht lesbar: nicht frei.
+    Fehlt,
+}
+
+const VERSAND_VERSION: u64 = 1;
+
+fn versandvermerk(stand: &str) -> String {
+    serde_json::json!({"local-voice-ai": {"versand": {"version": VERSAND_VERSION, "stand": stand}}})
+        .to_string()
+}
+
+fn versandstand(ext: Option<&str>) -> Versandstand {
+    let Some(ext) = ext.and_then(|e| serde_json::from_str::<serde_json::Value>(e).ok()) else {
+        return Versandstand::Fehlt;
+    };
+    let vermerk = &ext["local-voice-ai"]["versand"];
+    if vermerk["version"].as_u64() != Some(VERSAND_VERSION) {
+        return Versandstand::Fehlt;
+    }
+    match vermerk["stand"].as_str() {
+        Some("frei") => Versandstand::Frei,
+        Some("app_bezug") => Versandstand::AppBezug,
+        _ => Versandstand::Fehlt,
+    }
+}
+
+/// Entzieht die Freigabe; ein fehlender Vermerk ist schon keine. `false`: kein solches Gespräch.
+fn app_bezug_in(conn: &Connection, id: &str) -> Result<bool> {
+    let ext: Option<Option<String>> = conn
+        .query_row(
+            "SELECT ext FROM conversations WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(ext) = ext else { return Ok(false) };
+    if versandstand(ext.as_deref()) == Versandstand::Frei {
+        conn.execute(
+            "UPDATE conversations SET ext = ?1 WHERE id = ?2",
+            params![versandvermerk("app_bezug"), id],
+        )?;
+    }
+    Ok(true)
+}
+
 fn opt_from_json<T: DeserializeOwned>(text: Option<String>) -> Result<Option<T>> {
     text.as_deref().map(from_json).transpose()
 }
@@ -885,6 +938,8 @@ impl ConversationStore {
             Some(t) => clean_title(t)?,
         };
         let now = now_ts();
+        // Nur hier entsteht eine Freigabe: beim Anlegen, ohne Projekt.
+        let ext = project_id.is_none().then(|| versandvermerk("frei"));
         let conversation = Conversation {
             schema_version: SCHEMA_VERSION.to_string(),
             id: new_id("conv"),
@@ -924,7 +979,7 @@ impl ConversationStore {
             context: Vec::new(),
             pinned: false,
             archived: false,
-            ext: None,
+            ext: opt_from_json(ext.clone())?,
         };
         let conn = self.lock();
         conn.execute(
@@ -946,7 +1001,7 @@ impl ConversationStore {
                 to_json(&conversation.context)?,
                 conversation.pinned as i64,
                 conversation.archived as i64,
-                opt_to_json(&conversation.ext)?,
+                ext,
             ],
         )?;
         Ok(conversation)
@@ -1015,6 +1070,43 @@ impl ConversationStore {
             bereiche.push((row.get(0)?, from_json(&scope)?));
         }
         Ok(bereiche)
+    }
+
+    /// Versandbereich und Freigabevermerk eines Gesprächs; `None`, wenn es das Gespräch nicht gibt.
+    pub(crate) fn versandbereich(
+        &self,
+        id: &str,
+    ) -> Result<Option<(ConversationScope, Versandstand)>> {
+        let conn = self.lock();
+        let roh: Option<(String, Option<String>)> = conn
+            .query_row(
+                "SELECT scope, ext FROM conversations WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        roh.map(|(scope, ext)| Ok((from_json(&scope)?, versandstand(ext.as_deref()))))
+            .transpose()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn vermerk_fuer_test(&self, id: &str, ext: Option<&str>) {
+        self.lock()
+            .execute(
+                "UPDATE conversations SET ext = ?1 WHERE id = ?2",
+                params![ext, id],
+            )
+            .unwrap();
+    }
+
+    /// Dem Gespräch wurden App-Inhalte gegeben. Der Vermerk ist endgültig.
+    pub(crate) fn app_bezug_setzen(&self, id: &str) -> Result<()> {
+        let conn = self.lock();
+        if app_bezug_in(&conn, id)? {
+            Ok(())
+        } else {
+            bail!("Das Gespräch gibt es nicht (mehr).")
+        }
     }
 
     pub fn project_binding(&self, id: &str) -> Result<ProjectBinding> {
@@ -1167,6 +1259,9 @@ impl ConversationStore {
             "UPDATE conversations SET updated_at = ?1 WHERE id = ?2",
             params![now, conversation_id],
         )?;
+        if !stored.attachments.is_empty() || stored.untrusted == Some(true) {
+            app_bezug_in(&tx, conversation_id)?;
+        }
         tx.commit()?;
         Ok(stored)
     }

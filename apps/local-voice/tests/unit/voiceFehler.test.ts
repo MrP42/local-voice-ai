@@ -6,6 +6,8 @@ test("Turnfehler bleiben als inhaltsfreie Hinweise sichtbar", () => {
   for (const code of [
     "cli_missing", "cli_login", "cli_limit", "zeitueberschreitung",
     "tor_verworfen", "schutz_gesperrt", "nur_lokal", "einstufung",
+    "schutz_herkunft", "schutz_lesefehler", "schutz_zeit",
+    "schutz_altbestand", "schutz_app_bezug", "schutz_anweisung",
     "anbieter_fehlt", "netz", "http_status=407", "unbekannt",
   ]) {
     const h = hinweisAusFehler(`voiceCall.fehler.${code}`);
@@ -22,7 +24,9 @@ test("Jeder Fehler hat eine konkrete Aktion, Abbruch keinen Hinweis", () => {
     ["cli_missing", "einrichten"], ["cli_login", "anmelden"],
     ["cli_limit", "erneut"], ["zeitueberschreitung", "erneut"],
     ["tor_verworfen", "erneut"], ["schutz_gesperrt", "modell"],
-    ["nur_lokal", "modell"], ["einstufung", "modell"],
+    ["schutz_herkunft", "modell"], ["schutz_altbestand", "neu"],
+    ["schutz_app_bezug", "neu"], ["schutz_anweisung", "modell"], ["schutz_lesefehler", "erneut"],
+    ["schutz_zeit", "erneut"], ["nur_lokal", "modell"], ["einstufung", "modell"],
     ["anbieter_fehlt", "modell"], ["netz", "erneut"],
     ["http_status=407", "erneut"], ["unbekannt", "erneut"],
   ]) {

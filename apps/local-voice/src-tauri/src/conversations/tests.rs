@@ -648,3 +648,38 @@ fn list_traegt_projekt_kennung_nur_als_text() {
         .iter()
         .all(|c| c.project_id.is_none()));
 }
+
+/// Der Freigabevermerk entsteht nur beim Anlegen ohne Projekt und kommt nie zurück (lva#1414).
+#[test]
+fn freigabevermerk_nur_ohne_projekt_und_endgueltig_entzogen() {
+    let dir = tempfile::tempdir().unwrap();
+    let pfad = dir.path().join("gespraeche.db");
+    let s = ConversationStore::open(&pfad).unwrap();
+    let stand = |s: &ConversationStore, id: &str| s.versandbereich(id).unwrap().unwrap().1;
+    let frei = s.create(None).unwrap();
+    assert_eq!(stand(&s, &frei.id), Versandstand::Frei);
+    assert_eq!(s.get(&frei.id).unwrap().conversation, frei);
+    let projekt = s.create_in_project(None, "projekt_x").unwrap().id;
+    assert_eq!(stand(&s, &projekt), Versandstand::Fehlt);
+
+    // Der Zusatz eines Beitrags gibt nichts frei, ein Anhang entzieht die Freigabe.
+    let mut beitrag = entry("user", "Siehe Datei");
+    beitrag.attachments = vec![ConversationAttachment {
+        id: "att-1".to_string(),
+        name: "notiz.txt".to_string(),
+        mime: "text/plain".to_string(),
+        size_bytes: None,
+        reference: None,
+    }];
+    s.append_entry(&frei.id, beitrag).unwrap();
+    assert_eq!(stand(&s, &frei.id), Versandstand::AppBezug);
+    s.append_entry(&frei.id, entry("user", "Weiter")).unwrap();
+    s.update(&frei.id, Some("Neu".into()), Some(true), Some(true))
+        .unwrap();
+    drop(s);
+    let s = ConversationStore::open(&pfad).unwrap();
+    assert_eq!(stand(&s, &frei.id), Versandstand::AppBezug);
+    s.app_bezug_setzen(&projekt).unwrap();
+    assert_eq!(stand(&s, &projekt), Versandstand::Fehlt);
+    assert!(s.app_bezug_setzen("gibt_es_nicht").is_err());
+}
