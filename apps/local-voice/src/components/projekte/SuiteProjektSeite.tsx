@@ -130,6 +130,9 @@ export const SuiteProjektSeite: React.FC<Props> = ({
   }, [laden]);
   useProjekteMeldung("projekte", () => void laden());
 
+  // Eine offene Löschfrage gilt nur für das Projekt, zu dem sie gestellt wurde.
+  useEffect(() => setLoeschen(false), [ordner.projektId]);
+
   useEffect(() => {
     commands
       .libraryList()
@@ -233,10 +236,20 @@ export const SuiteProjektSeite: React.FC<Props> = ({
       meldeProjekte("projekte");
     });
 
-  const geloescht = async (r: LoeschErgebnis) => {
-    toast.success(
-      t("projekte.seite.geloescht", { count: r.recherchenGeloescht }),
-    );
+  const geloescht = async (
+    r: LoeschErgebnis,
+    titel: string,
+    aktuell: boolean,
+  ) => {
+    const text = t("projekte.seite.geloescht", {
+      count: r.recherchenGeloescht,
+    });
+    if (!aktuell) {
+      // Inzwischen ist ein anderes Projekt offen: Titel nennen, dessen Ansicht nicht anfassen.
+      toast.success(titel, { description: text });
+      return aenderung();
+    }
+    toast.success(text);
     setErgebnis(undefined);
     setRechercheId(null);
     setVorlese("");
@@ -577,7 +590,17 @@ export const SuiteProjektSeite: React.FC<Props> = ({
         open={loeschen}
         onClose={() => setLoeschen(false)}
         onGeloescht={geloescht}
-        onFehler={(e) => setFehler(fehlerText(e, t))}
+        onFehler={(e, titel, aktuell) =>
+          aktuell
+            ? setFehler(fehlerText(e, t))
+            : toast.error(titel, {
+                description: String(e).includes(
+                  "ablage.projektordner_geaendert",
+                )
+                  ? t("ablage.fehler.projektordner_geaendert")
+                  : fehlerText(e, t),
+              })
+        }
       />
     </section>
   );

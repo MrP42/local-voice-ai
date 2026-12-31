@@ -16,8 +16,13 @@ interface Props {
   suite: SuiteProjekt | null;
   open: boolean;
   onClose: () => void;
-  onGeloescht: (r: LoeschErgebnis) => Promise<void>;
-  onFehler: (e: unknown) => void;
+  /** `aktuell` ist falsch, wenn inzwischen ein anderes Projekt offen ist: dann nur noch Rückmeldung geben. */
+  onGeloescht: (
+    r: LoeschErgebnis,
+    titel: string,
+    aktuell: boolean,
+  ) => Promise<void>;
+  onFehler: (e: unknown, titel: string, aktuell: boolean) => void;
 }
 
 /**
@@ -41,6 +46,8 @@ export const ProjektLoeschenDialog: React.FC<Props> = ({
   const gesperrt = useRef(false);
   // Antworten einer früheren Anfrage (geschlossen, anderes Projekt, neu geladen) zählen nicht.
   const anfrage = useRef(0);
+  // Eine Sitzung ist ein geöffneter Dialog zu genau einem Projekt. Löschantworten wirken nur in ihrer eigenen.
+  const sitzung = useRef(0);
 
   const projektId = suite?.id ?? null;
   const mitOrdner = !!suite && kenntProjektordner(suite);
@@ -60,9 +67,12 @@ export const ProjektLoeschenDialog: React.FC<Props> = ({
 
   useEffect(() => {
     setGeaendert(false);
+    gesperrt.current = false;
+    setLaeuft(false);
     if (open && projektId && mitOrdner) void laden(projektId);
     return () => {
       anfrage.current += 1;
+      sitzung.current += 1;
     };
   }, [open, projektId, mitOrdner, laden]);
 
@@ -75,30 +85,41 @@ export const ProjektLoeschenDialog: React.FC<Props> = ({
 
   const loeschen = async () => {
     if (!suite || gesperrt.current || (mitOrdner && !bereit)) return;
+    const { id, title } = suite;
+    const nr = sitzung.current;
+    const aktuell = () => nr === sitzung.current;
     gesperrt.current = true;
     setLaeuft(true);
     try {
       const r = bereit
         ? await projektLoeschenMitOrdner(
-            suite.id,
+            id,
             // Ein nachweislich leerer Ordner geht ohne Frage in den Papierkorb.
             frage ? verbleib : "papierkorb",
             bereit.stand,
           )
-        : auspacken(await commands.projektLoeschen(suite.id));
-      onClose();
-      await onGeloescht(r);
+        : auspacken(await commands.projektLoeschen(id));
+      const hier = aktuell();
+      if (hier) onClose();
+      await onGeloescht(r, title, hier);
     } catch (e) {
-      if (bereit && String(e).includes("ablage.projektordner_geaendert")) {
+      if (!aktuell()) {
+        onFehler(e, title, false);
+      } else if (
+        bereit &&
+        String(e).includes("ablage.projektordner_geaendert")
+      ) {
         setGeaendert(true);
-        await laden(suite.id);
+        await laden(id);
       } else {
         if (mitOrdner) onClose();
-        onFehler(e);
+        onFehler(e, title, true);
       }
     } finally {
-      gesperrt.current = false;
-      setLaeuft(false);
+      if (aktuell()) {
+        gesperrt.current = false;
+        setLaeuft(false);
+      }
     }
   };
 
