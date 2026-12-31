@@ -1821,7 +1821,7 @@ mod chat_ueber_das_abo {
     use crate::conversations::{anhaengen, frei_anlegen, loeschen, store::ConversationStore};
     use crate::managers::tts::providers::test_http::{FakeServer, Reply};
     use crate::projekte::versandschutz::{testprofil, Nachweis, TESTBESTAND};
-    use crate::voice_call::freigabe::{app_bezug_merken, aus_speicher, tests as chat};
+    use crate::voice_call::freigabe::{app_bezug_merken, aus_speicher, je_sprecher, tests as chat};
     use crate::voice_call::VoiceCallMessage;
     use std::sync::Arc;
 
@@ -1958,7 +1958,7 @@ mod chat_ueber_das_abo {
                         for weg in WEGE {
                             assert_eq!(
                                 e.senden(weg, nur_lokal.clone(), &sofort).await,
-                                Err(gesperrt(grund::ANWEISUNG))
+                                Err(gesperrt(grund::NUR_LOKAL))
                             );
                         }
                         assert_eq!(e.uebergeben().len(), vorher);
@@ -1991,6 +1991,109 @@ mod chat_ueber_das_abo {
                         e.senden(Weg::Cli, n, &zweiter).await.unwrap();
                     }
                 }
+            })
+            .await;
+    }
+
+    /// Ohne ein einziges Projekt bleibt der Sofort-Sprecher auf dem Gerät, auch über ein Ollama, das
+    /// weiterleitet. Danach geht die gewöhnliche Nachricht hinaus.
+    #[tokio::test]
+    async fn sofortsprecher_ohne_projekte_bleibt_lokal() {
+        let _wache = testhaken::wache();
+        let _pruefungen = regelwerk(None);
+        let e = Empfaenger::neu().await;
+        let (_dirs, dienst, store, data) = crate::projekte::tests_p4::leere_chatumgebung().await;
+        TESTBESTAND
+            .scope((dienst, data), async {
+                let id = neu(&store).await;
+                let sofort = [chat::sofort_anweisung("de"), frage("Erste Frage?")];
+                let ohne_kennung = je_sprecher(Nachweis::ohne(), true);
+                for weg in WEGE {
+                    for n in [
+                        pruefen(&store, &id, &sofort, true).await,
+                        ohne_kennung.clone(),
+                    ] {
+                        assert_eq!(
+                            e.senden(weg, n, &sofort).await,
+                            Err(gesperrt(grund::NUR_LOKAL)),
+                            "{weg:?}"
+                        );
+                    }
+                }
+                assert!(e.uebergeben().is_empty());
+                let eigene = [chat::grundtext(), frage("Erste Frage?")];
+                for (nr, weg) in WEGE.into_iter().enumerate() {
+                    let n = pruefen(&store, &id, &eigene, false).await;
+                    e.senden(weg, n, &eigene).await.unwrap();
+                    assert_eq!(e.uebergeben().len(), nr + 1);
+                }
+            })
+            .await;
+    }
+
+    /// Die Sperrliste ist beschädigt, eine eigene Rolle spricht mit dem lokalen Modell. Auch nach Reparatur,
+    /// Neustart und Wechsel zum Cloudmodell geht ihre Antwort nicht hinaus. Ist das Gespräch selbst nicht
+    /// lesbar, trägt es danach ebenfalls den Vermerk.
+    #[tokio::test]
+    async fn eigene_rolle_bei_unlesbarer_sicherung_bleibt_vermerkt() {
+        use crate::conversations::store::Versandstand;
+        let _wache = testhaken::wache();
+        let _pruefungen = regelwerk(None);
+        let e = Empfaenger::neu().await;
+        let ordner = tempfile::tempdir().unwrap();
+        let pfad = ordner.path().join("gespraeche.db");
+        let liste = ordner.path().join("gespraeche.versandsperren.json");
+        let store = ConversationStore::open(&pfad).unwrap();
+        let (_dirs, mut dienst, store, data) =
+            crate::projekte::tests_p4::chatumgebung_mit(store).await;
+        let rolle = [
+            chat::nachricht("system", "Eigene Rolle", false),
+            frage("Wer bist du?"),
+        ];
+        std::fs::write(&liste, "{").unwrap();
+        let id = neu(&store).await;
+        let unlesbar = neu(&store).await;
+        TESTBESTAND
+            .scope((dienst.clone(), data.clone()), async {
+                pruefen(&store, &id, &rolle, false).await;
+                // Ein Beitrag, den der Speicher nicht mehr lesen kann.
+                store
+                    .append_entry(&unlesbar, chat::eintrag("user", "Hallo?"))
+                    .unwrap();
+                store.beitraege_beschaedigen_fuer_test(&unlesbar, true);
+                pruefen(&store, &unlesbar, &rolle, false).await;
+                store.beitraege_beschaedigen_fuer_test(&unlesbar, false);
+            })
+            .await;
+        for id in [&id, &unlesbar] {
+            for (rolle, text) in [("user", "Wer bist du?"), ("assistant", "Eine Rolle.")] {
+                store.append_entry(id, chat::eintrag(rolle, text)).unwrap();
+            }
+        }
+
+        std::fs::remove_file(&liste).unwrap();
+        drop(store);
+        let store = Arc::new(ConversationStore::open(&pfad).unwrap());
+        Arc::get_mut(&mut dienst)
+            .unwrap()
+            .gespraeche_fuer_test(store.clone());
+        TESTBESTAND
+            .scope((dienst, data), async {
+                let danach = [
+                    chat::grundtext(),
+                    chat::nachricht("user", "Wer bist du?", false),
+                    chat::nachricht("assistant", "Eine Rolle.", false),
+                    frage("Und weiter?"),
+                ];
+                for id in [&id, &unlesbar] {
+                    let stand = store.versandbereich(id).unwrap().unwrap().1;
+                    assert_eq!(stand, Versandstand::Gesperrt { app_bezug: true });
+                    for weg in WEGE {
+                        let n = pruefen(&store, id, &danach, false).await;
+                        assert!(e.senden(weg, n, &danach).await.is_err());
+                    }
+                }
+                assert!(e.uebergeben().is_empty());
             })
             .await;
     }
@@ -2192,12 +2295,14 @@ mod chat_ueber_das_abo {
                 let id = neu(&store).await;
                 let vorher = pruefen(&store, &id, &eigene, false).await;
                 store.lesefehler_fuer_test(true);
-                // Der Speicher fällt vor der Zuordnung oder erst vor der Übergabe aus.
-                for n in [pruefen(&store, &id, &eigene, false).await, vorher] {
-                    let fehler = e.senden(Weg::Cli, n, &eigene).await.unwrap_err();
-                    assert_eq!(fehler, gesperrt(grund::LESEFEHLER));
-                    gruende.push(fehler);
+                // Fällt der Speicher vor der Zuordnung aus, antwortet auch kein lokales Modell.
+                for sofort in [false, true] {
+                    let n = aus_speicher(&store, &id, &eigene, false, sofort, &chat::keine).await;
+                    assert!(n.is_err());
                 }
+                let fehler = e.senden(Weg::Cli, vorher, &eigene).await.unwrap_err();
+                assert_eq!(fehler, gesperrt(grund::LESEFEHLER));
+                gruende.push(fehler);
                 store.lesefehler_fuer_test(false);
 
                 let alt = neu(&store).await;

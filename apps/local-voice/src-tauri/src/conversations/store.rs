@@ -480,6 +480,22 @@ fn versandvermerk(stand: &str) -> String {
         .to_string()
 }
 
+/// Derselbe Vermerk als dauerhafte Sperre; anderes im `ext` bleibt stehen.
+fn sperrvermerk(ext: Option<&str>, app_bezug: bool) -> String {
+    use serde_json::{json, Value};
+    let mut ext = ext
+        .and_then(|e| serde_json::from_str::<Value>(e).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    if !ext["local-voice-ai"].is_object() {
+        ext["local-voice-ai"] = json!({});
+    }
+    let warum = if app_bezug { "app_bezug" } else { "altbestand" };
+    ext["local-voice-ai"]["versand"] =
+        json!({"version": VERSAND_VERSION, "stand": "gesperrt", "grund": warum});
+    ext.to_string()
+}
+
 fn versandstand(ext: Option<&str>) -> Versandstand {
     let Some(ext) = ext else {
         return Versandstand::Fehlt;
@@ -496,14 +512,18 @@ fn versandstand(ext: Option<&str>) -> Versandstand {
     match (vermerk["version"].as_u64(), vermerk["stand"].as_str()) {
         (Some(VERSAND_VERSION), Some("frei")) => Versandstand::Frei,
         (Some(VERSAND_VERSION), Some("app_bezug")) => Versandstand::AppBezug,
+        (Some(VERSAND_VERSION), Some("gesperrt")) => Versandstand::Gesperrt {
+            app_bezug: vermerk["grund"] == "app_bezug",
+        },
         _ => Versandstand::Ungueltig,
     }
 }
 
 const SPERREN_VERSION: u64 = 1;
 
-/// Dauerhaft gesperrte Gesprächskennungen in einer eigenen Datei neben der Datenbank. Sie enthält nur
-/// Kennungen und überlebt den Verlust des Vermerks am Gespräch.
+/// Dauerhaft gesperrte Gesprächskennungen, zusätzlich zum Vermerk am Gespräch in einer eigenen Datei
+/// neben der Datenbank. Sie enthält nur Kennungen. Geht eine der beiden Sicherungen verloren, trägt die
+/// andere.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Sperrdatei {
@@ -1166,7 +1186,13 @@ impl ConversationStore {
             return Ok(None);
         };
         let mut stand = versandstand(ext.as_deref());
-        if self.sperren.lesen()?.contains(id) {
+        // Ist die Datei nicht lesbar, könnte jedes Gespräch darin stehen, das nicht nachweislich frei ist.
+        // Den Vermerk „frei“ gibt es nur beim Anlegen, und nichts setzt ihn später wieder.
+        let gesperrt = match self.sperren.lesen() {
+            Ok(gesperrt) => gesperrt.contains(id),
+            Err(_) => matches!(stand, Versandstand::AppBezug | Versandstand::Fehlt),
+        };
+        if gesperrt && !matches!(stand, Versandstand::Gesperrt { .. }) {
             stand = Versandstand::Gesperrt {
                 app_bezug: stand == Versandstand::AppBezug,
             };
@@ -1175,24 +1201,45 @@ impl ConversationStore {
     }
 
     /// Sperrt alle vorhandenen Gespräche ohne Projekt dauerhaft, die nicht frei sind. Aufzurufen, solange
-    /// es geschützten Bestand gibt und bevor er wegfallen kann. Ein Fehler heißt: Bestand nicht ändern.
-    pub(crate) fn unfreie_sperren(&self) -> Result<()> {
-        let conn = self.lock();
-        let mut gesperrt = self.sperren.lesen()?;
-        let vorher = gesperrt.len();
-        let mut stmt = conn.prepare("SELECT id, scope, ext FROM conversations")?;
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            let (scope, ext): (String, Option<String>) = (row.get(1)?, row.get(2)?);
-            let im_projekt = from_json::<NurBindung>(&scope).is_ok_and(|b| b.project_id.is_some());
-            if !im_projekt && versandstand(ext.as_deref()) != Versandstand::Frei {
-                gesperrt.insert(row.get(0)?);
+    /// es geschützten Bestand gibt und bevor er wegfallen kann. Zuerst am Gespräch, dann in der Datei:
+    /// `Ok(false)` heißt, nur der Vermerk am Gespräch steht. Außer bei `Ok(true)` den Bestand nicht ändern.
+    pub(crate) fn unfreie_sperren(&self) -> Result<bool> {
+        let mut conn = self.lock();
+        let (mut unfrei, mut vermerke) = (Vec::new(), Vec::new());
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare("SELECT id, scope, ext FROM conversations")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let (id, scope, ext): (String, String, Option<String>) =
+                    (row.get(0)?, row.get(1)?, row.get(2)?);
+                let im_projekt =
+                    from_json::<NurBindung>(&scope).is_ok_and(|b| b.project_id.is_some());
+                let stand = versandstand(ext.as_deref());
+                if im_projekt || stand == Versandstand::Frei {
+                    continue;
+                }
+                // Ein beschädigter Vermerk sperrt schon selbst und bleibt, wie er ist.
+                if matches!(stand, Versandstand::AppBezug | Versandstand::Fehlt) {
+                    let neu = sperrvermerk(ext.as_deref(), stand == Versandstand::AppBezug);
+                    vermerke.push((id.clone(), neu));
+                }
+                unfrei.push(id);
             }
         }
-        if gesperrt.len() == vorher {
-            return Ok(());
+        for (id, neu) in vermerke {
+            tx.execute(
+                "UPDATE conversations SET ext = ?1 WHERE id = ?2",
+                params![neu, id],
+            )?;
         }
-        self.sperren.schreiben(gesperrt)
+        tx.commit()?;
+        let Ok(mut gesperrt) = self.sperren.lesen() else {
+            return Ok(false);
+        };
+        let vorher = gesperrt.len();
+        gesperrt.extend(unfrei);
+        Ok(gesperrt.len() == vorher || self.sperren.schreiben(gesperrt).is_ok())
     }
 
     /// Macht die Gespräche unlesbar oder wieder lesbar.
@@ -1205,6 +1252,17 @@ impl ConversationStore {
         };
         self.lock()
             .execute_batch(&format!("ALTER TABLE {von} RENAME TO {nach}"))
+            .unwrap();
+    }
+
+    /// Macht die Beiträge eines Gesprächs unlesbar oder wieder lesbar.
+    #[cfg(test)]
+    pub(crate) fn beitraege_beschaedigen_fuer_test(&self, id: &str, an: bool) {
+        self.lock()
+            .execute(
+                "UPDATE conversation_entries SET attachments = ?1 WHERE conversation_id = ?2",
+                params![if an { "{" } else { "[]" }, id],
+            )
             .unwrap();
     }
 

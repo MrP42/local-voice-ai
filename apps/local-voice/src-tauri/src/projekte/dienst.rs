@@ -234,6 +234,8 @@ pub struct ProjektDienst {
     pub(super) versandbestand: tokio::sync::Mutex<Option<super::versandschutz::Bestand>>,
     pub(super) verz_index: tokio::sync::Mutex<Option<Arc<super::versandschutz::Buchindex>>>,
     pub(super) gespraeche: Option<Arc<crate::conversations::store::ConversationStore>>,
+    /// Der Gesprächsspeicher der App ging nicht auf: Seine Sperren lassen sich nicht sichern.
+    pub(super) gespraeche_fehlen: bool,
 }
 
 pub(super) fn proj_aus(p: &Projekt, anzahl: u32) -> SuiteProjekt {
@@ -282,7 +284,16 @@ impl ProjektDienst {
             versandbestand: tokio::sync::Mutex::new(None),
             verz_index: tokio::sync::Mutex::new(None),
             gespraeche: None,
+            gespraeche_fehlen: false,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn gespraeche_fuer_test(
+        &mut self,
+        store: Arc<crate::conversations::store::ConversationStore>,
+    ) {
+        self.gespraeche = Some(store);
     }
 
     /// Projektordner für Kontextauswahl und Projektdateien (lva#365 P4).

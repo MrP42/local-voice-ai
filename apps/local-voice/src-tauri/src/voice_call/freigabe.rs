@@ -566,9 +566,10 @@ pub(super) async fn nachweis(
     app_kontext: bool,
     sofort: bool,
 ) -> Result<Nachweis, String> {
-    let gesperrt = || super::diagnose::Code::SchutzGesperrt.fehler();
+    use super::diagnose::Code;
+    let gesperrt = || Code::SchutzGesperrt.fehler();
     let Some(id) = id else {
-        return Ok(Nachweis::ohne());
+        return Ok(je_sprecher(Nachweis::ohne(), sofort));
     };
     let store = app
         .try_state::<Arc<ConversationStore>>()
@@ -578,9 +579,10 @@ pub(super) async fn nachweis(
     let werkzeuge = || crate::commands::voice_tools::werkzeug_katalog(app);
     aus_speicher(&store, id, nachrichten, app_kontext, sofort, &werkzeuge)
         .await
-        .map_err(|_| gesperrt())
+        .map_err(|_| Code::SchutzLesefehler.fehler())
 }
 
+/// Ein Fehler heißt: Der Vermerk ließ sich nicht setzen, auch das lokale Modell antwortet nicht.
 pub(crate) async fn aus_speicher(
     store: &Arc<ConversationStore>,
     id: &str,
@@ -589,11 +591,21 @@ pub(crate) async fn aus_speicher(
     sofort: bool,
     werkzeuge: &(dyn Fn() -> Vec<VoiceToolInfo> + Sync),
 ) -> Result<Nachweis, String> {
-    let (nachweis, fremdtext) = Nachweis::gespraech(store, id, nachrichten, werkzeuge, sofort);
-    if app_kontext || fremdtext {
+    let (nachweis, vermerken) = Nachweis::gespraech(store, id, nachrichten, werkzeuge, sofort);
+    if app_kontext || vermerken {
         app_bezug_merken(store, id).await?;
     }
-    Ok(nachweis)
+    Ok(je_sprecher(nachweis, sofort))
+}
+
+/// Der Sofort-Sprecher bleibt immer auf dem Gerät, auch wenn sein Modell weiterleitet und es gar keine
+/// geschützten Inhalte gibt.
+pub(crate) fn je_sprecher(nachweis: Nachweis, sofort: bool) -> Nachweis {
+    if sofort {
+        Nachweis::geschuetzt()
+    } else {
+        nachweis
+    }
 }
 
 /// Vermerkt App-Inhalte dauerhaft am Gespräch. Ein Fehler heißt: nichts herausgeben.
@@ -601,15 +613,9 @@ pub(crate) async fn app_bezug_merken(
     store: &Arc<ConversationStore>,
     id: &str,
 ) -> Result<(), String> {
-    let (s, id) = (store.clone(), id.to_owned());
-    // Läuft gerade eine Übergabe, wartet der Vermerk auf ihr Ende; jede spätere sieht ihn.
-    let schutz = crate::projekte::versandschutz::schreiben().await;
-    let ergebnis = tauri::async_runtime::spawn_blocking(move || s.app_bezug_setzen(&id))
+    crate::projekte::versandschutz::freigabe_entziehen(store, id)
         .await
-        .map_err(|e| e.to_string())
-        .and_then(|r| r.map_err(|e| e.to_string()));
-    drop(schutz);
-    ergebnis
+        .map(drop)
 }
 
 #[cfg(test)]

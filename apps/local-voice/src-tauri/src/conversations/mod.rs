@@ -136,8 +136,10 @@ pub async fn conversation_delete(app: AppHandle, id: String) -> Result<(), Strin
 pub(crate) async fn loeschen(store: Arc<ConversationStore>, id: String) -> Result<bool, String> {
     let _schutz = crate::projekte::versandschutz::schreiben().await;
     tauri::async_runtime::spawn_blocking(move || {
-        if crate::projekte::versandschutz::gespraech_geschuetzt(&store, &id) {
-            store.unfreie_sperren()?;
+        if crate::projekte::versandschutz::gespraech_geschuetzt(&store, &id)
+            && !store.unfreie_sperren()?
+        {
+            anyhow::bail!("Die Gesprächssperren ließen sich nicht sichern.");
         }
         // Der Grabstein eines Projektgesprächs steht vor dem Löschen (`gespraech_loeschen`).
         crate::voice_call::projekt::gespraech_loeschen(&store, &id)
@@ -148,14 +150,16 @@ pub(crate) async fn loeschen(store: Arc<ConversationStore>, id: String) -> Resul
 }
 
 /// Hängt einen Beitrag an. Entzieht er dem Gespräch die Freigabe (Anhang, fremder Text), wartet er auf
-/// eine laufende Übergabe; ein gewöhnlicher Beitrag nicht.
+/// eine laufende Übergabe und sperrt das Gespräch neben geschütztem Bestand gleich dauerhaft; ein
+/// gewöhnlicher Beitrag nicht.
 pub(crate) async fn anhaengen(
     store: Arc<ConversationStore>,
     conversation_id: String,
     entry: NewEntry,
 ) -> Result<ConversationEntry, String> {
     let _schutz = if entry.entzieht_freigabe() {
-        Some(crate::projekte::versandschutz::schreiben().await)
+        let entzogen = crate::projekte::versandschutz::freigabe_entziehen(&store, &conversation_id);
+        Some(entzogen.await?)
     } else {
         None
     };

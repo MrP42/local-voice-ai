@@ -698,6 +698,10 @@ fn freigabevermerk_nur_ohne_projekt_und_endgueltig_entzogen() {
             Some("{\"local-voice-ai\":{\"versand\":{\"version\":1,\"stand\":\"offen\"}}}"),
             Versandstand::Ungueltig,
         ),
+        (
+            Some("{\"local-voice-ai\":{\"versand\":{\"version\":1,\"stand\":\"gesperrt\"}}}"),
+            Versandstand::Gesperrt { app_bezug: false },
+        ),
     ] {
         s.vermerk_fuer_test(&c, ext);
         assert_eq!(stand(&s, &c), soll, "{ext:?}");
@@ -705,20 +709,23 @@ fn freigabevermerk_nur_ohne_projekt_und_endgueltig_entzogen() {
     assert!(s.app_bezug_setzen("gibt_es_nicht").is_err());
 }
 
-/// Die Sperrliste steht neben der Datenbank, enthält nur Kennungen und überlebt Vermerk und Neustart.
+/// Die Sperre steht am Gespräch und in einer Liste neben der Datenbank, die nur Kennungen enthält. Jede der
+/// beiden trägt allein, auch nach einem Neustart.
 #[test]
-fn sperrliste_ueberlebt_neustart_und_ist_beschaedigt_ein_fehler() {
+fn sperre_ueberlebt_neustart_verlust_und_beschaedigung_der_liste() {
     let dir = tempfile::tempdir().unwrap();
     let pfad = dir.path().join("gespraeche.db");
     let liste = dir.path().join("gespraeche.versandsperren.json");
     let s = ConversationStore::open(&pfad).unwrap();
     let frei = s.create(None).unwrap().id;
-    s.unfreie_sperren().unwrap();
+    assert!(s.unfreie_sperren().unwrap());
     assert!(!liste.exists());
     let alt = s.create(Some("GEHEIMER TITEL".into())).unwrap().id;
     s.vermerk_fuer_test(&alt, None);
+    let app = s.create(None).unwrap().id;
+    s.app_bezug_setzen(&app).unwrap();
     let projekt = s.create_in_project(None, "projekt_x").unwrap().id;
-    s.unfreie_sperren().unwrap();
+    assert!(s.unfreie_sperren().unwrap());
     let roh = std::fs::read_to_string(&liste).unwrap();
     assert!(roh.contains(&alt) && !roh.contains("GEHEIM"));
     assert!(!roh.contains(&frei) && !roh.contains(&projekt));
@@ -737,10 +744,29 @@ fn sperrliste_ueberlebt_neustart_und_ist_beschaedigt_ein_fehler() {
     );
     assert_eq!(stand(&frei).unwrap(), Versandstand::Frei);
 
+    // Ohne Liste trägt der Vermerk am Gespräch.
+    std::fs::remove_file(&liste).unwrap();
+    assert_eq!(
+        stand(&app).unwrap(),
+        Versandstand::Gesperrt { app_bezug: true }
+    );
+    // Beschädigt: Nur nachweislich freie Gespräche bleiben frei, auch neue. Am Gespräch lässt sich weiter
+    // sperren, die Liste bleibt, wie sie ist, und die Sicherung gilt als unvollständig.
     for kaputt in ["{", "{\"version\":2,\"gesperrt\":[]}"] {
         std::fs::write(&liste, kaputt).unwrap();
-        assert!(stand(&frei).is_err());
-        assert!(s.unfreie_sperren().is_err());
+        let neu = s.create(None).unwrap().id;
+        for id in [&frei, &neu] {
+            assert_eq!(stand(id).unwrap(), Versandstand::Frei);
+        }
+        let [fehlt, bezug] = [(); 2].map(|_| s.create(None).unwrap().id);
+        s.vermerk_fuer_test(&fehlt, None);
+        s.app_bezug_setzen(&bezug).unwrap();
+        for _ in 0..2 {
+            for (id, app_bezug) in [(&app, true), (&bezug, true), (&fehlt, false)] {
+                assert_eq!(stand(id).unwrap(), Versandstand::Gesperrt { app_bezug });
+            }
+            assert!(!s.unfreie_sperren().unwrap());
+        }
         assert_eq!(std::fs::read_to_string(&liste).unwrap(), kaputt);
     }
 }

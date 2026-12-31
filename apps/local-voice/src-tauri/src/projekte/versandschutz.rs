@@ -447,7 +447,7 @@ impl ProjektDienst {
             *raum = (*raum).max(klasse);
             k.befuellt.insert(projekt);
         }
-        if self.gespraeche.is_none() && APP.get().is_some() {
+        if self.gespraeche.is_none() && (self.gespraeche_fehlen || APP.get().is_some()) {
             return None;
         }
         if let Some(store) = &self.gespraeche {
@@ -479,17 +479,38 @@ impl ProjektDienst {
         &self,
     ) -> Result<RwLockWriteGuard<'static, ()>, super::Fehler> {
         let guard = schreiben().await;
-        let Some(store) = self.gespraeche.clone() else {
+        if self.gespraeche.is_none() && !self.gespraeche_fehlen {
             return Ok(guard);
-        };
-        if self.bestand_geschuetzt().await {
-            tokio::task::spawn_blocking(move || store.unfreie_sperren())
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|r| r.map_err(|e| e.to_string()))
-                .map_err(|e| super::Fehler::neu("projekte.storage", e))?;
+        }
+        if self.bestand_geschuetzt().await && !self.sperren_sichern().await.unwrap_or(false) {
+            return Err(super::Fehler::neu(
+                "projekte.storage",
+                "Die Gesprächssperren ließen sich nicht sichern. Es wurde nichts geändert.",
+            ));
         }
         Ok(guard)
+    }
+
+    /// Wie [`ConversationStore::unfreie_sperren`]; ohne Gesprächsspeicher ist nichts gesichert.
+    ///
+    /// [`ConversationStore::unfreie_sperren`]: crate::conversations::store::ConversationStore::unfreie_sperren
+    async fn sperren_sichern(&self) -> Result<bool, String> {
+        let store = self.gespraeche.clone().ok_or_else(String::new)?;
+        tokio::task::spawn_blocking(move || store.unfreie_sperren())
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())
+    }
+
+    /// Beim Öffnen: Die Klasse eines Projekts kann später außerhalb dieser App sinken, ohne dass davor noch
+    /// etwas geprüft oder geändert wurde.
+    pub(super) async fn sperren_beim_start(&self) {
+        if self.gespraeche.is_some()
+            && self.bestand_geschuetzt().await
+            && !self.sperren_sichern().await.unwrap_or(false)
+        {
+            log::warn!("Die Gesprächssperren ließen sich beim Start nicht sichern.");
+        }
     }
 
     /// Wie `geschuetzt()` auf dem Bestand des Versands, ohne Buchindex: Er gibt nur Klassen weiter, die es
@@ -525,7 +546,8 @@ impl ProjektDienst {
             return Some(grund::UNBESTIMMT);
         };
         // Die Klasse eines Projekts kann auch außerhalb dieser App sinken. Deshalb sichert jede Prüfung
-        // neben geschütztem Bestand die Sperren, nicht erst die nächste eigene Änderung.
+        // neben geschütztem Bestand die Sperren, nicht erst die nächste eigene Änderung. Der Vermerk am
+        // Gespräch genügt hier; ohne ihn geht nichts hinaus.
         if geschuetzt && store.unfreie_sperren().is_err() {
             return Some(grund::LESEFEHLER);
         }
@@ -644,6 +666,75 @@ fn klasse_geschuetzt(scope: &crate::conversations::store::ConversationScope) -> 
     klasse_aus_text(&scope.data_class).is_none_or(|k| {
         klasse_wirksam(k, Klasse::Public, scope.special_category) > Klasse::Internal
     })
+}
+
+/// Entzieht einem Gespräch die Freigabe, bevor es App-Inhalte bekommt. Eine laufende Übergabe endet
+/// zuerst, jede spätere sieht den Vermerk. Neben geschütztem Bestand gilt er sofort als dauerhafte
+/// Sperre: Der Bestand kann wegfallen, ohne dass davor noch etwas geprüft wird. Der Vermerk am Gespräch
+/// genügt; ein Fehler heißt, dass auch er nicht steht. Die Schreibsperre gehört danach dem Aufrufer.
+pub(crate) async fn freigabe_entziehen(
+    store: &Arc<crate::conversations::store::ConversationStore>,
+    id: &str,
+) -> Result<RwLockWriteGuard<'static, ()>, String> {
+    // Vor der Sperre: Das erste Öffnen der Dienste darf nicht auf sie warten.
+    let lage = Bestandslage::holen().await;
+    let guard = schreiben().await;
+    let (s, id) = (store.clone(), id.to_owned());
+    let geschuetzt = lage.geschuetzt().await;
+    tauri::async_runtime::spawn_blocking(move || {
+        s.app_bezug_setzen(&id)?;
+        if geschuetzt {
+            s.unfreie_sperren()?;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    Ok(guard)
+}
+
+/// Der Projektbestand, wie ihn auch der Versand prüft.
+enum Bestandslage {
+    Dienst(Arc<ProjektDienst>),
+    /// Nicht erreichbar: gilt als geschützt.
+    Unbekannt,
+    /// Test ohne Projektbestand.
+    #[cfg(test)]
+    Ohne,
+}
+
+impl Bestandslage {
+    async fn holen() -> Self {
+        #[cfg(test)]
+        if let Ok((dienst, _)) = TESTBESTAND.try_with(Clone::clone) {
+            return Self::Dienst(dienst);
+        }
+        #[cfg(test)]
+        if APP.get().is_none() {
+            return Self::Ohne;
+        }
+        let Some(z) = APP
+            .get()
+            .and_then(Option::as_ref)
+            .and_then(|app| app.try_state::<ProjekteZustand>())
+        else {
+            return Self::Unbekannt;
+        };
+        match z.dienste().await {
+            Ok(d) => Self::Dienst(d.projekte.clone()),
+            Err(_) => Self::Unbekannt,
+        }
+    }
+
+    async fn geschuetzt(&self) -> bool {
+        match self {
+            Self::Dienst(d) => d.bestand_geschuetzt().await,
+            Self::Unbekannt => true,
+            #[cfg(test)]
+            Self::Ohne => false,
+        }
+    }
 }
 
 /// Zählt das Gespräch selbst zum geschützten Bestand? Unlesbar gilt als geschützt.
@@ -922,7 +1013,8 @@ impl Nachweis {
         Self(Herkunft::Stimme(Arc::new(pruefung.clone())))
     }
 
-    /// Der zweite Wert meldet Text, den die Person nicht selbst eingegeben hat.
+    /// Der zweite Wert verlangt den App-Vermerk vor jeder Antwort: Die Nachrichten enthalten Text, den die
+    /// Person nicht selbst eingegeben hat, oder ihre Herkunft ließ sich nicht prüfen.
     pub(crate) fn gespraech(
         store: &crate::conversations::store::ConversationStore,
         id: &str,
@@ -935,7 +1027,7 @@ impl Nachweis {
             Ok(Some(bereich)) => bereich,
             // Eine Kennung aus dem Fenster allein belegt nichts.
             Ok(None) => return (Self::ohne(), false),
-            Err(_) => return (Self(Herkunft::Geschuetzt(grund::LESEFEHLER)), false),
+            Err(_) => return (Self(Herkunft::Geschuetzt(grund::LESEFEHLER)), true),
         };
         if !bereich_frei(&scope) {
             return (Self::geschuetzt(), false);
@@ -948,7 +1040,7 @@ impl Nachweis {
                 }
                 _ => grund::LESEFEHLER,
             };
-            return (Self(Herkunft::Geschuetzt(warum)), false);
+            return (Self(Herkunft::Geschuetzt(warum)), true);
         };
         let belegt =
             crate::voice_call::freigabe::belegt(&gespraech, nachrichten, werkzeuge, sofort);
