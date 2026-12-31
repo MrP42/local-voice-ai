@@ -21,11 +21,11 @@ const bild = async (page: Page, name: string) => {
   await page.screenshot({ path: join(dir, `${name}.png`) });
 };
 
-async function vorlesen(page: Page) {
+async function vorlesen(page: Page, zeitS2?: number) {
   await installLiveMock(page);
   await installProjekteKontextMock(page);
   await page.addInitScript(
-    ([text, thema]) => {
+    ([text, thema, zeitS2]) => {
       const w = window as any;
       w.__settings.theme = thema;
       const now = Date.now();
@@ -41,7 +41,8 @@ async function vorlesen(page: Page) {
         id: `s${i + 1}`,
         title,
         preview: text,
-        modified_ms: now - i * 1.6 * 86_400_000 - 1000,
+        modified_ms:
+          i === 1 && zeitS2 ? zeitS2 : now - i * 1.6 * 86_400_000 - 1000,
       }));
       const wrap = () => {
         const inner = w.__TAURI_INTERNALS__?.invoke;
@@ -58,7 +59,7 @@ async function vorlesen(page: Page) {
         localStorage.setItem("lva.ui.tts.activePage", "s1");
       }
     },
-    [LANG, THEMA],
+    [LANG, THEMA, zeitS2] as const,
   );
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
@@ -76,6 +77,20 @@ const stufe = async (page: Page, name: string) => {
     .getByRole("menuitemcheckbox", { name: new RegExp(`^${name}`) })
     .click();
 };
+
+test("Vorlesen: ein unmöglicher Zeitstempel blendet nur das Datum aus", async ({
+  page,
+}) => {
+  await vorlesen(page, 9e15);
+  const zeile = page.locator('[data-page-row="s2"]');
+  await expect(zeile).toContainText("Rundschreiben Posteingang");
+  await expect(zeile.locator("time")).toHaveCount(0);
+  await expect(page.locator('[data-page-row="s1"] time')).toBeVisible();
+  for (const name of ["Standard", "Detailliert"]) {
+    await stufe(page, name);
+    await expect(zeile.getByTestId("page-preview")).toHaveText(LANG);
+  }
+});
 
 test("Vorlesen: beginnt kompakt, die drei Stufen zeigen mehr, der Stand bleibt", async ({
   page,

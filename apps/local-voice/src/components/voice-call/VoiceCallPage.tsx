@@ -616,7 +616,9 @@ export const VoiceCallPage: React.FC = () => {
             <aside
               id={historyId}
               onKeyDown={(e) => {
-                if (e.key === "Escape") setOverlayOpen(false);
+                // Ein offenes Menü in der Schublade nimmt Escape für sich.
+                if (e.key === "Escape" && !e.defaultPrevented)
+                  setOverlayOpen(false);
               }}
               className="absolute inset-y-0 start-0 z-30 flex w-[min(300px,85%)] flex-col border-e border-mid-gray/20 bg-background shadow-2xl"
             >

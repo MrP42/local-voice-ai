@@ -4,7 +4,7 @@ import { ChevronRight, FolderOpen, MessageSquare, Plus } from "lucide-react";
 import { commands, type ConversationSummary } from "@/bindings";
 import { auspacken, fehlerText } from "@/lib/projekte";
 import { meldeProjekte, oeffneProjekt } from "@/lib/projekteBus";
-import { kurzDatum } from "@/lib/kurzDatum";
+import { gueltigeZeit, kurzDatum } from "@/lib/kurzDatum";
 import type { Darstellung } from "@/hooks/useLeistenDarstellung";
 import { useProjektRaum } from "@/lib/projektRaum";
 import { anzahlVon, useProjekteStand } from "../projekte/useProjekte";
@@ -210,16 +210,18 @@ export const ProjektRaeume: React.FC<{
                             </span>
                           )}
                         </span>
-                        <time
-                          dateTime={g.updated_at}
-                          className="shrink-0 text-xs text-text-muted"
-                        >
-                          {kurzDatum(
-                            Date.parse(g.updated_at),
-                            Date.now(),
-                            i18n.language,
-                          )}
-                        </time>
+                        {gueltigeZeit(Date.parse(g.updated_at)) && (
+                          <time
+                            dateTime={g.updated_at}
+                            className="shrink-0 text-xs text-text-muted"
+                          >
+                            {kurzDatum(
+                              Date.parse(g.updated_at),
+                              Date.now(),
+                              i18n.language,
+                            )}
+                          </time>
+                        )}
                       </button>
                     </li>
                   ))}

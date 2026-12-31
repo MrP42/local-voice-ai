@@ -18,7 +18,7 @@ import { useContextMenu, type ContextMenuItem } from "../../ui/ContextMenu";
 import { createPortal } from "react-dom";
 import { useHelpDockSlot } from "../../shell/PageHeaderSlot";
 import { splitFileNameTail } from "@/lib/utils/exportName";
-import { kurzDatum } from "@/lib/kurzDatum";
+import { gueltigeZeit, kurzDatum } from "@/lib/kurzDatum";
 import { useLeistenDarstellung } from "@/hooks/useLeistenDarstellung";
 import { DarstellungsMenue } from "../../leiste/DarstellungsMenue";
 import { HelpPanel } from "../../help/HelpPanel";
@@ -387,7 +387,7 @@ export const PagesSidebar: React.FC<{
                       {langOf.get(page.id)}
                     </span>
                   )}
-                  {darstellung === "kompakt" && (page.modified_ms ?? 0) > 0 && (
+                  {darstellung === "kompakt" && gueltigeZeit(page.modified_ms) && (
                     <time
                       dateTime={new Date(page.modified_ms ?? 0).toISOString()}
                       title={relativeTime(page.modified_ms ?? 0, i18n.language)}
@@ -415,12 +415,12 @@ export const PagesSidebar: React.FC<{
                     className={`text-xs text-text/60 ${darstellung === "standard" ? "block truncate" : "line-clamp-3"}`}
                   >
                     {darstellung === "standard" &&
-                      (page.modified_ms ?? 0) > 0 &&
+                      gueltigeZeit(page.modified_ms) &&
                       `${relativeTime(page.modified_ms ?? 0, i18n.language)} · `}
                     {page.preview || t("tts.pages.emptyPreview")}
                   </span>
                 )}
-                {darstellung === "detailliert" && (page.modified_ms ?? 0) > 0 && (
+                {darstellung === "detailliert" && gueltigeZeit(page.modified_ms) && (
                   <span className="block text-xs text-text/60">
                     {relativeTime(page.modified_ms ?? 0, i18n.language)}
                   </span>

@@ -1495,6 +1495,22 @@ test.describe("Sprachgespraech", () => {
     }
   });
 
+  test("Schmal: Escape schließt nur das Darstellungsmenü, dann die Schublade (lva#1419)", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openPage(page);
+    await historyToggle(page).click();
+    const knopf = page.getByTestId("darstellung-menue");
+    await knopf.click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(knopf).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(knopf).toHaveCount(0);
+  });
+
   test("Verlaufsspalte lässt sich einklappen, die Wahl bleibt", async ({
     page,
   }) => {
