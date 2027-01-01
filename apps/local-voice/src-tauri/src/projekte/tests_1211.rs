@@ -343,8 +343,8 @@ fn angleich_bereinigt_nicht_allgemein() {
     let rest = &q[start..];
     let rumpf = &rest[..rest.find("\n    }\n").unwrap()];
     assert!(!rumpf.contains("abgleich_ohne_sperre"));
-    assert!(!rumpf.contains("sync_ohne_sperre(&id, true)"));
-    assert!(rumpf.contains("sync_ohne_sperre(&id, false)"));
+    assert!(!rumpf.contains("sync_ohne_sperre(&dokumente, &id, true)"));
+    assert!(rumpf.contains("sync_ohne_sperre(&dokumente, &id, false)"));
 }
 
 /// Ein Verweis auf ein unbekanntes Projekt (etwa nach abgebrochenem Löschen) bleibt offen: nichts wird

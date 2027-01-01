@@ -98,7 +98,7 @@ export const ProjektLoeschenDialog: React.FC<Props> = ({
             frage ? verbleib : "papierkorb",
             bereit.stand,
           )
-        : auspacken(await commands.projektLoeschen(id));
+        : auspacken(await commands.projektLoeschen(id, null, null));
       const hier = aktuell();
       if (hier) onClose();
       await onGeloescht(r, title, hier);

@@ -498,6 +498,7 @@ pub fn auszuege_mit(
         // Blieben nach der Feinprüfung weniger als `k` und war der Pool ausgeschöpft, mit größerem Pool
         // erneut suchen (begrenzt).
         if auszuege.len() >= k || !voll || pool >= KANDIDATEN_MAX {
+            a.zuordnung_pruefen()?;
             return Ok(AuszugAntwort {
                 kein_beleg: auszuege.is_empty(),
                 auszuege,

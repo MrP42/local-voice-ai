@@ -2887,7 +2887,7 @@ fn rumpf<'a>(quelle: &'a str, name: &str) -> &'a str {
 fn dienst_aenderungen_widerrufen_laufende_projektlaeufe() {
     let q = quelltext("projekte/dienst.rs");
     for name in [
-        "web_freigabe",
+        "projekt_aendern",
         "ordner_loesen",
         "datei_entfernen",
         "kontext_schalten_mit_stand",
@@ -2901,6 +2901,7 @@ fn dienst_aenderungen_widerrufen_laufende_projektlaeufe() {
             "{name} ruft widerrufen nicht"
         );
     }
+    assert!(rumpf(&q, "web_freigabe").contains(".projekt_aendern("));
     for name in ["buch_entfernen", "besprechung_entfernen", "seite_entfernen"] {
         assert!(
             rumpf(&q, name).contains("self.verweis_entfernen("),

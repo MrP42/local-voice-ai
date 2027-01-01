@@ -190,6 +190,47 @@ fn kontrolltext_in_aus_und_gesperrt_null_treffer_auch_im_projekt() {
 }
 
 #[test]
+fn unklare_zuordnung_sperrt_abruf_suche_und_herkunft() {
+    let e = env();
+    e.a.projekte_angleichen(&[], || {}).unwrap();
+    let o = e.ordner("Probe");
+    e.klasse(&o, "internal");
+    e.a.ki_setzen(&o, Some(KiStufe::An)).unwrap();
+    let dat = e.ablegen("Probe.txt", KONTROLLE, &o);
+    e.lauf();
+    let ziel = cloud("probe", Klasse::Internal);
+    let abruf = || ki::auszuege(&e.a, KONTROLLE, &KiBereich::Global, &ziel);
+    let marke = abruf().unwrap().auszuege[0].herkunft.clone();
+    let pruefen = || {
+        ki::herkunft_pruefen(
+            &e.a,
+            std::slice::from_ref(&marke),
+            &KiBereich::Global,
+            &ziel,
+        )[0]
+        .urteil
+    };
+    assert_eq!(pruefen(), Urteil::Berechtigt);
+    let rev = e.a.ki_bestand().unwrap().dateien[&dat]
+        .ki_textrev
+        .clone()
+        .unwrap();
+    let datei = e.a.dir().join("projektbindungen.json");
+    fs::write(&datei, b"{").unwrap();
+    for _ in 0..2 {
+        assert_eq!(pruefen(), Urteil::Entzogen);
+        assert_eq!(abruf().err().unwrap().code, "ablage.projektordner_unklar");
+        assert!(e.a.verweise().is_err());
+        assert!(index::suchen(&e.a, KONTROLLE).is_err());
+        assert!(e.a.text_quelle(&dat, &rev).is_none());
+        assert!(e.a.ki_setzen(&o, Some(KiStufe::An)).is_err());
+        if datei.exists() {
+            fs::remove_file(&datei).unwrap();
+        }
+    }
+}
+
+#[test]
 fn papierkorb_null_treffer_und_marke_entzogen() {
     let e = env();
     let o = e.ordner("Frei");

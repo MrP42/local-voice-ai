@@ -19,7 +19,7 @@ export const api = {
   ordnerAnlegen: (eltern: string | null, name: string) =>
     ok(commands.ablageOrdnerAnlegen(eltern, name)),
   ordnerUmbenennen: (id: string, name: string) =>
-    ok(commands.ablageOrdnerUmbenennen(id, name)),
+    ok(commands.ablageOrdnerUmbenennen(id, name, null)),
   ordnerEinstellungen: (id: string, e: AblageEinstellungen) =>
     ok(commands.ablageOrdnerEinstellungen(id, e)),
   kiSetzen: (id: string, stufe: KiStufe | null) =>

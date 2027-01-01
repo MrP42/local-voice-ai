@@ -1954,6 +1954,78 @@ mod chat_ueber_das_abo {
     }
 
     #[tokio::test]
+    async fn chat_waehrend_import_und_wartender_loeschung() {
+        use crate::ablage::speicher::{Ablage, IMPORT_HAKEN};
+        use crate::projekte::dienst::{ABLAGE_BELEGT, VOR_PROJEKTARBEIT};
+        use tokio::sync::oneshot;
+
+        let _wache = testhaken::wache();
+        let _pruefungen = regelwerk(None);
+        let empfaenger = Empfaenger::neu().await;
+        let (_dirs, mut d, store, data) = crate::projekte::tests_p4::leere_chatumgebung().await;
+        let dir = data.join("ablage");
+        Arc::get_mut(&mut d)
+            .unwrap()
+            .dokumentenablage_fuer_test(dir.clone());
+        let p = d
+            .anlegen("Probe", wai_projekte::Klasse::Internal, false)
+            .await
+            .unwrap();
+        let id = neu(&store).await;
+        let a = Ablage::neu(dir);
+        let ziel = d
+            .ablage_sicht()
+            .await
+            .unwrap()
+            .ordner
+            .into_iter()
+            .find(|o| o.projekt.is_some())
+            .unwrap()
+            .id;
+        let crate::ablage::speicher::OrdnerVorschau::Bereit { stand, .. } =
+            d.projekt_ordner_vorschau(&p.id).await
+        else {
+            panic!("Vorschau fehlt")
+        };
+        let quelle = data.join("Probe.txt");
+        std::fs::write(&quelle, b"Probe").unwrap();
+        let (signal, belegt) = oneshot::channel();
+        let (bereit, vorgang) = oneshot::channel();
+        let (start, warten_auf_import) = oneshot::channel();
+        let dienst = d.clone();
+        let loeschen = tokio::spawn(VOR_PROJEKTARBEIT.scope(
+            std::cell::RefCell::new(Some((bereit, warten_auf_import))),
+            ABLAGE_BELEGT.scope(std::cell::RefCell::new(Some(signal)), async move {
+                dienst
+                    .loeschen_mit_ordner(&p.id, Some("papierkorb"), Some(&stand))
+                    .await
+            }),
+        ));
+        vorgang.await.unwrap();
+        let (begonnen, gehalten) = oneshot::channel();
+        let (weiter, warten) = std::sync::mpsc::channel();
+        let import = tokio::task::spawn_blocking(move || {
+            IMPORT_HAKEN.with(|h| {
+                h.replace(Some(Box::new(move || {
+                    begonnen.send(()).unwrap();
+                    warten.recv().unwrap();
+                })))
+            });
+            a.importieren(&quelle, &ziel, None).unwrap()
+        });
+        gehalten.await.unwrap();
+
+        start.send(()).unwrap();
+        belegt.await.unwrap();
+        let ergebnis = chat_probe(&empfaenger, &d, &data, &store, &id).await;
+        weiter.send(()).unwrap();
+        assert!(import.await.unwrap()[0].dat.is_some());
+        let fehler = loeschen.await.unwrap().unwrap_err();
+        assert_eq!(fehler.code, "ablage.projektordner_geaendert");
+        assert_eq!(ergebnis, (true, 1));
+    }
+
+    #[tokio::test]
     async fn a1_8_leere_projektordner_aendern_den_chat_nicht() {
         use wai_projekte::Klasse;
         let _wache = testhaken::wache();

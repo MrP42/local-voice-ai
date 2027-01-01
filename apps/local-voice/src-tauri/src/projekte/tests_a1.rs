@@ -93,6 +93,113 @@ async fn a1_2_abbruch_nach_reservierung() {
 }
 
 #[tokio::test]
+async fn erster_angeleich_uebersteht_jeden_schreibschritt() {
+    for mit_projekt in [false, true] {
+        for schritt in [
+            Schritt::ProjektVorbereitet,
+            Schritt::ProjektReserviert,
+            Schritt::ProjektAbgeschlossen,
+        ] {
+            let e = env_mit_ablage().await;
+            let p = if mit_projekt {
+                Some(
+                    e.dienst
+                        .verzeichnis()
+                        .projekt_anlegen(
+                            &super::lokaler_principal(),
+                            wai_projekte::NeuesProjekt::neu("Probe", Klasse::Internal),
+                        )
+                        .await
+                        .unwrap()
+                        .id,
+                )
+            } else {
+                None
+            };
+            let journal = e.ablage_dir.join(JOURNAL);
+            let bindung = e.ablage_dir.join("projektbindungen.json");
+            ABBRUCH.with(|a| a.set(Some(schritt)));
+            let abbruch = e.dienst.projektordner_angleichen().await;
+            ABBRUCH.with(|a| a.set(None));
+            assert!(abbruch.is_err());
+            let anfang: serde_json::Value =
+                serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+            let reserviert = if schritt == Schritt::ProjektVorbereitet {
+                assert!(!bindung.exists());
+                anfang["projektanker"]["erste_reservierung"].clone()
+            } else {
+                serde_json::from_slice(&fs::read(&bindung).unwrap()).unwrap()
+            };
+            let anzahl = if mit_projekt { 1 } else { 0 };
+            assert_eq!(reserviert["eintraege"].as_array().unwrap().len(), anzahl);
+            if schritt != Schritt::ProjektAbgeschlossen {
+                assert!(ablage(&e).ki_bestand().is_err());
+            }
+            e.dienst.projektordner_angleichen().await.unwrap();
+            let fertig: serde_json::Value =
+                serde_json::from_slice(&fs::read(&bindung).unwrap()).unwrap();
+            assert!(fertig == reserviert);
+            if let Some(p) = p {
+                assert_eq!(
+                    wurzel(&e, &p).await.id,
+                    fertig["eintraege"][0]["ordner"].as_str().unwrap()
+                );
+            }
+            let vorher = fs::read(&journal).unwrap();
+            let abgeschlossen: serde_json::Value = serde_json::from_slice(&vorher).unwrap();
+            assert!(abgeschlossen["projektanker"]["erste_reservierung"].is_null());
+            fs::remove_file(&bindung).unwrap();
+            assert!(e.dienst.projektordner_angleichen().await.is_err());
+            assert!(!bindung.exists());
+            fs::write(&bindung, b"{").unwrap();
+            assert!(e.dienst.projektordner_angleichen().await.is_err());
+            assert_eq!(fs::read(&bindung).unwrap(), b"{");
+            assert_eq!(fs::read(&journal).unwrap(), vorher);
+        }
+    }
+}
+
+#[tokio::test]
+async fn fehlende_spaetere_reservierung_bleibt_unklar() {
+    let e = env_mit_ablage().await;
+    e.dienst.projektordner_angleichen().await.unwrap();
+    ABBRUCH.with(|a| a.set(Some(Schritt::ProjektVorbereitet)));
+    projekt(&e, Klasse::Public).await;
+    ABBRUCH.with(|a| a.set(None));
+    let pfad = e.ablage_dir.join("projektbindungen.json");
+    fs::remove_file(&pfad).unwrap();
+    assert!(e.dienst.projektordner_angleichen().await.is_err());
+    assert!(!pfad.exists());
+}
+
+#[tokio::test]
+async fn entwurf_ohne_ziel_meidet_gleichnamige_projekte() {
+    let e = env_mit_ablage().await;
+    let a = ablage(&e);
+    for titel in ["KI-Entwürfe", "KI-Entwürfe (nur dieses Gerät)"] {
+        let p = e
+            .dienst
+            .anlegen(titel, Klasse::Internal, false)
+            .await
+            .unwrap();
+        let id = wurzel(&e, &p.id).await.id;
+        let quellen = if titel.ends_with(')') {
+            vec![datei(&e, &id, "Probe.txt", None)]
+        } else {
+            vec![]
+        };
+        let entwurf = a
+            .entwurf_anlegen(None, "Probe", "Text", &quellen, None)
+            .unwrap();
+        let bestand = a.ki_bestand().unwrap();
+        assert_ne!(entwurf.ordner, id);
+        assert_eq!(bestand.ordner[&entwurf.ordner].name, format!("{titel} (2)"));
+        assert!(!bestand.ordner[&id].zielordner_ki);
+        assert_eq!(bestand.dateien[&entwurf.dat].ordner, entwurf.ordner);
+    }
+}
+
+#[tokio::test]
 async fn a1_3_ohne_konto_und_kontowechsel() {
     let e = env_mit_ablage().await;
     let p = projekt(&e, Klasse::Personal).await;

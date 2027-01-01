@@ -14,7 +14,7 @@
 
 use super::{
     aktuelle_fassung, bereinigen, erwartete_textrev, nicht_gefunden, vergleichsschluessel,
-    AblageKollisionswahl, AblageLage, Eltern, Stand,
+    AblageKollisionswahl, Eltern, Stand,
 };
 use crate::ablage::freigabe;
 use crate::ablage::zusammenfuehren::{self as zf, Klasse, Register};
@@ -158,8 +158,8 @@ impl Ablage {
     /// Frische Momentaufnahme für die KI (nur lesend; legt nie einen Stand an).
     pub fn ki_bestand(&self) -> Res<KiBestand> {
         let _g = sperren();
+        let (st, frisch) = self.lage()?;
         let freigabe = freigabe::laden(&self.dir);
-        let (st, frisch) = self.lage().map_err(AblageLage::fehler)?;
         if frisch {
             return Ok(KiBestand {
                 freigabe,
@@ -252,6 +252,7 @@ impl Ablage {
     pub fn cloud_ausnahme_setzen(&self, ordner: &str, anbieter: &str, an: bool) -> Res<()> {
         ordner_id_pruefen(ordner)?;
         let _g = sperren();
+        let st = self.laden()?;
         // D7: verknüpfte Ordner sind für die KI nie erreichbar; eine Cloud-Ausnahme dafür wäre
         // wirkungslos und täuschte Erreichbarkeit vor. Erteilen wird abgewiesen, Entziehen bleibt möglich.
         if crate::ablage::verknuepft::ist_verknuepft(&self.dir, ordner) {
@@ -260,7 +261,6 @@ impl Ablage {
             }
             return freigabe::ausnahme_setzen(&self.dir, ordner, anbieter, false).map(|_| ());
         }
-        let st = self.laden()?;
         let eltern = st.eltern();
         self.ordner_lebend(&st, &eltern, ordner)?;
         if an && zf::wirksame_klasse(&st.ordner, &eltern, ordner) != Klasse::Confidential {
@@ -286,14 +286,17 @@ impl Ablage {
             .kinder(&eltern, None)
             .into_iter()
             .find(|o| {
-                o.papierkorb.wert.is_none() && vergleichsschluessel(&o.name.wert) == schluessel
+                !st.im_projekt(&o.id)
+                    && o.papierkorb.wert.is_none()
+                    && vergleichsschluessel(&o.name.wert) == schluessel
             })
             .map(|o| o.id.clone());
         let (z, g) = (st.zaehler()?, st.geraet().to_string());
         let (id, mut geaendert) = match gefunden {
             Some(id) => (id, false),
             None => {
-                let o = super::neuer_ordner(&g, None, name, z);
+                let frei = super::projekte::name(st, "", name)?;
+                let o = super::neuer_ordner(&g, None, &frei, z);
                 let id = o.id.clone();
                 st.ordner.insert(id.clone(), o);
                 (id, true)

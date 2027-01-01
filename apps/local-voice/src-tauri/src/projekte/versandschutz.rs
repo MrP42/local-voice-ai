@@ -494,8 +494,14 @@ impl ProjektDienst {
         &self,
     ) -> Result<RwLockWriteGuard<'static, ()>, super::Fehler> {
         let guard = schreiben().await;
+        self.gespraechssperren_sichern().await?;
+        Ok(guard)
+    }
+
+    /// Nur unter der Schreibsperre. Der Schutzstand wird frisch ermittelt.
+    pub(super) async fn gespraechssperren_sichern(&self) -> Result<(), super::Fehler> {
         if self.gespraeche.is_none() && !self.gespraeche_fehlen {
-            return Ok(guard);
+            return Ok(());
         }
         if self.bestand_geschuetzt().await && !self.sperren_sichern().await.unwrap_or(false) {
             return Err(super::Fehler::neu(
@@ -503,7 +509,7 @@ impl ProjektDienst {
                 "Die Gesprächssperren ließen sich nicht sichern. Es wurde nichts geändert.",
             ));
         }
-        Ok(guard)
+        Ok(())
     }
 
     /// Wie [`ConversationStore::unfreie_sperren`]; ohne Gesprächsspeicher ist nichts gesichert.

@@ -130,6 +130,16 @@ pub fn jetzt_ms() -> i64 {
 
 static SPERRE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Unter der Versandlesesperre nur versuchen. Bei Belegung erst die
+/// Lesesperre abgeben und danach ohne Versandsperre auf die Ablage warten.
+pub(crate) fn versuchen() -> Option<std::sync::MutexGuard<'static, ()>> {
+    match SPERRE.try_lock() {
+        Ok(g) => Some(g),
+        Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
 /// Eine Sperre für alle Schreib- und Lesevorgänge der Ablage in diesem Prozess.
 pub(crate) fn sperren() -> std::sync::MutexGuard<'static, ()> {
     SPERRE.lock().unwrap_or_else(|e| e.into_inner())

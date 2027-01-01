@@ -1740,10 +1740,7 @@ fn klasse_wirksam(v: &Verknuepfung) -> &str {
 
 /// Quellen des Index aus allen verknüpften Ordnern. Der Aufrufer hält die Sperre der Ablage nicht.
 pub fn index_quellen(a: &Ablage) -> Res<Vec<IndexQuelle>> {
-    let lage = {
-        let _ga = super::sperren();
-        freigabe::laden(a.dir())
-    };
+    let lage = a.freigabe_lesen()?;
     let _g = sperren();
     let Ok(l) = liste_lesen(a.dir()) else {
         // Defekte Liste: nichts aus verknüpften Ordnern im Index (fail-closed).

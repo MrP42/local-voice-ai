@@ -81,7 +81,9 @@ pub const TEST_ABBRUCH: &str = "ablage.abbruch_test";
 #[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Schritt {
+    ProjektVorbereitet,
     ProjektReserviert,
+    ProjektAbgeschlossen,
     NachZwischendatei,
     NachHash,
     NachUmbenennen,
@@ -108,6 +110,8 @@ pub enum Schritt {
 #[cfg(test)]
 thread_local! {
     pub static ABBRUCH: std::cell::Cell<Option<Schritt>> = const { std::cell::Cell::new(None) };
+    pub(crate) static IMPORT_HAKEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -1025,8 +1029,21 @@ impl Ablage {
     }
 
     /// Lesen verändert weder den Baum noch offene Journaleinträge.
-    fn lage(&self) -> Result<(Stand, bool), AblageLage> {
-        self.lage_intern()
+    fn lage(&self) -> Res<(Stand, bool)> {
+        let (mut st, frisch) = self.lage_intern().map_err(AblageLage::fehler)?;
+        self.bindungen_lesen(&mut st, false)?;
+        Ok((st, frisch))
+    }
+
+    pub(super) fn freigabe_lesen(&self) -> Res<freigabe::Lage> {
+        let _g = sperren();
+        self.lage()?;
+        Ok(freigabe::laden(&self.dir))
+    }
+
+    pub(super) fn zuordnung_pruefen(&self) -> Res<()> {
+        let _g = sperren();
+        self.lage().map(|_| ())
     }
 
     fn laden_intern(&self) -> Res<Stand> {
@@ -1034,8 +1051,7 @@ impl Ablage {
     }
 
     fn laden(&self) -> Res<Stand> {
-        let (mut s, frisch) = self.lage_intern().map_err(AblageLage::fehler)?;
-        self.bindungen_lesen(&mut s, false)?;
+        let (mut s, frisch) = self.lage()?;
         // Ein frischer Stand wird sofort gespeichert, damit die Gerätekennung bestehen bleibt.
         if frisch {
             self.sichern(&mut s)?;
@@ -1878,11 +1894,11 @@ impl Ablage {
     pub fn ki_setzen(&self, id: &str, stufe: Option<KiStufe>) -> Res<()> {
         ordner_id_pruefen(id)?;
         let _g = sperren();
+        let st = self.laden()?;
         // D7: verknüpfte Ordner tragen ihre Freigabe wie Ordner der Ablage.
         if super::verknuepft::ist_verknuepft(&self.dir, id) {
             return freigabe::setzen(&self.dir, id, stufe).map(|_| ());
         }
-        let st = self.laden()?;
         let eltern = st.eltern();
         self.ordner_lebend(&st, &eltern, id)?;
         freigabe::setzen(&self.dir, id, stufe).map(|_| ())
@@ -2148,6 +2164,12 @@ impl Ablage {
             })?;
         let name = bereinigen(&wunsch)?;
         let _g = sperren();
+        #[cfg(test)]
+        IMPORT_HAKEN.with(|h| {
+            if let Some(haken) = h.borrow_mut().take() {
+                haken();
+            }
+        });
         let mut st = self.laden()?;
         let eltern = st.eltern();
         self.ordner_lebend(&st, &eltern, ordner)?;
@@ -2652,7 +2674,7 @@ impl Ablage {
     pub fn neu_aufbauen(&self) -> Res<u32> {
         let _g = sperren();
         self.bindungen_lesen(&mut Stand::neu(), false)?;
-        match self.lage() {
+        match self.lage_intern() {
             Ok(_) => {
                 return Err(Fehler::neu(
                     "ablage.journal_lesbar",
@@ -3033,7 +3055,7 @@ impl Ablage {
         super::system::ablehnen(dat)?;
         datei_id_pruefen(dat)?;
         // Aufrufer halten gegebenenfalls bereits die Sperre; hier nur lesen, nie Wartung starten.
-        self.lage().map_err(AblageLage::fehler)?.0.dokument_pruefen(dat)?;
+        self.lage()?.0.dokument_pruefen(dat)?;
         if textrev.len() != 64 || !textrev.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(Fehler::ungueltig("Textfassung ungültig."));
         }

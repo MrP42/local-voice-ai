@@ -16,8 +16,46 @@ fn testdatei(name: &str) -> bool {
 
 // Kommentare und Literale zuerst erkennen. Damit bleiben auch //, /* und Klammern
 // innerhalb eines Literals Teil des Texts. Rohstrings enden mit derselben Zahl #.
-fn literale<'a>(quelle: &'a str, token: &Regex) -> Vec<(usize, &'a str)> {
+fn dekodieren(text: &str) -> String {
+    let mut zeichen = text.chars().peekable();
+    let mut sichtbar = String::new();
+    while let Some(c) = zeichen.next() {
+        if c != '\\' {
+            sichtbar.push(c);
+            continue;
+        }
+        let c = match zeichen.next().unwrap() {
+            'x' => {
+                let hex = zeichen.by_ref().take(2).collect::<String>();
+                char::from(u8::from_str_radix(&hex, 16).unwrap())
+            }
+            'u' => {
+                assert_eq!(zeichen.next(), Some('{'));
+                let hex = zeichen
+                    .by_ref()
+                    .take_while(|&c| c != '}')
+                    .filter(|&c| c != '_')
+                    .collect::<String>();
+                char::from_u32(u32::from_str_radix(&hex, 16).unwrap()).unwrap()
+            }
+            '\n' => {
+                while zeichen.next_if(|c| c.is_ascii_whitespace()).is_some() {}
+                continue;
+            }
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            '0' => '\0',
+            c => c,
+        };
+        sichtbar.push(c);
+    }
+    sichtbar
+}
+
+fn literale(quelle: &str, token: &Regex) -> Vec<(usize, String)> {
     let mut funde = Vec::new();
+    let mut verkettungen = Vec::<(usize, String)>::new();
     let mut pos = 0;
     let mut test = false;
     let mut tiefe = 0;
@@ -37,17 +75,41 @@ fn literale<'a>(quelle: &'a str, token: &Regex) -> Vec<(usize, &'a str)> {
                     pos += quelle[pos..].chars().next().unwrap().len_utf8();
                 }
             }
+        } else if wort.starts_with("//") {
+            continue;
         } else if wort.starts_with('r') {
             let ende = format!("\"{}", &wort[1..wort.len() - 1]);
             let laenge = quelle[pos..].find(&ende).expect("Rohstring ohne Ende");
             if !test {
-                funde.push((treffer.start(), &quelle[pos..pos + laenge]));
+                let text = &quelle[pos..pos + laenge];
+                if let Some((_, gesamt)) = verkettungen.last_mut() {
+                    gesamt.push_str(text);
+                } else {
+                    funde.push((treffer.start(), text.to_owned()));
+                }
             }
             pos += laenge + ende.len();
         } else if wort.starts_with('"') {
             if !test {
-                funde.push((treffer.start(), &wort[1..wort.len() - 1]));
+                let text = dekodieren(&wort[1..wort.len() - 1]);
+                if let Some((_, gesamt)) = verkettungen.last_mut() {
+                    gesamt.push_str(&text);
+                } else {
+                    funde.push((treffer.start(), text));
+                }
             }
+        } else if !test && wort.starts_with("concat") {
+            verkettungen.push((treffer.start(), String::new()));
+        } else if !test && !verkettungen.is_empty() && matches!(wort, ")" | "]" | "}") {
+            let (start, text) = verkettungen.pop().unwrap();
+            if let Some((_, gesamt)) = verkettungen.last_mut() {
+                gesamt.push_str(&text);
+            } else {
+                funde.push((start, text));
+            }
+        } else if !test && wort.starts_with('\'') && !verkettungen.is_empty() {
+            let text = dekodieren(&wort[1..wort.len() - 1]);
+            verkettungen.last_mut().unwrap().1.push_str(&text);
         } else if wort.starts_with('#') && !test {
             test = true;
         } else if test {
@@ -71,7 +133,7 @@ fn token() -> Regex {
         r#"|'(?:\\(?:u\{[\da-fA-F_]+\}|x[\da-fA-F]{2}|.)|[^'\\\n])'"#,
         r"|#\s*\[\s*(?:\w+::)*test\s*(?:\([^\]]*\))?\s*\]",
         r"|#\s*\[\s*cfg\s*\(\s*(?:all\s*\(\s*(?:\w+\s*,\s*)*)?test\b[^\]]*\]",
-        r"|[{};]",
+        r"|\bconcat\s*!\s*[(\[{]|[)\]{};]",
     ))
     .unwrap()
 }
@@ -240,7 +302,7 @@ fn ausnahme(datei: &str, text: &str) -> bool {
             _ => false,
         },
         "managers/integrations/folder.rs" => match text {
-            "Der Pfad muss vollständig sein (zum Beispiel C:\\\\Ablage)." => true, // Beispielpfad für Integrationen
+            "Der Pfad muss vollständig sein (zum Beispiel C:\\Ablage)." => true, // Beispielpfad für Integrationen
             _ => false,
         },
         "managers/meetings/doc_types.rs" => match text {
@@ -334,7 +396,7 @@ fn ausnahme(datei: &str, text: &str) -> bool {
             _ => false,
         },
         "sync/crypto.rs" => match text {
-            "lv-ablage-siegel-nonce\\x1f" => true, // Abgleichkennung
+            "lv-ablage-siegel-nonce\x1f" => true, // Abgleichkennung
             _ => false,
         },
         "sync/engine.rs" => match text {
@@ -350,17 +412,8 @@ fn ausnahme(datei: &str, text: &str) -> bool {
 }
 
 fn pruefen(datei: &str, quelle: &str, token: &Regex, funde: &mut Vec<String>) {
-    if !quelle.to_ascii_lowercase().contains("ablage") && !quelle.contains("\\\n") {
-        return;
-    }
     for (pos, text) in literale(quelle, token) {
-        // Ein fortgesetztes normales Literal kann den Namen über zwei Zeilen teilen.
-        let sichtbar = if quelle[pos..].starts_with('"') && text.contains("\\\n") {
-            text.split("\\\n").map(str::trim_start).collect::<String>()
-        } else {
-            text.to_owned()
-        };
-        if sichtbar.to_ascii_lowercase().contains("ablage") && !ausnahme(datei, text) {
+        if text.to_ascii_lowercase().contains("ablage") && !ausnahme(datei, &text) {
             let zeile = quelle[..pos].bytes().filter(|&b| b == b'\n').count() + 1;
             funde.push(format!("{datei}:{zeile}"));
         }
@@ -406,6 +459,26 @@ fn sichtbare_texte_und_modellkontexte_nennen_den_dateibereich() {
         funde.is_empty(),
         "Alter Bereichsname in {}",
         funde.join(", ")
+    );
+}
+
+#[test]
+fn gegenprobe_fuer_verkettungen_und_escapes() {
+    let quelle = r##"concat!("Abla", "ge")
+"\x41blage"
+concat!("Ab", /* "x" */ concat![r"la", "ge"])
+"\u{41}blage"
+r"\x41blage"
+"\\x41blage"
+concat!("Abla", "x", "ge")
+"Abla" "ge"
+"Dateien"
+"##;
+    let mut funde = Vec::new();
+    pruefen("probe.rs", quelle, &token(), &mut funde);
+    assert_eq!(
+        funde,
+        ["probe.rs:1", "probe.rs:2", "probe.rs:3", "probe.rs:4"]
     );
 }
 

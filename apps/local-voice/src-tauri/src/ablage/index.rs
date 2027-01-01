@@ -230,6 +230,7 @@ pub fn ki_suchen(
     leser: &str,
     kandidaten: usize,
 ) -> Res<KiSuche> {
+    a.zuordnung_pruefen()?;
     let anfrage: String = anfrage.chars().take(500).collect();
     let pfad = index_pfad(a)?;
     if !pfad.is_file() {
@@ -994,6 +995,7 @@ pub fn suchen_mit(
     anfrage: &str,
     emb: &AblageEinbettung,
 ) -> Res<Vec<AblageSuchtreffer>> {
+    a.zuordnung_pruefen()?;
     let anfrage: String = anfrage.chars().take(200).collect();
     if wai_retrieval::content_tokens(&anfrage).is_empty() {
         return Ok(vec![]);

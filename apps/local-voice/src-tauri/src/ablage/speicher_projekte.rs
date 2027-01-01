@@ -1,5 +1,5 @@
 //! A1. Die Zuordnung bleibt außerhalb der Abgleichobjekte. Das Journal kennt nur
-//! Prüfsummen und den offenen Löschauftrag. Die Sperre der Ablage umfasst jeden
+//! Prüfsummen, die erste offene Reservierung und den Löschauftrag. Die Sperre der Ablage umfasst jeden
 //! Übergang. Während der Datenbankoperation sperrt der Auftrag den Dateibereich.
 
 use super::*;
@@ -31,6 +31,8 @@ pub enum OrdnerVorschau {
 pub(super) struct Anker {
     hash: Vec<u8>,
     vorbereitet: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    erste_reservierung: Option<Zuordnung>,
     loeschung: Option<Loeschung>,
 }
 
@@ -60,7 +62,7 @@ pub(super) struct Bindung {
     minimum: Klasse,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Zuordnung {
     v: u32,
@@ -99,7 +101,7 @@ fn minimum(p: &Projekt) -> Klasse {
     .max(Klasse::Internal)
 }
 
-fn name(st: &Stand, id: &str, titel: &str) -> Res<String> {
+pub(super) fn name(st: &Stand, id: &str, titel: &str) -> Res<String> {
     let wunsch = bereinigen(titel).unwrap_or_else(|_| "Projekt".into());
     let belegt = st
         .kinder(&st.eltern(), None)
@@ -341,7 +343,8 @@ impl Ablage {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && st.projektanker.is_none() => {
                 return Ok(());
             }
-            Ok(m) if m.is_file() && !ist_umweg(&m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Ok(m) if m.is_file() && !ist_umweg(&m) => Some(m),
             _ => return Err(unklar()),
         };
         let anker = st.projektanker.as_ref().ok_or_else(unklar)?;
@@ -353,10 +356,29 @@ impl Ablage {
         if !wiederanlauf && (anker.vorbereitet.is_some() || anker.loeschung.is_some()) {
             return Err(unklar());
         }
-        if meta.len() > 16 * 1024 * 1024 || super::super::pfad_hartverknuepft(&pfad) {
-            return Err(unklar());
-        }
-        let roh = fs::read(&pfad).map_err(|_| unklar())?;
+        let erste = anker
+            .erste_reservierung
+            .as_ref()
+            .map(|z| {
+                let roh = serde_json::to_vec(z).map_err(|_| unklar())?;
+                if !anker.hash.is_empty()
+                    || anker.loeschung.is_some()
+                    || anker.vorbereitet.as_ref() != Some(&sha2_digest(&roh))
+                    || roh.len() > 16 * 1024 * 1024
+                {
+                    return Err(unklar());
+                }
+                Ok(roh)
+            })
+            .transpose()?;
+        let roh = if let Some(meta) = &meta {
+            if meta.len() > 16 * 1024 * 1024 || super::super::pfad_hartverknuepft(&pfad) {
+                return Err(unklar());
+            }
+            fs::read(&pfad).map_err(|_| unklar())?
+        } else {
+            erste.ok_or_else(unklar)?
+        };
         let hash = sha2_digest(&roh);
         let neu = anker.vorbereitet.as_ref() == Some(&hash);
         if !neu && anker.hash != hash {
@@ -380,7 +402,13 @@ impl Ablage {
         }
         st.pruefen(neu)?;
         if wiederanlauf {
+            if meta.is_none() {
+                schreibe_atomar(&pfad, &roh).map_err(|_| unklar())?;
+                #[cfg(test)]
+                haken(Schritt::ProjektReserviert)?;
+            }
             let anker = st.projektanker.as_mut().ok_or_else(unklar)?;
+            anker.erste_reservierung = None;
             anker.hash = hash;
             anker.vorbereitet = None;
         }
@@ -390,12 +418,12 @@ impl Ablage {
     /// Vor dem ersten Schreiben steht der unabhängige Nachweis im Journal.
     /// Erst nach der atomaren Reservierung dürfen Wurzeln sichtbar werden.
     fn reservieren(&self, st: &mut Stand, eintraege: &BTreeMap<String, Bindung>) -> Res<()> {
-        let roh = serde_json::to_vec(&Zuordnung {
+        let zuordnung = Zuordnung {
             v: 1,
             geraet: st.geraet.clone(),
             eintraege: eintraege.values().cloned().collect(),
-        })
-        .map_err(|_| unklar())?;
+        };
+        let roh = serde_json::to_vec(&zuordnung).map_err(|_| unklar())?;
         if roh.len() > 16 * 1024 * 1024 {
             return Err(unklar());
         }
@@ -403,6 +431,7 @@ impl Ablage {
         let anker = st.projektanker.get_or_insert(Anker {
             hash: Vec::new(),
             vorbereitet: None,
+            erste_reservierung: Some(zuordnung),
             loeschung: None,
         });
         if anker.hash == hash {
@@ -410,12 +439,15 @@ impl Ablage {
         }
         anker.vorbereitet = Some(hash.clone());
         self.sichern(st)?;
+        #[cfg(test)]
+        haken(Schritt::ProjektVorbereitet)?;
         schreibe_atomar(&self.dir.join(DATEI), &roh).map_err(|_| unklar())?;
         #[cfg(test)]
         haken(Schritt::ProjektReserviert)?;
         let anker = st.projektanker.as_mut().ok_or_else(unklar)?;
         anker.hash = hash;
         anker.vorbereitet = None;
+        anker.erste_reservierung = None;
         Ok(())
     }
 
@@ -449,12 +481,21 @@ impl Ablage {
     }
 
     /// Immer mit dem vollständigen Projektbestand einschließlich Archiv aufrufen.
+    #[cfg(test)]
     pub(crate) fn projekte_angleichen(
         &self,
         projekte: &[Projekt],
         widerrufen: impl Fn(),
     ) -> Res<()> {
         let _g = sperren();
+        self.projekte_angleichen_gesperrt(projekte, widerrufen)
+    }
+
+    pub(crate) fn projekte_angleichen_gesperrt(
+        &self,
+        projekte: &[Projekt],
+        widerrufen: impl Fn(),
+    ) -> Res<()> {
         let (mut st, mut geaendert) = self.projektstand(true)?;
         if let Some(auftrag) = st.projektanker.as_ref().and_then(|a| a.loeschung.clone()) {
             self.loeschung_beenden(&mut st, &auftrag, projekte)?;
@@ -570,6 +611,8 @@ impl Ablage {
         }
         if geaendert {
             self.sichern(&mut st)?;
+            #[cfg(test)]
+            haken(Schritt::ProjektAbgeschlossen)?;
         }
         Ok(())
     }
@@ -578,6 +621,10 @@ impl Ablage {
 impl Ablage {
     pub(crate) fn projekt_id(&self, id: &str) -> Res<Option<String>> {
         let _g = sperren();
+        self.projekt_id_gesperrt(id)
+    }
+
+    pub(crate) fn projekt_id_gesperrt(&self, id: &str) -> Res<Option<String>> {
         let (mut st, _) = self.lage_intern().map_err(|_| unklar())?;
         self.bindungen_lesen(&mut st, false)?;
         Ok(st.projektwurzeln.get(id).map(|b| b.projekt.clone()))
@@ -617,8 +664,11 @@ impl Ablage {
         Ok((anzahl, unterordner, stand))
     }
 
-    pub(crate) fn projekt_vorschau(&self, p: &Projekt, alle: &[Projekt]) -> Res<OrdnerVorschau> {
-        let _g = sperren();
+    pub(crate) fn projekt_vorschau_gesperrt(
+        &self,
+        p: &Projekt,
+        alle: &[Projekt],
+    ) -> Res<OrdnerVorschau> {
         let (st, _) = self.projektstand(false)?;
         st.projektbestand_pruefen(alle)?;
         let b = st.bindung(&p.id);
@@ -634,6 +684,7 @@ impl Ablage {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn projekt_loeschung_vorbereiten(
         &self,
         p: &Projekt,
@@ -642,6 +693,16 @@ impl Ablage {
         erwartet: Option<&str>,
     ) -> Res<()> {
         let _g = sperren();
+        self.projekt_loeschung_vorbereiten_gesperrt(p, alle, papierkorb, erwartet)
+    }
+
+    pub(crate) fn projekt_loeschung_vorbereiten_gesperrt(
+        &self,
+        p: &Projekt,
+        alle: &[Projekt],
+        papierkorb: bool,
+        erwartet: Option<&str>,
+    ) -> Res<()> {
         let (mut st, _) = self.projektstand(false)?;
         st.projektbestand_pruefen(alle)?;
         if st.projektanker.is_none() {
@@ -712,8 +773,7 @@ impl Ablage {
         Ok(())
     }
 
-    pub(crate) fn projekt_loeschung_abschliessen(&self, projekte: &[Projekt]) -> Res<()> {
-        let _g = sperren();
+    pub(crate) fn projekt_loeschung_abschliessen_gesperrt(&self, projekte: &[Projekt]) -> Res<()> {
         let (mut st, _) = self.projektstand(true)?;
         let auftrag = st
             .projektanker

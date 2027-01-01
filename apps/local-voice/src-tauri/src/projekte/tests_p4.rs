@@ -1647,6 +1647,72 @@ async fn personal_projekt_mit_gespraechen(
     (e, gespraeche, p, data)
 }
 
+#[tokio::test]
+async fn veraltete_loeschung_aendert_keine_datei_und_keine_gespraechssperre() {
+    use crate::conversations::store::{ConversationStore, Versandstand};
+
+    fn bytes(wurzel: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut dateien = BTreeMap::new();
+        for eintrag in std::fs::read_dir(wurzel).unwrap() {
+            let pfad = eintrag.unwrap().path();
+            if pfad.is_dir() {
+                dateien.extend(bytes(&pfad));
+            } else {
+                dateien.insert(pfad.clone(), std::fs::read(pfad).unwrap());
+            }
+        }
+        dateien
+    }
+
+    let ordner = tempfile::tempdir().unwrap();
+    let pfad = ordner.path().join("gespraeche.db");
+    let (mut e, store, p, data) =
+        personal_projekt_mit_gespraechen(ConversationStore::open(&pfad).unwrap()).await;
+    let dir = data.join("ablage");
+    let d = Arc::get_mut(&mut e.projekte).unwrap();
+    d.dokumentenablage_fuer_test(dir.clone());
+    d.projektordner_angleichen().await.unwrap();
+    let id = d
+        .ablage_sicht()
+        .await
+        .unwrap()
+        .ordner
+        .into_iter()
+        .find(|o| o.projekt.is_some())
+        .unwrap()
+        .id;
+    let crate::ablage::speicher::OrdnerVorschau::Bereit { stand, .. } =
+        d.projekt_ordner_vorschau(&p).await
+    else {
+        panic!("Vorschau fehlt")
+    };
+    crate::ablage::speicher::Ablage::neu(&dir)
+        .ordner_anlegen(Some(&id), "Teil")
+        .unwrap();
+
+    let gespraech = crate::conversations::frei_anlegen(store.clone(), None)
+        .await
+        .unwrap()
+        .id;
+    store.vermerk_fuer_test(&gespraech, None);
+    assert!(matches!(
+        store.versandbereich(&gespraech).unwrap().unwrap().1,
+        Versandstand::Fehlt
+    ));
+    let vorher = (bytes(&data), bytes(ordner.path()));
+    let fehler = d
+        .loeschen_mit_ordner(&p, Some("papierkorb"), Some(&stand))
+        .await
+        .unwrap_err();
+    assert_eq!(fehler.code, "ablage.projektordner_geaendert");
+    assert!((bytes(&data), bytes(ordner.path())) == vorher);
+    assert!(matches!(
+        store.versandbereich(&gespraech).unwrap().unwrap().1,
+        Versandstand::Fehlt
+    ));
+    assert!(d.projekt(&p).await.is_ok());
+}
+
 /// Vermerk und Bestand entscheiden zusammen. Fällt der letzte geschützte Inhalt weg, bleiben die nicht
 /// freien Gespräche gesperrt, auch nach einem Neustart und ohne ihren Vermerk.
 #[tokio::test]
