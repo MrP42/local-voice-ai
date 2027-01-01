@@ -12,7 +12,7 @@ use super::quellen::{Inhalt, ProdQuellen, SeiteKurz};
 use super::recherche::{ModellQuelle, RechercheDienst, RechercheStore, RueckrufModell, SearxngWeb};
 use super::tor::{Abbruch, DateiAblage, ProjektTor, Ziel, ZielQuelle};
 use super::tor_ziel;
-use super::{lokaler_principal, Res};
+use super::{lokaler_principal, Fehler, Res};
 use crate::ablage::speicher::AblageEntwurf;
 use crate::ablage::zusammenfuehren::Klasse as AblageKlasse;
 use crate::managers::meetings::store::MeetingStore;
@@ -33,6 +33,7 @@ pub struct Dienste {
 
 pub struct ProjekteZustand {
     app: AppHandle,
+    verzeichnis: OnceCell<super::aussehen::Speicher>,
     dienste: OnceCell<Arc<Dienste>>,
 }
 
@@ -161,7 +162,32 @@ impl ProjekteZustand {
     pub fn neu(app: AppHandle) -> Self {
         Self {
             app,
+            verzeichnis: OnceCell::new(),
             dienste: OnceCell::new(),
+        }
+    }
+
+    /// Auch beim ersten Speichern nur das Verzeichnis öffnen. Der Start der
+    /// übrigen Dienste kann Gesprächssperren sichern.
+    pub(super) async fn verzeichnis(&self) -> Res<&super::aussehen::Speicher> {
+        self.verzeichnis
+            .get_or_try_init(|| async {
+                let ordner = crate::portable::app_data_dir(&self.app)
+                    .map_err(Fehler::speicher)?
+                    .join("projekte");
+                std::fs::create_dir_all(&ordner).map_err(Fehler::speicher)?;
+                super::aussehen::Speicher::oeffnen(&ordner.join("projekte.db")).await
+            })
+            .await
+    }
+
+    pub(crate) async fn aussehen(&self) -> super::aussehen::Werte {
+        match self.verzeichnis().await {
+            Ok(speicher) => speicher.lesen().await,
+            Err(e) => {
+                log::warn!("Projektaussehen nicht verfügbar ({})", e.code);
+                Default::default()
+            }
         }
     }
 
@@ -180,13 +206,11 @@ impl ProjekteZustand {
             .try_state::<Arc<MeetingStore>>()
             .map(|s| s.inner().clone())
             .ok_or_else(|| "Der Besprechungsspeicher ist nicht verfügbar.".to_string())?;
-        let ordner = crate::portable::app_data_dir(&self.app)
-            .map_err(|e| e.to_string())?
-            .join("projekte");
+        let verzeichnis = self.verzeichnis().await.map_err(|e| e.message)?.clone();
+        let ordner = verzeichnis.ordner().to_owned();
         let dokumentenablage = crate::portable::app_data_dir(&self.app)
             .map_err(|e| e.to_string())?
             .join("ablage");
-        std::fs::create_dir_all(&ordner).map_err(|e| e.to_string())?;
         let app = self.app.clone();
         let app_seiten = self.app.clone();
         let app_texte = self.app.clone();
@@ -220,14 +244,12 @@ impl ProjekteZustand {
         let rstore = RechercheStore::open(ordner.join("recherche.db"))
             .await
             .map_err(|e| e.message)?;
-        let projekte = ProjektDienst::open(
-            ordner.join("projekte.db"),
+        let projekte = ProjektDienst::mit_verzeichnis(
+            verzeichnis,
             quellen,
             rstore.clone(),
             lokaler_principal(),
         )
-        .await
-        .map_err(|e| e.message)?
         .with_audit(audit.clone())
         .with_ablage(ordner.clone())
         .with_dokumentenablage(dokumentenablage.clone())
@@ -428,6 +450,9 @@ pub fn pflege_starten(app: &AppHandle) {
 }
 
 async fn pflege(d: &Dienste) {
+    if let Err(e) = d.projekte.aussehen.pflegen(&d.projekte.principal).await {
+        log::warn!("Pflege des Projektaussehens fehlgeschlagen ({})", e.code);
+    }
     if let Err(e) = d.projekte.dateien_wiederanlauf().await {
         log::warn!(
             "projekte: Wiederanlauf der Projektdateien fehlgeschlagen ({})",
