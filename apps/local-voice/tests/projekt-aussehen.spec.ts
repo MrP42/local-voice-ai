@@ -47,6 +47,8 @@ async function oeffnen(
     w.__projektListen = 0;
     const innen = w.__TAURI_INTERNALS__.invoke;
     w.__abgleiche = 0;
+    w.__abgemeldet = 0;
+    w.__anmeldung = sessionStorage.getItem("anmeldung");
     w.__leseFehler = sessionStorage.getItem("leseFehler");
     // „listeAlt“: Listen tragen einen veralteten Stand, das Ereignis ging verloren.
     const alt = sessionStorage.getItem("listeAlt");
@@ -60,9 +62,23 @@ async function oeffnen(
       farbe: w.__aussehen[id ?? ""]?.farbe ?? null,
     });
     w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
+      if (
+        cmd === "plugin:event|listen" &&
+        args.event === "projekt-aussehen-geaendert"
+      ) {
+        if (w.__anmeldung === "nein") throw "Anmeldung abgelehnt";
+        await w.__anmeldung;
+      }
+      if (
+        cmd === "plugin:event|unlisten" &&
+        args.event === "projekt-aussehen-geaendert"
+      )
+        w.__abgemeldet++;
       if (cmd === "projekte_aussehen_lesen") {
         w.__abgleiche++;
-        if (w.__leseFehler) throw w.__leseFehler;
+        const einmal = w.__leseFehlerEinmal;
+        w.__leseFehlerEinmal = null;
+        if (einmal || w.__leseFehler) throw einmal || w.__leseFehler;
         const stand = structuredClone(w.__aussehen);
         await w.__aussehenLesenWartet;
         return stand;
@@ -425,6 +441,98 @@ test("Unlesbare Datei: Standard und eine verständliche Meldung", async ({
   await expect(
     startZeile(page, "sp3").getByTestId("project-color"),
   ).toHaveClass(/lucide-folder/);
+});
+
+test("Meldung zur unlesbaren Datei bleibt, auch wenn der nächste Abgleich sofort gelingt", async ({
+  page,
+}) => {
+  await oeffnen(page);
+  await chatSeitenleiste(page);
+  await expect.poll(() => abgleiche(page)).toBe(1);
+  await kernHat(page, "stern");
+  const symbol = startZeile(page, "sp3").getByTestId("project-color");
+  // Zwei Wünsche zugleich: der erste Abgleich scheitert, der zweite folgt ohne
+  // Pause und gelingt.
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__leseFehlerEinmal = "projekte.aussehen.unlesbar: Roher Kerntext";
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(symbol).toHaveClass(/lucide-star/);
+  await expect(
+    page.locator("[data-sonner-toast]", {
+      hasText: "Die Datei mit Symbolen und Farben ist nicht lesbar",
+    }),
+  ).toHaveCount(1);
+  expect(await abgleiche(page)).toBe(3);
+});
+
+test("Abgelehnte Anmeldung: Änderung in der Lücke erscheint nach der Neuanmeldung", async ({
+  page,
+}) => {
+  await page.addInitScript(() => sessionStorage.setItem("anmeldung", "nein"));
+  await oeffnen(page);
+  await chatSeitenleiste(page);
+  const symbol = startZeile(page, "sp3").getByTestId("project-color");
+  await expect(symbol).toHaveClass(/lucide-folder/);
+  const vorher = await abgleiche(page);
+
+  // Ohne Anmeldung kommt das Ereignis nicht an.
+  await kernHat(page, "haus");
+  await sendeEreignis(page, "haus");
+  await expect(symbol).toHaveClass(/lucide-folder/);
+
+  // Der Abgleich durch den Fokus scheitert hier; nur der nach der erfolgreichen
+  // Neuanmeldung kann die Änderung bringen.
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__anmeldung = null;
+    w.__leseFehlerEinmal = "Zeitüberschreitung";
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(symbol).toHaveClass(/lucide-house/);
+  expect(await abgleiche(page)).toBe(vorher + 2);
+  await sendeEreignis(page, "stern");
+  await expect(symbol).toHaveClass(/lucide-star/);
+});
+
+test("Verspäteter Erfolg einer alten Anmeldung zählt nicht, die neue gleicht sofort ab", async ({
+  page,
+}) => {
+  await oeffnen(page);
+  await chatSeitenleiste(page);
+  const symbol = startZeile(page, "sp3").getByTestId("project-color");
+  await expect.poll(() => abgleiche(page)).toBe(1);
+  const ergebnis = await page.evaluate(async () => {
+    const w = window as any;
+    const pause = () => new Promise((f) => setTimeout(f, 30));
+    const { hoereAufAussehen } = await import(
+      "/src/lib/projektAussehen.ts" as string
+    );
+    // Alte Anmeldung hängt, wird abgemeldet und gelingt erst danach.
+    w.__anmeldung = new Promise((f) => (w.__anmeldungFertig = f));
+    const alteEnde = hoereAufAussehen();
+    alteEnde();
+    w.__aussehen.sp3 = { symbol: "haus", farbe: null };
+    const abgemeldet = w.__abgemeldet;
+    w.__anmeldungFertig();
+    await pause();
+    const nachAlt = {
+      abgleiche: w.__abgleiche,
+      abgemeldet: w.__abgemeldet - abgemeldet,
+    };
+    w.__anmeldung = null;
+    hoereAufAussehen();
+    await pause();
+    return { nachAlt, abgleiche: w.__abgleiche };
+  });
+  expect(ergebnis).toEqual({
+    nachAlt: { abgleiche: 1, abgemeldet: 1 },
+    abgleiche: 2,
+  });
+  // Ohne Fokus oder Takt: die Änderung aus der Lücke ist da.
+  await expect(symbol).toHaveClass(/lucide-house/);
 });
 
 test("Unbekannte Schlüssel bleiben beim Speichern erhalten und lassen sich zurücksetzen", async ({
