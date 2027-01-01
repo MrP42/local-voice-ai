@@ -37,9 +37,14 @@ import {
   type Zugriff,
 } from "./alleBereiche";
 import { useSettings } from "@/hooks/useSettings";
+import { SchnellmodusSchalter } from "../llm/SchnellmodusSchalter";
+import { waehlbareModelle } from "@/lib/llm/modellReihenfolge";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useComplianceStore } from "@/stores/complianceStore";
 import { commands, type LlmConnection, type LlmModelConfig } from "@/bindings";
+
+/** Auswahlwert für „das erste lokale Modell“. */
+const SOFORT_AUTO = "auto";
 
 /** Auswahlwert für „kein Denker“ (die Auswahl kennt keinen leeren Wert). */
 const DENKER_OFF = "off";
@@ -151,7 +156,10 @@ function useVoiceModels(): ModelDescription[] {
   return useMemo(
     () =>
       describeModels(
-        { llm_connections: connections, llm_models: models },
+        {
+          llm_connections: connections,
+          llm_models: waehlbareModelle(connections, models).map((w) => w.model),
+        },
         byModel,
       ),
     [connections, models, byModel],
@@ -421,6 +429,18 @@ export const SettingsPanel: React.FC = () => {
       ...c,
       orchestration: { ...c.orchestration, ...patch },
     }));
+  const configured = (getSetting("llm_models") ?? []) as LlmModelConfig[];
+  const configOf = (id: string | null | undefined) =>
+    configured.find((m) => m.id === id);
+  const sofortHintId = useId("sofort-hint");
+  const lokale = models.filter((m) => m.local);
+  // „Automatisch“ nimmt wie das Gespräch das erste lokale Modell der Einstellungen, nicht der sortierten Liste.
+  const sofortAuto = configured
+    .map((c) => lokale.find((m) => m.id === c.id))
+    .find((m) => !!m);
+  const sofortWahl = lokale.some((m) => m.id === orch.sofortModellId)
+    ? orch.sofortModellId!
+    : SOFORT_AUTO;
   const denker = models.find((m) => m.id === orch.denkerModelId);
   const denkerBlocked = !!denker && blockedBy(denker, orch.souveraenitaet);
   const setTurn = (patch: Partial<typeof config.turn>) =>
@@ -559,6 +579,7 @@ export const SettingsPanel: React.FC = () => {
             >
               <div className="text-sm">{ready?.llm || llm.label || "–"}</div>
             </Field>
+            <SchnellmodusSchalter model={configOf(activeId)} />
             {speakerBlocked && (
               <div
                 role="alert"
@@ -600,6 +621,52 @@ export const SettingsPanel: React.FC = () => {
                   })
                 }
               />
+            </Field>
+            {!denkerBlocked && denker?.id !== activeId && (
+              <SchnellmodusSchalter model={configOf(denker?.id)} />
+            )}
+            <Field
+              label={t("voiceCall.settings.sofort")}
+              hintId={sofortHintId}
+              hint={t(
+                lokale.length > 0
+                  ? "voiceCall.settings.sofortHint"
+                  : "voiceCall.settings.sofortNone",
+              )}
+            >
+              <Switch
+                checked={orch.sofort !== false && lokale.length > 0}
+                disabled={lokale.length === 0}
+                onChange={(_e, d) =>
+                  setOrch({ sofort: d.checked ? undefined : false })
+                }
+                aria-label={t("voiceCall.settings.sofort")}
+                aria-describedby={sofortHintId}
+              />
+              {orch.sofort !== false && sofortAuto && (
+                <Select
+                  value={sofortWahl}
+                  options={[
+                    {
+                      value: SOFORT_AUTO,
+                      label: t("voiceCall.settings.sofortAuto", {
+                        model: sofortAuto.label,
+                      }),
+                    },
+                    ...lokale.map((m) => ({ value: m.id, label: m.label })),
+                  ]}
+                  isClearable={false}
+                  menuPortal
+                  ariaLabel={t("voiceCall.settings.sofortModel")}
+                  ariaDescribedBy={sofortHintId}
+                  onChange={(value) =>
+                    setOrch({
+                      sofortModellId:
+                        !value || value === SOFORT_AUTO ? undefined : value,
+                    })
+                  }
+                />
+              )}
             </Field>
             <Field
               label={t("voiceCall.settings.sovereignty")}

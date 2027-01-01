@@ -153,6 +153,32 @@ test.describe("Projekte als Räume im Chat", () => {
       .toBe(true);
   });
 
+  // Composer, Geschichte und Wiederholung stehen in voice-call.spec.ts unter demselben Namen.
+  test("sendText_alle_vier_aufrufer_mit_umbenannten_stimmen_und_wiederholung: Projektfrage", async ({
+    page,
+  }) => {
+    await setup(page);
+    await seitenleiste(page);
+    await page.getByTestId("projekt-zeile").first().click();
+    await page
+      .getByTestId("projekt-raum-eingabe")
+      .fill("Wie hoch ist die Rücklage?");
+    await page.getByTestId("projekt-raum-eingabe").press("Enter");
+    const chats = () =>
+      page.evaluate(() =>
+        (window as any).__calls
+          .filter((c: any) => c.cmd === "voice_call_chat")
+          .map((c: any) => c.args),
+      );
+    await expect.poll(async () => (await chats()).length).toBe(1);
+    const [chat] = await chats();
+    // Sie geht den Projektweg und beansprucht nicht, frei Getipptes zu sein.
+    expect(chat.conversationId).toBeTruthy();
+    expect(chat.expectedStand).toBeTruthy();
+    expect(JSON.stringify(chat.messages)).toContain("Rücklage");
+    expect(chat.messages.some((m: any) => m.selbst)).toBe(false);
+  });
+
   test("Chip im Projektgespräch öffnet den Raum, Schließen kehrt zum Chat zurück", async ({
     page,
   }) => {

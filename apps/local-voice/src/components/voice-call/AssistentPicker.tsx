@@ -117,7 +117,7 @@ export const AssistentPicker: React.FC<{ gesperrt?: boolean }> = ({
                   ? t("voiceCall.assistant.spaeter")
                   : t("voiceCall.assistant.title")
             }
-            className={`inline-flex items-center gap-1 h-8 min-w-8 max-sm:h-[44px] max-sm:min-w-[44px] max-w-full rounded-full px-2 text-xs cursor-pointer hover:bg-mid-gray/15 border border-transparent focus-visible:border-logo-primary ${
+            className={`inline-flex items-center justify-center gap-1 h-8 min-w-8 max-sm:h-[44px] max-sm:min-w-[44px] max-w-full rounded-full px-2 text-xs cursor-pointer hover:bg-mid-gray/15 border border-transparent focus-visible:border-logo-primary ${
               gewaehlt ? "" : "shrink-0"
             } ${gesperrt || switching ? "opacity-60" : ""}`}
           >
@@ -128,7 +128,7 @@ export const AssistentPicker: React.FC<{ gesperrt?: boolean }> = ({
               aria-hidden="true"
             />
             {gewaehlt && (
-              <span className="truncate max-w-[10rem] max-sm:hidden font-semibold text-text/90">
+              <span className="truncate max-w-[10rem] max-sm:hidden @max-[40rem]/kopf:hidden font-semibold text-text/90">
                 {name}
               </span>
             )}
@@ -140,7 +140,7 @@ export const AssistentPicker: React.FC<{ gesperrt?: boolean }> = ({
               />
             )}
             <ChevronDown
-              className="w-3 h-3 shrink-0 text-text-muted"
+              className="w-3 h-3 shrink-0 text-text-muted @max-[29.333rem]/kopf:hidden"
               aria-hidden="true"
             />
           </button>

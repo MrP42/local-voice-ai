@@ -1265,8 +1265,13 @@ pub fn wake() {
 
 static READY_CACHE: Mutex<Vec<(Cli, Instant, bool)>> = Mutex::new(Vec::new());
 
-/// Bereitschaft einer CLI, fuenf Minuten gemerkt (die Pruefung startet die CLI).
+/// Bereitschaft einer CLI, fuenf Minuten gemerkt (die Pruefung startet die CLI). Unter
+/// „Nur lokal“ nie bereit und nichts gemerkt: Nach dem Rueckwechsel gilt der Status sofort
+/// wieder (lva#1405).
 async fn cli_ready(cli: Cli) -> bool {
+    if crate::managers::llm::cli::nur_lokal_pruefen().is_err() {
+        return false;
+    }
     let cached = READY_CACHE.lock().ok().and_then(|c| {
         c.iter()
             .find(|(k, at, _)| *k == cli && at.elapsed() < READY_TTL)
@@ -1278,7 +1283,10 @@ async fn cli_ready(cli: Cli) -> bool {
     }
     let ok = tokio::task::spawn_blocking(move || crate::managers::llm::cli::relay_ready(cli))
         .await
-        .unwrap_or(false);
+        .unwrap_or(Ok(false));
+    let Ok(ok) = ok else {
+        return false;
+    };
     if let Ok(mut c) = READY_CACHE.lock() {
         c.retain(|(k, _, _)| *k != cli);
         c.push((cli, Instant::now(), ok));

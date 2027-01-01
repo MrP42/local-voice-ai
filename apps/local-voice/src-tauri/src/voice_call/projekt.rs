@@ -287,7 +287,7 @@ pub(super) fn feste_ansage(text: &str) -> bool {
 
 // Wie speakable in globalContext.ts. Nur auf die freigegebenen Stücke
 // anwenden, damit die Oberfläche keine zusätzlichen Zeichen einschleusen kann.
-fn sprechfassung(text: &str) -> String {
+pub(super) fn sprechfassung(text: &str) -> String {
     static MARKEN: Lazy<regex::Regex> =
         Lazy::new(|| regex::Regex::new(r"\s*\[Q[0-9]+\]").expect("Belegmarken"));
     MARKEN.replace_all(text, "").into_owned()

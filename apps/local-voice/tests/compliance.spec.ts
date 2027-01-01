@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import { geheZu } from "./profilmenue";
 import { diagnoseAn, oeffneModellwahl } from "./profilmenue";
 
@@ -346,4 +346,136 @@ test("a failed rule set change is reported and the old one stays", async ({
   ).toBeVisible();
   await expect(auswahl).toHaveAttribute("data-compliance-profile", "eu");
   await expect(auswahl).toContainText("EU (EU-KI-VO, DSGVO)");
+});
+
+/// Zaehlt alle Befehle, die ein Abo-Programm starten koennen (lva#1405).
+const aboStarts = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __abo: string[] }).__abo);
+
+const mitAboProtokoll = (page: Page, profil: string, kernSperrt = false) =>
+  page.addInitScript(
+    ({ profil, kernSperrt }) => {
+      const w = window as any;
+      w.__abo = [];
+      const echt = w.__TAURI_INTERNALS__.invoke;
+      let gesetzt = false;
+      w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any, o: unknown) => {
+        if (/^llm_(cli_(status|login|download)|abo_nutzung)$/.test(cmd)) {
+          w.__abo.push(cmd);
+          const s = await echt("get_app_settings");
+          if (kernSperrt || s.compliance_profile === "local_only") throw "nur_lokal";
+          return cmd === "llm_cli_status" ? { installed: true, logged_in: true } : null;
+        }
+        if (cmd === "llm_cli_install_info")
+          return {
+            kind: args.kind, found: true, path: null, docs_url: "https://example.org",
+            configured_path: null, configured_path_invalid: false,
+            download_disabled: false, downloading: false,
+          };
+        const antwort = await echt(cmd, args, o);
+        if (cmd === "get_app_settings" && !gesetzt) {
+          gesetzt = true;
+          antwort.compliance_profile = profil;
+        }
+        return antwort;
+      };
+    },
+    { profil, kernSperrt },
+  );
+
+const oeffneAboVerbindung = async (page: Page) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/");
+  await geheZu(page, "Einstellungen");
+  await page
+    .getByRole("tab", { name: "KI-Modelle & Anbieter", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Claude-Abo", exact: true }).click();
+};
+
+test("Nur lokal: die Abo-Verbindung fragt keinen Status ab, nach dem Wechsel ohne Neustart", async ({
+  page,
+}) => {
+  await mitAboProtokoll(page, "local_only");
+  await oeffneAboVerbindung(page);
+  const status = page.locator("[data-cli-status]");
+  await expect(status).toHaveAttribute("data-cli-status", "local-only");
+  await expect(status).toContainText("startet die App das Abo-Programm nicht");
+  await expect(page.locator("[data-cli-install]")).toHaveCount(0);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  expect(await aboStarts(page)).toEqual([]);
+
+  const auswahl = page.locator("[data-compliance-profile]");
+  await auswahl.getByRole("combobox").click();
+  await page.getByRole("option", { name: "Keine Einschränkung" }).click();
+  await expect(status).toHaveAttribute("data-cli-status", "logged-in");
+  const vorher = await aboStarts(page);
+  expect(vorher).toContain("llm_cli_status");
+
+  await auswahl.getByRole("combobox").click();
+  await page.getByRole("option", { name: "Nur lokal" }).click();
+  await expect(status).toHaveAttribute("data-cli-status", "local-only");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForTimeout(300);
+  expect(await aboStarts(page)).toEqual(vorher);
+});
+
+test("Anbieterwechsel entfernt den alten Anmeldestatus vor der neuen Antwort", async ({
+  page,
+}) => {
+  await mitAboProtokoll(page, "eu");
+  await oeffneAboVerbindung(page);
+  const status = page.locator("[data-cli-status]");
+  await expect(status).toHaveAttribute("data-cli-status", "logged-in");
+  await page.evaluate(async () => {
+    const w = window as any;
+    const echt = w.__TAURI_INTERNALS__.invoke;
+    w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any, o: unknown) => {
+      if (cmd === "llm_cli_status" && args.kind === "codex_cli") {
+        await new Promise((resolve) => (w.__statusLos = resolve));
+        return { installed: true, logged_in: false };
+      }
+      return echt(cmd, args, o);
+    };
+    const pfad = "/src/stores/settingsStore.ts";
+    const { useSettingsStore } = await import(pfad);
+    const store = useSettingsStore.getState();
+    store.setSettings({
+      ...store.settings,
+      llm_connections: store.settings.llm_connections.map((c: any) =>
+        c.id === "claude" ? { ...c, kind: "codex_cli" } : c,
+      ),
+    });
+  });
+  await expect.poll(() => page.evaluate(() => !!(window as any).__statusLos)).toBe(true);
+  await expect(status).toHaveCount(0);
+  await page.evaluate(() => (window as any).__statusLos());
+  await expect(status).toHaveAttribute("data-cli-status", "logged-out");
+});
+
+test("Lehnt der Kern den Status mit nur_lokal ab, steht weder „nicht angemeldet“ noch ein Installationsfehler da", async ({
+  page,
+}) => {
+  await mitAboProtokoll(page, "eu", true);
+  await oeffneAboVerbindung(page);
+  await expect(page.locator("[data-cli-status]")).toHaveAttribute(
+    "data-cli-status",
+    "local-only",
+  );
+  expect(await aboStarts(page)).toContain("llm_cli_status");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.locator("[data-cli-install]")).toHaveCount(0);
+});
+
+test("Nur lokal: die Modellauswahl der Fußleiste fragt keine Abo-Nutzung ab", async ({
+  page,
+}) => {
+  await mitAboProtokoll(page, "local_only");
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/");
+  await oeffneModellwahl(page);
+  await page.locator("[data-llm-selector]").click();
+  await expect(page.locator('[data-llm-option="claude:sonnet"]')).toBeVisible();
+  await page.waitForTimeout(500);
+  expect(await aboStarts(page)).toEqual([]);
 });

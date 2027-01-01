@@ -429,6 +429,8 @@ interface Turn {
   startFrame: number;
   /** Der Schritt entstand aus gesprochener Eingabe (nur dann gilt Ergänzen, lva#485). */
   fromSpeech?: boolean;
+  /** Der Schritt entstand aus getipptem Text: Der Sofort-Sprecher wird nicht gefragt. */
+  getippt?: boolean;
   /** Lokaler Bedienbefehl oder Wechsel: wirkt sofort, wird nie mit einer Ergänzung neu gestellt. */
   noMerge?: boolean;
   /** Der erste Inhaltssatz ist zu Ende gesprochen: ab jetzt ist ein Unterbrechen ein neuer Beitrag. */
@@ -672,6 +674,11 @@ interface Erkennung {
 
 export class VoiceCallEngine {
   private modellFehlerId: string | null = null;
+  /** Schritt → Ziel seiner am Limit gescheiterten Anfrage (nur die jüngsten Schritte). */
+  private readonly versandziele = new Map<
+    string,
+    { anfrage: string; ziel: Promise<string | null> }
+  >();
   private cb: CallCallbacks;
   private cfg: CallConfig;
   private ctx: AudioContext | null = null;
@@ -809,13 +816,18 @@ export class VoiceCallEngine {
       },
       onUsage: (u) => this.cb.onUsage?.(u),
       onStatus: (s) => this.statusWeiter(s),
-      onFehler: (e, id) => {
+      onFehler: (e, id, anfrage) => {
+        const h = hinweisAusFehler(e);
+        // Vor der Prüfung: Ein Auftrag im Hintergrund meldet denselben Fehler später selbst.
+        if (h?.code === "voiceCall.fehler.cli_limit" && anfrage)
+          void this.versandziel(id, anfrage);
         if (this.textRun?.id !== id && this.turn?.id !== id) return;
         this.modellFehlerId = id;
-        this.meldeProjekt(hinweisAusFehler(e));
+        this.meldeProjekt(h, id);
       },
       conversationId: async () => (await this.cb.conversationId?.()) ?? null,
       ausgabeKey: () => this.ausgabeSchluessel(),
+      eingabe: (id) => this.eingaben.get(id.replace(/:sofort$/, "")) ?? null,
       onDenktext: (id, text) => this.denkText(id, text),
       onBelegstatus: (id, ohneQuelle) => {
         const lauf =
@@ -1052,7 +1064,34 @@ export class VoiceCallEngine {
     h: ProjektHinweis | null,
     turnId = this.textRun?.id ?? this.turn?.id,
   ): void {
-    if (h) this.cb.onProjekt?.({ ...h, turnId });
+    if (!h) return;
+    const versandziel =
+      h.code === "voiceCall.fehler.cli_limit" && turnId
+        ? (this.versandziele.get(turnId)?.ziel ?? this.versandziel(turnId, turnId))
+        : undefined;
+    this.cb.onProjekt?.({ ...h, turnId, ...(versandziel ? { versandziel } : {}) });
+  }
+
+  /**
+   * Wohin die gescheiterte Anfrage eines Schritts wirklich ging. Das weiß nur der Kern: Die Auswahl kann seit
+   * dem Absenden gewechselt haben. Gefragt wird einmal je Anfrage, je Schritt gilt
+   * die zuletzt gescheiterte; ohne Antwort `null` (keine Nutzung statt
+   * einer falschen).
+   */
+  private versandziel(id: string, anfrage: string): Promise<string | null> {
+    const bekannt = this.versandziele.get(id);
+    if (bekannt?.anfrage === anfrage) return bekannt.ziel;
+    const ziel = invoke<string | null>("voice_call_versandziel", {
+      requestId: anfrage,
+    }).then(
+      (art) => art ?? null,
+      () => null,
+    );
+    this.versandziele.delete(id);
+    this.versandziele.set(id, { anfrage, ziel });
+    const [aeltestes] = this.versandziele.keys();
+    if (this.versandziele.size > 8) this.versandziele.delete(aeltestes);
+    return ziel;
   }
 
   /** Kontext für einen Schritt; `null`, wenn er nicht gilt (siehe `globalContext`). */
@@ -2066,7 +2105,7 @@ export class VoiceCallEngine {
     sttMs: number,
   ): Promise<void> {
     try {
-      await this.respond(turn, text, sttMs);
+      await this.respond(turn, text, sttMs, this.gesprochenSelbst(turn));
     } catch (e) {
       this.sentenceHandlers.delete(turn.id);
       if (!turn.cancelled && this.turn === turn) {
@@ -2225,7 +2264,7 @@ export class VoiceCallEngine {
         }
         text = turn.ersetzt?.text ?? prefix;
       }
-      await this.respond(turn, text, sttMs);
+      await this.respond(turn, text, sttMs, this.gesprochenSelbst(turn));
     } catch (e) {
       this.sentenceHandlers.delete(turn.id);
       if (!dead()) {
@@ -2334,9 +2373,11 @@ export class VoiceCallEngine {
    * Getippter Text. Im Gespräch läuft er wie eine erkannte Äußerung ab der
    * Stelle nach der Spracherkennung (die KI antwortet hörbar, ein laufendes
    * Sprechen wird unterbrochen); ohne Gespräch gibt es nur Text, kein Ton.
+   * `selbst`: ausschließlich eigene Eingabe, ohne Anhang und nicht von der App gestellt (lva#1414).
    */
   async sendText(
     text: string,
+    selbst: boolean,
     display?: string,
     ersetzt?: string,
   ): Promise<void> {
@@ -2344,7 +2385,7 @@ export class VoiceCallEngine {
     if (!clean) return;
     this.leereAuswahlUebernehmen();
     if (!this.inCall) {
-      await this.runTextOnly(clean, display, ersetzt);
+      await this.runTextOnly(clean, display, ersetzt, selbst);
       return;
     }
     // Getippter Text bleibt wie bisher: ein offener Auftrag fällt weg, der neue Schritt beginnt frei.
@@ -2360,11 +2401,12 @@ export class VoiceCallEngine {
     this.setState("thinking");
     const turn = this.newTurn(this.frameIndex, performance.now());
     turn.committed = true;
+    turn.getippt = true;
     turn.commit();
     if (ersetzt) turn.ersetzt = { id: ersetzt, text: clean };
     this.turn = turn;
     try {
-      await this.respond(turn, clean, 0, display);
+      await this.respond(turn, clean, 0, selbst, display);
     } catch (e) {
       this.sentenceHandlers.delete(turn.id);
       if (!turn.cancelled && this.turn === turn) {
@@ -2402,6 +2444,26 @@ export class VoiceCallEngine {
     });
   }
 
+  /** Selbst eingegebene Texte der letzten Schritte, für die Modellrunden des Orchestrators. */
+  private readonly eingaben = new Map<string, string>();
+
+  /** Angezeigte Texte, die nicht nur aus eigener Eingabe bestehen; eine Ergänzung kann sie als Vortext erben. */
+  private readonly fremdeTexte = new Set<string>();
+
+  /** Eine Äußerung ist selbst eingegeben, außer sie ergänzt einen fremden Vortext. */
+  private gesprochenSelbst(turn: Turn): boolean {
+    return turn.prefix === undefined || !this.fremdeTexte.has(turn.prefix);
+  }
+
+  private eingabeMerken(id: string, text: string, selbst: boolean): void {
+    if (!selbst) return;
+    this.eingaben.set(id, text);
+    if (this.eingaben.size > 32) {
+      const alt = this.eingaben.keys().next().value;
+      if (alt !== undefined) this.eingaben.delete(alt);
+    }
+  }
+
   /** Verlauf plus neue Äußerung, ohne Systemanweisung (die hält der Orchestrator). */
   private historyFor(text: string): ChatMessage[] {
     // Seiten (Denker, Werkzeuge, Buch) können entfernt laufen: ohne
@@ -2434,7 +2496,8 @@ export class VoiceCallEngine {
   private messagesFor(
     text: string,
     systemPrompt: string,
-  ): (ChatMessage & { derived: boolean })[] {
+    selbst: boolean,
+  ): (ChatMessage & { derived: boolean; selbst?: boolean })[] {
     const book = !!this.bookSide;
     return [
       {
@@ -2454,7 +2517,12 @@ export class VoiceCallEngine {
           content,
           derived: !!ctx,
         })),
-      { role: "user", content: text, derived: false },
+      {
+        role: "user",
+        content: text,
+        derived: false,
+        ...(selbst ? { selbst } : {}),
+      },
     ];
   }
 
@@ -2467,8 +2535,10 @@ export class VoiceCallEngine {
    * Rückfrage und „wiederholen“ die letzte Ausgabe nicht.
    */
   private async konversation(): Promise<string | null> {
-    if (this.ausgabeKey) return this.ausgabeKey.id;
-    return (await this.cb.conversationId?.()) ?? null;
+    const key = this.ausgabeKey;
+    // Rust prüft den Verlauf am gespeicherten Gespräch, deshalb immer auf ein laufendes Speichern warten.
+    const id = (await this.cb.conversationId?.()) ?? null;
+    return key ? key.id : id;
   }
 
   /**
@@ -2722,8 +2792,9 @@ export class VoiceCallEngine {
   /** Textmodus ohne Anruf: Sätze ins UI streamen, nichts sprechen. */
   private async runTextOnly(
     text: string,
-    display?: string,
-    ersetzt?: string,
+    display: string | undefined,
+    ersetzt: string | undefined,
+    selbst: boolean,
   ): Promise<void> {
     if (this.textRun) return;
     const gen = this.generation;
@@ -2769,16 +2840,16 @@ export class VoiceCallEngine {
         this.cb.onAssistant(run.partial, true, false);
         return;
       }
-      const { side, blocked, systemPrompt, sofort, sofortRolle } =
-        await this.orchestrate();
+      const { side, blocked, systemPrompt } = await this.orchestrate();
       if (stale() || blocked) return;
       // Ab S1: die Ansage ist nur ein Schritt der Denk-Anzeige, nie Chat oder Stimme.
       if (plan.kind === "ansage") this.denkSchritt(plan.absicht, plan.text);
       let fristStop = () => undefined as void;
       let denkerLaeuft = false;
+      this.eingabeMerken(id, text, selbst);
       const sofortLauf = this.sofortStarten({
-        model: sofort,
-        rolle: sofortRolle,
+        // Getippter Text wartet nicht auf eine Stimme: Es antwortet immer das gewählte Modell (lva#1345).
+        model: null,
         text,
         id,
         datenAbsicht: plan.kind === "ansage" && plan.absicht !== "allgemein",
@@ -2901,7 +2972,7 @@ export class VoiceCallEngine {
           });
           // Im Projekt geht kein App-Kontext mit; die Kontextnachricht baut das Tor aus dem Projekt.
           const context = projekt ? null : speakerContext(gctx);
-          const messages = this.messagesFor(text, systemPrompt);
+          const messages = this.messagesFor(text, systemPrompt, selbst);
           // Auch eine Antwort auf abgeleiteten Verlauf gilt als abgeleitet (nicht im Projekt: dort
           // prüft das Antwortregister in Rust, was vom Verlauf gilt).
           run.withContext =
@@ -3026,10 +3097,12 @@ export class VoiceCallEngine {
     turn: Turn,
     text: string,
     sttMs: number,
+    /** Ausschließlich eigene Eingabe, gesprochen oder getippt (lva#1414). */
+    selbst: boolean,
     display?: string,
   ): Promise<void> {
     try {
-      await this.respondTurn(turn, text, sttMs, display);
+      await this.respondTurn(turn, text, sttMs, selbst, display);
     } finally {
       void invoke("voice_call_diagnose_ende", { requestId: turn.id }).catch(() => undefined);
     }
@@ -3039,6 +3112,8 @@ export class VoiceCallEngine {
     turn: Turn,
     text: string,
     sttMs: number,
+    /** Ausschließlich eigene Eingabe, gesprochen oder getippt (lva#1414). */
+    selbst: boolean,
     display?: string,
   ): Promise<void> {
     const dead = () => turn.cancelled || this.turn !== turn;
@@ -3052,6 +3127,7 @@ export class VoiceCallEngine {
       return;
     }
     turn.userText = display ?? text;
+    if (!selbst) this.fremdeTexte.add(turn.userText);
     const alt = turn.ersetzt;
     if (alt) this.history = withoutTurnHistory(this.history, alt.id);
     this.cb.onUser(
@@ -3261,13 +3337,15 @@ export class VoiceCallEngine {
     // Offener Auftrag: Die Äußerung geht zuerst NUR an den lokalen Sprecher (mit dem Block „offener
     // Suchauftrag“), ein neuer Denker startet erst bei „SUCHE“. Ohne lokalen Sprecher gilt sie wie „SUCHE“.
     const offen = this.offenerAuftrag();
-    const sprecherModell = blocked ? null : sofort;
+    // Auf getippten Text antwortet immer das gewählte Modell, auch bei offenem Mikrofon (lva#1345).
+    const sprecherModell = blocked || turn.getippt ? null : sofort;
     const mitAuftrag =
       !!offen && sprecherModell?.local === true && !this.projekt();
     if (offen && !mitAuftrag) this.verwerfeAuftrag(offen, !blocked);
     // Sofort-Sprecher: startet vor dem Abruf des Kontexts, damit die erste Reaktion nicht auf ihn wartet.
     let fristStop = () => undefined as void;
     let denkerLaeuft = false;
+    this.eingabeMerken(turn.id, text, selbst);
     const sofortLauf = this.sofortStarten({
       model: sprecherModell,
       rolle: sofortRolle,
@@ -3411,7 +3489,7 @@ export class VoiceCallEngine {
           turn.kontext = fresh;
           context = speakerContext(fresh);
         }
-        const messages = this.messagesFor(text, systemPrompt);
+        const messages = this.messagesFor(text, systemPrompt, selbst);
         // Auch eine Antwort auf abgeleiteten Verlauf gilt als abgeleitet
         // (Widerruf, Route; Codex M5 Must-fix 1).
         turn.withContext =

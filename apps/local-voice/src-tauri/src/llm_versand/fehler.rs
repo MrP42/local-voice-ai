@@ -37,6 +37,10 @@ pub fn sperrgrund_aus_text(text: &str) -> Option<&'static str> {
         grund::NICHT_SICHTBAR,
         grund::UNBESTIMMT,
         grund::LESEFEHLER,
+        grund::PRUEFZEIT,
+        grund::ALTBESTAND,
+        grund::APP_BEZUG,
+        grund::ANWEISUNG,
         grund::SPIEGEL_FEHLT,
         grund::SPIEGEL_ABWEICHEND,
         grund::REVISION_GEWECHSELT,
@@ -60,6 +64,14 @@ pub mod grund {
     pub const UNBESTIMMT: &str = "unbestimmt";
     /// Ein Lesefehler bei Richtlinie, Spiegel, Revision oder Quelle. Jeder Zweifel sperrt.
     pub const LESEFEHLER: &str = "lesefehler";
+    /// Die Herkunftsprüfung wurde nicht rechtzeitig fertig.
+    pub const PRUEFZEIT: &str = "pruefzeit";
+    /// Das Gespräch stammt aus einer Version ohne Freigabevermerk.
+    pub const ALTBESTAND: &str = "altbestand";
+    /// Im Gespräch stecken Inhalte aus der App (Werkzeugdaten, App-Kontext, Anhänge).
+    pub const APP_BEZUG: &str = "app_bezug";
+    /// Eigene Rolle oder geänderte Anweisung an das Modell.
+    pub const ANWEISUNG: &str = "anweisung";
     /// Der Richtlinienspiegel in der Datenbank fehlt.
     pub const SPIEGEL_FEHLT: &str = "spiegel_fehlt";
     /// Die Richtlinie weicht vom Spiegel ab (eine Änderung ist unterwegs).

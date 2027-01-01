@@ -340,11 +340,23 @@ async llmSetAutoUpdateModels(mode: string) : Promise<Result<null, string>> {
 },
 /**
  * Erlaubt oder verbietet, dass die App die Codex-CLI selbst aktualisiert.
- * Ist die CLI einer Abo-Verbindung installiert und angemeldet?
+ * Ist die CLI einer Abo-Verbindung installiert und angemeldet? Unter „Nur lokal“ der Fehler
+ * `nur_lokal`, ohne die CLI zu starten (lva#1405).
  */
 async llmCliStatus(kind: string) : Promise<Result<CliStatus, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("llm_cli_status", { kind }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Liefert die gemeldeten Nutzungsfenster einer aktiven CLI-Verbindung.
+ */
+async llmAboNutzung(connectionId: string, frisch: boolean) : Promise<Result<AboNutzung, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("llm_abo_nutzung", { connectionId, frisch }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -4998,6 +5010,13 @@ async voiceCallTurn(requestId: string, messages: VoiceCallMessage[], modelId: st
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Anbieterart, an die diese Anfrage wirklich ging (`claude_cli`, `codex_cli`, …), für die Nutzung im
+ * Fehlerhinweis. `null`, wenn sie vor dem Versand endete oder zu lange her ist.
+ */
+async voiceCallVersandziel(requestId: string) : Promise<string | null> {
+    return await TAURI_INVOKE("voice_call_versandziel", { requestId });
 },
 /**
  * Bricht eine laufende Antwort ab (Unterbrechen durch den Sprecher).
@@ -10795,6 +10814,8 @@ abgetastet: number;
  * Unterordner (sortiert), auch leere; nur Pfade relativ zum verknüpften Ordner.
  */
 unterordner: AblageUnterordner[] }
+export type AboFenster = { art: string; fuer: string | null; prozent: number; zurueck_um: number | null; dauer_min: number | null }
+export type AboNutzung = { anbieter: string; status: string; fenster: AboFenster[]; stand: number }
 /**
  * Warum eine Datei nicht als Text geliefert wird. Die Namen entsprechen den Fehlercodes der Profilprüfung
  * (`json`, `laenge`, `zu_viele`, `wert`); der Pfad ist immer `""`.
@@ -17505,7 +17526,12 @@ role: string; content: string;
  * Aus App-Kontext entstanden (Frage oder Antwort eines Schritts mit
  * Auszügen): geht nur an einen lokalen Empfänger (Codex M6).
  */
-derived?: boolean }
+derived?: boolean;
+/**
+ * Von der Person selbst getippt, eingefügt oder diktiert, ohne Anhang (lva#1414). Gilt nur für die
+ * letzte Nutzernachricht; der Verlauf wird am gespeicherten Gespräch geprüft.
+ */
+selbst?: boolean }
 export type VoiceCallReady = {
 /**
  * Anzeigename des Sprachmodells (`Anbieter · Modell`), leer wenn keins eingerichtet ist.

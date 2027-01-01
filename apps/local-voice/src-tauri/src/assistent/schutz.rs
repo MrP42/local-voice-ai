@@ -956,6 +956,7 @@ pub fn werkzeugrolle(nachrichten: Vec<VoiceCallMessage>, kennung: &str) -> Vec<V
                 role: "system".to_string(),
                 content: regel,
                 derived: false,
+                selbst: false,
             },
         ),
     }

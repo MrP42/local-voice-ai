@@ -50,6 +50,8 @@ export interface StoredEntry {
   text: string;
   status: string;
   created_at: string;
+  attachments?: HistoryAttachment[];
+  untrusted?: boolean | null;
   ext?: EntryExt | null;
 }
 

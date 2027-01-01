@@ -527,7 +527,15 @@ async fn cli_versuch(
     senke: Option<DenkSenke>,
 ) -> Versuch<ChatReply> {
     #[cfg(test)]
-    let freigabe = match testhaken::cli_versuch(freigabe, ziel, quellen, senke.clone()).await {
+    let freigabe = match testhaken::cli_versuch(
+        freigabe,
+        ziel,
+        quellen,
+        senke.clone(),
+        (system, nutzer),
+    )
+    .await
+    {
         Ok(ergebnis) => return ergebnis,
         Err(freigabe) => freigabe,
     };

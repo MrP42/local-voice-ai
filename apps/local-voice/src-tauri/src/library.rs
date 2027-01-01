@@ -5254,7 +5254,7 @@ mod online_tests {
     use super::*;
     use crate::managers::youtube::test_support::{delayed, json_ok, serve, Seen};
     use crate::projekte::tests_p4::versandumgebung;
-    use crate::projekte::versandschutz::{testprofil, TESTBESTAND};
+    use crate::projekte::versandschutz::{testprofil, ONLINE_TESTS, TESTBESTAND};
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::oneshot;
@@ -5262,8 +5262,6 @@ mod online_tests {
 
     const ISBN: &str = "9783161484100";
     const HIT: &str = r#"{"docs":[{"key":"/works/OL1W","title":"B","cover_i":7}]}"#;
-    // Die Tests teilen sich die vier Plätze und die prozessweite Versandsperre.
-    static ONLINE_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     // Der Server hält die Verbindung bis zum Abbruch offen. Die Barriere
     // liegt hinter dem vollständigen Request, optional mitten im Antwortkörper.

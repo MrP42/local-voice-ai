@@ -1,0 +1,107 @@
+[
+  {
+    "name": "meeting_transcript",
+    "roh": "{\"additionalProperties\":false,\"properties\":{\"cursor\":{\"description\":\"next_cursor der vorigen Seite; ohne Angabe: Anfang.\",\"maximum\":100000000,\"minimum\":0,\"type\":\"integer\"},\"meeting_id\":{\"description\":\"Kennung aus meetings_list oder meetings_search.\",\"maxLength\":64,\"type\":\"string\"}},\"required\":[\"meeting_id\"],\"type\":\"object\"}",
+    "soll": "{\"type\":\"object\",\"properties\":{\"cursor\":{\"type\":\"integer\",\"description\":\"next_cursor der vorigen Seite; ohne Angabe: Anfang.\",\"minimum\":0,\"maximum\":100000000},\"meeting_id\":{\"type\":\"string\",\"description\":\"Kennung aus meetings_list oder meetings_search.\",\"maxLength\":64}},\"additionalProperties\":false,\"required\":[\"meeting_id\"]}"
+  },
+  {
+    "name": "meetings_list",
+    "roh": "{\"additionalProperties\":false,\"properties\":{\"from\":{\"description\":\"Frühester Beginn als Datum (YYYY-MM-DD, Ortszeit) oder RFC 3339.\",\"maxLength\":40,\"type\":\"string\"},\"limit\":{\"description\":\"Höchstens so viele Besprechungen (Standard 20, höchstens 50).\",\"maximum\":50,\"minimum\":1,\"type\":\"integer\"},\"to\":{\"description\":\"Spätester Beginn als Datum (YYYY-MM-DD, Ortszeit) oder RFC 3339.\",\"maxLength\":40,\"type\":\"string\"}},\"type\":\"object\"}",
+    "soll": "{\"type\":\"object\",\"properties\":{\"from\":{\"type\":\"string\",\"description\":\"Frühester Beginn als Datum (YYYY-MM-DD, Ortszeit) oder RFC 3339.\",\"maxLength\":40},\"limit\":{\"type\":\"integer\",\"description\":\"Höchstens so viele Besprechungen (Standard 20, höchstens 50).\",\"minimum\":1,\"maximum\":50},\"to\":{\"type\":\"string\",\"description\":\"Spätester Beginn als Datum (YYYY-MM-DD, Ortszeit) oder RFC 3339.\",\"maxLength\":40}},\"additionalProperties\":false}"
+  },
+  {
+    "name": "meetings_search",
+    "roh": "{\"additionalProperties\":false,\"properties\":{\"from\":{\"description\":\"Frühester Beginn als Datum (YYYY-MM-DD, Ortszeit) oder RFC 3339.\",\"maxLength\":40,\"type\":\"string\"},\"limit\":{\"description\":\"Höchstens so viele Besprechungen (Standard 10, höchstens 20).\",\"maximum\":20,\"minimum\":1,\"type\":\"integer\"},\"query\":{\"description\":\"Suchwörter, z. B. „Budget Freigabe“.\",\"maxLength\":500,\"type\":\"string\"},\"to\":{\"description\":\"Spätester Beginn als Datum (YYYY-MM-DD, Ortszeit) oder RFC 3339.\",\"maxLength\":40,\"type\":\"string\"}},\"required\":[\"query\"],\"type\":\"object\"}",
+    "soll": "{\"type\":\"object\",\"properties\":{\"from\":{\"type\":\"string\",\"description\":\"Frühester Beginn als Datum (YYYY-MM-DD, Ortszeit) oder RFC 3339.\",\"maxLength\":40},\"limit\":{\"type\":\"integer\",\"description\":\"Höchstens so viele Besprechungen (Standard 10, höchstens 20).\",\"minimum\":1,\"maximum\":20},\"query\":{\"type\":\"string\",\"description\":\"Suchwörter, z. B. „Budget Freigabe“.\",\"maxLength\":500},\"to\":{\"type\":\"string\",\"description\":\"Spätester Beginn als Datum (YYYY-MM-DD, Ortszeit) oder RFC 3339.\",\"maxLength\":40}},\"additionalProperties\":false,\"required\":[\"query\"]}"
+  },
+  {
+    "name": "tts_benchmark_results",
+    "roh": "{\"additionalProperties\":false,\"properties\":{\"run_dir\":{\"description\":\"Kennung des Laufs aus der Liste, z. B. 2026-10-27. Kein Pfad.\",\"maxLength\":64,\"type\":\"string\"},\"source\":{\"description\":\"Wo gesucht wird (Standard: erst docs, dann bench).\",\"enum\":[\"docs\",\"bench\"],\"type\":\"string\"}},\"type\":\"object\"}",
+    "soll": "{\"type\":\"object\",\"properties\":{\"run_dir\":{\"type\":\"string\",\"description\":\"Kennung des Laufs aus der Liste, z. B. 2026-10-27. Kein Pfad.\",\"maxLength\":64},\"source\":{\"type\":\"string\",\"description\":\"Wo gesucht wird (Standard: erst docs, dann bench).\",\"maxLength\":2000,\"enum\":[\"docs\",\"bench\"]}},\"additionalProperties\":false}"
+  },
+  {
+    "name": "tts_provider_capabilities",
+    "roh": "{\"additionalProperties\":false,\"properties\":{\"id\":{\"description\":\"Kennung des Anbieters aus tts_providers_list, z. B. piper.\",\"maxLength\":64,\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}",
+    "soll": "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"description\":\"Kennung des Anbieters aus tts_providers_list, z. B. piper.\",\"maxLength\":64}},\"additionalProperties\":false,\"required\":[\"id\"]}"
+  },
+  {
+    "name": "tts_provider_health",
+    "roh": "{\"additionalProperties\":false,\"properties\":{\"id\":{\"description\":\"Kennung des Anbieters aus tts_providers_list, z. B. piper.\",\"maxLength\":64,\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}",
+    "soll": "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"description\":\"Kennung des Anbieters aus tts_providers_list, z. B. piper.\",\"maxLength\":64}},\"additionalProperties\":false,\"required\":[\"id\"]}"
+  },
+  {
+    "name": "tts_provider_voices",
+    "roh": "{\"additionalProperties\":false,\"properties\":{\"id\":{\"description\":\"Kennung des Anbieters aus tts_providers_list, z. B. piper.\",\"maxLength\":64,\"type\":\"string\"},\"language\":{\"description\":\"Sprachkürzel zum Eingrenzen, z. B. de oder en.\",\"maxLength\":12,\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}",
+    "soll": "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"description\":\"Kennung des Anbieters aus tts_providers_list, z. B. piper.\",\"maxLength\":64},\"language\":{\"type\":\"string\",\"description\":\"Sprachkürzel zum Eingrenzen, z. B. de oder en.\",\"maxLength\":12}},\"additionalProperties\":false,\"required\":[\"id\"]}"
+  },
+  {
+    "name": "tts_providers_list",
+    "roh": "{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}",
+    "soll": "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}"
+  },
+  {
+    "name": "dictations_recent",
+    "roh": "{\"additionalProperties\":false,\"properties\":{\"limit\":{\"description\":\"Höchstens so viele Treffer (Standard 5, höchstens 20).\",\"maximum\":20,\"minimum\":1,\"type\":\"integer\"}},\"required\":[],\"type\":\"object\"}",
+    "soll": "{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"description\":\"Höchstens so viele Treffer (Standard 5, höchstens 20).\",\"minimum\":1,\"maximum\":20}},\"additionalProperties\":false,\"required\":[]}"
+  },
+  {
+    "name": "dictations_search",
+    "roh": "{\"additionalProperties\":false,\"properties\":{\"limit\":{\"description\":\"Höchstens so viele Treffer (Standard 8, höchstens 20).\",\"maximum\":20,\"minimum\":1,\"type\":\"integer\"},\"query\":{\"description\":\"Suchwörter, z. B. „Grundsteuer Bescheid“.\",\"maxLength\":200,\"type\":\"string\"}},\"required\":[\"query\"],\"type\":\"object\"}",
+    "soll": "{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"description\":\"Höchstens so viele Treffer (Standard 8, höchstens 20).\",\"minimum\":1,\"maximum\":20},\"query\":{\"type\":\"string\",\"description\":\"Suchwörter, z. B. „Grundsteuer Bescheid“.\",\"maxLength\":200}},\"additionalProperties\":false,\"required\":[\"query\"]}"
+  },
+  {
+    "name": "conversations_list",
+    "roh": "{\"additionalProperties\":false,\"properties\":{\"limit\":{\"description\":\"Höchstens so viele Treffer (Standard 8, höchstens 20).\",\"maximum\":20,\"minimum\":1,\"type\":\"integer\"}},\"required\":[],\"type\":\"object\"}",
+    "soll": "{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"description\":\"Höchstens so viele Treffer (Standard 8, höchstens 20).\",\"minimum\":1,\"maximum\":20}},\"additionalProperties\":false,\"required\":[]}"
+  },
+  {
+    "name": "conversations_search",
+    "roh": "{\"additionalProperties\":false,\"properties\":{\"limit\":{\"description\":\"Höchstens so viele Treffer (Standard 8, höchstens 20).\",\"maximum\":20,\"minimum\":1,\"type\":\"integer\"},\"query\":{\"description\":\"Suchwörter.\",\"maxLength\":200,\"type\":\"string\"}},\"required\":[\"query\"],\"type\":\"object\"}",
+    "soll": "{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"description\":\"Höchstens so viele Treffer (Standard 8, höchstens 20).\",\"minimum\":1,\"maximum\":20},\"query\":{\"type\":\"string\",\"description\":\"Suchwörter.\",\"maxLength\":200}},\"additionalProperties\":false,\"required\":[\"query\"]}"
+  },
+  {
+    "name": "conversation_get",
+    "roh": "{\"additionalProperties\":false,\"properties\":{\"id\":{\"description\":\"Kennung des Gesprächs.\",\"maxLength\":64,\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}",
+    "soll": "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"description\":\"Kennung des Gesprächs.\",\"maxLength\":64}},\"additionalProperties\":false,\"required\":[\"id\"]}"
+  },
+  {
+    "name": "calendar_events",
+    "roh": "{\"additionalProperties\":false,\"properties\":{\"from\":{\"description\":\"Erster Tag (YYYY-MM-DD), Standard heute.\",\"maxLength\":10,\"type\":\"string\"},\"to\":{\"description\":\"Letzter Tag einschließlich (YYYY-MM-DD), Standard sechs Tage nach „from“.\",\"maxLength\":10,\"type\":\"string\"}},\"required\":[],\"type\":\"object\"}",
+    "soll": "{\"type\":\"object\",\"properties\":{\"from\":{\"type\":\"string\",\"description\":\"Erster Tag (YYYY-MM-DD), Standard heute.\",\"maxLength\":10},\"to\":{\"type\":\"string\",\"description\":\"Letzter Tag einschließlich (YYYY-MM-DD), Standard sechs Tage nach „from“.\",\"maxLength\":10}},\"additionalProperties\":false,\"required\":[]}"
+  },
+  {
+    "name": "day_overview",
+    "roh": "{\"additionalProperties\":false,\"properties\":{\"date\":{\"description\":\"Tag (YYYY-MM-DD, Ortszeit), Standard heute.\",\"maxLength\":10,\"type\":\"string\"}},\"required\":[],\"type\":\"object\"}",
+    "soll": "{\"type\":\"object\",\"properties\":{\"date\":{\"type\":\"string\",\"description\":\"Tag (YYYY-MM-DD, Ortszeit), Standard heute.\",\"maxLength\":10}},\"additionalProperties\":false,\"required\":[]}"
+  },
+  {
+    "name": "tts_pages_list",
+    "roh": "{\"additionalProperties\":false,\"properties\":{\"limit\":{\"description\":\"Höchstens so viele Treffer (Standard 10, höchstens 30).\",\"maximum\":30,\"minimum\":1,\"type\":\"integer\"}},\"required\":[],\"type\":\"object\"}",
+    "soll": "{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"description\":\"Höchstens so viele Treffer (Standard 10, höchstens 30).\",\"minimum\":1,\"maximum\":30}},\"additionalProperties\":false,\"required\":[]}"
+  },
+  {
+    "name": "tts_page_text",
+    "roh": "{\"additionalProperties\":false,\"properties\":{\"id\":{\"description\":\"Kennung der Seite.\",\"maxLength\":64,\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}",
+    "soll": "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"description\":\"Kennung der Seite.\",\"maxLength\":64}},\"additionalProperties\":false,\"required\":[\"id\"]}"
+  },
+  {
+    "name": "notizbuch_suchen",
+    "roh": "{\"additionalProperties\":false,\"properties\":{\"anfrage\":{\"description\":\"Suchwörter (mindestens ein Wort mit drei Zeichen).\",\"maxLength\":200,\"type\":\"string\"},\"grenze\":{\"description\":\"Höchstens so viele Treffer (Standard 5, höchstens 10).\",\"maximum\":10,\"minimum\":1,\"type\":\"integer\"}},\"required\":[\"anfrage\"],\"type\":\"object\"}",
+    "soll": "{\"type\":\"object\",\"properties\":{\"anfrage\":{\"type\":\"string\",\"description\":\"Suchwörter (mindestens ein Wort mit drei Zeichen).\",\"maxLength\":200},\"grenze\":{\"type\":\"integer\",\"description\":\"Höchstens so viele Treffer (Standard 5, höchstens 10).\",\"minimum\":1,\"maximum\":10}},\"additionalProperties\":false,\"required\":[\"anfrage\"]}"
+  },
+  {
+    "name": "notizbuch_seite",
+    "roh": "{\"additionalProperties\":false,\"properties\":{\"seite_id\":{\"description\":\"Id der Seite aus einem Such- oder Zeitraumtreffer.\",\"maxLength\":64,\"type\":\"string\"}},\"required\":[\"seite_id\"],\"type\":\"object\"}",
+    "soll": "{\"type\":\"object\",\"properties\":{\"seite_id\":{\"type\":\"string\",\"description\":\"Id der Seite aus einem Such- oder Zeitraumtreffer.\",\"maxLength\":64}},\"additionalProperties\":false,\"required\":[\"seite_id\"]}"
+  },
+  {
+    "name": "notizbuch_zeitraum",
+    "roh": "{\"additionalProperties\":false,\"properties\":{\"bis\":{\"description\":\"Letzter Tag einschließlich: YYYY-MM-DD, „heute“ oder „gestern“ (Standard wie „von“).\",\"maxLength\":10,\"type\":\"string\"},\"grenze\":{\"description\":\"Höchstens so viele Treffer (Standard 5, höchstens 10).\",\"maximum\":10,\"minimum\":1,\"type\":\"integer\"},\"von\":{\"description\":\"Erster Tag: YYYY-MM-DD, „heute“ oder „gestern“ (Standard heute).\",\"maxLength\":10,\"type\":\"string\"}},\"required\":[],\"type\":\"object\"}",
+    "soll": "{\"type\":\"object\",\"properties\":{\"bis\":{\"type\":\"string\",\"description\":\"Letzter Tag einschließlich: YYYY-MM-DD, „heute“ oder „gestern“ (Standard wie „von“).\",\"maxLength\":10},\"grenze\":{\"type\":\"integer\",\"description\":\"Höchstens so viele Treffer (Standard 5, höchstens 10).\",\"minimum\":1,\"maximum\":10},\"von\":{\"type\":\"string\",\"description\":\"Erster Tag: YYYY-MM-DD, „heute“ oder „gestern“ (Standard heute).\",\"maxLength\":10}},\"additionalProperties\":false,\"required\":[]}"
+  },
+  {
+    "name": "notizbuch_baum",
+    "roh": "{\"additionalProperties\":false,\"properties\":{},\"required\":[],\"type\":\"object\"}",
+    "soll": "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false,\"required\":[]}"
+  }
+]

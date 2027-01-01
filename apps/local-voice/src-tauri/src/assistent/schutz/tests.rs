@@ -26,6 +26,7 @@ fn m(role: &str, content: &str) -> VoiceCallMessage {
         role: role.to_string(),
         content: content.to_string(),
         derived: false,
+        selbst: false,
     }
 }
 
