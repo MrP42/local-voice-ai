@@ -11995,5 +11995,17 @@
       "keine_besprechungserkennung": "Von der Firmenrichtlinie gesperrt: Die App erkennt laufende Besprechungen nicht automatisch. Aufnahmen startest du selbst.",
       "kein_systemton": "Von der Firmenrichtlinie gesperrt: Aufgenommen wird nur das Mikrofon, nicht der Ton des Rechners."
     }
+  },
+  "leiste": {
+    "darstellung": {
+      "titel": "Darstellung der Liste",
+      "hinweis": "Kompakt, Standard oder Detailliert, für jedes Modul eigens",
+      "kompakt": "Kompakt",
+      "kompaktHinweis": "Titel und Datum",
+      "standard": "Standard",
+      "standardHinweis": "Mit den wichtigsten Angaben",
+      "detailliert": "Detailliert",
+      "detailliertHinweis": "Mit mehr Inhalt"
+    }
   }
 }
