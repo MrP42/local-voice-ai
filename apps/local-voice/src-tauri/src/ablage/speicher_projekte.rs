@@ -619,6 +619,15 @@ impl Ablage {
 }
 
 impl Ablage {
+    pub(crate) fn projektschutz_pruefen_gesperrt(&self, p: &Projekt) -> Res<()> {
+        let (st, _) = self.projektstand(false)?;
+        let b = st.bindung(&p.id).ok_or_else(unklar)?;
+        if b.minimum < minimum(p) {
+            return Err(unklar());
+        }
+        Ok(())
+    }
+
     pub(crate) fn projekt_id(&self, id: &str) -> Res<Option<String>> {
         let _g = sperren();
         self.projekt_id_gesperrt(id)
@@ -727,6 +736,25 @@ impl Ablage {
         auftrag.pruefsumme = auftrag.pruefsumme()?;
         st.projektanker.as_mut().ok_or_else(unklar)?.loeschung = Some(auftrag);
         self.sichern(&mut st).map_err(|_| unklar())
+    }
+
+    pub(crate) fn loeschauftrag_pruefen_gesperrt(&self, projekt: &str) -> Res<()> {
+        let (mut st, _) = self.lage_intern().map_err(|_| unklar())?;
+        let anker = st.projektanker.as_ref().ok_or_else(unklar)?;
+        if anker.vorbereitet.is_some() {
+            return Err(unklar());
+        }
+        let auftrag = anker.loeschung.clone().ok_or_else(unklar)?;
+        self.bindungen_lesen(&mut st, true)?;
+        let ordner = st.bindung(projekt).map_or("", |b| b.ordner.as_str());
+        if auftrag.projekt != projekt || auftrag.ordner != ordner {
+            return Err(unklar());
+        }
+        let (_, _, stand) = self.vorschau(&st, projekt, ordner)?;
+        if stand != auftrag.stand {
+            return Err(geaendert());
+        }
+        Ok(())
     }
 
     fn loeschung_beenden(

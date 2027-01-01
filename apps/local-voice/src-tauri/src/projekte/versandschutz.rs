@@ -166,7 +166,7 @@ pub(crate) fn headless() {
     let _ = APP.set(None);
 }
 
-pub(super) async fn lesen() -> RwLockReadGuard<'static, ()> {
+pub(crate) async fn lesen() -> RwLockReadGuard<'static, ()> {
     SPERRE.read().await
 }
 

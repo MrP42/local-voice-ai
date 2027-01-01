@@ -160,7 +160,7 @@ pub(crate) fn sichern(
     arbeit: &Path,
     ziel: &Path,
 ) -> Res<()> {
-    let _g = sperren();
+    let _g = crate::ablage::versuchen().ok_or_else(fehler)?;
     pruefe_pfad(projekte)?;
     let (st, _) = a.projektstand(false)?;
     st.projektbestand_pruefen(alle)?;

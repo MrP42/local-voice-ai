@@ -2026,6 +2026,47 @@ mod chat_ueber_das_abo {
     }
 
     #[tokio::test]
+    async fn chat_waehrend_langsamem_angleich_und_wartendem_schreiber() {
+        use crate::projekte::dienst::IM_ANGLEICH;
+        use crate::projekte::versandschutz;
+        use tokio::sync::oneshot;
+
+        let _wache = testhaken::wache();
+        let _pruefungen = regelwerk(None);
+        let empfaenger = Empfaenger::neu().await;
+        let (_dirs, mut d, store, data) = crate::projekte::tests_p4::leere_chatumgebung().await;
+        Arc::get_mut(&mut d)
+            .unwrap()
+            .dokumentenablage_fuer_test(data.join("ablage"));
+        d.anlegen("Probe", wai_projekte::Klasse::Internal, false).await.unwrap();
+        let id = neu(&store).await;
+        let (bereit, gehalten) = oneshot::channel();
+        let (weiter, warten) = std::sync::mpsc::channel();
+        let dienst = d.clone();
+        let angleich = tokio::spawn(IM_ANGLEICH.scope(
+            std::cell::RefCell::new(Some((bereit, warten))),
+            async move { dienst.projektordner_angleichen().await },
+        ));
+        gehalten.await.unwrap();
+
+        // Den Schreiber tatsächlich einreihen, bevor der Chat seine Lesesperre anfordert.
+        let lesen = versandschutz::lesen().await;
+        let mut schreiber = Box::pin(versandschutz::schreiben());
+        tokio::select! {
+            biased;
+            _ = &mut schreiber => panic!("Schreiber trotz Lesesperre"),
+            _ = std::future::ready(()) => {}
+        }
+        drop(lesen);
+        let schreiber = tokio::spawn(async move { drop(schreiber.await) });
+        let ergebnis = chat_probe(&empfaenger, &d, &data, &store, &id).await;
+        weiter.send(()).unwrap();
+        schreiber.await.unwrap();
+        angleich.await.unwrap().unwrap();
+        assert_eq!(ergebnis, (true, 1));
+    }
+
+    #[tokio::test]
     async fn a1_8_leere_projektordner_aendern_den_chat_nicht() {
         use wai_projekte::Klasse;
         let _wache = testhaken::wache();

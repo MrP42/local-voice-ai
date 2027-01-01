@@ -1476,14 +1476,14 @@ impl Ablage {
 
     /// Gesamtstand für die Oberfläche (führt vorher die Wartung aus).
     pub fn ansicht(&self) -> Res<AblageSicht> {
-        self.ansicht_mit_projekten(&[])
+        let _g = sperren();
+        self.ansicht_mit_projekten_gesperrt(&[])
     }
 
-    pub(crate) fn ansicht_mit_projekten(
+    pub(crate) fn ansicht_mit_projekten_gesperrt(
         &self,
         projekte: &[wai_projekte::Projekt],
     ) -> Res<AblageSicht> {
-        let _g = sperren();
         if let Some(l) = self.wartung_ohne_sperre() {
             return Ok(AblageSicht {
                 projektordner_unklar: true,

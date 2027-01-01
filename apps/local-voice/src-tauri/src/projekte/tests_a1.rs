@@ -44,6 +44,49 @@ fn datei(e: &Env, ordner: &str, name: &str, wahl: Option<AblageKollisionswahl>) 
 }
 
 #[tokio::test]
+async fn kontext_schuetzt_datei_bis_zum_setzen() {
+    use super::dienst::VOR_KONTEXT_SETZEN;
+    use crate::ablage::zusammenfuehren::Klasse as AblageKlasse;
+    use wai_projekte::ZugeordnetDurch;
+
+    let e = env_mit_ablage().await;
+    let p = projekt(&e, Klasse::Internal).await;
+    let dat = datei(&e, &wurzel(&e, &p).await.id, "Probe.txt", None);
+    let d = &e.dienst;
+    d.ablage_zuordnen(&p, &dat, "Probe", AblageKlasse::Internal, ZugeordnetDurch::Automation)
+        .await
+        .unwrap();
+    let eintrag = d.eintraege(&p).await.unwrap().remove(0).id;
+    let a = ablage(&e);
+    let versuch = ablage(&e);
+    let id = dat.clone();
+    let (signal, ergebnis) = tokio::sync::oneshot::channel();
+    let haken: Box<dyn FnOnce() + Send> = Box::new(move || {
+        // Genau nach dem Lesen des Mitglieds versucht ein anderer Vorgang,
+        // die Datei zu verschieben. Ohne Schutz gelingt das vor dem Setzen.
+        let frei = crate::ablage::versuchen().is_some();
+        if frei {
+            versuch.in_papierkorb(AblageArt::Datei, &id).unwrap();
+        }
+        signal.send(frei).unwrap();
+    });
+    let stand = VOR_KONTEXT_SETZEN
+        .scope(
+            std::cell::RefCell::new(Some(haken)),
+            d.kontext_schalten(&p, &eintrag, true, None, None),
+        )
+        .await
+        .unwrap();
+    assert!(!ergebnis.await.unwrap());
+    assert!(stand.rows.iter().any(|z| z.id == eintrag && z.on));
+
+    d.kontext_schalten(&p, &eintrag, false, None, None).await.unwrap();
+    a.in_papierkorb(AblageArt::Datei, &dat).unwrap();
+    assert!(d.kontext_schalten(&p, &eintrag, true, None, None).await.is_err());
+    assert!(!d.kontext_uebersicht(&p).await.unwrap().rows.iter().any(|z| z.on));
+}
+
+#[tokio::test]
 async fn a1_1_zwei_starts_und_fenster() {
     let e = env_mit_ablage().await;
     let d = &e.dienst;

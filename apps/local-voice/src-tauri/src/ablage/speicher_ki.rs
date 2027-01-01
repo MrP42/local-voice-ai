@@ -158,6 +158,10 @@ impl Ablage {
     /// Frische Momentaufnahme für die KI (nur lesend; legt nie einen Stand an).
     pub fn ki_bestand(&self) -> Res<KiBestand> {
         let _g = sperren();
+        self.ki_bestand_gesperrt()
+    }
+
+    fn ki_bestand_gesperrt(&self) -> Res<KiBestand> {
         let (st, frisch) = self.lage()?;
         let freigabe = freigabe::laden(&self.dir);
         if frisch {
@@ -235,7 +239,12 @@ impl Ablage {
     /// Leserecht und Klasse aller Ablage-Einträge (Ordner und Dateien) für die Projekt-Herkunft: `(id,
     /// lebend, klasse)`. Nur lesend; eine fehlende Ablage liefert nichts.
     pub fn verweise(&self) -> Res<Vec<(String, bool, Klasse)>> {
-        let b = self.ki_bestand()?;
+        let _g = sperren();
+        self.verweise_gesperrt()
+    }
+
+    pub(crate) fn verweise_gesperrt(&self) -> Res<Vec<(String, bool, Klasse)>> {
+        let b = self.ki_bestand_gesperrt()?;
         Ok(b.ordner
             .values()
             .map(|o| (o.id.clone(), o.lebend, o.klasse))

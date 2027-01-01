@@ -222,12 +222,24 @@ pub struct LoeschErgebnis {
 
 type Dokumentverweis = (String, bool, crate::ablage::zusammenfuehren::Klasse);
 
-// Reihenfolge für A1: Projektvorgang, Versandsperre, Ablage (nur beim Lesen).
+// Reihenfolge für A1: Projektvorgang, Versandsperre, Ablage (nur try_lock).
+// Für lange Ablagearbeit die Versandsperre vorher abgeben.
 // Der Vorgang bleibt bis zur Auflösung eines Löschauftrags exklusiv.
 static PROJEKTVORGANG: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+type Vorgang = Arc<tokio::sync::MutexGuard<'static, ()>>;
+type Schreibschutz = (
+    tokio::sync::RwLockWriteGuard<'static, ()>,
+    Option<tokio::sync::oneshot::Sender<()>>,
+);
+
 #[cfg(test)]
 tokio::task_local! {
+    pub(crate) static IM_ANGLEICH: std::cell::RefCell<Option<(
+        tokio::sync::oneshot::Sender<()>,
+        std::sync::mpsc::Receiver<()>,
+    )>>;
+    pub(crate) static VOR_KONTEXT_SETZEN: std::cell::RefCell<Option<Box<dyn FnOnce() + Send>>>;
     pub(crate) static ABLAGE_BELEGT: std::cell::RefCell<Option<tokio::sync::oneshot::Sender<()>>>;
     pub(crate) static VOR_PROJEKTARBEIT: std::cell::RefCell<Option<(
         tokio::sync::oneshot::Sender<()>,
@@ -275,6 +287,13 @@ fn zuordnung_unklar() -> Fehler {
     Fehler::neu(
         "ablage.projektordner_unklar",
         "Die Zuordnung der Projektordner ist unklar.",
+    )
+}
+
+fn ablage_belegt() -> Fehler {
+    Fehler::neu(
+        "ablage.belegt",
+        "Die Ablage ist noch beschäftigt. Bitte erneut versuchen.",
     )
 }
 
@@ -388,19 +407,86 @@ impl ProjektDienst {
 
     /// Frische Momentaufnahme aller Urspruenge: Besprechungen, Buecher und Recherchen.
     pub async fn herkunft(&self) -> Res<LvaHerkunft> {
-        self.herkunft_mit(&self.dokumentverweise().await).await
+        let (_g, dokumente) = self.lesen_mit_dokumenten().await?;
+        self.herkunft_mit(&dokumente).await
     }
 
-    // Vor der Versandschreibsperre lesen. Unklare Verweise bleiben unbekannt.
-    async fn dokumentverweise(&self) -> Vec<Dokumentverweis> {
-        let Ok(a) = self.dokumente() else {
-            return Vec::new();
-        };
-        tokio::task::spawn_blocking(move || a.verweise())
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_default()
+    async fn dokumentverweise(&self) -> Res<Option<Vec<Dokumentverweis>>> {
+        if self.dokumentenablage.is_none() {
+            return Ok(Some(Vec::new()));
+        }
+        let a = self.dokumente()?;
+        tokio::task::spawn_blocking(move || {
+            let _ablage = crate::ablage::versuchen()?;
+            Some(a.verweise_gesperrt().map_err(|_| zuordnung_unklar()))
+        })
+        .await
+        .map_err(|_| zuordnung_unklar())?
+        .transpose()
+    }
+
+    // Ein abgebender Worker kann die Ablage noch kurz halten. Nur außerhalb
+    // der Lesesperre erneut versuchen, auch bei parallelen Ansichten.
+    async fn lesen_mit_dokumenten(
+        &self,
+    ) -> Res<(tokio::sync::RwLockReadGuard<'static, ()>, Vec<Dokumentverweis>)> {
+        for versuch in 0..=50 {
+            let lesen = super::versandschutz::lesen().await;
+            if let Some(dokumente) = self.dokumentverweise().await? {
+                return Ok((lesen, dokumente));
+            }
+            drop(lesen);
+            if versuch < 50 {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }
+        Err(ablage_belegt())
+    }
+
+    /// Der synchrone Mutex bleibt auf seinem Worker. Beim Verlassen des
+    /// Schreibwegs (auch bei Abbruch) beendet der Sender die Haltezeit.
+    async fn schreiben_mit_ablage<T: Send + 'static>(
+        &self,
+        pruefen: impl Fn(&Ablage) -> Res<T> + Send + Sync + 'static,
+    ) -> Res<(Schreibschutz, T)> {
+        let pruefen = Arc::new(pruefen);
+        for versuch in 0..=50 {
+            let versand = super::versandschutz::schreiben().await;
+            let a = self.dokumente()?;
+            let pruefen = pruefen.clone();
+            let (bereit, ergebnis) = tokio::sync::oneshot::channel();
+            let (freigabe, warten) = tokio::sync::oneshot::channel();
+            tokio::task::spawn_blocking(move || {
+                let Some(_ablage) = crate::ablage::versuchen() else {
+                    let _ = bereit.send(None);
+                    return;
+                };
+                if bereit.send(Some(pruefen(&a))).is_ok() {
+                    let _ = warten.blocking_recv();
+                }
+            });
+            if let Some(stand) = ergebnis.await.map_err(|_| zuordnung_unklar())? {
+                let stand = stand?;
+                return Ok(((versand, Some(freigabe)), stand));
+            }
+            drop(freigabe);
+            drop(versand);
+            if versuch < 50 {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }
+        Err(ablage_belegt())
+    }
+
+    async fn schreiben_mit_dokumenten(&self) -> Res<(Schreibschutz, Vec<Dokumentverweis>)> {
+        if self.dokumentenablage.is_none() {
+            return Ok(((self.schreiben_gesichert().await?, None), Vec::new()));
+        }
+        let stand = self
+            .schreiben_mit_ablage(|a| a.verweise_gesperrt().map_err(|_| zuordnung_unklar()))
+            .await?;
+        self.gespraechssperren_sichern().await?;
+        Ok(stand)
     }
 
     async fn herkunft_mit(&self, dokumente: &[Dokumentverweis]) -> Res<LvaHerkunft> {
@@ -460,10 +546,11 @@ impl ProjektDienst {
             .map_err(|_| zuordnung_unklar())
     }
 
-    /// Die Projektliste bleibt bis zum ersten Schreiben unter der Lesesperre aktuell.
-    /// Bei einem laufenden Import ohne Versandsperre warten und beide Stände neu lesen.
+    /// Der Projektvorgang schützt Änderungen auch bei Abbruch des aufrufenden Futures.
+    /// Die Versandsperre gilt nur für die beiden kurzen Prüfungen der Projektliste.
     async fn projektarbeit<T: Send + 'static>(
         &self,
+        vorgang: Option<&Vorgang>,
         arbeit: impl Fn(&Ablage, Vec<Projekt>) -> Res<T> + Send + Sync + 'static,
     ) -> Res<T> {
         #[cfg(test)]
@@ -475,12 +562,18 @@ impl ProjektDienst {
         loop {
             let lesen = super::versandschutz::lesen().await;
             let alle = self.alle_projekte().await?;
+            drop(lesen);
+            let stand: BTreeMap<_, _> = alle
+                .iter()
+                .map(|p| (p.id.clone(), (p.revision, p.data_class, p.special_category, p.archived)))
+                .collect();
             let a = self.dokumente()?;
+            let vorgang = vorgang.cloned();
             let arbeit = arbeit.clone();
             #[cfg(test)]
             let abbruch = crate::ablage::speicher::ABBRUCH.with(|h| h.get());
             let ergebnis = tokio::task::spawn_blocking(move || {
-                let _lesen = lesen;
+                let _vorgang = vorgang;
                 let _ablage = crate::ablage::versuchen()?;
                 #[cfg(test)]
                 crate::ablage::speicher::ABBRUCH.with(|h| h.set(abbruch));
@@ -492,7 +585,18 @@ impl ProjektDienst {
             .await
             .map_err(|_| zuordnung_unklar())?;
             if let Some(ergebnis) = ergebnis {
-                return ergebnis;
+                let wert = ergebnis?;
+                let _lesen = super::versandschutz::lesen().await;
+                let aktuell = self.alle_projekte().await?;
+                if stand.len() != aktuell.len()
+                    || aktuell.iter().any(|p| {
+                        let schutz = (p.revision, p.data_class, p.special_category, p.archived);
+                        stand.get(&p.id) != Some(&schutz)
+                    })
+                {
+                    return Err(stand_veraltet());
+                }
+                return Ok(wert);
             }
             #[cfg(test)]
             let _ = ABLAGE_BELEGT.try_with(|h| {
@@ -506,14 +610,22 @@ impl ProjektDienst {
         }
     }
 
-    /// Die Lesesperre hält die Projektliste bis zum Ende des Angleichs aktuell.
     pub(crate) async fn projektordner_angleichen(&self) -> Res<()> {
         if self.dokumentenablage.is_none() {
             return Ok(());
         }
-        let _vorgang = PROJEKTVORGANG.lock().await;
+        let vorgang = Arc::new(PROJEKTVORGANG.lock().await);
         let widerruf = self.widerruf.clone();
-        self.projektarbeit(move |a, alle| {
+        #[cfg(test)]
+        let haken = std::sync::Mutex::new(
+            IM_ANGLEICH.try_with(|h| h.borrow_mut().take()).ok().flatten(),
+        );
+        self.projektarbeit(Some(&vorgang), move |a, alle| {
+            #[cfg(test)]
+            if let Some((bereit, weiter)) = haken.lock().unwrap().take() {
+                let _ = bereit.send(());
+                let _ = weiter.recv();
+            }
             a.projekte_angleichen_gesperrt(&alle, || {
                 if let Some(f) = &widerruf {
                     f("*");
@@ -551,18 +663,15 @@ impl ProjektDienst {
     }
 
     pub(crate) async fn ablage_sicht(&self) -> Res<AblageSicht> {
-        let _g = super::versandschutz::lesen().await;
-        let alle = self.alle_projekte().await?;
-        let a = self.dokumente()?;
-        tokio::task::spawn_blocking(move || a.ansicht_mit_projekten(&alle))
-            .await
-            .map_err(|_| zuordnung_unklar())?
-            .map_err(|_| zuordnung_unklar())
+        self.projektarbeit(None, |a, alle| {
+            a.ansicht_mit_projekten_gesperrt(&alle).map_err(|_| zuordnung_unklar())
+        })
+        .await
     }
 
     pub(crate) async fn projekt_ordner_vorschau(&self, id: &str) -> OrdnerVorschau {
         let id = id.to_owned();
-        self.projektarbeit(move |a, alle| {
+        self.projektarbeit(None, move |a, alle| {
             let p = alle
                 .iter()
                 .find(|p| p.id == id)
@@ -581,23 +690,21 @@ impl ProjektDienst {
     ) -> Res<()> {
         let vorgang = PROJEKTVORGANG.lock().await;
         let id = id.to_owned();
-        let alt = self
-            .projektarbeit(move |a, alle| {
-                let projekt = a
-                    .projekt_id_gesperrt(&id)
+        let (schutz, projekt) = self
+            .schreiben_mit_ablage(move |a| {
+                a.projekt_id_gesperrt(&id)
                     .map_err(|_| zuordnung_unklar())?
-                    .ok_or_else(zuordnung_unklar)?;
-                alle.into_iter()
-                    .find(|p| p.id == projekt)
                     .ok_or_else(zuordnung_unklar)
             })
             .await?;
+        let alt = self.projekt(&projekt).await?;
         if revision.and_then(|r| r.parse::<i64>().ok()) != Some(alt.revision) {
             return Err(stand_veraltet());
         }
         let titel = crate::library_layout::bereinigter_name(name)
             .map_err(|_| Fehler::ungueltig("Ungültiger Name."))?;
         self.projekt_aendern(
+            schutz,
             &alt,
             Aenderung {
                 title: Some(titel),
@@ -609,15 +716,20 @@ impl ProjektDienst {
         self.projektordner_angleichen().await
     }
 
-    /// Unter der Lesesperre den höheren Schutz vor dem Datenbankwechsel sichern.
-    async fn anstieg_vorbereiten(&self, alt: &Projekt, a: &Aenderung) -> Res<()> {
+    /// Den höheren Schutz vor dem Datenbankwechsel sichern und frisch prüfen.
+    async fn anstieg_vorbereiten(
+        &self,
+        vorgang: &Vorgang,
+        alt: &Projekt,
+        a: &Aenderung,
+    ) -> Res<Schreibschutz> {
         let klasse = a.data_class.unwrap_or(alt.data_class);
         let art9 = a.special_category.unwrap_or(alt.special_category);
         if klasse > alt.data_class || (art9 && !alt.special_category) {
             let id = alt.id.clone();
             let revision = alt.revision;
             let widerruf = self.widerruf.clone();
-            self.projektarbeit(move |ablage, mut alle| {
+            self.projektarbeit(Some(vorgang), move |ablage, mut alle| {
                 let p = alle
                     .iter_mut()
                     .find(|p| p.id == id)
@@ -636,15 +748,27 @@ impl ProjektDienst {
                     .map_err(|_| zuordnung_unklar())
             })
             .await?;
+            let mut ziel = alt.clone();
+            ziel.data_class = klasse;
+            ziel.special_category = art9;
+            let (schutz, ()) = self
+                .schreiben_mit_ablage(move |a| {
+                    a.projektschutz_pruefen_gesperrt(&ziel).map_err(|_| zuordnung_unklar())
+                })
+                .await?;
+            return Ok(schutz);
         }
-        Ok(())
+        Ok((super::versandschutz::schreiben().await, None))
     }
 
     /// Der Aufrufer hält den Projektvorgang. Die Datenbank prüft die Revision
     /// beim Schreiben erneut. Vorher den Schutzstand unter Schreibsperre sichern.
-    async fn projekt_aendern(&self, alt: &Projekt, a: Aenderung) -> Res<Projekt> {
-        self.anstieg_vorbereiten(alt, &a).await?;
-        let _g = super::versandschutz::schreiben().await;
+    async fn projekt_aendern(
+        &self,
+        _schutz: Schreibschutz,
+        alt: &Projekt,
+        a: Aenderung,
+    ) -> Res<Projekt> {
         if self.projekt(&alt.id).await?.revision != alt.revision {
             return Err(stand_veraltet());
         }
@@ -669,9 +793,10 @@ impl ProjektDienst {
 
     #[cfg(test)]
     pub(crate) async fn aendern_fuer_test(&self, id: &str, a: Aenderung) -> Res<()> {
-        let _vorgang = PROJEKTVORGANG.lock().await;
+        let vorgang = Arc::new(PROJEKTVORGANG.lock().await);
         let alt = self.projekt(id).await?;
-        self.projekt_aendern(&alt, a).await?;
+        let schutz = self.anstieg_vorbereiten(&vorgang, &alt, &a).await?;
+        self.projekt_aendern(schutz, &alt, a).await?;
         Ok(())
     }
 
@@ -727,6 +852,7 @@ impl ProjektDienst {
         klasse: Klasse,
         besondere_kategorie: bool,
     ) -> Res<SuiteProjekt> {
+        let vorgang = PROJEKTVORGANG.lock().await;
         let _g = self.schreiben_gesichert().await?;
         let titel = titel.trim();
         if titel.is_empty() {
@@ -736,23 +862,21 @@ impl ProjektDienst {
         neu.special_category = besondere_kategorie;
         let p = self.verz.projekt_anlegen(&self.principal, neu).await?;
         drop(_g);
+        drop(vorgang);
         let _ = self.projektordner_angleichen().await;
         Ok(proj_aus(&p, 0))
     }
 
     /// Web-Freigabe je Projekt (Opt-in, ADR-0026 Abschnitt 4); jede Aenderung wird protokolliert.
     pub async fn web_freigabe(&self, id: &str, an: bool) -> Res<SuiteProjekt> {
-        let vorgang = PROJEKTVORGANG.lock().await;
+        let vorgang = Arc::new(PROJEKTVORGANG.lock().await);
         let alt = self.verz.projekt_lesen(&self.principal, id).await?;
-        let p = self
-            .projekt_aendern(
-                &alt,
-                Aenderung {
-                    web_research_enabled: Some(Some(an)),
-                    ..Default::default()
-                },
-            )
-            .await?;
+        let a = Aenderung {
+            web_research_enabled: Some(Some(an)),
+            ..Default::default()
+        };
+        let schutz = self.anstieg_vorbereiten(&vorgang, &alt, &a).await?;
+        let p = self.projekt_aendern(schutz, &alt, a).await?;
         drop(vorgang);
         self.protokoll(
             "web_freigabe",
@@ -789,9 +913,9 @@ impl ProjektDienst {
         let Some(ordner_app) = &self.ablage else {
             return Ok(gemeinsam::Angleich::default());
         };
+        let _vorgang = PROJEKTVORGANG.lock().await;
         let pfad = ordner_app.join(gemeinsam::DATEI);
-        let dokumente = self.dokumentverweise().await;
-        let _g = self.schreiben_gesichert().await?;
+        let (_g, dokumente) = self.schreiben_mit_dokumenten().await?;
         let mut zettel = gemeinsam::Merkzettel::lesen(&pfad).map_err(quelle)?;
         let mut b = gemeinsam::Angleich::default();
 
@@ -950,6 +1074,7 @@ impl ProjektDienst {
     /// Archiviert ein Projekt (nur Tests; die Oberfläche hat dafür keinen Befehl).
     #[cfg(test)]
     pub(crate) async fn archivieren_fuer_test(&self, id: &str) -> Res<()> {
+        let _vorgang = PROJEKTVORGANG.lock().await;
         let _g = self.schreiben_gesichert().await?;
         let p = self.verz.projekt_lesen(&self.principal, id).await?;
         self.verz
@@ -962,8 +1087,7 @@ impl ProjektDienst {
 
     /// Verknuepft den Besprechungsordner mit dem Suite-Projekt und ordnet seine Besprechungen zu.
     pub async fn ordner_verknuepfen(&self, ordner_id: &str, suite_id: &str) -> Res<SyncBericht> {
-        let dokumente = self.dokumentverweise().await;
-        let _g = self.schreiben_gesichert().await?;
+        let (_g, dokumente) = self.schreiben_mit_dokumenten().await?;
         if !suite_id_gueltig(suite_id) {
             return Err(Fehler::ungueltig("Kennung des Suite-Projekts ungültig."));
         }
@@ -1008,8 +1132,7 @@ impl ProjektDienst {
 
     /// Gleicht die Besprechungen aller Ordner eines Suite-Projekts mit dessen Projektordner ab.
     pub async fn projekt_abgleichen(&self, suite_id: &str) -> Res<SyncBericht> {
-        let dokumente = self.dokumentverweise().await;
-        let _g = self.schreiben_gesichert().await?;
+        let (_g, dokumente) = self.schreiben_mit_dokumenten().await?;
         self.verz.projekt_lesen(&self.principal, suite_id).await?;
         self.sync_ohne_sperre(&dokumente, suite_id, true).await
     }
@@ -1111,8 +1234,7 @@ impl ProjektDienst {
     /// verlassen den Projektordner (die Besprechungen selbst bleiben), soweit kein anderer Ordner
     /// desselben Projekts sie noch traegt; liefert deren Zahl.
     pub async fn ordner_loesen(&self, ordner_id: &str) -> Res<u32> {
-        let dokumente = self.dokumentverweise().await;
-        let _g = self.schreiben_gesichert().await?;
+        let (_g, dokumente) = self.schreiben_mit_dokumenten().await?;
         let alle = self.quellen.ordner().map_err(quelle)?;
         let ordner = alle
             .iter()
@@ -1149,8 +1271,8 @@ impl ProjektDienst {
 
     /// Eintraege des Suite-Projekts; vorher laeuft der Abgleich, damit Geloeschtes nicht erscheint.
     pub async fn eintraege(&self, suite_id: &str) -> Res<Vec<EintragSicht>> {
-        let _g = super::versandschutz::lesen().await;
-        self.eintraege_lesen(suite_id).await
+        let (_g, dokumente) = self.lesen_mit_dokumenten().await?;
+        self.eintraege_mit(suite_id, &dokumente).await
     }
 
     /// Für die Oberfläche: erst abgleichen, damit Gelöschtes nicht erscheint, dann lesen. Der Versand
@@ -1158,11 +1280,6 @@ impl ProjektDienst {
     pub async fn eintraege_abgeglichen(&self, suite_id: &str) -> Res<Vec<EintragSicht>> {
         self.abgleichen().await?;
         self.eintraege(suite_id).await
-    }
-
-    async fn eintraege_lesen(&self, suite_id: &str) -> Res<Vec<EintragSicht>> {
-        self.eintraege_mit(suite_id, &self.dokumentverweise().await)
-            .await
     }
 
     async fn eintraege_mit(
@@ -1305,8 +1422,7 @@ impl ProjektDienst {
 
     /// Ordnet einem Projekt ein Buch der Bibliothek zu (`wai://lva/buch/<id>`). Idempotent.
     pub async fn buch_zuordnen(&self, suite_id: &str, buch_id: &str) -> Res<()> {
-        let dokumente = self.dokumentverweise().await;
-        let _g = self.schreiben_gesichert().await?;
+        let (_g, dokumente) = self.schreiben_mit_dokumenten().await?;
         if !id_gueltig(buch_id) {
             return Err(Fehler::ungueltig("Kennung des Buchs ungültig."));
         }
@@ -1333,16 +1449,14 @@ impl ProjektDienst {
 
     /// Nimmt ein Buch aus dem Projekt (nie aus der Bibliothek). `true`, wenn es zugeordnet war.
     pub async fn buch_entfernen(&self, suite_id: &str, buch_id: &str) -> Res<bool> {
-        let dokumente = self.dokumentverweise().await;
-        let _g = self.schreiben_gesichert().await?;
+        let (_g, dokumente) = self.schreiben_mit_dokumenten().await?;
         self.verweis_entfernen(&dokumente, suite_id, &buch_link(buch_id))
             .await
     }
 
     /// Ordnet einem Projekt eine einzelne Besprechung zu (ohne Ordner). Idempotent.
     pub async fn besprechung_zuordnen(&self, suite_id: &str, meeting_id: &str) -> Res<()> {
-        let dokumente = self.dokumentverweise().await;
-        let _g = self.schreiben_gesichert().await?;
+        let (_g, dokumente) = self.schreiben_mit_dokumenten().await?;
         if !id_gueltig(meeting_id) {
             return Err(Fehler::ungueltig("Kennung der Besprechung ungültig."));
         }
@@ -1369,8 +1483,7 @@ impl ProjektDienst {
 
     /// Nimmt eine Besprechung aus dem Projekt (nie aus der Aufnahmenliste).
     pub async fn besprechung_entfernen(&self, suite_id: &str, meeting_id: &str) -> Res<bool> {
-        let dokumente = self.dokumentverweise().await;
-        let _g = self.schreiben_gesichert().await?;
+        let (_g, dokumente) = self.schreiben_mit_dokumenten().await?;
         self.verweis_entfernen(&dokumente, suite_id, &besprechung_link(meeting_id))
             .await
     }
@@ -1384,8 +1497,7 @@ impl ProjektDienst {
         klasse: Klasse,
         durch: ZugeordnetDurch,
     ) -> Res<()> {
-        let dokumente = self.dokumentverweise().await;
-        let _g = self.schreiben_gesichert().await?;
+        let (_g, dokumente) = self.schreiben_mit_dokumenten().await?;
         let titel = if titel.trim().is_empty() {
             "Recherche"
         } else {
@@ -1417,10 +1529,17 @@ impl ProjektDienst {
         durch: ZugeordnetDurch,
     ) -> Res<()> {
         let _vorgang = PROJEKTVORGANG.lock().await;
-        let dokumente = self.dokumentverweise().await;
-        let _g = self.schreiben_gesichert().await?;
+        let (_g, dokumente) = self.schreiben_mit_dokumenten().await?;
         if !crate::ablage::id_gueltig(crate::ablage::PRAEFIX_DATEI, dat_id) {
             return Err(Fehler::ungueltig("Kennung der Datei ungültig."));
+        }
+        let aktuell = dokumente
+            .iter()
+            .find(|(id, lebend, _)| id == dat_id && *lebend)
+            .ok_or(ProjektFehler::KeinHerkunftsrecht)?;
+        let klasse = ablage_klasse(klasse).max(ablage_klasse(aktuell.2));
+        if klasse == Klasse::Restricted {
+            return Err(ProjektFehler::KeinHerkunftsrecht.into());
         }
         let titel = if titel.trim().is_empty() {
             "Dokument"
@@ -1433,7 +1552,7 @@ impl ProjektDienst {
             Art::Document,
             ablage_link(dat_id),
             titel,
-            ablage_klasse(klasse),
+            klasse,
             durch,
         )
         .await
@@ -1444,8 +1563,7 @@ impl ProjektDienst {
 
     /// Ordnet einem Projekt eine Vorlesen-Seite zu (`wai://lva/seite/<id>`). Idempotent.
     pub async fn seite_zuordnen(&self, suite_id: &str, seite_id: &str) -> Res<()> {
-        let dokumente = self.dokumentverweise().await;
-        let _g = self.schreiben_gesichert().await?;
+        let (_g, dokumente) = self.schreiben_mit_dokumenten().await?;
         if !id_gueltig(seite_id) {
             return Err(Fehler::ungueltig("Kennung der Seite ungültig."));
         }
@@ -1478,8 +1596,7 @@ impl ProjektDienst {
 
     /// Nimmt eine Seite aus dem Projekt (nie aus Vorlesen).
     pub async fn seite_entfernen(&self, suite_id: &str, seite_id: &str) -> Res<bool> {
-        let dokumente = self.dokumentverweise().await;
-        let _g = self.schreiben_gesichert().await?;
+        let (_g, dokumente) = self.schreiben_mit_dokumenten().await?;
         self.verweis_entfernen(&dokumente, suite_id, &seite_link(seite_id))
             .await
     }
@@ -1499,8 +1616,7 @@ impl ProjektDienst {
         suite_id: &str,
         quellen: &[PathBuf],
     ) -> Res<Vec<String>> {
-        let dokumente = self.dokumentverweise().await;
-        let _g = self.schreiben_gesichert().await?;
+        let (_g, dokumente) = self.schreiben_mit_dokumenten().await?;
         Self::projekt_pruefen(suite_id)?;
         // Das Projekt muss existieren und beschreibbar sein, bevor kopiert wird.
         let p = self.verz.projekt_lesen(&self.principal, suite_id).await?;
@@ -1574,8 +1690,7 @@ impl ProjektDienst {
 
     /// Entfernt eine Projektdatei: Kopie in den Papierkorb des Projekts, dann Mitgliedschaft weg.
     pub async fn datei_entfernen(&self, suite_id: &str, datei_id: &str) -> Res<bool> {
-        let dokumente = self.dokumentverweise().await;
-        let _g = self.schreiben_gesichert().await?;
+        let (_g, dokumente) = self.schreiben_mit_dokumenten().await?;
         Self::projekt_pruefen(suite_id)?;
         let ablage = self.ablage()?.to_path_buf();
         let begonnen = dateien::entfernen_beginnen(&ablage, suite_id, datei_id).map_err(quelle);
@@ -1646,8 +1761,7 @@ impl ProjektDienst {
 
     /// Bewusst aufnehmen, was der Wiederanlauf im Projektordner gefunden hat.
     pub async fn gefundene_datei_aufnehmen(&self, suite_id: &str, datei_id: &str) -> Res<()> {
-        let dokumente = self.dokumentverweise().await;
-        let _g = self.schreiben_gesichert().await?;
+        let (_g, dokumente) = self.schreiben_mit_dokumenten().await?;
         Self::projekt_pruefen(suite_id)?;
         let ablage = self.ablage()?.to_path_buf();
         let name = dateien::gefundene_aufnehmen(&ablage, suite_id, datei_id).map_err(quelle)?;
@@ -1659,8 +1773,7 @@ impl ProjektDienst {
     /// fortsetzen, abgelegte Dateien eintragen, verwaiste Kopien als gefunden vermerken. Liefert die
     /// Zahl der Projekte mit Befund.
     pub async fn dateien_wiederanlauf(&self) -> Res<u32> {
-        let dokumente = self.dokumentverweise().await;
-        let _g = self.schreiben_gesichert().await?;
+        let (_g, dokumente) = self.schreiben_mit_dokumenten().await?;
         let Some(ablage) = self.ablage.clone() else {
             return Ok(0);
         };
@@ -1839,8 +1952,8 @@ impl ProjektDienst {
     /// `kontext_fuer_ki` (KI-Wege, nur über das Tor), `kontext_uebersicht` (nur die Übersicht ohne
     /// Inhalte) und dem Testzugang; ein Allowlist-Test in `tests_p4` prüft das.
     async fn kontext_bauen(&self, suite_id: &str) -> Res<Kontext> {
-        let _g = super::versandschutz::lesen().await;
-        self.kontext_lesen(suite_id).await
+        let (_g, dokumente) = self.lesen_mit_dokumenten().await?;
+        self.kontext_mit(suite_id, &dokumente).await
     }
 
     pub(super) async fn stand_frei(&self, id: &str, stand: &str) -> bool {
@@ -1852,8 +1965,8 @@ impl ProjektDienst {
     }
 
     pub(super) async fn kontext_lesen(&self, suite_id: &str) -> Res<Kontext> {
-        self.kontext_mit(suite_id, &self.dokumentverweise().await)
-            .await
+        let dokumente = self.dokumentverweise().await?.ok_or_else(ablage_belegt)?;
+        self.kontext_mit(suite_id, &dokumente).await
     }
 
     async fn kontext_mit(&self, suite_id: &str, dokumente: &[Dokumentverweis]) -> Res<Kontext> {
@@ -1941,8 +2054,7 @@ impl ProjektDienst {
         Self::projekt_pruefen(suite_id)?;
         let ablage = self.ablage()?.to_path_buf();
         let _vorgang = PROJEKTVORGANG.lock().await;
-        let dokumente = self.dokumentverweise().await;
-        let _g = self.schreiben_gesichert().await?;
+        let (_g, dokumente) = self.schreiben_mit_dokumenten().await?;
         // Version der Schalterdatei VOR dem Lesen des Stands: ändert jemand dazwischen, scheitert das
         // Schreiben mit Konflikt.
         let version = Schalter::laden(&ablage).version();
@@ -1969,6 +2081,10 @@ impl ProjektDienst {
                 return Err(Fehler::ungueltig("Kennung der Fassung ungültig."));
             }
         }
+        #[cfg(test)]
+        if let Ok(Some(haken)) = VOR_KONTEXT_SETZEN.try_with(|h| h.borrow_mut().take()) {
+            haken();
+        }
         let erwartete_version = erwartet.map(|_| &version);
         kontext::setzen_wenn(&ablage, suite_id, &m, an, form, fassung, erwartete_version).map_err(
             |e| {
@@ -1993,8 +2109,7 @@ impl ProjektDienst {
 
     /// Entfernt Eintraege, deren Herkunft nicht mehr existiert; liefert deren Zahl.
     pub async fn abgleichen(&self) -> Res<usize> {
-        let dokumente = self.dokumentverweise().await;
-        let _g = self.schreiben_gesichert().await?;
+        let (_g, dokumente) = self.schreiben_mit_dokumenten().await?;
         let h = self.herkunft_mit(&dokumente).await?;
         self.abgleich_ohne_sperre(&h).await
     }
@@ -2036,11 +2151,11 @@ impl ProjektDienst {
             return self.loeschen_intern(suite_id).await;
         }
 
-        let _vorgang = PROJEKTVORGANG.lock().await;
+        let vorgang = Arc::new(PROJEKTVORGANG.lock().await);
         let id = suite_id.to_owned();
         let erwartet = erwartet.map(str::to_owned);
         let revision = self
-            .projektarbeit(move |a, alle| {
+            .projektarbeit(Some(&vorgang), move |a, alle| {
                 let p = alle
                     .iter()
                     .find(|p| p.id == id)
@@ -2053,7 +2168,7 @@ impl ProjektDienst {
 
         // Der Auftrag sperrt den Dateibereich auch zwischen den beiden Sperren.
         let ergebnis = self.loeschen_bestaetigt(suite_id, revision).await;
-        self.projektarbeit(|a, alle| {
+        self.projektarbeit(Some(&vorgang), |a, alle| {
             a.projekt_loeschung_abschliessen_gesperrt(&alle)
                 .map_err(loeschfehler)
         })
@@ -2062,7 +2177,10 @@ impl ProjektDienst {
     }
 
     async fn loeschen_bestaetigt(&self, suite_id: &str, revision: i64) -> Res<LoeschErgebnis> {
-        let _g = super::versandschutz::schreiben().await;
+        let id = suite_id.to_owned();
+        let (_g, ()) = self
+            .schreiben_mit_ablage(move |a| a.loeschauftrag_pruefen_gesperrt(&id).map_err(loeschfehler))
+            .await?;
         if self.projekt(suite_id).await?.revision != revision {
             return Err(stand_veraltet());
         }
@@ -2119,8 +2237,7 @@ impl ProjektDienst {
     /// Aufbewahrung: gilt `retention_days` eines Suite-Projekts, gilt sie auch fuer dessen Recherche-
     /// Dokumente (nach Anlage). Liefert die Zahl der geloeschten Dokumente.
     pub async fn aufbewahrung_recherchen(&self) -> Res<u64> {
-        let dokumente = self.dokumentverweise().await;
-        let _g = self.schreiben_gesichert().await?;
+        let (_g, dokumente) = self.schreiben_mit_dokumenten().await?;
         let jetzt = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
