@@ -580,7 +580,11 @@ struct Lauf<'a, H: AblageHub + ?Sized> {
 }
 
 fn ablage_fehler(f: crate::ablage::Fehler) -> HubError {
-    HubError::Other(String::from(f))
+    let text = String::from(f);
+    let gespeichert = LOKALE_FEHLER
+        .iter()
+        .find_map(|&(alt, anzeige)| (text == anzeige).then_some(alt));
+    HubError::Other(gespeichert.map_or(text, str::to_owned))
 }
 
 /// Ein vollständiger Abgleich der Ablage: Pull, Downloads, Push, bedingte Blob-Löschung. Ist
@@ -1934,6 +1938,54 @@ pub fn konto_kennung(user_id: i64, key: &[u8; KEY_LEN], hub_url: &str) -> String
     )
 }
 
+// Der Abgleich hält lokale Fehler mit dem bisherigen Wortlaut fest.
+// Die Paare gelten nur für diese Fehler, nicht für Meldungen vom Hub.
+const LOKALE_FEHLER: &[(&str, &str)] = &[
+    (
+        "ablage.speicher: Ablageordner nicht anlegbar.",
+        "ablage.speicher: Der Ordner für den Dateibereich konnte nicht angelegt werden.",
+    ),
+    (
+        "ablage.speicher: Ablagejournal nicht speicherbar.",
+        "ablage.speicher: Das Journal des Dateibereichs konnte nicht gespeichert werden.",
+    ),
+    (
+        "ablage.journal_fehlt: Das Ablagejournal fehlt, obwohl Dateien vorhanden sind; nichts angefasst.",
+        "ablage.journal_fehlt: Das Journal des Dateibereichs fehlt, obwohl Dateien vorhanden sind; nichts angefasst.",
+    ),
+    (
+        "ablage.journal_defekt: Das Ablagejournal ist nicht lesbar; nichts angefasst.",
+        "ablage.journal_defekt: Das Journal des Dateibereichs ist nicht lesbar; nichts angefasst.",
+    ),
+    (
+        "ablage.journal_neuer: Das Ablagejournal stammt von einer neueren App-Version.",
+        "ablage.journal_neuer: Das Journal des Dateibereichs stammt von einer neueren App-Version.",
+    ),
+    (
+        "ablage.journal_nicht_lesbar: Ablagejournal oder Ablageordner gerade nicht lesbar; nichts angefasst.",
+        "ablage.journal_nicht_lesbar: Das Journal oder der Ordner des Dateibereichs ist gerade nicht lesbar; nichts angefasst.",
+    ),
+    (
+        "ablage.zaehler_erschoepft: Die Ablage kann gerade keine Änderungen mehr aufnehmen.",
+        "ablage.zaehler_erschoepft: Der Dateibereich kann gerade keine Änderungen mehr aufnehmen.",
+    ),
+];
+
+fn fehler_fuer_anzeige(text: &str) -> String {
+    if let Some(warnung) = text.strip_prefix("Ablage: ") {
+        return format!("Dateien: {warnung}");
+    }
+    match text {
+        "Pull ohne Ende (Ablage)" => "Der Download unter Dateien endet nicht.",
+        "Pull ohne Fortschritt (Ablage)" => "Der Download unter Dateien kommt nicht voran.",
+        _ => LOKALE_FEHLER
+            .iter()
+            .find_map(|&(gespeichert, anzeige)| (text == gespeichert).then_some(anzeige))
+            .unwrap_or(text),
+    }
+    .to_owned()
+}
+
 /// Stand für die Oberfläche (ohne Hub-Aufruf). `konto`: Kennung des verbundenen Kontos
 /// ([`konto_kennung`]); `None` = nicht verbunden. Ein Zustand eines anderen Kontos (Kontowechsel vor
 /// dem ersten Lauf) zählt nicht: alles ist dann ausstehend, ohne alten Fehler und Verbrauch.
@@ -1954,7 +2006,7 @@ pub fn stand(
     Ok(AblageSyncStand {
         verbunden,
         letzter_lauf_ms: z.letzter_lauf_ms.map(|m| m as f64),
-        fehler: z.fehler.clone(),
+        fehler: z.fehler.as_deref().map(fehler_fuer_anzeige),
         kontingent_voll: z.kontingent_voll,
         belegt: z.verbrauch.map(|v| v.used as f64),
         kontingent: z.verbrauch.map(|v| v.quota as f64),

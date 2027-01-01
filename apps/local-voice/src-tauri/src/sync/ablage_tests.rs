@@ -1347,18 +1347,21 @@ fn gefaelschter_grabstein_loescht_nichts_echter_geht_in_den_papierkorb() {
     assert_eq!(b.original(&f).as_deref(), Some("Inhalt F"));
     assert_eq!(b.original(&g).as_deref(), Some("Inhalt G"));
     assert!(b.datei(&f).is_some() && b.datei(&g).is_some());
-    assert!(bericht.warnung.unwrap_or_default().contains("Siegel"));
+    let original = "Ablage: ein Grabstein ohne gültiges Siegel wurde ignoriert";
+    assert_eq!(bericht.warnung.as_deref(), Some(original));
+    assert_eq!(b.zustand().fehler.as_deref(), Some(original));
     // Fixrunde 6: ein Grabstein ohne gültiges Siegel hält an, gilt aber nicht als gelöscht.
     for id in [&f, &g] {
         let o = b.zustand().objekt(SAMMLUNG_DATEI, id).cloned().unwrap();
         assert!(o.angehalten && !o.deleted, "{o:?}");
         assert_eq!(b.zustand_von(id), Some(AblageSyncZustand::Angehalten));
     }
-    assert!(stand(&b.a, Some(&test_konto()))
-        .unwrap()
-        .fehler
-        .unwrap_or_default()
-        .contains("Siegel"));
+    let sichtbar = stand(&b.a, Some(&test_konto())).unwrap();
+    assert_eq!(
+        sichtbar.fehler.as_deref(),
+        Some("Dateien: ein Grabstein ohne gültiges Siegel wurde ignoriert")
+    );
+    assert_eq!(b.zustand().fehler.as_deref(), Some(original));
     // Ein echter, versiegelter Grabstein (A löscht endgültig) gilt.
     let h = a.ablegen("H.txt", "Inhalt H", &ord);
     a.sync(&hub);
@@ -1871,6 +1874,19 @@ fn verwaiste_eigene_blobs_werden_nach_sieben_tagen_geloescht() {
         "verwaister Blob gelöscht"
     );
     assert!(!a.bestand().sync_blobs.contains_key(&blob));
+}
+
+#[test]
+fn lokaler_fehler_behaelt_wortlaut_im_zustand_und_wird_fuer_die_anzeige_uebersetzt() {
+    let fehler = crate::ablage::Fehler::speicher(
+        "Der Ordner für den Dateibereich konnte nicht angelegt werden.",
+    );
+    let anzeige = String::from(fehler.clone());
+    let gespeichert = ablage_fehler(fehler).to_string();
+    assert_eq!(gespeichert, "ablage.speicher: Ablageordner nicht anlegbar.");
+    assert_eq!(fehler_fuer_anzeige(&gespeichert), anzeige);
+    let hub = "too_many_blobs: Zu viele Ablagen";
+    assert_eq!(fehler_fuer_anzeige(hub), hub);
 }
 
 /// Hub-Vertrag (wai-portal#25): nur der Fehlercode `too_many_blobs` zählt, nie der Meldungstext.

@@ -441,19 +441,19 @@ impl AblageLage {
         let (code, text) = match self {
             Self::Fehlt => (
                 "ablage.journal_fehlt",
-                "Das Ablagejournal fehlt, obwohl Dateien vorhanden sind; nichts angefasst.",
+                "Das Journal des Dateibereichs fehlt, obwohl Dateien vorhanden sind; nichts angefasst.",
             ),
             Self::Defekt => (
                 "ablage.journal_defekt",
-                "Das Ablagejournal ist nicht lesbar; nichts angefasst.",
+                "Das Journal des Dateibereichs ist nicht lesbar; nichts angefasst.",
             ),
             Self::Neuer => (
                 "ablage.journal_neuer",
-                "Das Ablagejournal stammt von einer neueren App-Version.",
+                "Das Journal des Dateibereichs stammt von einer neueren App-Version.",
             ),
             Self::NichtLesbar => (
                 "ablage.journal_nicht_lesbar",
-                "Ablagejournal oder Ablageordner gerade nicht lesbar; nichts angefasst.",
+                "Das Journal oder der Ordner des Dateibereichs ist gerade nicht lesbar; nichts angefasst.",
             ),
         };
         Fehler::neu(code, text)
@@ -1036,9 +1036,9 @@ impl Ablage {
         }
         st.epoche += 1;
         fs::create_dir_all(&self.dir)
-            .map_err(|_| Fehler::speicher("Ablageordner nicht anlegbar."))?;
+            .map_err(|_| Fehler::speicher("Der Ordner für den Dateibereich konnte nicht angelegt werden."))?;
         let roh = serde_json::to_vec_pretty(st)
-            .map_err(|_| Fehler::speicher("Ablagejournal nicht speicherbar."))?;
+            .map_err(|_| Fehler::speicher("Das Journal des Dateibereichs konnte nicht gespeichert werden."))?;
         schreibe_atomar(&self.journal_pfad(), &roh)
     }
 
@@ -2155,7 +2155,7 @@ impl Ablage {
         let dir_dat = self.dir.join(DATEIEN).join(&dat);
         let angelegt = !dir_dat.exists();
         fs::create_dir_all(&dir_dat)
-            .map_err(|_| Fehler::speicher("Ablageordner nicht anlegbar."))?;
+            .map_err(|_| Fehler::speicher("Der Ordner für den Dateibereich konnte nicht angelegt werden."))?;
         ohne_umweg(&self.dir, &format!("{DATEIEN}/{dat}"))?;
         let tmp = dir_dat.join(format!("{TEIL}{fas}"));
         let ziel = dir_dat.join(original_name(&fas, &typ));
@@ -2589,19 +2589,19 @@ impl Ablage {
             Ok(_) => {
                 return Err(Fehler::neu(
                     "ablage.journal_lesbar",
-                    "Das Ablagejournal ist lesbar; nichts neu aufzubauen.",
+                    "Das Journal des Dateibereichs ist lesbar; nichts neu aufzubauen.",
                 ))
             }
             Err(AblageLage::Neuer) | Err(AblageLage::NichtLesbar) => {
                 return Err(Fehler::neu(
                     "ablage.nicht_neu_aufbaubar",
-                    "Das Ablagejournal wird so nicht neu aufgebaut; nichts angefasst.",
+                    "Das Journal des Dateibereichs wird so nicht neu aufgebaut; nichts angefasst.",
                 ))
             }
             Err(AblageLage::Defekt) => {
                 let ziel = self.dir.join(format!("{JOURNAL}.defekt-{}", jetzt_ms()));
                 verschieben_ohne_ersetzen(&self.journal_pfad(), &ziel)
-                    .map_err(|_| Fehler::speicher("Ablagejournal nicht beiseitelegbar."))?;
+                    .map_err(|_| Fehler::speicher("Das Journal des Dateibereichs konnte nicht verschoben werden."))?;
             }
             Err(AblageLage::Fehlt) => {}
         }
@@ -3172,7 +3172,7 @@ fn sha2_digest(b: &[u8]) -> Vec<u8> {
 fn zaehler_erschoepft() -> Fehler {
     Fehler::neu(
         "ablage.zaehler_erschoepft",
-        "Die Ablage kann gerade keine Änderungen mehr aufnehmen.",
+        "Der Dateibereich kann gerade keine Änderungen mehr aufnehmen.",
     )
 }
 

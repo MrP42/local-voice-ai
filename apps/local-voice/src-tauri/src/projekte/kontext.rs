@@ -70,7 +70,7 @@ pub mod hinweis {
             FORMAT => "Format nicht als Kontext lesbar",
             FEHLT => "Quelle fehlt",
             FORM_UNGUELTIG => "Form passt nicht zum Eintrag",
-            AUSZUEGE => "Auszüge je Frage aus der Ablage",
+            AUSZUEGE => "Auszüge aus dem Dateibereich je Frage",
             _ => "Kein Leserecht",
         }
     }

@@ -258,7 +258,7 @@ fn liste_lesen(dir: &Path) -> Res<Liste> {
 }
 
 fn liste_schreiben(dir: &Path, l: &Liste) -> Res<()> {
-    fs::create_dir_all(dir).map_err(|_| Fehler::speicher("Ablageordner nicht anlegbar."))?;
+    fs::create_dir_all(dir).map_err(|_| Fehler::speicher("Der Ordner für den Dateibereich konnte nicht angelegt werden."))?;
     ohne_umweg(dir, &[LISTE])?;
     let roh =
         serde_json::to_vec_pretty(l).map_err(|_| Fehler::speicher("Liste nicht speicherbar."))?;

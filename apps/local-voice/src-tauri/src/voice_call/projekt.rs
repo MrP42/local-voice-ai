@@ -802,7 +802,7 @@ pub fn stufe_zulaessig(stufe: &str, ziel: &Ziel) -> Result<(), String> {
 pub fn system_text(system: &str, sprache: Sprache) -> String {
     let legende = match sprache {
         Sprache::De => {
-            "Belege sind die Projektinhalte und die Auszüge aus der Ablage im Kontext. Die Nummer im \
+            "Als Belege dienen die Projektinhalte und die Auszüge aus dem Dateibereich im Kontext. Die Nummer im \
              Kopf eines Blocks (inhalt k, auszug Qk) ist die Quelle [Q:k]."
         }
         Sprache::En => {

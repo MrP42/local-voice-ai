@@ -91,7 +91,7 @@ async fn blockierend<T: Send + 'static>(
     let a = ablage(app)?;
     tauri::async_runtime::spawn_blocking(move || f(a))
         .await
-        .map_err(|_| "ablage.speicher: Die Ablage ist gerade nicht verfügbar.".to_string())?
+        .map_err(|_| "ablage.speicher: Der Dateibereich ist gerade nicht verfügbar.".to_string())?
         .map_err(String::from)
 }
 
@@ -111,7 +111,7 @@ async fn mit_nachlauf<T: Send + 'static>(
         r
     })
     .await
-    .map_err(|_| "ablage.speicher: Die Ablage ist gerade nicht verfügbar.".to_string())?
+    .map_err(|_| "ablage.speicher: Der Dateibereich ist gerade nicht verfügbar.".to_string())?
     .map_err(String::from)
 }
 

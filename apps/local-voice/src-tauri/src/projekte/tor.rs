@@ -524,7 +524,7 @@ impl Abbruch {
                     .into()
             }
             Abbruch::Ablage { .. } => {
-                "Die Dokumentenablage ist gerade nicht lesbar. Es wurde nichts gesendet.".into()
+                "Der Dateibereich ist gerade nicht lesbar. Es wurde nichts gesendet.".into()
             }
             Abbruch::Fremdkontext => {
                 "Im Projekt sind nur Projektinhalte zulässig. Es wurde nichts gesendet.".into()

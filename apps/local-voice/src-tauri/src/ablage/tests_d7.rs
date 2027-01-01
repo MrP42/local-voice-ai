@@ -1625,7 +1625,7 @@ fn verknuepfte_dateien_sind_fuer_die_ki_nie_erreichbar() {
     assert_eq!(
         e.treffer(KONTROLLE).len(),
         1,
-        "die Suche in der Ablage sieht sie"
+        "die Suche unter Dateien findet sie"
     );
     // Jede Freigabe, jede Klasse, jeder Weg, jedes Ziel: 0 Auszüge.
     for stufe in [
@@ -1711,7 +1711,7 @@ fn verknuepfte_dateien_im_index_ohne_ki_leser_stempel_wechselt() {
         assert_eq!(
             index::leser_fuer(&q),
             vec![index::LESER_SUCHE.to_string()],
-            "nur die Suche in der Ablage, nie ein KI-Weg"
+            "nur die Suche unter Dateien, nie ein KI-Weg"
         );
     }
     // Der Stempel unterscheidet sie von einer eigenen Quelle sonst gleicher Felder.
