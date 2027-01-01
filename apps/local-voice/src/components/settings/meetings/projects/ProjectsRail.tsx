@@ -2,7 +2,7 @@ import React, { useId } from "react";
 import { useTranslation } from "react-i18next";
 import { FolderMinus, Folders } from "lucide-react";
 import type { Folder } from "@/bindings";
-import { aussehenVon, useAussehen } from "@/lib/projektAussehen";
+import { aussehenVon, projektFarbe, useAussehen } from "@/lib/projektAussehen";
 import { ProjektSymbol, eigenesSymbol } from "../../../projekte/ProjektSymbol";
 import { TooltipTrigger } from "../../../ui/TooltipTrigger";
 import { ALL_PROJECTS, NO_PROJECT, abbreviation } from "./projectModel";
@@ -57,13 +57,18 @@ const RailItem: React.FC<RailItemProps> = ({
   );
 };
 
-/** Eigenes Symbol, wenn eins gewählt ist, sonst das Kürzel des Namens. */
+/** Eigenes Symbol, sonst das Kürzel des Namens; beides in der Projektfarbe. */
 const RailBild: React.FC<{ folder: Folder }> = ({ folder }) => {
   const id = folder.projekt_id || folder.id;
   const geladen = aussehenVon(folder);
-  const { symbol } = useAussehen(id, geladen);
+  const { symbol, farbe } = useAussehen(id, geladen);
   const kuerzel = abbreviation(folder.name);
-  if (kuerzel && !eigenesSymbol(symbol)) return <>{kuerzel}</>;
+  if (kuerzel && !eigenesSymbol(symbol))
+    return (
+      <span style={{ color: projektFarbe(id, farbe, folder.color) }}>
+        {kuerzel}
+      </span>
+    );
   return (
     <ProjektSymbol id={id} aussehen={geladen} farbeRueckfall={folder.color} />
   );

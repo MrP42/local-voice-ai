@@ -12048,12 +12048,13 @@
       "herz": "Herz"
     },
     "automatischKurz": "A",
+    "unbekannt": "Unbekannt (aus einer neueren Version)",
     "farben": {
       "standard": "Automatisch",
       "blau": "Blau",
       "petrol": "Petrol",
       "gruen": "Grün",
-      "gold": "Gold",
+      "gold": "Ocker",
       "orange": "Orange",
       "rot": "Rot",
       "violett": "Violett",

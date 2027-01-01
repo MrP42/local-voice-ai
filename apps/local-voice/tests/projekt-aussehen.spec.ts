@@ -7,6 +7,13 @@ import {
 } from "./projekteMock";
 import { raumOeffnen, chatSeitenleiste } from "./projektRaumHelfer";
 import { installLiveMock } from "./recLiveMock";
+import { pickMeeting } from "./recLayoutMock";
+import { PROJEKT_FARBEN } from "../src/lib/projektAussehen";
+import {
+  AKZENTE,
+  EINGEBAUTE_DESIGNS,
+  WAI,
+} from "../src/erscheinungsbild/designs";
 
 // lva#1418: Symbol und Farbe je Projekt, in Start, Gespräche und Vorlesen gleich.
 // Nur synthetische Daten. Bilder für die Sichtprüfung mit LV_1418_SHOTS=<Ordner>.
@@ -51,6 +58,11 @@ async function oeffnen(
         if (f && !f.startsWith("projekte.aussehen.sicherung")) throw f;
         w.__aussehen[args.id] = { symbol: args.symbol, farbe: args.farbe };
         sessionStorage.setItem("aussehen", JSON.stringify(w.__aussehen));
+        // Wie der Kern: erst das Ereignis, dann die Antwort (auch bei Teilerfolg).
+        w.__emit("projekt-aussehen-geaendert", { ...args });
+        // Fremdes Speichern, das vor unserer Antwort eintrifft.
+        const danach = w.__aussehenDanach;
+        if (danach) w.__emit("projekt-aussehen-geaendert", danach);
         if (f) throw f;
         return null;
       }
@@ -234,6 +246,146 @@ test("Fehler bleibt im Dialog stehen; fehlende Sicherungskopie gilt als gespeich
   await expect(dialog(page)).toHaveCount(0);
   await expect(symbol).toHaveClass(/lucide-star/);
   await expect(page.getByText("nur die Sicherungskopie fehlt")).toBeVisible();
+});
+
+test("Zwei Fenster: die eigene Antwort überschreibt keinen neueren Stand", async ({
+  page,
+}) => {
+  await oeffnen(page);
+  await raumOeffnen(page, "Privat");
+  const knopf = page.getByTestId("projekt-raum-aussehen");
+  const symbol = knopf.getByTestId("project-color");
+  for (const fehler of [null, "projekte.aussehen.sicherung: Roher Kerntext"]) {
+    await page.evaluate((f) => {
+      const w = window as any;
+      w.__aussehenFehler = f;
+      w.__aussehenDanach = { id: "sp3", symbol: "haus", farbe: "blau" };
+    }, fehler);
+    await knopf.click();
+    await waehle(page, "aussehen-symbole", "stern");
+    await page.getByTestId("aussehen-speichern").click();
+    await expect(dialog(page)).toHaveCount(0);
+    await expect(symbol).toHaveClass(/lucide-house/);
+    await expect(symbol).toHaveCSS("color", await farbeVon(page, "blau"));
+  }
+});
+
+test("Unbekannte Schlüssel bleiben beim Speichern erhalten und lassen sich zurücksetzen", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    sessionStorage.setItem(
+      "aussehen",
+      JSON.stringify({ sp3: { symbol: "raumstation", farbe: "neon" } }),
+    ),
+  );
+  await oeffnen(page);
+  await raumOeffnen(page, "Privat");
+  const letzter = () =>
+    page.evaluate(() => (window as any).__aussehenAufrufe.at(-1));
+  await page.getByTestId("projekt-raum-aussehen").click();
+  for (const gruppe of ["aussehen-symbole", "aussehen-farben"])
+    await expect(
+      page.getByTestId(gruppe).getByRole("radio", { checked: true }),
+    ).toHaveAccessibleName("Unbekannt (aus einer neueren Version)");
+  await waehle(page, "aussehen-farben", "rot");
+  await page.getByTestId("aussehen-speichern").click();
+  await expect(dialog(page)).toHaveCount(0);
+  expect(await letzter()).toEqual({
+    id: "sp3",
+    symbol: "raumstation",
+    farbe: "rot",
+  });
+  await page.getByTestId("projekt-raum-aussehen").click();
+  await waehle(page, "aussehen-symbole", "standard");
+  await page.getByTestId("aussehen-speichern").click();
+  await expect(dialog(page)).toHaveCount(0);
+  expect(await letzter()).toEqual({ id: "sp3", symbol: null, farbe: "rot" });
+});
+
+test("Auch im Kopf der Besprechung und in der eingeklappten Leiste", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    sessionStorage.setItem(
+      "aussehen",
+      JSON.stringify({
+        sp1: { symbol: "stern", farbe: "rot" },
+        sp2: { symbol: null, farbe: "violett" },
+      }),
+    ),
+  );
+  await oeffnen(page);
+  await page.evaluate(() => {
+    (window as any).__folderMap.m1 = ["f2"];
+  });
+  await gehe(page, "Gespräche");
+  await pickMeeting(page, "m1");
+  const kopf = page.getByTestId("project-chip").getByTestId("project-color");
+  await expect(kopf).toHaveClass(/lucide-star/);
+  await expect(kopf).toHaveCSS("color", await farbeVon(page, "rot"));
+  await page.getByTestId("sessions-collapse").click();
+  const leiste = page.getByTestId("rail-project");
+  await expect(
+    leiste.and(page.getByLabel("Geschäftlich")).getByTestId("project-color"),
+  ).toHaveClass(/lucide-star/);
+  await expect(
+    leiste.and(page.getByLabel("Kunde Stadtwerke")).locator("span"),
+  ).toHaveCSS("color", await farbeVon(page, "violett"));
+});
+
+/** Kontrast nach WCAG; `akzent` liegt mit 20 % auf der Fläche (gewählte Zeile). */
+const rgb = (hex: string) =>
+  [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+const leuchte = (c: number[]) => {
+  const [r, g, b] = c.map((x) => {
+    const v = x / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const kontrast = (a: number[], b: number[]) => {
+  const [h, d] = [leuchte(a), leuchte(b)].sort((x, y) => y - x);
+  return (h + 0.05) / (d + 0.05);
+};
+
+test("Jede Farbe hat ihren Namen und 4,5:1 auch auf der gewählten Zeile", async ({
+  page,
+}) => {
+  await oeffnen(page);
+  await raumOeffnen(page, "Privat");
+  await page.getByTestId("projekt-raum-aussehen").click();
+  for (const name of ["Automatisch", "Blau", "Petrol", "Grün", "Ocker"])
+    await expect(
+      page.getByTestId("aussehen-farben").getByText(name, { exact: true }),
+    ).toBeVisible();
+  const akzente = [
+    ...AKZENTE.flatMap((a) => (a.basis ? [a.basis] : [])),
+    ...EINGEBAUTE_DESIGNS.map((d) => d.marke.hell),
+  ];
+  const flaechen = ["#F5F5F5", ...Object.values(WAI.flaechen!.hell)];
+  for (const schluessel of PROJEKT_FARBEN) {
+    const farbe = await page.evaluate((k) => {
+      const wurzel = document.documentElement;
+      const vorher = wurzel.dataset.theme;
+      wurzel.dataset.theme = "light";
+      const wert = getComputedStyle(wurzel)
+        .getPropertyValue(`--projekt-farbe-${k}`)
+        .trim();
+      wurzel.dataset.theme = vorher;
+      return wert;
+    }, schluessel);
+    for (const flaeche of flaechen)
+      for (const akzent of akzente) {
+        const grund = rgb(flaeche).map(
+          (x, i) => x * 0.8 + rgb(akzent)[i] * 0.2,
+        );
+        expect(
+          kontrast(rgb(farbe), grund),
+          `${schluessel} auf ${flaeche} mit ${akzent}`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+  }
 });
 
 test("Unbekannte Schlüssel zeigen den Standard, das Ereignis des Kerns wirkt sofort", async ({

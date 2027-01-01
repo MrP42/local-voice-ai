@@ -1,14 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
-import { Check, Folder } from "lucide-react";
+import { Check, CircleHelp, Folder } from "lucide-react";
 import { toast } from "sonner";
 import { fehlerText } from "@/lib/projekte";
 import {
   AUSSEHEN_EREIGNIS,
   PROJEKT_FARBEN,
-  autoFarbe,
-  farbWert,
+  bekannteFarbe,
   projektFarbe,
   speichereAussehen,
   useAussehenStand,
@@ -32,7 +31,18 @@ const Gruppe: React.FC<{
   onWahl: (wert: string | null) => void;
   bild: (wert: string | null, gewaehlt: boolean) => React.ReactNode;
   testId: string;
-}> = ({ label, werte, wert, name, onWahl, bild, testId }) => {
+  /** Name sichtbar unter dem Bild (Farben allein sind nicht unterscheidbar). */
+  namenZeigen?: boolean;
+}> = ({
+  label,
+  werte,
+  wert,
+  name,
+  onWahl,
+  bild,
+  testId,
+  namenZeigen = false,
+}) => {
   const ref = useRef<HTMLDivElement>(null);
   const aktiv = Math.max(0, werte.indexOf(wert));
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -59,7 +69,11 @@ const Gruppe: React.FC<{
         aria-label={label}
         data-testid={testId}
         onKeyDown={onKeyDown}
-        className="grid grid-cols-[repeat(auto-fill,minmax(44px,1fr))] gap-1"
+        className={`grid gap-1 ${
+          namenZeigen
+            ? "grid-cols-[repeat(auto-fill,minmax(80px,1fr))]"
+            : "grid-cols-[repeat(auto-fill,minmax(44px,1fr))]"
+        }`}
       >
         {werte.map((w, i) => {
           const gewaehlt = i === aktiv;
@@ -74,13 +88,16 @@ const Gruppe: React.FC<{
               data-wert={w ?? "standard"}
               tabIndex={gewaehlt ? 0 : -1}
               onClick={() => onWahl(w)}
-              className={`grid h-[44px] w-[44px] cursor-pointer place-items-center rounded-lg border-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-logo-primary ${
+              className={`${namenZeigen ? "flex w-full flex-col items-center gap-0.5 px-0.5 py-1" : "grid h-[44px] w-[44px] place-items-center"} cursor-pointer rounded-lg border-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-logo-primary ${
                 gewaehlt
                   ? "border-text/80 bg-mid-gray/15"
                   : "border-transparent hover:bg-mid-gray/15"
               }`}
             >
               {bild(w, gewaehlt)}
+              {namenZeigen && (
+                <span className="max-w-full truncate text-xs">{name(w)}</span>
+              )}
             </button>
           );
         })}
@@ -135,11 +152,17 @@ export const AussehenDialog: React.FC = () => {
       }
       toast.warning(fehlerText(x, t));
     }
-    useAussehenStand.getState().setzen(ziel.id, wahl);
+    // Den neuen Stand bringt das Ereignis des Kerns (oben), nicht diese Antwort:
+    // ein anderes Fenster kann inzwischen schon wieder gespeichert haben.
     setLaeuft(false);
     schliessen();
   };
 
+  // Schlüssel aus einer neueren Version bleiben wählbar, sonst ginge beim
+  // Ändern der Farbe das Symbol verloren (und umgekehrt).
+  const fremdesSymbol = eigenesSymbol(ziel.symbol) ? null : ziel.symbol;
+  const fremdeFarbe =
+    ziel.farbe && !bekannteFarbe(ziel.farbe) ? ziel.farbe : null;
   const farbe = projektFarbe(ziel.id, wahl.farbe);
   const Vorschau = eigenesSymbol(wahl.symbol) ?? Folder;
   return (
@@ -186,12 +209,20 @@ export const AussehenDialog: React.FC = () => {
         <Gruppe
           label={t("projektAussehen.symbol")}
           testId="aussehen-symbole"
-          werte={[null, ...Object.keys(PROJEKT_SYMBOLE)]}
-          wert={eigenesSymbol(wahl.symbol) ? wahl.symbol : null}
-          name={(w) => t(`projektAussehen.symbole.${w ?? "standard"}`)}
+          werte={[
+            null,
+            ...(fremdesSymbol ? [fremdesSymbol] : []),
+            ...Object.keys(PROJEKT_SYMBOLE),
+          ]}
+          wert={wahl.symbol}
+          name={(w) =>
+            w && w === fremdesSymbol
+              ? t("projektAussehen.unbekannt")
+              : t(`projektAussehen.symbole.${w ?? "standard"}`)
+          }
           onWahl={(symbol) => setWahl((a) => ({ ...a, symbol }))}
           bild={(w) => {
-            const Icon = eigenesSymbol(w) ?? Folder;
+            const Icon = eigenesSymbol(w) ?? (w ? CircleHelp : Folder);
             return (
               <Icon
                 width={20}
@@ -205,15 +236,25 @@ export const AussehenDialog: React.FC = () => {
         <Gruppe
           label={t("projektAussehen.farbe")}
           testId="aussehen-farben"
-          werte={[null, ...PROJEKT_FARBEN]}
+          namenZeigen
+          werte={[
+            null,
+            ...(fremdeFarbe ? [fremdeFarbe] : []),
+            ...PROJEKT_FARBEN,
+          ]}
           wert={wahl.farbe}
-          name={(w) => t(`projektAussehen.farben.${w ?? "standard"}`)}
+          name={(w) =>
+            w && w === fremdeFarbe
+              ? t("projektAussehen.unbekannt")
+              : t(`projektAussehen.farben.${w ?? "standard"}`)
+          }
           onWahl={(f) => setWahl((a) => ({ ...a, farbe: f }))}
           bild={(w, gewaehlt) => (
             <span
               className="grid h-7 w-7 place-items-center rounded-full text-sm font-bold text-background"
-              style={{ backgroundColor: farbWert(w ?? autoFarbe(ziel.id)) }}
+              style={{ backgroundColor: projektFarbe(ziel.id, w) }}
             >
+              {w !== null && w === fremdeFarbe && !gewaehlt && "?"}
               {w === null
                 ? t("projektAussehen.automatischKurz")
                 : gewaehlt && (

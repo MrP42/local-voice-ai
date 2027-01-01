@@ -1,35 +1,36 @@
 /* Projektfarben (lva#1418): je Schlüssel ein Wert für hell und dunkel,
-   beide mit mindestens 4,5:1 auf den Flächen der App. */
+   beide mit mindestens 4,5:1 auf den Leisten beider Designs, auch auf der
+   gewählten Zeile (Akzent mit 20 %) in jeder Akzentfarbe. */
 :root,
 :root[data-theme="light"] {
-  --projekt-farbe-blau: #0e5fab;
-  --projekt-farbe-petrol: #006666;
-  --projekt-farbe-gruen: #0e700e;
-  --projekt-farbe-gold: #835b00;
-  --projekt-farbe-orange: #b5420b;
-  --projekt-farbe-rot: #b10e1c;
-  --projekt-farbe-violett: #6b4fbb;
-  --projekt-farbe-grau: #616161;
+  --projekt-farbe-blau: #0c5294;
+  --projekt-farbe-petrol: #005a5a;
+  --projekt-farbe-gruen: #0c5f0c;
+  --projekt-farbe-gold: #6b4a00;
+  --projekt-farbe-orange: #8e3409;
+  --projekt-farbe-rot: #a30d1a;
+  --projekt-farbe-violett: #574199;
+  --projekt-farbe-grau: #515151;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --projekt-farbe-blau: #62abf5;
-    --projekt-farbe-petrol: #3fb8af;
-    --projekt-farbe-gruen: #6ccb5f;
+    --projekt-farbe-blau: #92c5f8;
+    --projekt-farbe-petrol: #7acec7;
+    --projekt-farbe-gruen: #82d377;
     --projekt-farbe-gold: #eac030;
-    --projekt-farbe-orange: #ff9a57;
-    --projekt-farbe-rot: #f87c80;
-    --projekt-farbe-violett: #b5a0f5;
-    --projekt-farbe-grau: #b0b0b0;
+    --projekt-farbe-orange: #ffae78;
+    --projekt-farbe-rot: #fbabae;
+    --projekt-farbe-violett: #c7b7f7;
+    --projekt-farbe-grau: #c0c0c0;
   }
 }
 :root[data-theme="dark"] {
-  --projekt-farbe-blau: #62abf5;
-  --projekt-farbe-petrol: #3fb8af;
-  --projekt-farbe-gruen: #6ccb5f;
+  --projekt-farbe-blau: #92c5f8;
+  --projekt-farbe-petrol: #7acec7;
+  --projekt-farbe-gruen: #82d377;
   --projekt-farbe-gold: #eac030;
-  --projekt-farbe-orange: #ff9a57;
-  --projekt-farbe-rot: #f87c80;
-  --projekt-farbe-violett: #b5a0f5;
-  --projekt-farbe-grau: #b0b0b0;
+  --projekt-farbe-orange: #ffae78;
+  --projekt-farbe-rot: #fbabae;
+  --projekt-farbe-violett: #c7b7f7;
+  --projekt-farbe-grau: #c0c0c0;
 }

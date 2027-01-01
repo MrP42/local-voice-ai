@@ -41,14 +41,16 @@ export function autoFarbe(id: string): string {
 export const farbWert = (schluessel: string): string =>
   `var(--projekt-farbe-${schluessel})`;
 
+export const bekannteFarbe = (farbe: string): boolean =>
+  (PROJEKT_FARBEN as readonly string[]).includes(farbe);
+
 /** Gewählte Farbe, sonst `rueckfall` (alte Ordnerfarbe), sonst automatisch. */
 export function projektFarbe(
   id: string,
   farbe: string | null,
   rueckfall?: string | null,
 ): string {
-  if (farbe && (PROJEKT_FARBEN as readonly string[]).includes(farbe))
-    return farbWert(farbe);
+  if (farbe && bekannteFarbe(farbe)) return farbWert(farbe);
   return rueckfall || farbWert(autoFarbe(id));
 }
 
@@ -67,7 +69,9 @@ interface Stand {
   /**
    * Seit dem Start geänderte Projekte. Sie gelten vor den geladenen Listen:
    * nach dem Speichern wird bewusst keine Projektliste neu geladen, das würde
-   * den Versandschutz laufender Chats neu prüfen lassen.
+   * den Versandschutz laufender Chats neu prüfen lassen. Gefüllt wird nur aus
+   * dem Ereignis des Kerns: es kommt in der Reihenfolge des Speicherns an, die
+   * Antwort eines Befehls kann einen neueren Stand überholen.
    */
   werte: Record<string, Aussehen>;
   ziel: Ziel | null;

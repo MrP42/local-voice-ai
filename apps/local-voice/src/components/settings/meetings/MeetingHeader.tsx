@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { CalendarDays, Check, Folder as FolderIcon } from "lucide-react";
-import type { Meeting } from "@/bindings";
+import { CalendarDays, Check } from "lucide-react";
+import type { Folder, Meeting } from "@/bindings";
 import {
   isIndeterminate,
   percentOf,
@@ -9,6 +9,8 @@ import {
 } from "@/lib/meetingJobs";
 import { formatMeetingDate } from "@/lib/meetingDate";
 import type { QueuePlace } from "@/lib/meetingQueue";
+import { aussehenVon } from "@/lib/projektAussehen";
+import { ProjektSymbol } from "../../projekte/ProjektSymbol";
 import { Input } from "../../ui/Input";
 import { TabList, type TabListItem } from "../../ui/TabList";
 import "./sheetTabs.css";
@@ -165,6 +167,8 @@ interface MeetingHeaderProps {
   languageSlot?: React.ReactNode;
   /** Die Projekte, in denen die Besprechung liegt (Namen in Anzeigereihenfolge). */
   projectNames: string[];
+  /** Ordner zum ersten Namen: liefert Symbol und Farbe des Projekts. */
+  projectFolder?: Folder;
   /** Neuer Titel; liefert eine Fehlermeldung oder `null` bei Erfolg. */
   onRename: (title: string) => Promise<string | null>;
   /** Erhöht sich, wenn das Menü "Umbenennen" wählt (oder F2 gedrückt wird). */
@@ -206,6 +210,7 @@ export const MeetingHeader: React.FC<MeetingHeaderProps> = ({
   participantsSlot,
   languageSlot,
   projectNames,
+  projectFolder,
   onRename,
   renameNonce,
   onOpenDetails,
@@ -447,12 +452,14 @@ export const MeetingHeader: React.FC<MeetingHeaderProps> = ({
               data-testid="project-chip"
               className={`${MARK_BUTTON} min-w-0 max-w-full shrink`}
             >
-              <FolderIcon
-                width={MARK_ICON}
-                height={MARK_ICON}
-                aria-hidden="true"
-                className="shrink-0 text-logo-primary"
-              />
+              {projectFolder && (
+                <ProjektSymbol
+                  id={projectFolder.projekt_id || projectFolder.id}
+                  aussehen={aussehenVon(projectFolder)}
+                  farbeRueckfall={projectFolder.color}
+                  size={MARK_ICON}
+                />
+              )}
               <span className="min-w-0 truncate">{projectNames[0]}</span>
               {projectNames.length > 1 && (
                 <span className="shrink-0 text-text/60">
