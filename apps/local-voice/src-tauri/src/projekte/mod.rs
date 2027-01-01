@@ -53,6 +53,8 @@ mod tests;
 #[cfg(test)]
 mod tests_1211;
 #[cfg(test)]
+mod tests_a1;
+#[cfg(test)]
 mod tests_n1;
 #[cfg(test)]
 pub(crate) mod tests_p4;

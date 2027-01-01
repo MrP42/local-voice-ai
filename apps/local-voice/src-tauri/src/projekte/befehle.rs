@@ -64,11 +64,29 @@ pub async fn projekt_web_freigabe(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn projekt_ordner_vorschau(
+    z: State<'_, ProjekteZustand>,
+    id: String,
+) -> Antwort<crate::ablage::speicher::OrdnerVorschau> {
+    Ok(match z.dienste().await {
+        Ok(d) => d.projekte.projekt_ordner_vorschau(&id).await,
+        Err(_) => crate::ablage::speicher::OrdnerVorschau::Unklar,
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn projekt_loeschen(
     z: State<'_, ProjekteZustand>,
     id: String,
+    ordner: Option<String>,
+    erwartet: Option<String>,
 ) -> Antwort<LoeschErgebnis> {
-    Ok(z.dienste().await?.projekte.loeschen(&id).await?)
+    Ok(z.dienste()
+        .await?
+        .projekte
+        .loeschen_mit_ordner(&id, ordner.as_deref(), erwartet.as_deref())
+        .await?)
 }
 
 #[tauri::command]

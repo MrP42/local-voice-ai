@@ -175,6 +175,22 @@ impl RechercheStore {
         })
     }
 
+    pub(super) async fn sichern(&self, ziel: &Path) -> Res<()> {
+        let fehler = || {
+            Fehler::neu(
+                "projekte.storage",
+                "Die Recherche konnte nicht gesichert werden.",
+            )
+        };
+        let pfad = ziel.to_str().ok_or_else(fehler)?;
+        sqlx::query("VACUUM INTO ?")
+            .bind(pfad)
+            .execute(self.pool())
+            .await
+            .map_err(|_| fehler())?;
+        Ok(())
+    }
+
     fn pool(&self) -> &sqlx::SqlitePool {
         self.storage.pool()
     }

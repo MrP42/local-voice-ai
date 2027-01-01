@@ -298,6 +298,13 @@ impl Ablage {
 
     /// Lokaler Teil (unter der Sperre): Originale und Texte umziehen, Stand umschreiben, `umgezogen`.
     fn umziehen(&self, st: &mut Stand, p: &Path, u: &mut Uebergang) -> Res<()> {
+        let geschuetzt = st.projektbereich();
+        if u.zuordnung
+            .iter()
+            .any(|(alt, neu)| geschuetzt.contains(alt) || geschuetzt.contains(neu))
+        {
+            return Err(super::projekte::unklar());
+        }
         let dateien: Vec<(&String, &String)> = u
             .zuordnung
             .iter()
@@ -349,10 +356,11 @@ impl Ablage {
             &BTreeSet::new(),
             &st.befreit_menge(),
         );
+        let geschuetzt = st.projektbereich();
         let (od, oo) = st.offen_geloescht();
         st.lokal
             .iter()
-            .filter(|id| st.dokument_pruefen(id).is_ok())
+            .filter(|id| !geschuetzt.contains(*id) && st.dokument_pruefen(id).is_ok())
             .filter(|id| t.get(*id) == Some(&Teilnahme::Sync))
             .filter(|id| {
                 !st.begraben.contains(*id) && !od.contains(id.as_str()) && !oo.contains(id.as_str())

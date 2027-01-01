@@ -1055,7 +1055,10 @@ impl<H: AblageHub + ?Sized> Lauf<'_, H> {
             refs: Vec::new(),
         };
         for o in b.ordner.values() {
-            if b.begraben.contains(&o.id) || self.ruht(SAMMLUNG_ORDNER, &o.id, jetzt) {
+            if o.extra.contains_key("lva_projekt_v1")
+                || b.begraben.contains(&o.id)
+                || self.ruht(SAMMLUNG_ORDNER, &o.id, jetzt)
+            {
                 continue;
             }
             if self.angehalten(SAMMLUNG_ORDNER, &o.id) {
@@ -1094,7 +1097,10 @@ impl<H: AblageHub + ?Sized> Lauf<'_, H> {
             });
         }
         for d in b.dateien.values() {
-            if b.begraben.contains(&d.id) || self.ruht(SAMMLUNG_DATEI, &d.id, jetzt) {
+            if d.extra.contains_key("lva_projekt_v1")
+                || b.begraben.contains(&d.id)
+                || self.ruht(SAMMLUNG_DATEI, &d.id, jetzt)
+            {
                 continue;
             }
             if self.angehalten(SAMMLUNG_DATEI, &d.id) {

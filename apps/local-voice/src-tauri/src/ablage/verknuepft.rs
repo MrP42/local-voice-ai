@@ -258,7 +258,9 @@ fn liste_lesen(dir: &Path) -> Res<Liste> {
 }
 
 fn liste_schreiben(dir: &Path, l: &Liste) -> Res<()> {
-    fs::create_dir_all(dir).map_err(|_| Fehler::speicher("Der Ordner für den Dateibereich konnte nicht angelegt werden."))?;
+    fs::create_dir_all(dir).map_err(|_| {
+        Fehler::speicher("Der Ordner für den Dateibereich konnte nicht angelegt werden.")
+    })?;
     ohne_umweg(dir, &[LISTE])?;
     let roh =
         serde_json::to_vec_pretty(l).map_err(|_| Fehler::speicher("Liste nicht speicherbar."))?;
@@ -1926,6 +1928,7 @@ pub fn sicht(a: &Ablage, lage: &freigabe::Lage) -> (Vec<AblageVerknuepft>, Vec<A
         }
         ordner.push(AblageVerknuepft {
             ordner: AblageOrdner {
+                projekt: None,
                 id: v.id.clone(),
                 name: v.name.clone(),
                 eltern: None,

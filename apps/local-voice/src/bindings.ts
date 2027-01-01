@@ -1202,9 +1202,9 @@ async ablageOrdnerAnlegen(eltern: string | null, name: string) : Promise<Result<
     else return { status: "error", error: e  as any };
 }
 },
-async ablageOrdnerUmbenennen(id: string, name: string) : Promise<Result<null, string>> {
+async ablageOrdnerUmbenennen(id: string, name: string, revision: string | null) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("ablage_ordner_umbenennen", { id, name }) };
+    return { status: "ok", data: await TAURI_INVOKE("ablage_ordner_umbenennen", { id, name, revision }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1584,9 +1584,17 @@ async projektWebFreigabe(id: string, an: boolean) : Promise<Result<SuiteProjekt,
     else return { status: "error", error: e  as any };
 }
 },
-async projektLoeschen(id: string) : Promise<Result<LoeschErgebnis, string>> {
+async projektOrdnerVorschau(id: string) : Promise<Result<OrdnerVorschau, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("projekt_loeschen", { id }) };
+    return { status: "ok", data: await TAURI_INVOKE("projekt_ordner_vorschau", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async projektLoeschen(id: string, ordner: string | null, erwartet: string | null) : Promise<Result<LoeschErgebnis, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("projekt_loeschen", { id, ordner, erwartet }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -10558,7 +10566,7 @@ export type AblageLage =
  */
 "nicht_lesbar"
 export type AblageLoeschBericht = { dateien: number; ordner: number }
-export type AblageOrdner = { id: string; name: string; 
+export type AblageOrdner = { projekt: ProjektBindung | null; id: string; name: string; 
 /**
  * Wirksamer Elternordner; `null` = oberste Ebene.
  */
@@ -10639,7 +10647,7 @@ index_fehler: boolean;
  * Die Suche nutzt gerade Vektoren.
  */
 aktiv: boolean }
-export type AblageSicht = { 
+export type AblageSicht = { projektordner_unklar: boolean; 
 /**
  * `null` = lesbar; sonst blockiert alles bis zur Bedienung „Bestand neu aufbauen“ (falls möglich).
  */
@@ -15140,6 +15148,7 @@ api_key_env: string | null;
  * Lizenzangaben des Nutzers (immer ungeprüft).
  */
 license: LicenseConfig | null }
+export type OrdnerVorschau = { zustand: "bereit"; dateien: number; unterordner: number; stand: string } | { zustand: "unklar" }
 export type Origin = "user" | "ai"
 export type OrtAcceleratorSetting = "auto" | "cpu" | "cuda" | "directml" | "rocm"
 /**
@@ -15791,6 +15800,7 @@ unsupported_entries: number }
  */
 export type ProjectMinutesSummary = { id: string; folder_id: string; kind: ProjectKind; title: string; created_at: number; recordings: number; template_title: string; incomplete: boolean }
 export type ProjectSection = { id: string; title: string; kind: SectionKind; entries: ProjectEntry[] }
+export type ProjektBindung = { id: string; titel: string; archiviert: boolean; revision: string }
 /**
  * Der Ablauf hinter einer Bitte um Einwilligung (B2).
  */
@@ -16703,7 +16713,7 @@ recommended: boolean }
 /**
  * Suite-Projekt in der Sicht der Oberflaeche.
  */
-export type SuiteProjekt = { id: string; title: string; goal: string | null; dataClass: string; specialCategory: boolean; archived: boolean; 
+export type SuiteProjekt = { projektordner: boolean; id: string; title: string; goal: string | null; dataClass: string; specialCategory: boolean; archived: boolean; 
 /**
  * Web ist fuer dieses Projekt freigegeben (Opt-in, protokolliert).
  */

@@ -339,7 +339,7 @@ fn angleich_bereinigt_nicht_allgemein() {
     )
     .unwrap()
     .replace("\r\n", "\n");
-    let start = q.find("pub async fn gemeinsam_angleichen(").unwrap();
+    let start = q.find("async fn gemeinsam_angleichen_intern(").unwrap();
     let rest = &q[start..];
     let rumpf = &rest[..rest.find("\n    }\n").unwrap()];
     assert!(!rumpf.contains("abgleich_ohne_sperre"));

@@ -24,7 +24,7 @@ use super::speicher::{
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// Ereignis an die Oberfläche: eine Textfassung ist fertig (oder fehlgeschlagen).
 pub const EREIGNIS_TEXT: &str = "ablage-text";
@@ -142,7 +142,12 @@ pub async fn ablage_stand(app: AppHandle) -> Antwort<AblageSicht> {
         Ok(())
     })
     .await;
-    let sicht = blockierend(&app, |a| a.ansicht()).await?;
+    let z = app.state::<crate::projekte::zustand::ProjekteZustand>();
+    let d = z
+        .dienste()
+        .await
+        .map_err(|_| "ablage.projektordner_unklar")?;
+    let sicht = d.projekte.ablage_sicht().await.map_err(String::from)?;
     // D7: Dateibeobachter der verknüpften Ordner (einmal je Prozess).
     if sicht.lage.is_none() && !sicht.verknuepft.is_empty() {
         let a = ablage(&app)?;
@@ -189,8 +194,28 @@ pub async fn ablage_ordner_anlegen(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn ablage_ordner_umbenennen(app: AppHandle, id: String, name: String) -> Antwort<()> {
-    blockierend(&app, move |a| a.ordner_umbenennen(&id, &name)).await
+pub async fn ablage_ordner_umbenennen(
+    app: AppHandle,
+    id: String,
+    name: String,
+    revision: Option<String>,
+) -> Antwort<()> {
+    if revision.is_none() {
+        let kennung = id.clone();
+        let gebunden = blockierend(&app, move |a| a.projekt_id(&kennung)).await?;
+        if gebunden.is_none() {
+            return blockierend(&app, move |a| a.ordner_umbenennen(&id, &name)).await;
+        }
+    }
+    let z = app.state::<crate::projekte::zustand::ProjekteZustand>();
+    let d = z
+        .dienste()
+        .await
+        .map_err(|_| "ablage.projektordner_unklar")?;
+    d.projekte
+        .ordner_umbenennen(&id, &name, revision.as_deref())
+        .await
+        .map_err(String::from)
 }
 
 #[tauri::command]

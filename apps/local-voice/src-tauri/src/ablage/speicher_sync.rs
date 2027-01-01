@@ -81,6 +81,7 @@ fn hex64(s: &str) -> bool {
 
 fn ordner_gueltig(o: &Ordner) -> bool {
     id_gueltig(PRAEFIX_ORDNER, &o.id)
+        && !o.extra.contains_key("lva_projekt_v1")
         && zf::ordner_zaehler_ok(o)
         && name_lesbar(&o.name.wert)
         && o.eltern
@@ -93,6 +94,7 @@ fn ordner_gueltig(o: &Ordner) -> bool {
 /// die Zählerobergrenze `ZAEHLER_MAX`.
 pub fn datei_gueltig(d: &Datei) -> bool {
     id_gueltig(PRAEFIX_DATEI, &d.id)
+        && !d.extra.contains_key("lva_projekt_v1")
         && zf::datei_zaehler_ok(d)
         && name_lesbar(&d.name.wert)
         && id_gueltig(PRAEFIX_ORDNER, &d.ordner.wert)
@@ -180,6 +182,7 @@ impl Ablage {
         // Cloud-Ausnahmen verfallen bei jedem Klassenwechsel, auch wenn er von einem anderen Gerät kommt.
         let klassen_vorher = self.klassenstand(&st);
         let mut aus = Einspielung::default();
+        let geschuetzt = st.projektbereich();
         let mut graeber_dat: Vec<String> = Vec::new();
         let mut graeber_ord: Vec<String> = Vec::new();
         // Originale und Texte, die nach dem Schreiben des Baums entfernt werden (Aufbewahrung woanders).
@@ -205,6 +208,15 @@ impl Ablage {
                         Some(_) => continue,
                         None => o,
                     };
+                    if geschuetzt.contains(&o.id)
+                        || o.eltern
+                            .wert
+                            .as_ref()
+                            .is_some_and(|p| geschuetzt.contains(&st.aufgeloest(p)))
+                    {
+                        aus.gehalten.push(o.id.clone());
+                        continue;
+                    }
                     if st.begraben.contains(&o.id) {
                         continue;
                     }
@@ -240,6 +252,12 @@ impl Ablage {
                         Some(_) => continue,
                         None => d,
                     };
+                    if geschuetzt.contains(&d.id)
+                        || geschuetzt.contains(&st.aufgeloest(&d.ordner.wert))
+                    {
+                        aus.gehalten.push(d.id.clone());
+                        continue;
+                    }
                     if st.begraben.contains(&d.id) {
                         continue;
                     }
@@ -293,6 +311,11 @@ impl Ablage {
                     }
                 }
             }
+        }
+        // Auch bei mehreren voneinander abhängigen Eingängen darf kein neuer
+        // Nachkomme über die D4-Befreiung unter eine Projektwurzel gelangen.
+        if st.projektbereich() != geschuetzt {
+            return Err(super::projekte::unklar());
         }
         // Später eingetroffene Einträge unter einem festgehaltenen Ordner: befreit (bleiben synchron).
         if !lokal.is_empty() && !aus.geaendert.is_empty() {
@@ -417,6 +440,9 @@ impl Ablage {
         datei_id_pruefen(dat)?;
         let _g = sperren();
         let st = self.laden_intern()?;
+        if st.projektbereich().contains(dat) {
+            return Err(super::projekte::unklar());
+        }
         let Some(f) = st
             .dateien
             .get(dat)
@@ -472,6 +498,9 @@ impl Ablage {
         let _g = sperren();
         let st = self.laden()?;
         st.dokument_pruefen(dat)?;
+        if st.projektbereich().contains(dat) {
+            return Err(super::projekte::unklar());
+        }
         let Some(f) = st
             .dateien
             .get(dat)
@@ -570,6 +599,9 @@ impl Ablage {
         let _g = sperren();
         let mut st = self.laden()?;
         st.dokument_pruefen(ziel)?;
+        if st.im_projekt(ziel) {
+            return Ok(false);
+        }
         if st.begraben.iter().any(|b| b == ziel) || !st.journal.is_empty() {
             return Ok(false);
         }

@@ -116,6 +116,9 @@ fn ausnahme(datei: &str, text: &str) -> bool {
             | "ablage.nur_geraet_geerbt"
             | "ablage.nur_online"
             | "ablage.ordner_im_papierkorb"
+            | "ablage.projektordner"
+            | "ablage.projektordner_geaendert"
+            | "ablage.projektordner_unklar"
             | "ablage.pruefsumme"
             | "ablage.quelle_nicht_lesbar"
             | "ablage.quelle_ungueltig"
@@ -133,7 +136,8 @@ fn ausnahme(datei: &str, text: &str) -> bool {
             | "ablage.zu_viele"
             | "ablage.zyklus"
             | "ablage.semantik"
-    ) && !meldung.to_ascii_lowercase().contains("ablage") {
+    ) && !meldung.to_ascii_lowercase().contains("ablage")
+    {
         return true;
     }
     match datei {
@@ -196,6 +200,11 @@ fn ausnahme(datei: &str, text: &str) -> bool {
         },
         "ablage/speicher.rs" => match text {
             "ablage.json" => true, // Datei oder Ordner im Datenverzeichnis
+            _ => false,
+        },
+        "ablage/speicher_projektsicherung.rs" => match text {
+            "ablage" => true, // Ordner in der Sicherung
+            "ablage/{rel}" => true, // Pfad in der Sicherung
             _ => false,
         },
         "ablage/speicher_uebergang.rs" => match text {
@@ -374,7 +383,11 @@ fn durchsuchen(wurzel: &Path, pfad: &Path, token: &Regex, funde: &mut Vec<String
             }
         }
     } else if name.ends_with(".rs") && !testdatei(&name) {
-        let datei = pfad.strip_prefix(wurzel).unwrap().to_string_lossy().replace('\\', "/");
+        let datei = pfad
+            .strip_prefix(wurzel)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
         let quelle = std::fs::read_to_string(pfad).unwrap().replace("\r\n", "\n");
         pruefen(&datei, &quelle, token, funde);
     }
@@ -389,7 +402,11 @@ fn sichtbare_texte_und_modellkontexte_nennen_den_dateibereich() {
     durchsuchen(&src, &src, &token, &mut funde);
     durchsuchen(manifest, &manifest.join("build.rs"), &token, &mut funde);
     funde.sort();
-    assert!(funde.is_empty(), "Alter Bereichsname in {}", funde.join(", "));
+    assert!(
+        funde.is_empty(),
+        "Alter Bereichsname in {}",
+        funde.join(", ")
+    );
 }
 
 #[test]
@@ -414,11 +431,14 @@ fn meldung() {
 "###;
     let mut funde = Vec::new();
     pruefen("ablage/befehle.rs", quelle, &token(), &mut funde);
-    assert_eq!(funde, [
-        "ablage/befehle.rs:9",
-        "ablage/befehle.rs:11",
-        "ablage/befehle.rs:13",
-        "ablage/befehle.rs:14",
-        "ablage/befehle.rs:15",
-    ]);
+    assert_eq!(
+        funde,
+        [
+            "ablage/befehle.rs:9",
+            "ablage/befehle.rs:11",
+            "ablage/befehle.rs:13",
+            "ablage/befehle.rs:14",
+            "ablage/befehle.rs:15",
+        ]
+    );
 }

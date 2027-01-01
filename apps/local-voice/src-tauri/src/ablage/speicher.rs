@@ -51,6 +51,11 @@ pub use uebergang::ProjektVerweise;
 #[path = "speicher_ki.rs"]
 mod ki_zugriff;
 pub use ki_zugriff::{AblageEntwurf, KiBestand, KiDatei};
+#[path = "speicher_projekte.rs"]
+mod projekte;
+pub use projekte::{OrdnerVorschau, ProjektBindung};
+#[path = "speicher_projektsicherung.rs"]
+pub(crate) mod projektsicherung;
 
 pub const DATEIEN: &str = "dateien";
 pub const TEXT: &str = "text";
@@ -76,6 +81,7 @@ pub const TEST_ABBRUCH: &str = "ablage.abbruch_test";
 #[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Schritt {
+    ProjektReserviert,
     NachZwischendatei,
     NachHash,
     NachUmbenennen,
@@ -199,6 +205,10 @@ struct Stand {
     /// Teilnahme beim Laden (nur im Speicher): Grundlage der Momentaufnahme in [`Ablage::sichern`].
     #[serde(skip)]
     vorher: Option<Vorher>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    projektanker: Option<projekte::Anker>,
+    #[serde(skip)]
+    projektwurzeln: BTreeMap<String, projekte::Bindung>,
 }
 
 /// Ein hochgeladener Blob (D4, Wartung „Blobs abgleichen“).
@@ -232,6 +242,8 @@ impl Stand {
             sync_blobs: BTreeMap::new(),
             weiterleitung: BTreeMap::new(),
             vorher: None,
+            projektanker: None,
+            projektwurzeln: BTreeMap::new(),
         }
     }
 
@@ -718,6 +730,7 @@ type Klassenstand = BTreeMap<String, Option<Klasse>>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 pub struct AblageOrdner {
+    pub projekt: Option<ProjektBindung>,
     pub id: String,
     pub name: String,
     /// Wirksamer Elternordner; `null` = oberste Ebene.
@@ -790,6 +803,7 @@ pub struct AblageGefunden {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 pub struct AblageSicht {
+    pub projektordner_unklar: bool,
     /// `null` = lesbar; sonst blockiert alles bis zur Bedienung „Bestand neu aufbauen“ (falls möglich).
     pub lage: Option<AblageLage>,
     /// Freigabe unklar: die ganze Ablage ist für die KI gesperrt.
@@ -957,6 +971,7 @@ impl Ablage {
     /// gelesen wurde; jeder andere Lesefehler ist ein Fehler (= unklar).
     fn bestand_vorhanden(&self) -> Result<bool, ()> {
         for u in [DATEIEN, PAPIERKORB] {
+            ohne_umweg(&self.dir, u).map_err(|_| ())?;
             match fs::read_dir(self.dir.join(u)) {
                 Ok(mut e) => match e.next() {
                     None => {}
@@ -977,7 +992,13 @@ impl Ablage {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return Err(AblageLage::NichtLesbar),
         }
-        let roh = match fs::read(self.journal_pfad()) {
+        let journal = self.journal_pfad();
+        match fs::symlink_metadata(&journal) {
+            Ok(m) if m.is_file() && !ist_umweg(&m) && !super::pfad_hartverknuepft(&journal) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(AblageLage::NichtLesbar),
+        }
+        let roh = match fs::read(journal) {
             Ok(r) => r,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return match self.bestand_vorhanden() {
@@ -1014,6 +1035,7 @@ impl Ablage {
 
     fn laden(&self) -> Res<Stand> {
         let (mut s, frisch) = self.lage_intern().map_err(AblageLage::fehler)?;
+        self.bindungen_lesen(&mut s, false)?;
         // Ein frischer Stand wird sofort gespeichert, damit die Gerätekennung bestehen bleibt.
         if frisch {
             self.sichern(&mut s)?;
@@ -1030,15 +1052,18 @@ impl Ablage {
     }
 
     fn sichern(&self, st: &mut Stand) -> Res<()> {
+        st.schutz_festhalten()?;
         if let Some(v) = st.vorher.take() {
             st.festhalten(&v);
             st.vorher = Some(st.vorher_berechnen());
         }
         st.epoche += 1;
-        fs::create_dir_all(&self.dir)
-            .map_err(|_| Fehler::speicher("Der Ordner für den Dateibereich konnte nicht angelegt werden."))?;
-        let roh = serde_json::to_vec_pretty(st)
-            .map_err(|_| Fehler::speicher("Das Journal des Dateibereichs konnte nicht gespeichert werden."))?;
+        fs::create_dir_all(&self.dir).map_err(|_| {
+            Fehler::speicher("Der Ordner für den Dateibereich konnte nicht angelegt werden.")
+        })?;
+        let roh = serde_json::to_vec_pretty(st).map_err(|_| {
+            Fehler::speicher("Das Journal des Dateibereichs konnte nicht gespeichert werden.")
+        })?;
         schreibe_atomar(&self.journal_pfad(), &roh)
     }
 
@@ -1057,6 +1082,9 @@ impl Ablage {
             Ok(x) => x,
             Err(l) => return Some(l),
         };
+        if self.bindungen_lesen(&mut st, false).is_err() {
+            return Some(AblageLage::NichtLesbar);
+        }
         let mut geaendert = false;
         let _ = fs::create_dir_all(self.dir.join(DATEIEN));
         let _ = fs::create_dir_all(self.dir.join(PAPIERKORB));
@@ -1432,9 +1460,17 @@ impl Ablage {
 
     /// Gesamtstand für die Oberfläche (führt vorher die Wartung aus).
     pub fn ansicht(&self) -> Res<AblageSicht> {
+        self.ansicht_mit_projekten(&[])
+    }
+
+    pub(crate) fn ansicht_mit_projekten(
+        &self,
+        projekte: &[wai_projekte::Projekt],
+    ) -> Res<AblageSicht> {
         let _g = sperren();
         if let Some(l) = self.wartung_ohne_sperre() {
             return Ok(AblageSicht {
+                projektordner_unklar: true,
                 lage: Some(l),
                 freigabe_unklar: None,
                 ordner: vec![],
@@ -1463,6 +1499,7 @@ impl Ablage {
                 let cloud = cloud_ordner(&gueltig, &kette, klasse);
                 let e = eltern.get(&o.id);
                 AblageOrdner {
+                    projekt: st.projekt_sicht(&o.id, projekte),
                     id: o.id.clone(),
                     name: o.name.wert.clone(),
                     eltern: match e {
@@ -1554,6 +1591,8 @@ impl Ablage {
             .sum();
         let (verknuepft, verknuepft_dateien) = super::verknuepft::sicht(self, &lage);
         Ok(AblageSicht {
+            projektordner_unklar: st.projektwurzeln.len() != projekte.len()
+                || ordner.iter().filter(|o| o.projekt.is_some()).count() != projekte.len(),
             lage: None,
             verknuepft,
             verknuepft_dateien,
@@ -1676,6 +1715,7 @@ impl Ablage {
         let mut st = self.laden()?;
         let eltern = st.eltern();
         self.ordner_lebend(&st, &eltern, id)?;
+        st.wurzel_pruefen(id)?;
         let e = match eltern.get(id) {
             Some(Eltern::Ordner(p)) => Some(p.clone()),
             _ => None,
@@ -1730,6 +1770,7 @@ impl Ablage {
         let mut st = self.laden()?;
         let eltern = st.eltern();
         self.ordner_lebend(&st, &eltern, id)?;
+        st.wurzel_pruefen(id)?;
         if let Some(e) = neu_eltern {
             ordner_id_pruefen(e)?;
             self.ordner_lebend(&st, &eltern, e)?;
@@ -1740,6 +1781,12 @@ impl Ablage {
                 ));
             }
         }
+        if let Some(ziel) = neu_eltern {
+            st.verschieben_pruefen(id, ziel)?;
+        }
+        let schutz = st
+            .im_projekt(id)
+            .then(|| zf::wirksame_klasse(&st.ordner, &eltern, id));
         let name = st
             .ordner
             .get(id)
@@ -1751,6 +1798,10 @@ impl Ablage {
         let (z, g) = (st.zaehler()?, st.geraet().to_string());
         let klassen_vorher = self.klassenstand(&st);
         let o = st.ordner.get_mut(id).ok_or_else(nicht_gefunden)?;
+        if let Some(klasse) = schutz {
+            o.datenklasse = Register::neu(klasse.text().into(), z, &g);
+            o.nur_geraet = Register::neu(true, z, &g);
+        }
         o.eltern = Register::neu(neu_eltern.map(str::to_string), z, &g);
         // Unter einem anderen Elternordner kann sich die wirksame Klasse ändern: dann verfallen die
         // Ausnahmen (vor dem Speichern, fail-closed).
@@ -1774,6 +1825,7 @@ impl Ablage {
                 return Err(Fehler::ungueltig("Unbekannte Datenklasse."));
             }
         }
+        st.einstellungen_pruefen(id, e)?;
         if e.nur_geraet == Some(false) {
             let kette = zf::strenge_kette(&st.ordner, &eltern, id);
             let darueber = kette
@@ -1880,6 +1932,17 @@ impl Ablage {
         self.datei_lebend(&st, &eltern, id)?;
         self.ordner_lebend(&st, &eltern, ordner)?;
         let d = st.dateien.get(id).ok_or_else(nicht_gefunden)?;
+        if st.im_projekt(ordner)
+            && (st.befreit.iter().any(|b| b == id)
+                || (!d.nur_geraet_min
+                    && !zf::wirksam_nur_geraet(&st.ordner, &eltern, &d.ordner.wert))
+                || st.teilnahmen().get(id) != Some(&crate::sync::ablage::Teilnahme::Lokal))
+        {
+            return Err(Fehler::neu(
+                "ablage.projektordner",
+                "Zuerst „Nur dieses Gerät“ bestätigen.",
+            ));
+        }
         if st
             .namen_im_ordner(ordner, Some(id))
             .contains(&vergleichsschluessel(&d.name.wert))
@@ -2154,8 +2217,9 @@ impl Ablage {
         ohne_umweg(&self.dir, &format!("{DATEIEN}/{dat}"))?;
         let dir_dat = self.dir.join(DATEIEN).join(&dat);
         let angelegt = !dir_dat.exists();
-        fs::create_dir_all(&dir_dat)
-            .map_err(|_| Fehler::speicher("Der Ordner für den Dateibereich konnte nicht angelegt werden."))?;
+        fs::create_dir_all(&dir_dat).map_err(|_| {
+            Fehler::speicher("Der Ordner für den Dateibereich konnte nicht angelegt werden.")
+        })?;
         ohne_umweg(&self.dir, &format!("{DATEIEN}/{dat}"))?;
         let tmp = dir_dat.join(format!("{TEIL}{fas}"));
         let ziel = dir_dat.join(original_name(&fas, &typ));
@@ -2266,6 +2330,7 @@ impl Ablage {
             AblageArt::Ordner => {
                 ordner_id_pruefen(id)?;
                 self.ordner_lebend(&st, &eltern, id)?;
+                st.wurzel_pruefen(id)?;
                 let o = st.ordner.get_mut(id).ok_or_else(nicht_gefunden)?;
                 o.papierkorb = Register::neu(Some(jetzt), z, &g);
             }
@@ -2331,6 +2396,7 @@ impl Ablage {
         let _g = sperren();
         let mut st = self.laden()?;
         st.dokument_pruefen(id)?;
+        st.wurzel_pruefen(id)?;
         self.offene_zuerst(&mut st)?;
         if !st.dateien.contains_key(id)
             && !st.ordner.contains_key(id)
@@ -2585,6 +2651,7 @@ impl Ablage {
     /// `gefunden` vermerkt und angeboten, nicht still aufgenommen. Liefert die Zahl der Funde.
     pub fn neu_aufbauen(&self) -> Res<u32> {
         let _g = sperren();
+        self.bindungen_lesen(&mut Stand::neu(), false)?;
         match self.lage() {
             Ok(_) => {
                 return Err(Fehler::neu(
@@ -2600,8 +2667,11 @@ impl Ablage {
             }
             Err(AblageLage::Defekt) => {
                 let ziel = self.dir.join(format!("{JOURNAL}.defekt-{}", jetzt_ms()));
-                verschieben_ohne_ersetzen(&self.journal_pfad(), &ziel)
-                    .map_err(|_| Fehler::speicher("Das Journal des Dateibereichs konnte nicht verschoben werden."))?;
+                verschieben_ohne_ersetzen(&self.journal_pfad(), &ziel).map_err(|_| {
+                    Fehler::speicher(
+                        "Das Journal des Dateibereichs konnte nicht verschoben werden.",
+                    )
+                })?;
             }
             Err(AblageLage::Fehlt) => {}
         }

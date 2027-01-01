@@ -1935,6 +1935,111 @@ mod chat_ueber_das_abo {
         chat::nachricht("user", text, true)
     }
 
+    async fn chat_probe(
+        empfaenger: &Empfaenger,
+        dienst: &Arc<crate::projekte::dienst::ProjektDienst>,
+        data: &std::path::Path,
+        store: &Arc<ConversationStore>,
+        id: &str,
+    ) -> (bool, usize) {
+        let nachrichten = [chat::grundtext(), frage("Eigene Frage?")];
+        let vor = empfaenger.uebergeben().len();
+        let ergebnis = TESTBESTAND
+            .scope((dienst.clone(), data.to_path_buf()), async {
+                let n = pruefen(store, id, &nachrichten, false).await;
+                empfaenger.senden(Weg::Cli, n, &nachrichten).await
+            })
+            .await;
+        (ergebnis.is_ok(), empfaenger.uebergeben().len() - vor)
+    }
+
+    #[tokio::test]
+    async fn a1_8_leere_projektordner_aendern_den_chat_nicht() {
+        use wai_projekte::Klasse;
+        let _wache = testhaken::wache();
+        let _pruefungen = regelwerk(None);
+        let empfaenger = Empfaenger::neu().await;
+        for (klasse, art9) in [
+            (Klasse::Public, false),
+            (Klasse::Internal, false),
+            (Klasse::Personal, false),
+            (Klasse::Special, false),
+            (Klasse::Restricted, false),
+            (Klasse::Internal, true),
+        ] {
+            for archiviert in [false, true] {
+                let (_dirs, mut d, store, data) =
+                    crate::projekte::tests_p4::leere_chatumgebung().await;
+                let p = d.anlegen("Probe", klasse, art9).await.unwrap();
+                if archiviert {
+                    d.archivieren_fuer_test(&p.id).await.unwrap();
+                }
+                let id = neu(&store).await;
+                let vorher = chat_probe(&empfaenger, &d, &data, &store, &id).await;
+                assert_eq!(vorher, (true, 1));
+                assert_eq!(
+                    chat_probe(&empfaenger, &d, &data, &store, &id).await,
+                    vorher
+                );
+                Arc::get_mut(&mut d)
+                    .unwrap()
+                    .dokumentenablage_fuer_test(data.join("ablage"));
+                d.projektordner_angleichen().await.unwrap();
+                assert_eq!(
+                    d.ablage_sicht()
+                        .await
+                        .unwrap()
+                        .ordner
+                        .iter()
+                        .filter(|o| o.projekt.is_some())
+                        .count(),
+                    1
+                );
+                d.versandbestand_leeren_fuer_test().await;
+                for _ in 0..2 {
+                    assert_eq!(
+                        chat_probe(&empfaenger, &d, &data, &store, &id).await,
+                        vorher
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a1_9_defekte_dokumentenablage_und_alte_projektdateien() {
+        let _wache = testhaken::wache();
+        let _pruefungen = regelwerk(None);
+        let empfaenger = Empfaenger::neu().await;
+        let (_dirs, mut d, store, data) = crate::projekte::tests_p4::leere_chatumgebung().await;
+        let dir = data.join("ablage");
+        Arc::get_mut(&mut d)
+            .unwrap()
+            .dokumentenablage_fuer_test(dir.clone());
+        let p = d
+            .anlegen("Probe", wai_projekte::Klasse::Personal, false)
+            .await
+            .unwrap();
+        let id = neu(&store).await;
+        assert!(d.eintraege(&p.id).await.unwrap().is_empty());
+        let ordner = data.join("projekte").join(&p.id);
+        assert!(!ordner.exists());
+        for datei in ["projektbindungen.json", "ablage.json"] {
+            std::fs::write(dir.join(datei), b"{").unwrap();
+            assert!(d.projektordner_angleichen().await.is_err());
+            assert_eq!(
+                chat_probe(&empfaenger, &d, &data, &store, &id).await,
+                (true, 1)
+            );
+        }
+        std::fs::create_dir(&ordner).unwrap();
+        std::fs::write(ordner.join(crate::projekte::dateien::JOURNAL), b"{").unwrap();
+        assert_eq!(
+            chat_probe(&empfaenger, &d, &data, &store, &id).await,
+            (false, 0)
+        );
+    }
+
     /// Beide Einstiege (`voice_call_chat` und der Sprecher mit Werkzeugen über `voice_call_turn`) mit zwei
     /// Antworten, Diktat, Sprach- und Modellwechsel und Neustart. Der Sofort-Sprecher bleibt lokal und
     /// macht das Gespräch nicht unfrei; fällt er aus, geht nur der belegte Turn hinaus.

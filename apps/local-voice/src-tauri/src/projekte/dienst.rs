@@ -32,6 +32,7 @@ use super::kontext::{self, Form, Kontext, KontextForm, Mitglied, Schalter, Sorte
 use super::quellen::LvaQuellen;
 use super::recherche::RechercheStore;
 use super::{Fehler, Res};
+use crate::ablage::speicher::{Ablage, AblageSicht, OrdnerVorschau};
 use serde::Serialize;
 use specta::Type;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -148,6 +149,8 @@ fn art_text(a: Art) -> String {
 #[derive(Debug, Clone, Serialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SuiteProjekt {
+    #[serde(rename = "projektordner")]
+    pub projektordner: bool,
     pub id: String,
     pub title: String,
     pub goal: Option<String>,
@@ -240,6 +243,7 @@ pub struct ProjektDienst {
 
 pub(super) fn proj_aus(p: &Projekt, anzahl: u32) -> SuiteProjekt {
     SuiteProjekt {
+        projektordner: true,
         id: p.id.clone(),
         title: p.title.clone(),
         goal: p.goal.clone(),
@@ -250,6 +254,20 @@ pub(super) fn proj_aus(p: &Projekt, anzahl: u32) -> SuiteProjekt {
         entry_count: anzahl,
         revision: p.revision.to_string(),
     }
+}
+
+fn zuordnung_unklar() -> Fehler {
+    Fehler::neu(
+        "ablage.projektordner_unklar",
+        "Die Zuordnung der Projektordner ist unklar.",
+    )
+}
+
+fn loeschfehler(e: crate::ablage::Fehler) -> Fehler {
+    if e.code == "ablage.projektordner_geaendert" {
+        return Fehler::neu("ablage.projektordner_geaendert", e.message);
+    }
+    zuordnung_unklar()
 }
 
 fn quelle(e: String) -> Fehler {
@@ -403,6 +421,162 @@ impl ProjektDienst {
 
     // ---- Projekte
 
+    fn dokumente(&self) -> Res<Ablage> {
+        self.dokumentenablage
+            .as_ref()
+            .map(|dir| Ablage::neu(dir.clone()))
+            .ok_or_else(zuordnung_unklar)
+    }
+
+    async fn alle_projekte(&self) -> Res<Vec<Projekt>> {
+        self.verz
+            .projekte_auflisten(&self.principal, true)
+            .await
+            .map_err(|_| zuordnung_unklar())
+    }
+
+    /// Die Lesesperre hält die Projektliste bis zum Ende des Angleichs aktuell.
+    /// Die Ablagesperre wird erst nach dem letzten await genommen.
+    pub(crate) async fn projektordner_angleichen(&self) -> Res<()> {
+        if self.dokumentenablage.is_none() {
+            return Ok(());
+        }
+        let _g = super::versandschutz::lesen().await;
+        let alle = self.alle_projekte().await?;
+        self.dokumente()?
+            .projekte_angleichen(&alle, || self.widerrufen("*"))
+            .map_err(|_| zuordnung_unklar())
+    }
+
+    /// Gemeinsame, lokale Sicherung in ein neues Verzeichnis. Während des
+    /// Datenbankabzugs und der Dateikopie bleiben Projektänderungen gesperrt.
+    pub async fn projektordner_sichern(&self, ziel: &Path) -> Res<()> {
+        use crate::ablage::speicher::projektsicherung;
+        let _g = super::versandschutz::lesen().await;
+        let alle = self.alle_projekte().await?;
+        let a = self.dokumente()?;
+        let arbeit = projektsicherung::vorbereiten(ziel).map_err(|_| zuordnung_unklar())?;
+        self.verz
+            .sichern(arbeit.join("projekte/projekte.db"))
+            .await
+            .map_err(|_| zuordnung_unklar())?;
+        self.recherchen
+            .sichern(&arbeit.join("projekte/recherche.db"))
+            .await?;
+        projektsicherung::sichern(&a, self.ablage()?, &alle, &arbeit, ziel)
+            .map_err(|_| zuordnung_unklar())
+    }
+
+    /// Die Wiederherstellung erzeugt einen neuen Ordner mit dem gesicherten A1-Bestand.
+    /// Ein geöffneter Profilordner darf nicht als Ziel dienen.
+    pub fn projektordner_wiederherstellen(quelle: &Path, ziel: &Path) -> Res<()> {
+        crate::ablage::speicher::projektsicherung::wiederherstellen(quelle, ziel)
+            .map_err(|_| zuordnung_unklar())
+    }
+
+    pub(crate) async fn ablage_sicht(&self) -> Res<AblageSicht> {
+        let _g = super::versandschutz::lesen().await;
+        let alle = self.alle_projekte().await?;
+        let a = self.dokumente()?;
+        tokio::task::spawn_blocking(move || a.ansicht_mit_projekten(&alle))
+            .await
+            .map_err(|_| zuordnung_unklar())?
+            .map_err(|_| zuordnung_unklar())
+    }
+
+    pub(crate) async fn projekt_ordner_vorschau(&self, id: &str) -> OrdnerVorschau {
+        let _g = super::versandschutz::lesen().await;
+        let Ok(alle) = self.alle_projekte().await else {
+            return OrdnerVorschau::Unklar;
+        };
+        let Some(p) = alle.iter().find(|p| p.id == id) else {
+            return OrdnerVorschau::Unklar;
+        };
+        let Ok(a) = self.dokumente() else {
+            return OrdnerVorschau::Unklar;
+        };
+        a.projekt_vorschau(p, &alle)
+            .unwrap_or(OrdnerVorschau::Unklar)
+    }
+
+    pub(crate) async fn ordner_umbenennen(
+        &self,
+        id: &str,
+        name: &str,
+        revision: Option<&str>,
+    ) -> Res<()> {
+        let g = self.schreiben_gesichert().await?;
+        let a = self.dokumente()?;
+        let Some(projekt) = a.projekt_id(id).map_err(|_| zuordnung_unklar())? else {
+            return Err(zuordnung_unklar());
+        };
+        let alt = self
+            .projekt(&projekt)
+            .await
+            .map_err(|_| zuordnung_unklar())?;
+        if revision.and_then(|r| r.parse::<i64>().ok()) != Some(alt.revision) {
+            return Err(stand_veraltet());
+        }
+        let titel = crate::library_layout::bereinigter_name(name)
+            .map_err(|_| Fehler::ungueltig("Ungültiger Name."))?;
+        self.projekt_aendern(
+            &alt,
+            Aenderung {
+                title: Some(titel),
+                ..Default::default()
+            },
+        )
+        .await?;
+        self.widerrufen(&projekt);
+        drop(g);
+        self.projektordner_angleichen().await
+    }
+
+    /// Aufruf unter der Schreibsperre. Bei einem Anstieg gilt die höhere
+    /// Klasse vor dem Datenbankwechsel, auch wenn dieser anschließend scheitert.
+    async fn projekt_aendern(&self, alt: &Projekt, a: Aenderung) -> Res<Projekt> {
+        let klasse = a.data_class.unwrap_or(alt.data_class);
+        let art9 = a.special_category.unwrap_or(alt.special_category);
+        if klasse > alt.data_class || (art9 && !alt.special_category) {
+            let mut alle = self.alle_projekte().await?;
+            let p = alle
+                .iter_mut()
+                .find(|p| p.id == alt.id)
+                .ok_or_else(zuordnung_unklar)?;
+            if p.revision != alt.revision {
+                return Err(stand_veraltet());
+            }
+            p.data_class = klasse;
+            p.special_category = art9;
+            self.dokumente()?
+                .projekte_angleichen(&alle, || self.widerrufen("*"))
+                .map_err(|_| zuordnung_unklar())?;
+        }
+        Ok(self
+            .verz
+            .projekt_aendern(&self.principal, &alt.id, alt.revision, a)
+            .await?)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn versandbestand_leeren_fuer_test(&self) {
+        *self.versandbestand.lock().await = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dokumentenablage_fuer_test(&mut self, dir: PathBuf) {
+        self.dokumentenablage = Some(dir);
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn aendern_fuer_test(&self, id: &str, a: Aenderung) -> Res<()> {
+        let _g = self.schreiben_gesichert().await?;
+        let alt = self.projekt(id).await?;
+        self.projekt_aendern(&alt, a).await?;
+        self.widerrufen(id);
+        Ok(())
+    }
+
     async fn anzahl(&self, id: &str, h: &LvaHerkunft) -> u32 {
         self.verz
             .eintraege_auflisten(&self.principal, id, h)
@@ -463,6 +637,8 @@ impl ProjektDienst {
         let mut neu = NeuesProjekt::neu(&clip(titel, 200), klasse);
         neu.special_category = besondere_kategorie;
         let p = self.verz.projekt_anlegen(&self.principal, neu).await?;
+        drop(_g);
+        let _ = self.projektordner_angleichen().await;
         Ok(proj_aus(&p, 0))
     }
 
@@ -471,11 +647,8 @@ impl ProjektDienst {
         let _g = self.schreiben_gesichert().await?;
         let alt = self.verz.projekt_lesen(&self.principal, id).await?;
         let p = self
-            .verz
             .projekt_aendern(
-                &self.principal,
-                id,
-                alt.revision,
+                &alt,
                 Aenderung {
                     web_research_enabled: Some(Some(an)),
                     ..Default::default()
@@ -510,6 +683,12 @@ impl ProjektDienst {
     ///   Verweis bzw. den eindeutigen Namen fortgesetzt, ohne Doppel.
     /// * Die allgemeine Bereinigung verwaister Einträge läuft hier nicht.
     pub async fn gemeinsam_angleichen(&self) -> Res<gemeinsam::Angleich> {
+        let ergebnis = self.gemeinsam_angleichen_intern().await;
+        let _ = self.projektordner_angleichen().await;
+        ergebnis
+    }
+
+    async fn gemeinsam_angleichen_intern(&self) -> Res<gemeinsam::Angleich> {
         let Some(ordner_app) = &self.ablage else {
             return Ok(gemeinsam::Angleich::default());
         };
@@ -1664,8 +1843,48 @@ impl ProjektDienst {
 
     /// Loescht ein Suite-Projekt samt Eintraegen, loest die Verknuepfung aller Ordner und loescht die
     /// Recherche-Dokumente des Projekts (Datenschutzloeschung).
+    #[cfg(test)]
     pub async fn loeschen(&self, suite_id: &str) -> Res<LoeschErgebnis> {
+        self.loeschen_mit_ordner(suite_id, None, None).await
+    }
+
+    pub async fn loeschen_mit_ordner(
+        &self,
+        suite_id: &str,
+        ordner: Option<&str>,
+        erwartet: Option<&str>,
+    ) -> Res<LoeschErgebnis> {
+        let papierkorb = match ordner {
+            None | Some("behalten") => false,
+            Some("papierkorb") => true,
+            _ => {
+                return Err(Fehler::ungueltig(
+                    "Unbekannte Auswahl für den Projektordner.",
+                ))
+            }
+        };
         let _g = self.schreiben_gesichert().await?;
+        if self.dokumentenablage.is_some() {
+            let alle = self.alle_projekte().await?;
+            let p = alle
+                .iter()
+                .find(|p| p.id == suite_id)
+                .ok_or_else(zuordnung_unklar)?;
+            self.dokumente()?
+                .projekt_loeschung_vorbereiten(p, &alle, papierkorb, erwartet)
+                .map_err(loeschfehler)?;
+        }
+        let ergebnis = self.loeschen_intern(suite_id).await;
+        if self.dokumentenablage.is_some() {
+            let alle = self.alle_projekte().await?;
+            self.dokumente()?
+                .projekt_loeschung_abschliessen(&alle)
+                .map_err(loeschfehler)?;
+        }
+        ergebnis
+    }
+
+    async fn loeschen_intern(&self, suite_id: &str) -> Res<LoeschErgebnis> {
         // Erst die Dokumente, dann das Projekt: scheitert das Loeschen des Projekts, bleibt kein
         // verwaistes Dokument zurueck, das niemand mehr erreicht.
         let recherchen_geloescht = self

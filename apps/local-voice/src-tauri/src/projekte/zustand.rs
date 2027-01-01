@@ -414,6 +414,11 @@ impl ZielQuelle for AppZiel {
 pub fn pflege_starten(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        if let Some(z) = app.try_state::<ProjekteZustand>() {
+            if let Ok(d) = z.dienste().await {
+                let _ = d.projekte.projektordner_angleichen().await;
+            }
+        }
         // Der Besprechungsspeicher wird erst spaeter im Start bereitgestellt.
         tokio::time::sleep(Duration::from_secs(60)).await;
         loop {
@@ -428,6 +433,7 @@ pub fn pflege_starten(app: &AppHandle) {
 }
 
 async fn pflege(d: &Dienste) {
+    let _ = d.projekte.projektordner_angleichen().await;
     if let Err(e) = d.projekte.dateien_wiederanlauf().await {
         log::warn!(
             "projekte: Wiederanlauf der Projektdateien fehlgeschlagen ({})",

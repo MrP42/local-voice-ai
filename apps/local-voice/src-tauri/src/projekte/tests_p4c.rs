@@ -161,6 +161,7 @@ fn kontext_von(texte: &[(&str, Klasse, &str)], ablage: &[String], stand: &str) -
 
 pub(crate) fn suite_projekt(klasse: &str) -> SuiteProjekt {
     SuiteProjekt {
+        projektordner: true,
         id: P.into(),
         title: "Test".into(),
         goal: None,
@@ -2890,7 +2891,7 @@ fn dienst_aenderungen_widerrufen_laufende_projektlaeufe() {
         "ordner_loesen",
         "datei_entfernen",
         "kontext_schalten_mit_stand",
-        "loeschen",
+        "loeschen_intern",
         "abgleich_ohne_sperre",
         "sync_ohne_sperre",
         "verweis_entfernen",
