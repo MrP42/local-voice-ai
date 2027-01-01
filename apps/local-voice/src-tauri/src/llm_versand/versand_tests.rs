@@ -2038,7 +2038,9 @@ mod chat_ueber_das_abo {
         Arc::get_mut(&mut d)
             .unwrap()
             .dokumentenablage_fuer_test(data.join("ablage"));
-        d.anlegen("Probe", wai_projekte::Klasse::Internal, false).await.unwrap();
+        d.anlegen("Probe", wai_projekte::Klasse::Internal, false)
+            .await
+            .unwrap();
         let id = neu(&store).await;
         let (bereit, gehalten) = oneshot::channel();
         let (weiter, warten) = std::sync::mpsc::channel();

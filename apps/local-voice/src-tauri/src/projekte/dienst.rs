@@ -290,10 +290,10 @@ fn zuordnung_unklar() -> Fehler {
     )
 }
 
-fn ablage_belegt() -> Fehler {
+fn dateien_belegt() -> Fehler {
     Fehler::neu(
-        "ablage.belegt",
-        "Die Ablage ist noch beschäftigt. Bitte erneut versuchen.",
+        "projekte.dateien_belegt",
+        "Die Dateien sind noch beschäftigt. Bitte erneut versuchen.",
     )
 }
 
@@ -429,7 +429,10 @@ impl ProjektDienst {
     // der Lesesperre erneut versuchen, auch bei parallelen Ansichten.
     async fn lesen_mit_dokumenten(
         &self,
-    ) -> Res<(tokio::sync::RwLockReadGuard<'static, ()>, Vec<Dokumentverweis>)> {
+    ) -> Res<(
+        tokio::sync::RwLockReadGuard<'static, ()>,
+        Vec<Dokumentverweis>,
+    )> {
         for versuch in 0..=50 {
             let lesen = super::versandschutz::lesen().await;
             if let Some(dokumente) = self.dokumentverweise().await? {
@@ -440,7 +443,7 @@ impl ProjektDienst {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
         }
-        Err(ablage_belegt())
+        Err(dateien_belegt())
     }
 
     /// Der synchrone Mutex bleibt auf seinem Worker. Beim Verlassen des
@@ -475,7 +478,7 @@ impl ProjektDienst {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
         }
-        Err(ablage_belegt())
+        Err(dateien_belegt())
     }
 
     async fn schreiben_mit_dokumenten(&self) -> Res<(Schreibschutz, Vec<Dokumentverweis>)> {
@@ -565,7 +568,12 @@ impl ProjektDienst {
             drop(lesen);
             let stand: BTreeMap<_, _> = alle
                 .iter()
-                .map(|p| (p.id.clone(), (p.revision, p.data_class, p.special_category, p.archived)))
+                .map(|p| {
+                    (
+                        p.id.clone(),
+                        (p.revision, p.data_class, p.special_category, p.archived),
+                    )
+                })
                 .collect();
             let a = self.dokumente()?;
             let vorgang = vorgang.cloned();
@@ -618,7 +626,10 @@ impl ProjektDienst {
         let widerruf = self.widerruf.clone();
         #[cfg(test)]
         let haken = std::sync::Mutex::new(
-            IM_ANGLEICH.try_with(|h| h.borrow_mut().take()).ok().flatten(),
+            IM_ANGLEICH
+                .try_with(|h| h.borrow_mut().take())
+                .ok()
+                .flatten(),
         );
         self.projektarbeit(Some(&vorgang), move |a, alle| {
             #[cfg(test)]
@@ -664,7 +675,8 @@ impl ProjektDienst {
 
     pub(crate) async fn ablage_sicht(&self) -> Res<AblageSicht> {
         self.projektarbeit(None, |a, alle| {
-            a.ansicht_mit_projekten_gesperrt(&alle).map_err(|_| zuordnung_unklar())
+            a.ansicht_mit_projekten_gesperrt(&alle)
+                .map_err(|_| zuordnung_unklar())
         })
         .await
     }
@@ -753,7 +765,8 @@ impl ProjektDienst {
             ziel.special_category = art9;
             let (schutz, ()) = self
                 .schreiben_mit_ablage(move |a| {
-                    a.projektschutz_pruefen_gesperrt(&ziel).map_err(|_| zuordnung_unklar())
+                    a.projektschutz_pruefen_gesperrt(&ziel)
+                        .map_err(|_| zuordnung_unklar())
                 })
                 .await?;
             return Ok(schutz);
@@ -1965,7 +1978,7 @@ impl ProjektDienst {
     }
 
     pub(super) async fn kontext_lesen(&self, suite_id: &str) -> Res<Kontext> {
-        let dokumente = self.dokumentverweise().await?.ok_or_else(ablage_belegt)?;
+        let dokumente = self.dokumentverweise().await?.ok_or_else(dateien_belegt)?;
         self.kontext_mit(suite_id, &dokumente).await
     }
 
@@ -2179,7 +2192,9 @@ impl ProjektDienst {
     async fn loeschen_bestaetigt(&self, suite_id: &str, revision: i64) -> Res<LoeschErgebnis> {
         let id = suite_id.to_owned();
         let (_g, ()) = self
-            .schreiben_mit_ablage(move |a| a.loeschauftrag_pruefen_gesperrt(&id).map_err(loeschfehler))
+            .schreiben_mit_ablage(move |a| {
+                a.loeschauftrag_pruefen_gesperrt(&id).map_err(loeschfehler)
+            })
             .await?;
         if self.projekt(suite_id).await?.revision != revision {
             return Err(stand_veraltet());

@@ -53,9 +53,15 @@ async fn kontext_schuetzt_datei_bis_zum_setzen() {
     let p = projekt(&e, Klasse::Internal).await;
     let dat = datei(&e, &wurzel(&e, &p).await.id, "Probe.txt", None);
     let d = &e.dienst;
-    d.ablage_zuordnen(&p, &dat, "Probe", AblageKlasse::Internal, ZugeordnetDurch::Automation)
-        .await
-        .unwrap();
+    d.ablage_zuordnen(
+        &p,
+        &dat,
+        "Probe",
+        AblageKlasse::Internal,
+        ZugeordnetDurch::Automation,
+    )
+    .await
+    .unwrap();
     let eintrag = d.eintraege(&p).await.unwrap().remove(0).id;
     let a = ablage(&e);
     let versuch = ablage(&e);
@@ -80,10 +86,21 @@ async fn kontext_schuetzt_datei_bis_zum_setzen() {
     assert!(!ergebnis.await.unwrap());
     assert!(stand.rows.iter().any(|z| z.id == eintrag && z.on));
 
-    d.kontext_schalten(&p, &eintrag, false, None, None).await.unwrap();
+    d.kontext_schalten(&p, &eintrag, false, None, None)
+        .await
+        .unwrap();
     a.in_papierkorb(AblageArt::Datei, &dat).unwrap();
-    assert!(d.kontext_schalten(&p, &eintrag, true, None, None).await.is_err());
-    assert!(!d.kontext_uebersicht(&p).await.unwrap().rows.iter().any(|z| z.on));
+    assert!(d
+        .kontext_schalten(&p, &eintrag, true, None, None)
+        .await
+        .is_err());
+    assert!(!d
+        .kontext_uebersicht(&p)
+        .await
+        .unwrap()
+        .rows
+        .iter()
+        .any(|z| z.on));
 }
 
 #[tokio::test]
