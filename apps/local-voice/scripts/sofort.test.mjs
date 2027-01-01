@@ -60,7 +60,8 @@ test("Feste Anweisung des Sofort-Sprechers ist in Rust dieselbe", () => {
   });
   const soll = `${JSON.stringify(texte, null, 2)}\n`;
   if (process.env.SOFORT_TEXTE_SCHREIBEN) writeFileSync(datei, soll);
-  assert.equal(readFileSync(datei, "utf8"), soll);
+  // Windows checkt die Datei mit CRLF aus.
+  assert.equal(readFileSync(datei, "utf8").replaceAll("\r\n", "\n"), soll);
 });
 
 // -- Logik ---------------------------------------------------------------------
