@@ -115,7 +115,7 @@ let schluessel = 0;
 const neuerSchluessel = () => `u${++schluessel}`;
 
 /**
- * Seite „Ablage“ (lva#407 D1, lva#408 D2): Ordnerbaum, Dateiliste, Details, Papierkorb, Suche in
+ * Seite „Dateien“ (intern: Ablage) (lva#407 D1, lva#408 D2): Ordnerbaum, Dateiliste, Details, Papierkorb, Suche in
  * Namen und Inhalten (ohne KI). Abgleich (D4) und KI-Zugriff (D3) folgen. Namen und Inhalte gehen
  * nie ins Log.
  */
