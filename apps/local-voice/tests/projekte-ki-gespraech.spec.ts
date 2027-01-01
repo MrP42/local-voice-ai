@@ -230,7 +230,7 @@ test.describe("Gespräch im Projekt", () => {
       ["projekt.anfrage", "Die Anfrage war unvollständig."],
       ["projekt.fremdkontext", "nur Inhalte aus dem Projekt zulässig"],
       ["projekt.register", "Das Antwortregister des Projekts"],
-      ["projekt.ablage", "Die Dokumentenablage ist gerade nicht lesbar."],
+      ["projekt.ablage", "Der Bereich „Dateien“ ist gerade nicht lesbar."],
       ["projekt.bindung", "nicht mehr sicher zuordnen"],
       ["projekt.kein_modell", "Es ist kein zulässiges Modell gewählt."],
       ["projekt.ziel_compliance", "nach den Regeln der Organisation"],

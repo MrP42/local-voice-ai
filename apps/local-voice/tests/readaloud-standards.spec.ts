@@ -398,6 +398,15 @@ test("no text in the side bars is smaller than 11 px, meta text is readable", as
   page,
 }) => {
   await openReadAloud(page);
+  // Vorgabe „Kompakt“: Titel und Datum (lva#1419), gleiche Maße für das Datum.
+  const kompakt = await smallestText(page.getByTestId("tts-pages"));
+  expect(kompakt.min, kompakt.which).toBeGreaterThanOrEqual(11);
+  await expect(
+    page.getByTestId("tts-pages").locator("[data-page-row] time").first(),
+  ).toHaveClass(/text-text\/60/);
+  // Danach die Stufe mit Textanfang.
+  await page.getByTestId("tts-pages").getByTestId("darstellung-menue").click();
+  await page.getByTestId("darstellung-detailliert").click();
   // Aufnahme aufklappen: Herkunft, Zeit und Satzliste sind die kleinsten Texte.
   await page
     .getByTestId("tts-files")

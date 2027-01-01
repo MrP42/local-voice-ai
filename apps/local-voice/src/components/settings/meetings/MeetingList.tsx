@@ -42,6 +42,10 @@ import { JobBar } from "./JobProgress";
 import { deleteErrorText, translateMeetingError } from "./meetingErrors";
 import { useMeetingProgress } from "@/hooks/useMeetingJobs";
 import { useImportQueue } from "@/hooks/useImportQueue";
+import { useLeistenDarstellung } from "@/hooks/useLeistenDarstellung";
+import { useOrdnerListe } from "@/hooks/useOrdnerListe";
+import { kurzDatum } from "@/lib/kurzDatum";
+import { darstellungsEintraege } from "../../leiste/DarstellungsMenue";
 import { heldForRecording, queuePlace } from "@/lib/meetingQueue";
 import { QueueChip } from "./QueueStatus";
 import { isSettledStatus } from "./MeetingHeader";
@@ -163,6 +167,8 @@ interface MeetingListProps {
   overviewEl: HTMLElement;
   /** Übersicht zeigen; `leisteOffen` lässt die Projektleiste offen (Auswählen). */
   onOverview: (optionen?: { leisteOffen?: boolean }) => void;
+  /** Rechts steht gerade die Uebersicht (keine Besprechung, kein Projektblatt). */
+  uebersichtOffen?: boolean;
   onAskAll: () => void;
   /** Schmales Fenster: die Leiste ist ein Fach über der Übersicht. */
   schmal?: boolean;
@@ -197,6 +203,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
   commandSearch,
   overviewEl,
   onOverview,
+  uebersichtOffen = false,
   onAskAll,
   schmal = false,
   onOverviewPrepSlot,
@@ -262,7 +269,16 @@ export const MeetingList: React.FC<MeetingListProps> = ({
 
   // Projekte: Auswahl, Aufklappen, Anlegen, Umbenennen, Menue, Loeschen.
   const { folders, counts, selection } = projects;
-  const [listOpen, setListOpen] = useState(true);
+  const {
+    offen: listOpen,
+    setOffen: setListOpen,
+    umschalten: toggleList,
+  } = useOrdnerListe("gespraeche");
+  // Nur die Zeilen der Leiste; die Übersicht rechts bleibt ausführlich.
+  const [darstellung, setDarstellung] = useLeistenDarstellung(
+    "gespraeche",
+    "standard",
+  );
   const [creating, setCreating] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [projectMenu, setProjectMenu] = useState<{
@@ -279,10 +295,13 @@ export const MeetingList: React.FC<MeetingListProps> = ({
   } | null>(null);
 
   // Wechselt die Auswahl (auch von aussen: Projekt geloescht, Leiste), steht
-  // die Liste der neuen Zeile offen.
+  // die Liste der neuen Zeile offen. Beim ersten Aufbau gilt der gemerkte Stand.
+  const lastSelection = useRef(selection);
   useEffect(() => {
+    if (lastSelection.current === selection) return;
+    lastSelection.current = selection;
     setListOpen(true);
-  }, [selection]);
+  }, [selection, setListOpen]);
 
   const folderId =
     selection === ALL_PROJECTS || selection === NO_PROJECT ? null : selection;
@@ -593,7 +612,36 @@ export const MeetingList: React.FC<MeetingListProps> = ({
     });
   };
 
+  // Pfeil einer Zeile: auf und zu, die Arbeitsflaeche bleibt, wie sie ist.
+  const toggleRow = (id: string) => {
+    if (id === selection) {
+      toggleList();
+      return;
+    }
+    projects.select(id);
+    setListOpen(true);
+  };
+
+  // Die Auswahl fuer ein gemeinsames Protokoll gilt nur im gewaehlten Projekt.
+  // Der Pfeil eines anderen Ordners wuerde sie nebenbei verwerfen; der Klick auf
+  // den Namen wechselt weiterhin bewusst.
+  const pfeilSperre = (id: string) =>
+    pmMode && id !== selection
+      ? t("meetings.projectMinutes.bar.folderLocked")
+      : undefined;
+
   const activate = (id: string) => {
+    // Zweiter Klick auf das gewaehlte Projekt: Steht seine Uebersicht schon da,
+    // klappt er die Liste um; sonst fuehrt er erst dorthin.
+    if (
+      id === selection &&
+      id !== ALL_PROJECTS &&
+      uebersichtOffen &&
+      !schmal
+    ) {
+      toggleList();
+      return;
+    }
     projects.select(id);
     setListOpen(true);
     onOverview();
@@ -610,7 +658,13 @@ export const MeetingList: React.FC<MeetingListProps> = ({
   ) => {
     const timestamp = meeting.started_at ?? meeting.created_at;
     const date = new Date(timestamp * 1000);
-    const dateLabel = formatMeetingDate(date, i18n.language, "compact");
+    const stufe = nested || isRecent ? darstellung : "standard";
+    const kompakt = stufe === "kompakt";
+    const dateLabel = formatMeetingDate(
+      date,
+      i18n.language,
+      stufe === "detailliert" ? "full" : "compact",
+    );
     const isSelected = selected?.id === meeting.id;
     const progress = progressMap[meeting.id];
     const place =
@@ -709,10 +763,19 @@ export const MeetingList: React.FC<MeetingListProps> = ({
           <p className="min-w-0 flex-1 truncate text-sm font-medium">
             {meeting.title}
           </p>
+          {kompakt && (
+            <time
+              dateTime={date.toISOString()}
+              title={dateLabel}
+              className="shrink-0 text-xs tabular-nums text-text/60"
+            >
+              {kurzDatum(date.getTime(), Date.now(), i18n.language)}
+            </time>
+          )}
         </div>
         {/* The file an import came from, kept visible even after the title
             was renamed away from it. */}
-        {meeting.source_path && (
+        {!kompakt && meeting.source_path && (
           <p
             className="truncate text-xs text-text/50"
             title={meeting.source_path}
@@ -721,17 +784,21 @@ export const MeetingList: React.FC<MeetingListProps> = ({
           </p>
         )}
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-text/60">
-          <span>
-            {dateLabel} · {formatDuration(meeting.duration_ms)}
+          {(!kompakt || hit_source) && <span>
+            {!kompakt && (
+              <>
+                {dateLabel} · {formatDuration(meeting.duration_ms)}
+              </>
+            )}
             {hit_source && (
               <>
-                {" · "}
+                {!kompakt && " · "}
                 {t("meetings.search.hitIn", {
                   source: t(`meetings.search.hitSource.${hit_source}`),
                 })}
               </>
             )}
-          </span>
+          </span>}
           {reason && (
             <span
               className="inline-flex items-center rounded-full border border-mid-gray/40 px-2 text-[11px] font-medium text-text/70"
@@ -775,6 +842,14 @@ export const MeetingList: React.FC<MeetingListProps> = ({
               className="mt-1 w-full"
             />
           )}
+        {stufe === "detailliert" && meeting.description && (
+          <p
+            data-testid="row-description"
+            className="line-clamp-3 text-xs text-text/70"
+          >
+            {meeting.description}
+          </p>
+        )}
         {snippet && <SearchSnippet snippet={snippet} />}
       </div>
     );
@@ -990,6 +1065,9 @@ export const MeetingList: React.FC<MeetingListProps> = ({
                 },
               ]
             : []),
+          ...darstellungsEintraege(t, darstellung, setDarstellung).map(
+            (eintrag, i) => (i === 0 ? { ...eintrag, dividerBefore: true } : eintrag),
+          ),
         ]}
       />
     </>
@@ -1209,6 +1287,8 @@ export const MeetingList: React.FC<MeetingListProps> = ({
                   dropActive={dragging && dropId === folder.id}
                   editing={renamingId === folder.id}
                   onActivate={() => activate(folder.id)}
+                  onToggle={() => toggleRow(folder.id)}
+                  toggleGesperrt={pfeilSperre(folder.id)}
                   onRenameStart={() => {
                     setCreating(false);
                     setRenamingId(folder.id);
@@ -1282,6 +1362,8 @@ export const MeetingList: React.FC<MeetingListProps> = ({
               dropTarget
               dropActive={dragging && dropId === NO_PROJECT}
               onActivate={() => activate(NO_PROJECT)}
+              onToggle={() => toggleRow(NO_PROJECT)}
+              toggleGesperrt={pfeilSperre(NO_PROJECT)}
               onContextMenu={
                 onNewMeeting
                   ? (x, y) => setPlainMenu({ x, y, id: NO_PROJECT })

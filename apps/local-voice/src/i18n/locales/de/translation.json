@@ -327,7 +327,7 @@
       "zurueck": "Zurück",
       "weiter": "Weiter"
     },
-    "title": "Planung",
+    "title": "Planner",
     "description": "Besprechungen vorbereiten: Ziel, Agenda, Rollen und Unterlagen. Zeit, Ort und Teilnehmende führt Outlook.",
     "neu": "Neue Planung",
     "neuTitel": "Neue Planung",
@@ -600,7 +600,7 @@
   "sidebar": {
     "projekte": "Projekte",
     "library": "Bibliothek",
-    "ablage": "Ablage",
+    "ablage": "Dateien",
     "general": "Allgemein",
     "models": "Modelle",
     "integrations": "Integrationen",
@@ -614,7 +614,7 @@
     "voiceCallHint": "Mit der KI schreiben oder sprechen.",
     "tts": "Vorlesen",
     "meetings": "Besprechungen",
-    "planung": "Planung",
+    "planung": "Planner",
     "settings": "Einstellungen",
     "ariaLabel": "Hauptnavigation"
   },
@@ -4830,6 +4830,8 @@
       "close": "Projekte schließen",
       "resize": "Breite der Projekte-Spalte",
       "nameLabel": "Name des Projekts",
+      "openFolder": "{{name}} aufklappen",
+      "closeFolder": "{{name}} zuklappen",
       "namePlaceholder": "Neues Projekt",
       "new": "Neues Projekt",
       "newHint": "Ein Projekt wie „Privat“ oder „Kunde Stadtwerke“ anlegen",
@@ -5389,6 +5391,7 @@
         "none": "Keine",
         "noneHint": "Die Auswahl aufheben",
         "start": "Gemeinsam protokollieren …",
+        "folderLocked": "Beende zuerst die Auswahl für das gemeinsame Protokoll.",
         "needTwo": "Wähle mindestens zwei Aufnahmen.",
         "cancel": "Abbrechen",
         "loading": "Aufnahmen werden geprüft …",
@@ -9304,7 +9307,7 @@
         "anfrage": "Die Anfrage war unvollständig. Es wurde nichts gesendet. Die Frage bitte noch einmal stellen.",
         "fremdkontext": "Im Projektgespräch sind nur Inhalte aus dem Projekt zulässig. Es wurde nichts gesendet.",
         "register": "Das Antwortregister des Projekts lässt sich gerade nicht lesen oder schreiben. Solange das so bleibt, wird nichts gesendet und nichts übernommen. Später noch einmal versuchen.",
-        "ablage": "Die Dokumentenablage ist gerade nicht lesbar. Es wurde nichts gesendet. Später noch einmal versuchen.",
+        "ablage": "Der Bereich „Dateien“ ist gerade nicht lesbar. Es wurde nichts gesendet. Später noch einmal versuchen.",
         "bindung": "Dieses Gespräch lässt sich dem Projekt nicht mehr sicher zuordnen. Es wurde nichts gesendet. Ein neues Gespräch im Projekt beginnen.",
         "werkzeuge_aus": "Im Projekt sind Werkzeuge ausgeschaltet. Es wurde nichts ausgeführt.",
         "kein_modell": "Es ist kein zulässiges Modell gewählt. Es wurde nichts gesendet. Unter Einstellungen > KI-Modelle & Anbieter ein Modell wählen.",
@@ -9738,9 +9741,9 @@
         "switch": "Alle freigegebenen Inhalte durchsuchen",
         "hint": "Vor jeder Antwort sucht die App lokal in den freigegebenen Bereichen und gibt dem Modell die passenden Auszüge mit Belegen. Nur mit lokalem Sprachmodell; Bücher nur bis zu deiner Leseposition.",
         "enableAll": "Bücher, Wissensbereiche und Transkripte freigeben",
-        "enableAllHint": "Schaltet die Suche ein und gibt diese Bereiche frei: Besprechungen samt Transkripten, Diktate, frühere Gespräche, Termine, Vorlesen-Seiten, Bücher, Buchnotizen und KI-Dokumente. Nicht dabei: Notizbuch-Abschnitte (eigene Freigabe unten) und die Ablage (im Sprachgespräch noch nicht angebunden). Die Inhalte gehen nur an das eingebaute lokale Modell.",
+        "enableAllHint": "Schaltet die Suche ein und gibt diese Bereiche frei: Besprechungen samt Transkripten, Diktate, frühere Gespräche, Termine, Vorlesen-Seiten, Bücher, Buchnotizen und KI-Dokumente. Nicht dabei: Notizbuch-Abschnitte (eigene Freigabe unten) und der Bereich „Dateien“ (im Sprachgespräch noch nicht angebunden). Die Inhalte gehen nur an das eingebaute lokale Modell.",
         "allOn": "Bücher, Wissensbereiche und Transkripte sind freigegeben",
-        "allOnHint": "Besprechungen samt Transkripten, Diktate, Gespräche, Termine, Vorlesen-Seiten, Bücher, Buchnotizen und KI-Dokumente. Notizbuch-Abschnitte gibst du eigens frei; die Ablage ist im Sprachgespräch noch nicht angebunden. Die Inhalte gehen nur an das eingebaute lokale Modell. Einzelne Bereiche kannst du oben wieder abwählen.",
+        "allOnHint": "Besprechungen samt Transkripten, Diktate, Gespräche, Termine, Vorlesen-Seiten, Bücher, Buchnotizen und KI-Dokumente. Notizbuch-Abschnitte gibst du eigens frei; der Bereich „Dateien“ ist im Sprachgespräch noch nicht angebunden. Die Inhalte gehen nur an das eingebaute lokale Modell. Einzelne Bereiche kannst du oben wieder abwählen.",
         "enableAllError": "Die Freigabe konnte nicht gespeichert werden. Es gilt weiter die vorherige Einstellung.",
         "enableAllConflict": "Die Einstellung wurde inzwischen geändert. Es wurde nichts überschrieben; die Schalter zeigen den aktuellen Stand.",
         "localOnly": "Inhalte gehen derzeit nur an das eingebaute lokale Modell. Mit {{model}} antwortet der Assistent ohne Zugriff auf deine Inhalte."
@@ -10649,7 +10652,7 @@
       "art": {
         "buch": "Buch",
         "aufnahme": "Aufnahme",
-        "ablage": "Ablage",
+        "ablage": "Dateien",
         "text": "Text",
         "datei": "Datei",
         "recherche": "Recherche",
@@ -10741,7 +10744,7 @@
       "fehlt": "Quelle fehlt.",
       "nicht_lesbar": "Kein Leserecht.",
       "form": "Form passt nicht zum Eintrag.",
-      "auszuege": "Auszüge je Frage aus der Ablage."
+      "auszuege": "Auszüge je Frage aus den Dateien."
     },
     "nichtImKontextPunkt": "Nicht im Kontext.",
     "weitereAktionen": "Weitere Aktionen für {{name}}",
@@ -10796,14 +10799,14 @@
       "start": "Gespräch im Projekt beginnen",
       "startHinweis": "Öffnet ein neues Gespräch, das nur diese Auswahl als Kontext nutzt.",
       "dokument": "KI-Dokument erstellen",
-      "dokumentHinweis": "Die KI schreibt aus der Auswahl im Projekt einen Entwurf in der Dokumentenablage.",
+      "dokumentHinweis": "Die KI schreibt aus der Auswahl im Projekt einen Entwurf unter „Dateien“.",
       "dokumentAuftrag": "Auftrag an die KI",
       "dokumentName": "Name des Dokuments",
-      "dokumentRegel": "Der Entwurf liegt in der Dokumentenablage und ist im Projekt ausgeschaltet. Seine Klasse ist mindestens so hoch wie die höchste Klasse der verwendeten Inhalte.",
+      "dokumentRegel": "Der Entwurf liegt unter „Dateien“ und ist im Projekt ausgeschaltet. Seine Klasse ist mindestens so hoch wie die höchste Klasse der verwendeten Inhalte.",
       "dokumentSenden": "Dokument erstellen",
       "dokumentLaeuft": "Die KI schreibt …",
       "dokumentFertig": "Entwurf „{{name}}“ angelegt (Klasse {{klasse}}). Er ist im Projekt ausgeschaltet; zum Nutzen als Kontext einschalten.",
-      "dokumentNurAblage": "Entwurf „{{name}}“ liegt in der Dokumentenablage (Klasse {{klasse}}), ließ sich aber dem Projekt nicht zuordnen."
+      "dokumentNurAblage": "Entwurf „{{name}}“ liegt unter „Dateien“ (Klasse {{klasse}}), ließ sich aber dem Projekt nicht zuordnen."
     },
     "banner": {
       "reset": "Die Kontextauswahl dieses Geräts war nicht lesbar. Zur Sicherheit sind alle Einträge ausgeschaltet. Schalte ein, was die KI nutzen soll.",
@@ -10925,6 +10928,16 @@
       "loeschen": "Suite-Projekt löschen",
       "loeschenTitel": "Suite-Projekt löschen?",
       "loeschenText": "„{{name}}“ wird mit allen Einträgen und Recherchen gelöscht. Besprechungen und Bücher bleiben erhalten.",
+      "ordnerFrage": "Was soll mit dem Projektordner geschehen?",
+      "ordnerInhalt": "Er enthält {{dateien}} und {{unterordner}}.",
+      "ordnerDateien_one": "{{count}} Datei",
+      "ordnerDateien_other": "{{count}} Dateien",
+      "ordnerUnterordner_one": "{{count}} Unterordner",
+      "ordnerUnterordner_other": "{{count}} Unterordner",
+      "ordnerPruefung": "Der Projektordner wird geprüft …",
+      "ordnerUnklar": "Der Projektordner lässt sich gerade nicht sicher prüfen. Das Projekt kann deshalb jetzt nicht gelöscht werden.",
+      "ordner_behalten": "Behalten, er steht dann unter „Meine Ordner“",
+      "ordner_papierkorb": "In den Papierkorb, nach 30 Tagen endgültig gelöscht",
       "adresse": "Adresse des Suchdienstes",
       "adresseSpeichern": "Speichern",
       "verknuepft_one": "Verknüpft. 1 Besprechung zugeordnet.",
@@ -11086,7 +11099,7 @@
       "projekt.ungueltig": "Das Projekt ist gerade nicht verfügbar. Es wurde nichts gesendet. Das Projekt öffnen und prüfen, ob es noch vorhanden ist.",
       "projekt.anfrage": "Die Anfrage war unvollständig. Es wurde nichts gesendet. Bitte noch einmal versuchen.",
       "projekt.stand_veraltet": "Die Auswahl im Projekt hat sich seit der Anzeige geändert. Es wurde nichts gesendet. Die aktuelle Auswahl ansehen und noch einmal starten.",
-      "projekt.ablage": "Die Dokumentenablage ist gerade nicht lesbar. Es wurde nichts gesendet. Später noch einmal versuchen.",
+      "projekt.ablage": "Der Bereich „Dateien“ ist gerade nicht lesbar. Es wurde nichts gesendet. Später noch einmal versuchen.",
       "projekt.register": "Das Antwortregister des Projekts lässt sich gerade nicht lesen oder schreiben. Es wurde nichts übernommen. Später noch einmal versuchen.",
       "projekt.verspaetet": "Die Auswahl im Projekt hat sich geändert, während die Antwort entstand. Die Antwort wurde nicht übernommen. Noch einmal starten.",
       "projekt.widerrufen": "Die Auswahl im Projekt hat sich geändert. Es wurde nichts gesendet. Noch einmal starten.",
@@ -11152,7 +11165,7 @@
         "aktiv": "Aktiv – Treffer auch für sinngleiche Begriffe."
       }
     },
-    "titel": "Ablage",
+    "titel": "Dateien",
     "beschreibung": "Dokumente ordnen und lokal aufbewahren.",
     "suche": "Namen und Inhalte durchsuchen",
     "anker": {
@@ -11177,11 +11190,24 @@
       "fundstelle": "Fundstelle",
       "oeffnen": "{{name}} öffnen: {{anker}}"
     },
-    "laedt": "Ablage wird geladen …",
+    "laedt": "Dateien werden geladen …",
     "schliessen": "Schließen",
     "abbrechen": "Abbrechen",
     "speichern": "Speichern",
     "zurueck": "Zurück",
+    "projekt": {
+      "gruppe": "Projekte",
+      "unklar": "Die Zuordnung der Projektordner ist unklar. Bis das geklärt ist, bleiben diese Ordner unverändert und werden nicht verwendet.",
+      "archivGruppe": "Archivierte Projekte",
+      "chip": "Ordner des Projekts",
+      "chipArchiv": "Ordner eines archivierten Projekts",
+      "schutz": "Schutz: {{klasse}}",
+      "oeffnen": "Projekt öffnen",
+      "umbenennen": "Projekt umbenennen",
+      "name": "Name des Projekts",
+      "umbenennenHinweis": "Der Ordner bekommt denselben Namen. Gibt es ihn schon, erhält der Ordner einen Zusatz.",
+      "nurGeraet": "Projektordner bleiben vorerst auf diesem Gerät."
+    },
     "baum": {
       "knopf": "Ordner wählen",
       "label": "Ordner",
@@ -11340,7 +11366,7 @@
       "abgeloest": "abgelöst",
       "angaben": "Angaben",
       "ordner": "Ordner",
-      "ablage": "Ablage",
+      "ablage": "Speicherort",
       "nurDiesesGeraet": "Nur auf diesem Gerät",
       "umbenennen": "Datei umbenennen",
       "papierkorb": "In den Papierkorb"
@@ -11352,7 +11378,7 @@
         "aus": "Aus",
         "gesperrt": "Gesperrt"
       },
-      "erklaerung": "Die KI erreicht Dateien auf zwei Wegen: direkt (der Assistent durchsucht die Ablage) und über Projekte als Kontext. „An“ erlaubt beide Wege. „Aus“ (auch ohne eigene Einstellung) sperrt nur den direkten Weg; als Projektkontext bleiben die Dateien nutzbar, solange sie im Projekt eingeschaltet sind. „Gesperrt“ sperrt beide Wege und gewinnt immer, auch gegen „An“ in Unterordnern. Zusätzlich gilt die Datenklasse: „Personenbezogen“ geht nie an Cloud-Modelle, „Vertraulich“ nur an lokale Modelle oder per Ausnahme.",
+      "erklaerung": "Die KI erreicht Dateien auf zwei Wegen: direkt (der Assistent durchsucht die Dateien) und über Projekte als Kontext. „An“ erlaubt beide Wege. „Aus“ (auch ohne eigene Einstellung) sperrt nur den direkten Weg; als Projektkontext bleiben die Dateien nutzbar, solange sie im Projekt eingeschaltet sind. „Gesperrt“ sperrt beide Wege und gewinnt immer, auch gegen „An“ in Unterordnern. Zusätzlich gilt die Datenklasse: „Personenbezogen“ geht nie an Cloud-Modelle, „Vertraulich“ nur an lokale Modelle oder per Ausnahme.",
       "erben": "Vom übergeordneten Ordner erben",
       "chipAn": "KI an",
       "chipUnklar": "KI unklar",
@@ -11369,7 +11395,7 @@
       },
       "geerbtVon": "geerbt von {{name}}",
       "unklarKurz": "Freigabe unklar",
-      "unklarHinweis": "Die Freigaben dieses Geräts sind nicht eindeutig. Bis zur Klärung bleibt die ganze Ablage für die KI gesperrt.",
+      "unklarHinweis": "Die Freigaben dieses Geräts sind nicht eindeutig. Bis zur Klärung bleiben alle Dateien für die KI gesperrt.",
       "unklarMeldung": "Die Freigabe ist unklar. Bitte zuerst neu festlegen.",
       "unklar": {
         "neuer": "Die Freigaben stammen von einer neueren Version der App.",
@@ -11426,11 +11452,11 @@
       "weiter": "Weiter"
     },
     "lage": {
-      "titel": "Die Ablage kann nicht geöffnet werden",
-      "fehlt": "Das Verzeichnis der Ablage fehlt, es liegen aber Dateien vor.",
-      "defekt": "Das Verzeichnis der Ablage ist beschädigt.",
-      "neuer": "Die Ablage stammt von einer neueren Version der App.",
-      "nicht_lesbar": "Das Verzeichnis der Ablage lässt sich nicht lesen.",
+      "titel": "Die Dateien können nicht geöffnet werden",
+      "fehlt": "Das Dateiverzeichnis fehlt, es liegen aber Dateien vor.",
+      "defekt": "Das Dateiverzeichnis ist beschädigt.",
+      "neuer": "Das Dateiverzeichnis stammt aus einer neueren App-Version.",
+      "nicht_lesbar": "Das Dateiverzeichnis lässt sich nicht lesen.",
       "neuAufbauen": "Bestand neu aufbauen",
       "aufgebaut_one": "{{count}} Datei wieder aufgenommen",
       "aufgebaut_other": "{{count}} Dateien wieder aufgenommen"
@@ -11508,7 +11534,7 @@
       "gruppe": "Verknüpfte Ordner (nur lesen)",
       "verknuepfen": "Ordner verknüpfen",
       "waehlen": "Ordner zum Verknüpfen wählen",
-      "hinweis": "Nur lesen, nur dieses Gerät: Die Dateien bleiben, wo sie sind. Die Ablage liest sie nur für die Suche, ändert nichts daran und lädt nichts hoch. Die KI greift auf verknüpfte Ordner nicht zu.",
+      "hinweis": "Nur lesen, nur dieses Gerät: Die Dateien bleiben, wo sie sind. Die App liest sie nur für die Suche, ändert nichts daran und lädt nichts hoch. Die KI greift auf verknüpfte Ordner nicht zu.",
       "hinweisKurz": "Nur lesen, nur dieses Gerät",
       "cloudGrenze": "Local Voice überspringt erkannte, nur online gespeicherte Dateien. Durch gleichzeitige Änderungen des Synchronisationsdienstes kann beim Lesen dennoch ein automatischer Download ausgelöst werden.",
       "angabe": "Verknüpft – nur lesen, nur dieses Gerät",
@@ -11524,7 +11550,7 @@
       "neuEinlesen": "Neu einlesen",
       "loesen": "Verknüpfung lösen",
       "loesenTitel": "„{{name}}“ nicht mehr verknüpfen?",
-      "loesenText": "Die Ablage vergisst den Ordner, seine Textfassungen und Suchtreffer. Die Dateien im Ordner selbst bleiben unverändert.",
+      "loesenText": "Die App vergisst den Ordner, seine Textfassungen und Suchtreffer. Die Dateien im Ordner selbst bleiben unverändert.",
       "loesenAktion": "Verknüpfung lösen",
       "einstellungenHinweis": "Verknüpfter Ordner: nur lesen, nur dieses Gerät. Er wird nie hochgeladen oder abgeglichen; die KI greift darauf nicht zu. Die Datenklasse bleibt einstellbar.",
       "toastVerknuepft": "Ordner verknüpft",
@@ -11532,18 +11558,21 @@
       "toastGeloest": "Verknüpfung gelöst",
       "nurLesenChip": "Nur lesen",
       "keineKi": "Die KI greift auf verknüpfte Ordner nie zu – weder mit lokalen Modellen noch über einen Cloud-Anbieter. Darum gibt es hier weder eine KI-Freigabe noch eine Cloud-Ausnahme.",
-      "keineKi2": "Soll die KI bestimmte Dateien nutzen, legen Sie Kopien in einen eigenen Ablage-Ordner und geben Sie diesen frei.",
+      "keineKi2": "Soll die KI bestimmte Dateien nutzen, legen Sie Kopien in einen eigenen Ordner unter „Dateien“ und geben Sie diesen frei.",
       "nurOnlineTipp": "Die Datei liegt nur online beim Cloud-Anbieter (z. B. OneDrive), nicht auf diesem Gerät. Sie wird nicht gelesen und nicht durchsucht. Wählen Sie in OneDrive „Immer auf diesem Gerät behalten“, dann wird sie lesbar. Local Voice überspringt erkannte, nur online gespeicherte Dateien. Durch gleichzeitige Änderungen des Synchronisationsdienstes kann beim Lesen dennoch ein automatischer Download ausgelöst werden.",
       "behaltenTitel": "Auf diesem Gerät behalten",
       "behaltenText": "Diese Datei liegt nur online beim Cloud-Anbieter (z. B. OneDrive). Local Voice überspringt erkannte, nur online gespeicherte Dateien. Durch gleichzeitige Änderungen des Synchronisationsdienstes kann beim Lesen dennoch ein automatischer Download ausgelöst werden. Solange die Datei nicht auf dem Gerät liegt, bleibt sie ungelesen und fehlt in der Suche.",
       "behaltenSchritt1": "Im Datei-Explorer die Datei mit der rechten Maustaste anklicken.",
       "behaltenSchritt2": "„Immer auf diesem Gerät behalten“ wählen.",
-      "behaltenDanach": "Sobald die Datei auf dem Gerät liegt, liest die Ablage sie in der Regel innerhalb einer Minute selbst ein. Sonst hilft „Neu einlesen“.",
+      "behaltenDanach": "Sobald die Datei auf dem Gerät liegt, liest die App sie in der Regel innerhalb einer Minute selbst ein. Sonst hilft „Neu einlesen“.",
       "keineVorschau": "Keine Vorschau – die Datei liegt nur online.",
       "keineVorschauLabel": "Keine Vorschau: Die Datei liegt nur online",
       "unterordnerLeer": "Keine Unterordner und keine Dateien in diesem Ordner"
     },
     "fehler": {
+      "projektordner": "Dieser Ordner gehört zu einem Projekt. Er lässt sich nur zusammen mit dem Projekt löschen.",
+      "projektordner_geaendert": "Der Projektordner hat sich inzwischen geändert. Es wurde nichts gelöscht. Bitte prüfe die Auswahl noch einmal.",
+      "projektordner_unklar": "Die Zuordnung der Projektordner ist unklar. Es wurde nichts geändert.",
       "verknuepft_defekt": "Die Liste der verknüpften Ordner ist beschädigt.",
       "verknuepft_nur_lesen": "Verknüpfte Ordner sind nur lesbar und bleiben auf diesem Gerät.",
       "verknuepft_doppelt": "Der Ordner ist schon verknüpft oder liegt in bzw. über einem verknüpften Ordner.",
@@ -11554,10 +11583,10 @@
       "nicht_erreichbar": "Der Ordner ist nicht erreichbar.",
       "hartlink": "Hartlinks werden nicht gelesen.",
       "allgemein": "Das hat nicht geklappt.",
-      "zaehler_erschoepft": "Die Ablage kann gerade keine Änderungen mehr aufnehmen.",
+      "zaehler_erschoepft": "Unter „Dateien“ sind gerade keine Änderungen mehr möglich.",
       "name_vorhanden": "Dieser Name ist schon vergeben.",
       "name_ungueltig": "Dieser Name ist nicht erlaubt.",
-      "journal_defekt": "Das Verzeichnis der Ablage ist beschädigt.",
+      "journal_defekt": "Das Dateiverzeichnis ist beschädigt.",
       "verknuepfung": "Verknüpfungen werden nicht verfolgt.",
       "zyklus": "Ein Ordner kann nicht in sich selbst liegen.",
       "nur_geraet_geerbt": "Dieser Ordner erbt „nur dieses Gerät“ von einem übergeordneten Ordner.",
@@ -11834,7 +11863,7 @@
         "ki_dokumente": "KI-Dokumente",
         "besprechungen": "Besprechungen",
         "sprachnotizen": "Diktate",
-        "ablage": "Ablage",
+        "ablage": "Dateien",
         "gespraeche": "Frühere Gespräche",
         "kalender": "Termine",
         "vorlesen": "Vorlesen",
@@ -11965,6 +11994,18 @@
       "keine_tastatur_hooks": "Von der Firmenrichtlinie festgelegt: Tastenkürzel laufen nur über die Windows-Tastenkürzel, ohne systemweite Tastaturüberwachung.",
       "keine_besprechungserkennung": "Von der Firmenrichtlinie gesperrt: Die App erkennt laufende Besprechungen nicht automatisch. Aufnahmen startest du selbst.",
       "kein_systemton": "Von der Firmenrichtlinie gesperrt: Aufgenommen wird nur das Mikrofon, nicht der Ton des Rechners."
+    }
+  },
+  "leiste": {
+    "darstellung": {
+      "titel": "Darstellung der Liste",
+      "hinweis": "Kompakt, Standard oder Detailliert, für jedes Modul eigens",
+      "kompakt": "Kompakt",
+      "kompaktHinweis": "Titel und Datum",
+      "standard": "Standard",
+      "standardHinweis": "Mit den wichtigsten Angaben",
+      "detailliert": "Detailliert",
+      "detailliertHinweis": "Mit mehr Inhalt"
     }
   }
 }

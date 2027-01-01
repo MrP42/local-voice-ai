@@ -754,7 +754,7 @@ for (const theme of THEMEN) {
         await installMock(page, { theme });
         await offne(page, breite, theme);
         await expect(
-          page.getByRole("heading", { level: 1, name: "Ablage" }),
+          page.getByRole("heading", { level: 1, name: "Dateien" }),
         ).toHaveCount(1);
         if (breite >= 1024) {
           await expect(

@@ -41,6 +41,8 @@ export const ReaderFolders: React.FC<{
   books: LibraryBook[];
   selection: string;
   onSelect: (key: string) => void;
+  /** Pfeil einer Zeile: auf- und zuklappen, die offene Seite bleibt. */
+  onToggle: (key: string) => void;
   projekte: SuiteProjekt[];
   /** Zahl der Seiten einer Auswahl (dieselbe Abbildung wie die Liste). */
   countOf: (key: string) => number;
@@ -58,6 +60,7 @@ export const ReaderFolders: React.FC<{
   books,
   selection,
   onSelect,
+  onToggle,
   projekte,
   countOf,
   query,
@@ -116,9 +119,23 @@ export const ReaderFolders: React.FC<{
         dropTarget={false}
         dropActive={false}
         onActivate={() => {
+          // Zweiter Klick auf den gewählten Ordner klappt ihn um.
+          if (!searching && list != null && selection === key) {
+            onToggle(key);
+            return;
+          }
           if (query) onQuery("");
           onSelect(key);
         }}
+        onToggle={
+          // Ohne Platz für die Liste gibt es nichts aufzuklappen.
+          list == null
+            ? undefined
+            : () => {
+                if (query) onQuery("");
+                onToggle(key);
+              }
+        }
         onContextMenu={extra?.onContextMenu}
       />
       {nested(key)}
