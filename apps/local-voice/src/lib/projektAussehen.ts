@@ -1,19 +1,16 @@
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { SuiteProjekt } from "../bindings";
+import { commands, type Aussehen, type SuiteProjekt } from "../bindings";
+import { auspacken } from "./projekte";
+
+export type { Aussehen };
 
 /**
  * Symbol und Farbe eines Projekts (lva#1418). Der Kern speichert nur Schlüssel,
  * Bilder und Farbwerte stehen hier: so passt jede Farbe zu hell und dunkel, und
  * ein unbekannter Schlüssel (neuere Version) fällt auf den Standard zurück.
  */
-export interface Aussehen {
-  symbol: string | null;
-  farbe: string | null;
-}
-
 /** Farbschlüssel; die Werte je Design stehen in `projektAussehen.css`. */
 export const PROJEKT_FARBEN = [
   "blau",
@@ -77,7 +74,11 @@ interface Stand {
   werte: Record<string, Aussehen>;
   /** Nach dem ersten Abgleich gilt nur noch `werte`; wer fehlt, hat keine Wahl. */
   abgeglichen: boolean;
-  /** Fehlertext des Kerns, solange die Datei dauerhaft nicht lesbar ist. */
+  /**
+   * Noch nicht angezeigter Fehlertext zur unlesbaren Datei. Erst die Anzeige
+   * leert ihn, damit ein sofort folgender erfolgreicher Abgleich die Meldung
+   * nicht verschluckt.
+   */
   lesefehler: string | null;
   ziel: Ziel | null;
   bearbeiten: (p: Pick<SuiteProjekt, "id" | "title">, a: Aussehen) => void;
@@ -116,6 +117,8 @@ const UNLESBAR = /^projekte\.aussehen\.(unlesbar|version)\b/;
 let inzwischen: Record<string, Aussehen> = {};
 let laeuft = false;
 let nochmal = false;
+/** Zuletzt gemeldete Störung; ein erfolgreiches Lesen beendet sie. */
+let defekt: string | null = null;
 
 /**
  * Symbol und Farbe aller Projekte beim Kern lesen. Nötig, weil Ereignisse
@@ -134,23 +137,20 @@ export async function gleicheAussehenAb(): Promise<void> {
     nochmal = false;
     inzwischen = {};
     try {
-      const alle = await invoke<Record<string, Aussehen> | null>(
-        "projekte_aussehen_lesen",
-      );
+      const alle = auspacken(await commands.projekteAussehenLesen());
+      defekt = null;
       if (alle)
         useAussehenStand.setState({
-          werte: { ...alle, ...inzwischen },
+          werte: { ...alle, ...inzwischen } as Record<string, Aussehen>,
           abgeglichen: true,
-          lesefehler: null,
         });
     } catch (x) {
       const roh = x instanceof Error ? x.message : String(x);
-      if (UNLESBAR.test(roh))
-        useAussehenStand.setState({
-          werte: inzwischen,
-          abgeglichen: true,
-          lesefehler: roh,
-        });
+      if (!UNLESBAR.test(roh)) continue;
+      useAussehenStand.setState({ werte: inzwischen, abgeglichen: true });
+      // Einmal je Störung melden, nicht bei jedem Takt.
+      if (defekt !== roh) useAussehenStand.setState({ lesefehler: roh });
+      defekt = roh;
     }
   } while (nochmal);
   laeuft = false;
@@ -165,27 +165,48 @@ export const ABGLEICH_TAKT_MS = 60_000;
  */
 export function hoereAufAussehen(): () => void {
   let aktiv = true;
-  const ab = listen<Aussehen & { id: string }>(AUSSEHEN_EREIGNIS, (e) => {
-    if (!aktiv) return;
-    const { id } = e.payload;
-    const a = aussehenVon(e.payload);
-    inzwischen[id] = a;
-    useAussehenStand.setState((s) => ({ werte: { ...s.werte, [id]: a } }));
-  });
-  ab.then(
-    () => void (aktiv && gleicheAussehenAb()),
-    // Ohne Ereignisse halten Fokus und Takt den Stand aktuell.
-    () => undefined,
-  );
-  const sichtbar = () =>
-    void (document.visibilityState === "visible" && gleicheAussehenAb());
+  let ab: (() => void) | null = null;
+  let meldetAn = false;
+  const anmelden = async () => {
+    if (ab || meldetAn) return;
+    meldetAn = true;
+    try {
+      const ende = await listen<Aussehen & { id: string }>(
+        AUSSEHEN_EREIGNIS,
+        (e) => {
+          if (!aktiv) return;
+          const { id } = e.payload;
+          const a = aussehenVon(e.payload);
+          inzwischen[id] = a;
+          useAussehenStand.setState((s) => ({
+            werte: { ...s.werte, [id]: a },
+          }));
+        },
+      );
+      // Inzwischen abgemeldet: der späte Erfolg zählt nicht mehr.
+      if (!aktiv) return ende();
+      ab = ende;
+      void gleicheAussehenAb();
+    } catch {
+      // Ohne Ereignisse halten Fokus und Takt den Stand aktuell; beide
+      // versuchen auch die Anmeldung erneut.
+    } finally {
+      meldetAn = false;
+    }
+  };
+  const sichtbar = () => {
+    if (document.visibilityState !== "visible") return;
+    void anmelden();
+    void gleicheAussehenAb();
+  };
+  void anmelden();
   const takt = setInterval(sichtbar, ABGLEICH_TAKT_MS);
   window.addEventListener("focus", sichtbar);
   return () => {
     aktiv = false;
     clearInterval(takt);
     window.removeEventListener("focus", sichtbar);
-    void ab.then((f) => f()).catch(() => undefined);
+    ab?.();
   };
 }
 
@@ -196,5 +217,7 @@ export const ordnerRueckfall = (f: {
 }): string | null => (f.projekt_id ? null : (f.color ?? null));
 
 /** Speichern; `null` setzt auf den Standard zurück. Wirft den Fehlertext des Kerns. */
-export const speichereAussehen = (id: string, { symbol, farbe }: Aussehen) =>
-  invoke("projekt_aussehen_setzen", { id, symbol, farbe });
+export const speichereAussehen = async (
+  id: string,
+  { symbol, farbe }: Aussehen,
+) => auspacken(await commands.projektAussehenSetzen(id, symbol, farbe));
