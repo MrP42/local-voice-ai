@@ -1,0 +1,35 @@
+/* Projektfarben (lva#1418): je Schlüssel ein Wert für hell und dunkel,
+   beide mit mindestens 4,5:1 auf den Flächen der App. */
+:root,
+:root[data-theme="light"] {
+  --projekt-farbe-blau: #0e5fab;
+  --projekt-farbe-petrol: #006666;
+  --projekt-farbe-gruen: #0e700e;
+  --projekt-farbe-gold: #835b00;
+  --projekt-farbe-orange: #b5420b;
+  --projekt-farbe-rot: #b10e1c;
+  --projekt-farbe-violett: #6b4fbb;
+  --projekt-farbe-grau: #616161;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --projekt-farbe-blau: #62abf5;
+    --projekt-farbe-petrol: #3fb8af;
+    --projekt-farbe-gruen: #6ccb5f;
+    --projekt-farbe-gold: #eac030;
+    --projekt-farbe-orange: #ff9a57;
+    --projekt-farbe-rot: #f87c80;
+    --projekt-farbe-violett: #b5a0f5;
+    --projekt-farbe-grau: #b0b0b0;
+  }
+}
+:root[data-theme="dark"] {
+  --projekt-farbe-blau: #62abf5;
+  --projekt-farbe-petrol: #3fb8af;
+  --projekt-farbe-gruen: #6ccb5f;
+  --projekt-farbe-gold: #eac030;
+  --projekt-farbe-orange: #ff9a57;
+  --projekt-farbe-rot: #f87c80;
+  --projekt-farbe-violett: #b5a0f5;
+  --projekt-farbe-grau: #b0b0b0;
+}

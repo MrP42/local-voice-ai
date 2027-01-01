@@ -1,7 +1,9 @@
 import React, { useId } from "react";
 import { useTranslation } from "react-i18next";
-import { Folder as FolderIcon, FolderMinus, Folders } from "lucide-react";
+import { FolderMinus, Folders } from "lucide-react";
 import type { Folder } from "@/bindings";
+import { aussehenVon, useAussehen } from "@/lib/projektAussehen";
+import { ProjektSymbol, eigenesSymbol } from "../../../projekte/ProjektSymbol";
 import { TooltipTrigger } from "../../../ui/TooltipTrigger";
 import { ALL_PROJECTS, NO_PROJECT, abbreviation } from "./projectModel";
 
@@ -55,6 +57,18 @@ const RailItem: React.FC<RailItemProps> = ({
   );
 };
 
+/** Eigenes Symbol, wenn eins gewählt ist, sonst das Kürzel des Namens. */
+const RailBild: React.FC<{ folder: Folder }> = ({ folder }) => {
+  const id = folder.projekt_id || folder.id;
+  const geladen = aussehenVon(folder);
+  const { symbol } = useAussehen(id, geladen);
+  const kuerzel = abbreviation(folder.name);
+  if (kuerzel && !eigenesSymbol(symbol)) return <>{kuerzel}</>;
+  return (
+    <ProjektSymbol id={id} aussehen={geladen} farbeRueckfall={folder.color} />
+  );
+};
+
 interface ProjectsRailProps {
   folders: Folder[];
   counts: { all: number | null; none: number | null };
@@ -96,9 +110,7 @@ export const ProjectsRail: React.FC<ProjectsRailProps> = ({
           selected={selection === folder.id}
           onPick={() => onPick(folder.id)}
         >
-          {abbreviation(folder.name) || (
-            <FolderIcon width={16} height={16} aria-hidden="true" />
-          )}
+          <RailBild folder={folder} />
         </RailItem>
       ))}
       <RailItem

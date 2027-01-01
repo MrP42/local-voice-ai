@@ -44,6 +44,7 @@ import {
 import { useIntroTourStore } from "./stores/introTourStore";
 import { KopplungsDialog } from "./components/integrations/KopplungsDialog";
 import { FreigabeWaechter } from "./components/projekte/FreigabeWaechter";
+import { AussehenDialog } from "./components/projekte/AussehenDialog";
 import { PROJEKT_AUSWAHL_KEY } from "./lib/projekteBus";
 import { useProjektRaum } from "./lib/projektRaum";
 import { useSettings } from "./hooks/useSettings";
@@ -610,6 +611,7 @@ function App() {
         <IntroTour />
         <KopplungsDialog />
         <FreigabeWaechter />
+        <AussehenDialog />
         {/* Titelleiste 40px (ADR-0027 E3): Hamburger, App-Symbol und Name,
             freie Ziehfläche, rechts ⓘ, Suche und Aktionen des Moduls
             (PageShell), Fensterknöpfe. Eine Titelzeile im Modul gibt es
