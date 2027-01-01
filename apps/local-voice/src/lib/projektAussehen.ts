@@ -1,5 +1,5 @@
-import { useEffect } from "react";
 import { create } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { SuiteProjekt } from "../bindings";
@@ -56,27 +56,11 @@ export function projektFarbe(
   return rueckfall || farbWert(autoFarbe(id));
 }
 
-const OHNE_WAHL: Aussehen = { symbol: null, farbe: null };
-const GELADEN = new WeakMap<object, Aussehen>();
-
-/**
- * Felder, die der Kern an Projekten und Ordnern mitliefert (lva#1418). Je
- * geladenem Objekt immer dasselbe Ergebnis: daran erkennt `useAussehen`, dass
- * eine Liste neu geladen wurde.
- */
+/** Felder, die der Kern an Projekten und Ordnern mitliefert (lva#1418). */
 export const aussehenVon = (p: object | null | undefined): Aussehen => {
-  if (!p) return OHNE_WAHL;
-  let a = GELADEN.get(p);
-  if (!a) {
-    const { symbol, farbe } = p as Partial<Aussehen>;
-    a = { symbol: symbol ?? null, farbe: farbe ?? null };
-    GELADEN.set(p, a);
-  }
-  return a;
+  const { symbol, farbe } = (p ?? {}) as Partial<Aussehen>;
+  return { symbol: symbol ?? null, farbe: farbe ?? null };
 };
-
-const gleich = (a: Aussehen | undefined, b: Aussehen) =>
-  a?.symbol === b.symbol && a.farbe === b.farbe;
 
 interface Ziel extends Aussehen {
   id: string;
@@ -85,34 +69,32 @@ interface Ziel extends Aussehen {
 
 interface Stand {
   /**
-   * Vom Kern bestätigter Stand je Projekt. Er gilt vor den geladenen Listen:
-   * nach dem Speichern wird bewusst keine Projektliste neu geladen, das würde
-   * den Versandschutz laufender Chats neu prüfen lassen. Gefüllt aus dem
-   * Ereignis des Kerns und aus `nachlesen`, nie aus der Antwort des Speicherns:
-   * die kann einen neueren Stand überholen.
+   * Stand des Kerns je Projekt, aus dem Gesamtabgleich und aus Ereignissen, nie
+   * aus der Antwort des Speicherns: die kann einen neueren Stand überholen. Nach
+   * dem Speichern wird bewusst keine Projektliste neu geladen, das würde den
+   * Versandschutz laufender Chats neu prüfen lassen.
    */
   werte: Record<string, Aussehen>;
-  /** Das Fenster hört auf Ereignisse; erst danach lohnt das Nachlesen. */
-  bereit: boolean;
+  /** Nach dem ersten Abgleich gilt nur noch `werte`; wer fehlt, hat keine Wahl. */
+  abgeglichen: boolean;
+  /** Fehlertext des Kerns, solange die Datei dauerhaft nicht lesbar ist. */
+  lesefehler: string | null;
   ziel: Ziel | null;
-  setzen: (id: string, a: Aussehen) => void;
   bearbeiten: (p: Pick<SuiteProjekt, "id" | "title">, a: Aussehen) => void;
   schliessen: () => void;
 }
 
+const geltend = (s: Stand, id: string, geladen: Aussehen): Aussehen =>
+  s.werte[id] ?? (s.abgeglichen ? aussehenVon(null) : geladen);
+
 export const useAussehenStand = create<Stand>((set) => ({
   werte: {},
-  bereit: false,
+  abgeglichen: false,
+  lesefehler: null,
   ziel: null,
-  setzen: (id, { symbol, farbe }) =>
-    set((s) =>
-      gleich(s.werte[id], { symbol, farbe })
-        ? s
-        : { werte: { ...s.werte, [id]: { symbol, farbe } } },
-    ),
   bearbeiten: (p, a) =>
     set((s) => ({
-      ziel: { id: p.id, title: p.title, ...(s.werte[p.id] ?? a) },
+      ziel: { id: p.id, title: p.title, ...geltend(s, p.id, a) },
     })),
   schliessen: () => set({ ziel: null }),
 }));
@@ -123,62 +105,88 @@ export const bearbeiteAussehen = (
   a: Aussehen = aussehenVon(p),
 ) => useAussehenStand.getState().bearbeiten(p, a);
 
-/** Zähler je Projekt: ein Ereignis oder ein neueres Lesen entwertet ältere. */
-const folge = new Map<string, number>();
-const weiter = (id: string) => {
-  const n = (folge.get(id) ?? 0) + 1;
-  folge.set(id, n);
-  return n;
-};
-const vorgemerkt = new Set<string>();
+/** Geltendes Aussehen; `geladen` zählt nur bis zum ersten Abgleich. */
+export const useAussehen = (id: string, geladen: Aussehen): Aussehen =>
+  useAussehenStand(useShallow((s) => geltend(s, id, geladen)));
+
+/** Datei beschädigt oder aus einer neueren Version: Standard zeigen und melden. */
+const UNLESBAR = /^projekte\.aussehen\.(unlesbar|version)\b/;
+
+/** Ereignisse, die während eines laufenden Abgleichs eintreffen. */
+let inzwischen: Record<string, Aussehen> = {};
+let laeuft = false;
+let nochmal = false;
 
 /**
- * Aktuellen Stand eines Projekts gezielt beim Kern lesen. Nötig, weil
- * Ereignisse verloren gehen können. Trifft währenddessen ein Ereignis ein,
- * gilt das Ereignis.
+ * Symbol und Farbe aller Projekte beim Kern lesen. Nötig, weil Ereignisse
+ * verloren gehen können. Es läuft höchstens ein Abgleich; wer währenddessen
+ * einen verlangt, bekommt danach einen frischen. Ereignisse während des Lesens
+ * gelten vor dem gelesenen Stand. Andere Fehler lassen den Stand stehen, der
+ * nächste Takt versucht es wieder.
  */
-export function nachlesen(id: string): void {
-  if (vorgemerkt.has(id)) return;
-  vorgemerkt.add(id);
-  // Mehrere Zeilen desselben Projekts fragen im selben Zug nur einmal.
-  queueMicrotask(async () => {
-    vorgemerkt.delete(id);
-    const n = weiter(id);
+export async function gleicheAussehenAb(): Promise<void> {
+  if (laeuft) {
+    nochmal = true;
+    return;
+  }
+  laeuft = true;
+  do {
+    nochmal = false;
+    inzwischen = {};
     try {
-      const a = await invoke<Aussehen | null>("projekt_aussehen_lesen", { id });
-      if (a && folge.get(id) === n)
-        useAussehenStand.getState().setzen(id, aussehenVon(a));
-    } catch {
-      // Projekt inzwischen gelöscht oder Datei gerade nicht lesbar: der
-      // bisherige Stand bleibt stehen.
+      const alle = await invoke<Record<string, Aussehen> | null>(
+        "projekte_aussehen_lesen",
+      );
+      if (alle)
+        useAussehenStand.setState({
+          werte: { ...alle, ...inzwischen },
+          abgeglichen: true,
+          lesefehler: null,
+        });
+    } catch (x) {
+      const roh = x instanceof Error ? x.message : String(x);
+      if (UNLESBAR.test(roh))
+        useAussehenStand.setState({
+          werte: inzwischen,
+          abgeglichen: true,
+          lesefehler: roh,
+        });
     }
-  });
+  } while (nochmal);
+  laeuft = false;
 }
 
-/** Auf Änderungen aus allen Fenstern hören; liefert das Abmelden zurück. */
-export function hoereAufAussehen(): () => void {
-  const ab = listen<Aussehen & { id: string }>(AUSSEHEN_EREIGNIS, (e) => {
-    weiter(e.payload.id);
-    useAussehenStand.getState().setzen(e.payload.id, e.payload);
-  });
-  const bereit = () => useAussehenStand.setState({ bereit: true });
-  ab.then(bereit, bereit);
-  return () => void ab.then((f) => f()).catch(() => undefined);
-}
+/** Ruhiger Takt für den Abgleich, solange das Fenster sichtbar ist. */
+export const ABGLEICH_TAKT_MS = 60_000;
 
 /**
- * Geltendes Aussehen: bestätigter Stand, sonst wie geladen. Liest nach, wenn
- * das Projekt noch nicht bestätigt ist oder eine neu geladene Liste etwas
- * anderes sagt als der bestätigte Stand.
+ * Auf Änderungen aus allen Fenstern hören und den Stand abgleichen: nach der
+ * Anmeldung, bei Fokus und im Takt. Liefert das Abmelden zurück.
  */
-export function useAussehen(id: string, geladen: Aussehen): Aussehen {
-  const wert = useAussehenStand((s) => s.werte[id]);
-  const bereit = useAussehenStand((s) => s.bereit);
-  useEffect(() => {
-    if (bereit && !gleich(useAussehenStand.getState().werte[id], geladen))
-      nachlesen(id);
-  }, [bereit, id, geladen]);
-  return wert ?? geladen;
+export function hoereAufAussehen(): () => void {
+  let aktiv = true;
+  const ab = listen<Aussehen & { id: string }>(AUSSEHEN_EREIGNIS, (e) => {
+    if (!aktiv) return;
+    const { id } = e.payload;
+    const a = aussehenVon(e.payload);
+    inzwischen[id] = a;
+    useAussehenStand.setState((s) => ({ werte: { ...s.werte, [id]: a } }));
+  });
+  ab.then(
+    () => void (aktiv && gleicheAussehenAb()),
+    // Ohne Ereignisse halten Fokus und Takt den Stand aktuell.
+    () => undefined,
+  );
+  const sichtbar = () =>
+    void (document.visibilityState === "visible" && gleicheAussehenAb());
+  const takt = setInterval(sichtbar, ABGLEICH_TAKT_MS);
+  window.addEventListener("focus", sichtbar);
+  return () => {
+    aktiv = false;
+    clearInterval(takt);
+    window.removeEventListener("focus", sichtbar);
+    void ab.then((f) => f()).catch(() => undefined);
+  };
 }
 
 /** Alte Ordnerfarbe nur ohne Projekt, sonst wichen Gespräche und Start ab. */

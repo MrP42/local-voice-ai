@@ -8,7 +8,7 @@ import {
 import { raumOeffnen, chatSeitenleiste } from "./projektRaumHelfer";
 import { installLiveMock } from "./recLiveMock";
 import { pickMeeting } from "./recLayoutMock";
-import { PROJEKT_FARBEN } from "../src/lib/projektAussehen";
+import { ABGLEICH_TAKT_MS, PROJEKT_FARBEN } from "../src/lib/projektAussehen";
 import {
   AKZENTE,
   EINGEBAUTE_DESIGNS,
@@ -46,7 +46,8 @@ async function oeffnen(
     w.__aussehenAufrufe = [];
     w.__projektListen = 0;
     const innen = w.__TAURI_INTERNALS__.invoke;
-    w.__aussehenGelesen = [];
+    w.__abgleiche = 0;
+    w.__leseFehler = sessionStorage.getItem("leseFehler");
     // „listeAlt“: Listen tragen einen veralteten Stand, das Ereignis ging verloren.
     const alt = sessionStorage.getItem("listeAlt");
     const dazu = (p: any, id: string | null) => ({
@@ -59,9 +60,10 @@ async function oeffnen(
       farbe: w.__aussehen[id ?? ""]?.farbe ?? null,
     });
     w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
-      if (cmd === "projekt_aussehen_lesen") {
-        w.__aussehenGelesen.push(args.id);
-        const stand = merkmale(args.id);
+      if (cmd === "projekte_aussehen_lesen") {
+        w.__abgleiche++;
+        if (w.__leseFehler) throw w.__leseFehler;
+        const stand = structuredClone(w.__aussehen);
         await w.__aussehenLesenWartet;
         return stand;
       }
@@ -287,6 +289,23 @@ test("Zwei Fenster: die eigene Antwort überschreibt keinen neueren Stand", asyn
   }
 });
 
+const abgleiche = (page: Page) =>
+  page.evaluate(() => (window as any).__abgleiche as number);
+const kernHat = (page: Page, symbol: string | null) =>
+  page.evaluate((symbol) => {
+    (window as any).__aussehen.sp3 = { symbol, farbe: null };
+  }, symbol);
+const sendeEreignis = (page: Page, symbol: string) =>
+  page.evaluate(
+    (symbol) =>
+      (window as any).__emit("projekt-aussehen-geaendert", {
+        id: "sp3",
+        symbol,
+        farbe: null,
+      }),
+    symbol,
+  );
+
 test("Verlorenes Ereignis nach dem Speichern wird nachgelesen, ein neueres hat Vorrang", async ({
   page,
 }) => {
@@ -294,13 +313,6 @@ test("Verlorenes Ereignis nach dem Speichern wird nachgelesen, ein neueres hat V
   await raumOeffnen(page, "Privat");
   const knopf = page.getByTestId("projekt-raum-aussehen");
   const symbol = knopf.getByTestId("project-color");
-  const gelesen = () =>
-    page.evaluate(
-      () =>
-        (window as any).__aussehenGelesen.filter((id: string) => id === "sp3")
-          .length,
-    );
-  await expect.poll(gelesen).toBe(1);
   await page.evaluate(() => void ((window as any).__aussehenStumm = true));
   await knopf.click();
   await waehle(page, "aussehen-symbole", "stern");
@@ -312,19 +324,14 @@ test("Verlorenes Ereignis nach dem Speichern wird nachgelesen, ein neueres hat V
     const w = window as any;
     w.__aussehenLesenWartet = new Promise((f) => (w.__lesenFertig = f));
   });
-  const vorher = await gelesen();
+  const vorher = await abgleiche(page);
   await knopf.click();
   await waehle(page, "aussehen-symbole", "rakete");
   await page.getByTestId("aussehen-speichern").click();
-  await expect.poll(gelesen).toBe(vorher + 1);
+  await expect.poll(() => abgleiche(page)).toBe(vorher + 1);
+  await sendeEreignis(page, "haus");
   await page.evaluate(async () => {
-    const w = window as any;
-    w.__emit("projekt-aussehen-geaendert", {
-      id: "sp3",
-      symbol: "haus",
-      farbe: null,
-    });
-    w.__lesenFertig();
+    (window as any).__lesenFertig();
     await new Promise((f) => setTimeout(f, 50));
   });
   await expect(symbol).toHaveClass(/lucide-house/);
@@ -347,25 +354,77 @@ test("Änderung vor dem Anmelden auf Ereignisse erscheint trotzdem", async ({
   await expect(symbol).toHaveCSS("color", await farbeVon(page, "rot"));
 });
 
-test("Eine neu geladene Liste deckt ein verlorenes Ereignis auf", async ({
+test("Fokus und ruhiger Takt holen verlorene Ereignisse nach", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await oeffnen(page);
+  await chatSeitenleiste(page);
+  const symbol = startZeile(page, "sp3").getByTestId("project-color");
+  await expect(symbol).toHaveClass(/lucide-folder/);
+
+  await kernHat(page, "haus");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(symbol).toHaveClass(/lucide-house/);
+
+  // Zurück auf den Standard: das Projekt fehlt dann in der Antwort.
+  await page.evaluate(() => delete (window as any).__aussehen.sp3);
+  const vorher = await abgleiche(page);
+  await page.clock.fastForward(ABGLEICH_TAKT_MS);
+  await expect(symbol).toHaveClass(/lucide-folder/);
+  expect(await abgleiche(page)).toBe(vorher + 1);
+});
+
+test("Gleichzeitige Abgleiche werden gebündelt, der letzte liest frisch", async ({
   page,
 }) => {
   await oeffnen(page);
   await chatSeitenleiste(page);
   const symbol = startZeile(page, "sp3").getByTestId("project-color");
-  await expect(symbol).toHaveClass(/lucide-folder/);
-  // „Haus“ kommt an, die Rückkehr zum Standard geht verloren.
-  await page.evaluate(() =>
-    (window as any).__emit("projekt-aussehen-geaendert", {
-      id: "sp3",
-      symbol: "haus",
-      farbe: null,
-    }),
-  );
-  await expect(symbol).toHaveClass(/lucide-house/);
-  await gehe(page, "Gespräche");
-  await gehe(page, "Start");
-  await expect(symbol).toHaveClass(/lucide-folder/);
+  await expect.poll(() => abgleiche(page)).toBe(1);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__aussehenLesenWartet = new Promise((f) => (w.__lesenFertig = f));
+    for (let i = 0; i < 5; i++) window.dispatchEvent(new Event("focus"));
+  });
+  await kernHat(page, "stern");
+  await page.evaluate(() => (window as any).__lesenFertig());
+  await expect(symbol).toHaveClass(/lucide-star/);
+  expect(await abgleiche(page)).toBe(3);
+
+  // Ein vorübergehender Lesefehler lässt den Stand stehen, ohne Meldung.
+  await page.evaluate(() => {
+    (window as any).__leseFehler = "Zeitüberschreitung";
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect.poll(() => abgleiche(page)).toBe(4);
+  await expect(symbol).toHaveClass(/lucide-star/);
+  await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
+});
+
+test("Unlesbare Datei: Standard und eine verständliche Meldung", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    sessionStorage.setItem(
+      "aussehen",
+      JSON.stringify({ sp3: { symbol: "stern", farbe: "rot" } }),
+    );
+    sessionStorage.setItem(
+      "leseFehler",
+      "projekte.aussehen.unlesbar: Roher Kerntext",
+    );
+  });
+  await oeffnen(page);
+  await chatSeitenleiste(page);
+  const meldung = page.locator("[data-sonner-toast]", {
+    hasText: "Die Datei mit Symbolen und Farben ist nicht lesbar",
+  });
+  await expect(meldung).toHaveCount(1);
+  await expect(meldung).not.toContainText("Roher Kerntext");
+  await expect(
+    startZeile(page, "sp3").getByTestId("project-color"),
+  ).toHaveClass(/lucide-folder/);
 });
 
 test("Unbekannte Schlüssel bleiben beim Speichern erhalten und lassen sich zurücksetzen", async ({

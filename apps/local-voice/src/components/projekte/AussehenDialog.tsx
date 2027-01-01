@@ -6,8 +6,8 @@ import { fehlerText } from "@/lib/projekte";
 import {
   PROJEKT_FARBEN,
   bekannteFarbe,
+  gleicheAussehenAb,
   hoereAufAussehen,
-  nachlesen,
   projektFarbe,
   speichereAussehen,
   useAussehenStand,
@@ -131,6 +131,12 @@ export const AussehenDialog: React.FC = () => {
 
   useEffect(() => hoereAufAussehen(), []);
 
+  const lesefehler = useAussehenStand((s) => s.lesefehler);
+  useEffect(() => {
+    if (lesefehler)
+      toast.error(fehlerText(lesefehler, t), { id: "aussehen-lesefehler" });
+  }, [lesefehler, t]);
+
   useEffect(() => {
     if (!offenesZiel) return;
     setWahl({ symbol: offenesZiel.symbol, farbe: offenesZiel.farbe });
@@ -153,8 +159,8 @@ export const AussehenDialog: React.FC = () => {
     }
     // Den neuen Stand bringt das Ereignis des Kerns, nicht diese Antwort: ein
     // anderes Fenster kann inzwischen schon wieder gespeichert haben. Falls das
-    // Ereignis verloren ging, holt ihn das Nachlesen.
-    nachlesen(ziel.id);
+    // Ereignis verloren ging, holt ihn der Abgleich.
+    void gleicheAussehenAb();
     setLaeuft(false);
     schliessen();
   };
