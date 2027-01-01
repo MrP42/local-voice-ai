@@ -18,8 +18,12 @@ use wai_security::Principal;
 
 const DATEI: &str = "projekt-aussehen.json";
 const VERSION: u64 = 1;
-/// Reicht für mehrere Tausend Projekte und begrenzt den Speicher beim Öffnen der Projektliste.
+/// Beide Grenzen halten den Speicher beim Öffnen der Projektliste klein. So viele Projekte mit
+/// den längsten Schlüsseln bleiben unter der Dateigrenze.
+const MAX_PROJEKTE: usize = 10_000;
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
+/// Wiederholungen bei kurz verweigertem Zugriff, im Abstand von 20 ms.
+const VERSUCHE: u32 = 25;
 const FRIST: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
@@ -28,14 +32,44 @@ pub(crate) struct Speicher {
     datei: PathBuf,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, specta::Type)]
 pub struct Aussehen {
-    // Beide Felder sind Pflicht, auch wenn ihr Wert null ist.
-    #[serde(deserialize_with = "Deserialize::deserialize")]
     symbol: Option<String>,
-    #[serde(deserialize_with = "Deserialize::deserialize")]
     farbe: Option<String>,
+}
+
+// Direkt typisiert lesen, ohne beliebigen Inhalt erst als Baum aufzubauen.
+// Serde akzeptiert für Strukturen auch Folgen. Hier sind nur Objekte erlaubt.
+impl<'de> Deserialize<'de> for Aussehen {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Roh {
+            // Beide Felder sind Pflicht, auch wenn ihr Wert null ist.
+            #[serde(deserialize_with = "Deserialize::deserialize")]
+            symbol: Option<String>,
+            #[serde(deserialize_with = "Deserialize::deserialize")]
+            farbe: Option<String>,
+        }
+        struct Objekt;
+        impl<'de> serde::de::Visitor<'de> for Objekt {
+            type Value = Aussehen;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("ein Objekt mit Symbol und Farbe")
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                map: M,
+            ) -> Result<Self::Value, M::Error> {
+                let Roh { symbol, farbe } =
+                    Roh::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                Ok(Aussehen { symbol, farbe })
+            }
+        }
+        de.deserialize_map(Objekt)
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -72,6 +106,9 @@ where
         ) -> Result<Self::Value, M::Error> {
             let mut projekte = BTreeMap::new();
             while let Some((id, aussehen)) = map.next_entry()? {
+                if projekte.len() == MAX_PROJEKTE {
+                    return Err(serde::de::Error::custom("Zu viele Projekte"));
+                }
                 if projekte.insert(id, aussehen).is_some() {
                     return Err(serde::de::Error::custom("Doppelte Projektkennung"));
                 }
@@ -147,8 +184,8 @@ fn belegt() -> Fehler {
 }
 
 /// Windows verweigert beim Ersetzen kurz den Zugriff, ebenso ein Virenscanner. Das ist kein
-/// kaputter Inhalt: bis zu einer halben Sekunde erneut versuchen.
-fn bytes_lesen(pfad: &Path) -> std::io::Result<Vec<u8>> {
+/// kaputter Inhalt, darum bis zu `versuche` Mal erneut lesen.
+fn bytes_lesen(pfad: &Path, versuche: u32) -> std::io::Result<Vec<u8>> {
     let lesen = || {
         let mut bytes = Vec::new();
         File::open(pfad)?
@@ -156,7 +193,7 @@ fn bytes_lesen(pfad: &Path) -> std::io::Result<Vec<u8>> {
             .read_to_end(&mut bytes)?;
         Ok(bytes)
     };
-    for _ in 0..25 {
+    for _ in 0..versuche {
         match lesen() {
             Err(e) if zugriff_verweigert(&e) => std::thread::sleep(Duration::from_millis(20)),
             ergebnis => return ergebnis,
@@ -171,8 +208,13 @@ fn zugriff_verweigert(e: &std::io::Error) -> bool {
         || (cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)))
 }
 
-fn lesen_eine(pfad: &Path) -> Res<Option<Werte>> {
-    let bytes = match bytes_lesen(pfad) {
+fn lesen_eine(pfad: &Path, versuche: u32) -> Res<Option<Werte>> {
+    /// Die Fassung zuerst und ohne Blick auf den Rest: eine neuere darf anders aufgebaut sein.
+    #[derive(Deserialize)]
+    struct Kopf {
+        version: u64,
+    }
+    let bytes = match bytes_lesen(pfad, versuche) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(unlesbar()),
@@ -180,17 +222,15 @@ fn lesen_eine(pfad: &Path) -> Res<Option<Werte>> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err(unlesbar());
     }
-    // Serde akzeptiert für Strukturen auch Folgen. Hier sind nur Objekte erlaubt.
-    let json: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| unlesbar())?;
-    if json["version"].as_u64().ok_or_else(unlesbar)? != VERSION {
+    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return Err(unlesbar());
+    }
+    let kopf: Kopf = serde_json::from_slice(&bytes).map_err(|_| unlesbar())?;
+    if kopf.version != VERSION {
         return Err(Fehler::neu(
             "projekte.aussehen.version",
             "Diese Version der Datei mit Symbolen und Farben wird nicht unterstützt.",
         ));
-    }
-    let projekte = json["projekte"].as_object().ok_or_else(unlesbar)?;
-    if !projekte.values().all(serde_json::Value::is_object) {
-        return Err(unlesbar());
     }
     let werte: Werte = serde_json::from_slice(&bytes).map_err(|_| unlesbar())?;
     if werte
@@ -203,11 +243,11 @@ fn lesen_eine(pfad: &Path) -> Res<Option<Werte>> {
     Ok(Some(werte))
 }
 
-fn laden(pfad: &Path) -> Res<Werte> {
-    if let Some(werte) = lesen_eine(pfad)? {
+fn laden(pfad: &Path, versuche: u32) -> Res<Werte> {
+    if let Some(werte) = lesen_eine(pfad, versuche)? {
         return Ok(werte);
     }
-    Ok(lesen_eine(&pfad.with_extension("json.bak"))?.unwrap_or_default())
+    Ok(lesen_eine(&pfad.with_extension("json.bak"), versuche)?.unwrap_or_default())
 }
 
 fn vorbereiten(ziel: &Path, bytes: &[u8]) -> std::io::Result<tempfile::NamedTempFile> {
@@ -261,9 +301,9 @@ impl Gesperrt {
                 Err(_) => return Err(schreiben()),
             }
         }
-        let haupt = lesen_eine(&datei)?;
+        let haupt = lesen_eine(&datei, VERSUCHE)?;
         // Auch eine beschädigte oder neuere Sicherung vor Überschreiben schützen.
-        let kopie = lesen_eine(&datei.with_extension("json.bak"))?;
+        let kopie = lesen_eine(&datei.with_extension("json.bak"), VERSUCHE)?;
         let hauptdatei = haupt.is_some();
         let werte = haupt.or_else(|| kopie.clone()).unwrap_or_default();
         Ok(Self {
@@ -276,6 +316,9 @@ impl Gesperrt {
     }
 
     fn haupt_speichern(&self) -> Res<Vec<u8>> {
+        if self.werte.projekte.len() > MAX_PROJEKTE {
+            return Err(schreiben());
+        }
         let bytes = serde_json::to_vec(&self.werte).map_err(|_| schreiben())?;
         if bytes.len() as u64 > MAX_BYTES {
             return Err(schreiben());
@@ -324,13 +367,11 @@ impl Speicher {
         })
     }
 
-    pub(super) fn ordner(&self) -> &Path {
-        self.datei.parent().unwrap_or_else(|| Path::new("."))
-    }
-
+    /// Für Listen: wartet nie auf eine gesperrte Datei. Der Abgleich über `lesen_alle` holt die
+    /// Werte nach.
     pub(crate) async fn lesen(&self) -> Werte {
         let datei = self.datei.clone();
-        let ergebnis = tokio::task::spawn_blocking(move || laden(&datei))
+        let ergebnis = tokio::task::spawn_blocking(move || laden(&datei, 0))
             .await
             .map_err(|_| unlesbar())
             .and_then(|wert| wert);
@@ -344,7 +385,7 @@ impl Speicher {
     /// meldet das einen Fehler, statt eine unlesbare Datei wie „keine Wahl“ aussehen zu lassen.
     pub(crate) async fn lesen_alle(&self) -> Res<BTreeMap<String, Aussehen>> {
         let datei = self.datei.clone();
-        let werte = tokio::task::spawn_blocking(move || laden(&datei))
+        let werte = tokio::task::spawn_blocking(move || laden(&datei, VERSUCHE))
             .await
             .map_err(|_| unlesbar())??;
         Ok(werte.projekte)

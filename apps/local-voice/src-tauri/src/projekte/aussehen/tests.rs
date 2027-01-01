@@ -203,7 +203,7 @@ async fn abnahme_6_archiv_loeschung_und_pflege() {
     d.loeschen(&geloescht).await.unwrap();
     let kopie = s.datei.with_extension("json.bak");
     for pfad in [&s.datei, &kopie] {
-        let werte = lesen_eine(pfad).unwrap().unwrap();
+        let werte = lesen_eine(pfad, 0).unwrap().unwrap();
         assert!(!werte.projekte.contains_key(&geloescht));
         assert!(werte.projekte.contains_key(&abbruch));
     }
@@ -213,7 +213,7 @@ async fn abnahme_6_archiv_loeschung_und_pflege() {
         .unwrap();
     s.pflegen(&d.principal).await.unwrap();
     for pfad in [&s.datei, &kopie] {
-        let werte = lesen_eine(pfad).unwrap().unwrap();
+        let werte = lesen_eine(pfad, 0).unwrap().unwrap();
         assert_eq!(werte.projekte.len(), 1);
         assert_eq!(werte.projekte[&archiv].symbol.as_deref(), Some("stern"));
     }
@@ -362,4 +362,64 @@ async fn kurz_gesperrte_datei_wird_erneut_gelesen() {
     );
     drop(griff);
     assert_eq!(s.lesen_alle().await.unwrap().len(), 1);
+}
+
+#[test]
+fn inhalt_baut_keinen_beliebigen_baum_auf() {
+    let dir = tempfile::tempdir().unwrap();
+    let datei = dir.path().join(DATEI);
+    let code = |roh: String| {
+        fs::write(&datei, roh).unwrap();
+        lesen_eine(&datei, 0).unwrap_err().code
+    };
+    // Viele tief verschachtelte Objekte unter der Dateigrenze.
+    let tief = format!("{}0{}", r#"{"":"#.repeat(80), "}".repeat(80));
+    let falle = vec![tief; 4000].join(",");
+    assert!((falle.len() as u64) < MAX_BYTES);
+    for roh in [
+        format!(r#"{{"version":1,"projekte":{{"a":[{falle}]}}}}"#),
+        format!(r#"{{"version":1,"projekte":[{falle}]}}"#),
+        format!(r#"{{"version":1,"projekte":{{}},"mehr":[{falle}]}}"#),
+        r#"[1,{}]"#.to_owned(),
+        r#"{"version":1,"projekte":{"a":["stern",null]}}"#.to_owned(),
+        r#"{"version":1,"version":2,"projekte":{}}"#.to_owned(),
+    ] {
+        assert_eq!(code(roh), "projekte.aussehen.unlesbar");
+    }
+    // Eine neuere Fassung bleibt als solche erkennbar, gleich wie sie aufgebaut ist.
+    assert_eq!(
+        code(format!(r#"{{"mehr":[{falle}],"version":2}}"#)),
+        "projekte.aussehen.version"
+    );
+}
+
+#[test]
+fn hoechstzahl_passt_in_die_dateigrenze() {
+    let dir = tempfile::tempdir().unwrap();
+    let datei = dir.path().join(DATEI);
+    let lang = Some("a".repeat(32));
+    let eintrag = |i: usize| {
+        (
+            format!("prj_{i:026}"),
+            Aussehen {
+                symbol: lang.clone(),
+                farbe: lang.clone(),
+            },
+        )
+    };
+    let mut stand = Gesperrt::oeffnen(datei.clone(), Duration::ZERO).unwrap();
+    stand.werte.projekte = (0..MAX_PROJEKTE).map(eintrag).collect();
+    stand.haupt_speichern().unwrap();
+    assert_eq!(
+        lesen_eine(&datei, 0).unwrap().unwrap().projekte.len(),
+        MAX_PROJEKTE
+    );
+    let vorher = fs::read(&datei).unwrap();
+    let (id, a) = eintrag(MAX_PROJEKTE);
+    stand.werte.projekte.insert(id, a);
+    assert_eq!(
+        stand.haupt_speichern().unwrap_err().code,
+        "projekte.aussehen.schreiben"
+    );
+    assert_eq!(fs::read(&datei).unwrap(), vorher);
 }

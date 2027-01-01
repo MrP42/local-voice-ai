@@ -2892,7 +2892,7 @@ fn dienst_aenderungen_widerrufen_laufende_projektlaeufe() {
         "ordner_loesen",
         "datei_entfernen",
         "kontext_schalten_mit_stand",
-        "loeschen",
+        "loeschen_gesperrt",
         "abgleich_ohne_sperre",
         "sync_ohne_sperre",
         "verweis_entfernen",
@@ -2902,6 +2902,7 @@ fn dienst_aenderungen_widerrufen_laufende_projektlaeufe() {
             "{name} ruft widerrufen nicht"
         );
     }
+    assert!(rumpf(&q, "loeschen").contains("self.loeschen_gesperrt("));
     for name in ["buch_entfernen", "besprechung_entfernen", "seite_entfernen"] {
         assert!(
             rumpf(&q, name).contains("self.verweis_entfernen("),

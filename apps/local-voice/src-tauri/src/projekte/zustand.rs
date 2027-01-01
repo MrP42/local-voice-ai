@@ -206,11 +206,13 @@ impl ProjekteZustand {
             .try_state::<Arc<MeetingStore>>()
             .map(|s| s.inner().clone())
             .ok_or_else(|| "Der Besprechungsspeicher ist nicht verfügbar.".to_string())?;
-        let verzeichnis = self.verzeichnis().await.map_err(|e| e.message)?.clone();
-        let ordner = verzeichnis.ordner().to_owned();
+        let ordner = crate::portable::app_data_dir(&self.app)
+            .map_err(|e| e.to_string())?
+            .join("projekte");
         let dokumentenablage = crate::portable::app_data_dir(&self.app)
             .map_err(|e| e.to_string())?
             .join("ablage");
+        std::fs::create_dir_all(&ordner).map_err(|e| e.to_string())?;
         let app = self.app.clone();
         let app_seiten = self.app.clone();
         let app_texte = self.app.clone();
@@ -244,6 +246,7 @@ impl ProjekteZustand {
         let rstore = RechercheStore::open(ordner.join("recherche.db"))
             .await
             .map_err(|e| e.message)?;
+        let verzeichnis = self.verzeichnis().await.map_err(|e| e.message)?.clone();
         let projekte = ProjektDienst::mit_verzeichnis(
             verzeichnis,
             quellen,
