@@ -31,6 +31,7 @@
 //!   gilt fuer seine Recherche-Dokumente.
 
 pub mod audit;
+pub(crate) mod aussehen;
 pub mod befehle;
 pub mod dateien;
 pub mod dienst;

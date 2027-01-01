@@ -161,6 +161,8 @@ fn kontext_von(texte: &[(&str, Klasse, &str)], ablage: &[String], stand: &str) -
 
 pub(crate) fn suite_projekt(klasse: &str) -> SuiteProjekt {
     SuiteProjekt {
+        symbol: None,
+        farbe: None,
         projektordner: true,
         id: P.into(),
         title: "Test".into(),

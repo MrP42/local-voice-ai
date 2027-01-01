@@ -33,7 +33,45 @@ pub async fn projekte_liste(z: State<'_, ProjekteZustand>) -> Antwort<Vec<SuiteP
     if let Err(e) = d.projekte.gemeinsam_angleichen().await {
         log::warn!("Projekte angleichen gescheitert: {}", e.code);
     }
-    Ok(d.projekte.projekte().await?)
+    let mut liste = d.projekte.projekte().await?;
+    d.projekte.aussehen.lesen().await.projekte(&mut liste);
+    Ok(liste)
+}
+
+/// Alle gespeicherten Symbole und Farben auf einmal, für den Abgleich nach Anmeldung und Fokus (lva#1418).
+#[tauri::command]
+#[specta::specta]
+pub async fn projekte_aussehen_lesen(
+    z: State<'_, ProjekteZustand>,
+) -> Antwort<std::collections::BTreeMap<String, super::aussehen::Aussehen>> {
+    Ok(z.verzeichnis().await?.lesen_alle().await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn projekt_aussehen_setzen(
+    app: AppHandle,
+    z: State<'_, ProjekteZustand>,
+    id: String,
+    symbol: Option<String>,
+    farbe: Option<String>,
+) -> Antwort<()> {
+    use tauri::Emitter;
+    let speicher = z.verzeichnis().await?;
+    speicher
+        .setzen(
+            &super::lokaler_principal(),
+            id,
+            symbol,
+            farbe,
+            move |werte| {
+                if app.emit("projekt-aussehen-geaendert", werte).is_err() {
+                    log::warn!("Projektaussehen konnte nicht an alle Fenster gemeldet werden.");
+                }
+            },
+        )
+        .await?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -45,11 +83,14 @@ pub async fn projekt_anlegen(
     special_category: bool,
 ) -> Antwort<SuiteProjekt> {
     let klasse = klasse_aus_text(&data_class).ok_or("Unbekannte Datenklasse.")?;
-    Ok(z.dienste()
-        .await?
-        .projekte
-        .anlegen(&titel, klasse, special_category)
-        .await?)
+    let d = z.dienste().await?;
+    let mut projekt = d.projekte.anlegen(&titel, klasse, special_category).await?;
+    d.projekte
+        .aussehen
+        .lesen()
+        .await
+        .projekte(std::slice::from_mut(&mut projekt));
+    Ok(projekt)
 }
 
 #[tauri::command]
@@ -59,7 +100,14 @@ pub async fn projekt_web_freigabe(
     id: String,
     an: bool,
 ) -> Antwort<SuiteProjekt> {
-    Ok(z.dienste().await?.projekte.web_freigabe(&id, an).await?)
+    let d = z.dienste().await?;
+    let mut projekt = d.projekte.web_freigabe(&id, an).await?;
+    d.projekte
+        .aussehen
+        .lesen()
+        .await
+        .projekte(std::slice::from_mut(&mut projekt));
+    Ok(projekt)
 }
 
 #[tauri::command]
@@ -374,10 +422,12 @@ pub async fn projekte_der_besprechung(
     let d = z.dienste().await?;
     let ids = d.projekte.projekte_der_besprechung(&meeting_id).await?;
     let alle = d.projekte.projekte().await?;
-    Ok(ids
+    let mut liste: Vec<_> = ids
         .iter()
         .filter_map(|id| alle.iter().find(|p| &p.id == id).cloned())
-        .collect())
+        .collect();
+    d.projekte.aussehen.lesen().await.projekte(&mut liste);
+    Ok(liste)
 }
 
 // ---------------------------------------------------------------- Recherche

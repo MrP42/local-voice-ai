@@ -21,6 +21,7 @@ use crate::managers::meetings::search::index::{
     Folder, FolderCounts, MeetingFilter, MeetingSearchPage,
 };
 use crate::managers::meetings::store::MeetingStore;
+use crate::projekte::zustand::ProjekteZustand;
 
 // ---------------------------------------------------------------------------
 // 1. Logik ohne Tauri
@@ -133,8 +134,11 @@ pub async fn meetings_search(
 #[specta::specta]
 pub async fn meeting_folders_list(
     store: State<'_, Arc<MeetingStore>>,
+    z: State<'_, ProjekteZustand>,
 ) -> Result<Vec<Folder>, String> {
-    store.folders_list().map_err(|e| e.to_string())
+    let mut ordner = store.folders_list().map_err(|e| e.to_string())?;
+    z.aussehen().await.ordner(&mut ordner);
+    Ok(ordner)
 }
 
 /// Legt einen Ordner an (`id` leer) oder benennt ihn um.
@@ -142,11 +146,14 @@ pub async fn meeting_folders_list(
 #[specta::specta]
 pub async fn meeting_folders_save(
     store: State<'_, Arc<MeetingStore>>,
+    z: State<'_, ProjekteZustand>,
     id: Option<String>,
     name: String,
     color: Option<String>,
 ) -> Result<Folder, String> {
-    save_folder(&store, id, &name, color)
+    let mut ordner = save_folder(&store, id, &name, color)?;
+    z.aussehen().await.ordner(std::slice::from_mut(&mut ordner));
+    Ok(ordner)
 }
 
 /// Loescht einen Ordner; die Besprechungen darin bleiben.

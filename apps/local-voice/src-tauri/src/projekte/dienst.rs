@@ -89,11 +89,7 @@ impl From<ProjektFehler> for Fehler {
                 "projekte.archived",
                 "Das Suite-Projekt ist archiviert.".to_string(),
             ),
-            ProjektFehler::SchemaNeuer { .. } => (
-                "projekte.schema",
-                "Das Projektverzeichnis stammt von einer neueren App-Version. Bitte die App aktualisieren (nur lesend)."
-                    .to_string(),
-            ),
+            ProjektFehler::SchemaNeuer { .. } => return schema_neuer(),
             ProjektFehler::Doppelt => (
                 "projekte.duplicate",
                 "Der Eintrag ist dem Projekt bereits zugeordnet.".to_string(),
@@ -108,6 +104,13 @@ impl From<ProjektFehler> for Fehler {
         };
         Fehler { code, message }
     }
+}
+
+pub(super) fn schema_neuer() -> Fehler {
+    Fehler::neu(
+        "projekte.schema",
+        "Das Projektverzeichnis stammt von einer neueren App-Version. Bitte die App aktualisieren (nur lesend).",
+    )
 }
 
 fn clip(s: &str, n: usize) -> String {
@@ -149,6 +152,8 @@ fn art_text(a: Art) -> String {
 #[derive(Debug, Clone, Serialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SuiteProjekt {
+    pub symbol: Option<String>,
+    pub farbe: Option<String>,
     #[serde(rename = "projektordner")]
     pub projektordner: bool,
     pub id: String,
@@ -248,7 +253,8 @@ tokio::task_local! {
 }
 
 pub struct ProjektDienst {
-    pub(super) verz: Projektverzeichnis,
+    pub(super) verz: Arc<Projektverzeichnis>,
+    pub(crate) aussehen: super::aussehen::Speicher,
     pub(super) quellen: Arc<dyn LvaQuellen>,
     pub(super) recherchen: RechercheStore,
     pub(super) principal: Principal,
@@ -270,6 +276,8 @@ pub struct ProjektDienst {
 
 pub(super) fn proj_aus(p: &Projekt, anzahl: u32) -> SuiteProjekt {
     SuiteProjekt {
+        symbol: None,
+        farbe: None,
         projektordner: true,
         id: p.id.clone(),
         title: p.title.clone(),
@@ -318,14 +326,28 @@ fn stand_veraltet() -> Fehler {
 
 impl ProjektDienst {
     /// Oeffnet (und migriert) das Projektverzeichnis. Eine neuere Schemaversion oeffnet nur lesend.
+    #[cfg(test)]
     pub async fn open(
         pfad: impl AsRef<Path>,
         quellen: Arc<dyn LvaQuellen>,
         recherchen: RechercheStore,
         principal: Principal,
     ) -> Res<Self> {
-        Ok(Self {
-            verz: Projektverzeichnis::oeffnen(pfad).await?,
+        let aussehen = super::aussehen::Speicher::oeffnen(pfad.as_ref()).await?;
+        Ok(Self::mit_verzeichnis(
+            aussehen, quellen, recherchen, principal,
+        ))
+    }
+
+    pub(super) fn mit_verzeichnis(
+        aussehen: super::aussehen::Speicher,
+        quellen: Arc<dyn LvaQuellen>,
+        recherchen: RechercheStore,
+        principal: Principal,
+    ) -> Self {
+        Self {
+            verz: aussehen.verzeichnis.clone(),
+            aussehen,
             quellen,
             recherchen,
             principal,
@@ -337,7 +359,7 @@ impl ProjektDienst {
             verz_index: tokio::sync::Mutex::new(None),
             gespraeche: None,
             gespraeche_fehlen: false,
-        })
+        }
     }
 
     #[cfg(test)]
@@ -2150,6 +2172,26 @@ impl ProjektDienst {
         ordner: Option<&str>,
         erwartet: Option<&str>,
     ) -> Res<LoeschErgebnis> {
+        let mut geloescht = false;
+        let ergebnis = self
+            .loeschen_mit_ordner_intern(suite_id, ordner, erwartet, &mut geloescht)
+            .await;
+        // Projektvorgang, Versandschutz und Ablage sind hier wieder frei.
+        if geloescht {
+            if let Err(e) = self.aussehen.entfernen(suite_id).await {
+                log::warn!("Projektaussehen entfernen fehlgeschlagen ({})", e.code);
+            }
+        }
+        ergebnis
+    }
+
+    async fn loeschen_mit_ordner_intern(
+        &self,
+        suite_id: &str,
+        ordner: Option<&str>,
+        erwartet: Option<&str>,
+        geloescht: &mut bool,
+    ) -> Res<LoeschErgebnis> {
         let papierkorb = match ordner {
             None | Some("behalten") => false,
             Some("papierkorb") => true,
@@ -2161,7 +2203,7 @@ impl ProjektDienst {
         };
         if self.dokumentenablage.is_none() {
             let _g = self.schreiben_gesichert().await?;
-            return self.loeschen_intern(suite_id).await;
+            return self.loeschen_intern(suite_id, geloescht).await;
         }
 
         let vorgang = Arc::new(PROJEKTVORGANG.lock().await);
@@ -2180,7 +2222,9 @@ impl ProjektDienst {
             .await?;
 
         // Der Auftrag sperrt den Dateibereich auch zwischen den beiden Sperren.
-        let ergebnis = self.loeschen_bestaetigt(suite_id, revision).await;
+        let ergebnis = self
+            .loeschen_bestaetigt(suite_id, revision, geloescht)
+            .await;
         self.projektarbeit(Some(&vorgang), |a, alle| {
             a.projekt_loeschung_abschliessen_gesperrt(&alle)
                 .map_err(loeschfehler)
@@ -2189,7 +2233,12 @@ impl ProjektDienst {
         ergebnis
     }
 
-    async fn loeschen_bestaetigt(&self, suite_id: &str, revision: i64) -> Res<LoeschErgebnis> {
+    async fn loeschen_bestaetigt(
+        &self,
+        suite_id: &str,
+        revision: i64,
+        geloescht: &mut bool,
+    ) -> Res<LoeschErgebnis> {
         let id = suite_id.to_owned();
         let (_g, ()) = self
             .schreiben_mit_ablage(move |a| {
@@ -2200,10 +2249,10 @@ impl ProjektDienst {
             return Err(stand_veraltet());
         }
         self.gespraechssperren_sichern().await?;
-        self.loeschen_intern(suite_id).await
+        self.loeschen_intern(suite_id, geloescht).await
     }
 
-    async fn loeschen_intern(&self, suite_id: &str) -> Res<LoeschErgebnis> {
+    async fn loeschen_intern(&self, suite_id: &str, geloescht: &mut bool) -> Res<LoeschErgebnis> {
         // Erst die Dokumente, dann das Projekt: scheitert das Loeschen des Projekts, bleibt kein
         // verwaistes Dokument zurueck, das niemand mehr erreicht.
         let recherchen_geloescht = self
@@ -2214,6 +2263,7 @@ impl ProjektDienst {
             .verz
             .projekt_loeschen(&self.principal, suite_id)
             .await?;
+        *geloescht = true;
         self.widerrufen(suite_id);
         if let Some(ablage) = &self.ablage {
             // Antwortregister des Tors: Merkmale dieses Projekts entfernen (Aufräumen; scheitert es,
