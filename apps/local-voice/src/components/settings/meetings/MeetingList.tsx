@@ -42,6 +42,7 @@ import { JobBar } from "./JobProgress";
 import { deleteErrorText, translateMeetingError } from "./meetingErrors";
 import { useMeetingProgress } from "@/hooks/useMeetingJobs";
 import { useImportQueue } from "@/hooks/useImportQueue";
+import { useOrdnerListe } from "@/hooks/useOrdnerListe";
 import { heldForRecording, queuePlace } from "@/lib/meetingQueue";
 import { QueueChip } from "./QueueStatus";
 import { isSettledStatus } from "./MeetingHeader";
@@ -163,6 +164,8 @@ interface MeetingListProps {
   overviewEl: HTMLElement;
   /** Übersicht zeigen; `leisteOffen` lässt die Projektleiste offen (Auswählen). */
   onOverview: (optionen?: { leisteOffen?: boolean }) => void;
+  /** Rechts steht gerade die Uebersicht (keine Besprechung, kein Projektblatt). */
+  uebersichtOffen?: boolean;
   onAskAll: () => void;
   /** Schmales Fenster: die Leiste ist ein Fach über der Übersicht. */
   schmal?: boolean;
@@ -197,6 +200,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
   commandSearch,
   overviewEl,
   onOverview,
+  uebersichtOffen = false,
   onAskAll,
   schmal = false,
   onOverviewPrepSlot,
@@ -262,7 +266,11 @@ export const MeetingList: React.FC<MeetingListProps> = ({
 
   // Projekte: Auswahl, Aufklappen, Anlegen, Umbenennen, Menue, Loeschen.
   const { folders, counts, selection } = projects;
-  const [listOpen, setListOpen] = useState(true);
+  const {
+    offen: listOpen,
+    setOffen: setListOpen,
+    umschalten: toggleList,
+  } = useOrdnerListe("gespraeche");
   const [creating, setCreating] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [projectMenu, setProjectMenu] = useState<{
@@ -279,10 +287,13 @@ export const MeetingList: React.FC<MeetingListProps> = ({
   } | null>(null);
 
   // Wechselt die Auswahl (auch von aussen: Projekt geloescht, Leiste), steht
-  // die Liste der neuen Zeile offen.
+  // die Liste der neuen Zeile offen. Beim ersten Aufbau gilt der gemerkte Stand.
+  const lastSelection = useRef(selection);
   useEffect(() => {
+    if (lastSelection.current === selection) return;
+    lastSelection.current = selection;
     setListOpen(true);
-  }, [selection]);
+  }, [selection, setListOpen]);
 
   const folderId =
     selection === ALL_PROJECTS || selection === NO_PROJECT ? null : selection;
@@ -593,7 +604,36 @@ export const MeetingList: React.FC<MeetingListProps> = ({
     });
   };
 
+  // Pfeil einer Zeile: auf und zu, die Arbeitsflaeche bleibt, wie sie ist.
+  const toggleRow = (id: string) => {
+    if (id === selection) {
+      toggleList();
+      return;
+    }
+    projects.select(id);
+    setListOpen(true);
+  };
+
+  // Die Auswahl fuer ein gemeinsames Protokoll gilt nur im gewaehlten Projekt.
+  // Der Pfeil eines anderen Ordners wuerde sie nebenbei verwerfen; der Klick auf
+  // den Namen wechselt weiterhin bewusst.
+  const pfeilSperre = (id: string) =>
+    pmMode && id !== selection
+      ? t("meetings.projectMinutes.bar.folderLocked")
+      : undefined;
+
   const activate = (id: string) => {
+    // Zweiter Klick auf das gewaehlte Projekt: Steht seine Uebersicht schon da,
+    // klappt er die Liste um; sonst fuehrt er erst dorthin.
+    if (
+      id === selection &&
+      id !== ALL_PROJECTS &&
+      uebersichtOffen &&
+      !schmal
+    ) {
+      toggleList();
+      return;
+    }
     projects.select(id);
     setListOpen(true);
     onOverview();
@@ -1209,6 +1249,8 @@ export const MeetingList: React.FC<MeetingListProps> = ({
                   dropActive={dragging && dropId === folder.id}
                   editing={renamingId === folder.id}
                   onActivate={() => activate(folder.id)}
+                  onToggle={() => toggleRow(folder.id)}
+                  toggleGesperrt={pfeilSperre(folder.id)}
                   onRenameStart={() => {
                     setCreating(false);
                     setRenamingId(folder.id);
@@ -1282,6 +1324,8 @@ export const MeetingList: React.FC<MeetingListProps> = ({
               dropTarget
               dropActive={dragging && dropId === NO_PROJECT}
               onActivate={() => activate(NO_PROJECT)}
+              onToggle={() => toggleRow(NO_PROJECT)}
+              toggleGesperrt={pfeilSperre(NO_PROJECT)}
               onContextMenu={
                 onNewMeeting
                   ? (x, y) => setPlainMenu({ x, y, id: NO_PROJECT })
