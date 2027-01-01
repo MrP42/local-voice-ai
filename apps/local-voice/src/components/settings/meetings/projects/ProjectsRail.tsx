@@ -2,7 +2,12 @@ import React, { useId } from "react";
 import { useTranslation } from "react-i18next";
 import { FolderMinus, Folders } from "lucide-react";
 import type { Folder } from "@/bindings";
-import { aussehenVon, projektFarbe, useAussehen } from "@/lib/projektAussehen";
+import {
+  aussehenVon,
+  ordnerRueckfall,
+  projektFarbe,
+  useAussehen,
+} from "@/lib/projektAussehen";
 import { ProjektSymbol, eigenesSymbol } from "../../../projekte/ProjektSymbol";
 import { TooltipTrigger } from "../../../ui/TooltipTrigger";
 import { ALL_PROJECTS, NO_PROJECT, abbreviation } from "./projectModel";
@@ -65,12 +70,16 @@ const RailBild: React.FC<{ folder: Folder }> = ({ folder }) => {
   const kuerzel = abbreviation(folder.name);
   if (kuerzel && !eigenesSymbol(symbol))
     return (
-      <span style={{ color: projektFarbe(id, farbe, folder.color) }}>
+      <span style={{ color: projektFarbe(id, farbe, ordnerRueckfall(folder)) }}>
         {kuerzel}
       </span>
     );
   return (
-    <ProjektSymbol id={id} aussehen={geladen} farbeRueckfall={folder.color} />
+    <ProjektSymbol
+      id={id}
+      aussehen={geladen}
+      farbeRueckfall={ordnerRueckfall(folder)}
+    />
   );
 };
 

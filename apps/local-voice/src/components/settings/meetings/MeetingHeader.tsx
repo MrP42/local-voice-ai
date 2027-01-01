@@ -9,7 +9,7 @@ import {
 } from "@/lib/meetingJobs";
 import { formatMeetingDate } from "@/lib/meetingDate";
 import type { QueuePlace } from "@/lib/meetingQueue";
-import { aussehenVon } from "@/lib/projektAussehen";
+import { aussehenVon, ordnerRueckfall } from "@/lib/projektAussehen";
 import { ProjektSymbol } from "../../projekte/ProjektSymbol";
 import { Input } from "../../ui/Input";
 import { TabList, type TabListItem } from "../../ui/TabList";
@@ -456,7 +456,7 @@ export const MeetingHeader: React.FC<MeetingHeaderProps> = ({
                 <ProjektSymbol
                   id={projectFolder.projekt_id || projectFolder.id}
                   aussehen={aussehenVon(projectFolder)}
-                  farbeRueckfall={projectFolder.color}
+                  farbeRueckfall={ordnerRueckfall(projectFolder)}
                   size={MARK_ICON}
                 />
               )}

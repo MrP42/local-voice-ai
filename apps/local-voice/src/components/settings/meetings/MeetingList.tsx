@@ -54,7 +54,11 @@ import type { BriefInfo } from "@/bindings";
 import { ProjectRow } from "./projects/ProjectRow";
 import { ProjectFilter, activeFilterCount } from "./projects/ProjectFilter";
 import { NextUp } from "./projects/NextUp";
-import { aussehenVon, bearbeiteAussehen } from "@/lib/projektAussehen";
+import {
+  aussehenVon,
+  bearbeiteAussehen,
+  ordnerRueckfall,
+} from "@/lib/projektAussehen";
 import { groupByDay, relativeDay } from "./projects/overviewModel";
 import type { ProjectsApi } from "./projects/useProjects";
 import type { useMeetingDrag } from "./projects/useMeetingDrag";
@@ -1283,7 +1287,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
                   count={folder.meeting_count}
                   projektId={folder.projekt_id}
                   aussehen={aussehenVon(folder)}
-                  color={folder.color}
+                  color={ordnerRueckfall(folder)}
                   selected={selection === folder.id}
                   open={listOpen}
                   dropTarget

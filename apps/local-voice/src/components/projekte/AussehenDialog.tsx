@@ -1,13 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { listen } from "@tauri-apps/api/event";
 import { Check, CircleHelp, Folder } from "lucide-react";
 import { toast } from "sonner";
 import { fehlerText } from "@/lib/projekte";
 import {
-  AUSSEHEN_EREIGNIS,
   PROJEKT_FARBEN,
   bekannteFarbe,
+  hoereAufAussehen,
+  nachlesen,
   projektFarbe,
   speichereAussehen,
   useAussehenStand,
@@ -18,6 +18,9 @@ import { Dialog } from "../ui/Dialog";
 import { PROJEKT_SYMBOLE, eigenesSymbol } from "./ProjektSymbol";
 
 const KEIN_ZIEL = { id: "", title: "", symbol: null, farbe: null };
+
+/** Kennung für „keine Wahl“; gespeicherte Schlüssel enthalten nie `:`. */
+const STANDARD = ":standard";
 
 /** Gespeichert, nur die Sicherungskopie fehlt: Hinweis statt Fehler. */
 const NUR_SICHERUNG = /^projekte\.aussehen\.sicherung\b/;
@@ -71,7 +74,7 @@ const Gruppe: React.FC<{
         onKeyDown={onKeyDown}
         className={`grid gap-1 ${
           namenZeigen
-            ? "grid-cols-[repeat(auto-fill,minmax(80px,1fr))]"
+            ? "grid-cols-[repeat(auto-fill,minmax(88px,1fr))]"
             : "grid-cols-[repeat(auto-fill,minmax(44px,1fr))]"
         }`}
       >
@@ -79,13 +82,13 @@ const Gruppe: React.FC<{
           const gewaehlt = i === aktiv;
           return (
             <button
-              key={w ?? "standard"}
+              key={w ?? STANDARD}
               type="button"
               role="radio"
               aria-checked={gewaehlt}
               aria-label={name(w)}
               title={name(w)}
-              data-wert={w ?? "standard"}
+              data-wert={w ?? STANDARD}
               tabIndex={gewaehlt ? 0 : -1}
               onClick={() => onWahl(w)}
               className={`${namenZeigen ? "flex w-full flex-col items-center gap-0.5 px-0.5 py-1" : "grid h-[44px] w-[44px] place-items-center"} cursor-pointer rounded-lg border-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-logo-primary ${
@@ -96,7 +99,9 @@ const Gruppe: React.FC<{
             >
               {bild(w, gewaehlt)}
               {namenZeigen && (
-                <span className="max-w-full truncate text-xs">{name(w)}</span>
+                <span className="max-w-full text-center text-xs break-words hyphens-auto">
+                  {name(w)}
+                </span>
               )}
             </button>
           );
@@ -124,13 +129,7 @@ export const AussehenDialog: React.FC = () => {
   const [fehler, setFehler] = useState<string | null>(null);
   const [laeuft, setLaeuft] = useState(false);
 
-  useEffect(() => {
-    const ab = listen<Aussehen & { id: string }>(AUSSEHEN_EREIGNIS, (e) => {
-      const { id, symbol, farbe } = e.payload;
-      useAussehenStand.getState().setzen(id, { symbol, farbe });
-    });
-    return () => void ab.then((f) => f()).catch(() => undefined);
-  }, []);
+  useEffect(() => hoereAufAussehen(), []);
 
   useEffect(() => {
     if (!offenesZiel) return;
@@ -152,8 +151,10 @@ export const AussehenDialog: React.FC = () => {
       }
       toast.warning(fehlerText(x, t));
     }
-    // Den neuen Stand bringt das Ereignis des Kerns (oben), nicht diese Antwort:
-    // ein anderes Fenster kann inzwischen schon wieder gespeichert haben.
+    // Den neuen Stand bringt das Ereignis des Kerns, nicht diese Antwort: ein
+    // anderes Fenster kann inzwischen schon wieder gespeichert haben. Falls das
+    // Ereignis verloren ging, holt ihn das Nachlesen.
+    nachlesen(ziel.id);
     setLaeuft(false);
     schliessen();
   };

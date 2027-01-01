@@ -46,12 +46,25 @@ async function oeffnen(
     w.__aussehenAufrufe = [];
     w.__projektListen = 0;
     const innen = w.__TAURI_INTERNALS__.invoke;
+    w.__aussehenGelesen = [];
+    // „listeAlt“: Listen tragen einen veralteten Stand, das Ereignis ging verloren.
+    const alt = sessionStorage.getItem("listeAlt");
     const dazu = (p: any, id: string | null) => ({
       ...p,
+      ...(alt && { symbol: null, farbe: null }),
+      ...(!alt && merkmale(id)),
+    });
+    const merkmale = (id: string | null) => ({
       symbol: w.__aussehen[id ?? ""]?.symbol ?? null,
       farbe: w.__aussehen[id ?? ""]?.farbe ?? null,
     });
     w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
+      if (cmd === "projekt_aussehen_lesen") {
+        w.__aussehenGelesen.push(args.id);
+        const stand = merkmale(args.id);
+        await w.__aussehenLesenWartet;
+        return stand;
+      }
       if (cmd === "projekt_aussehen_setzen") {
         w.__aussehenAufrufe.push(args);
         const f = w.__aussehenFehler;
@@ -59,10 +72,14 @@ async function oeffnen(
         w.__aussehen[args.id] = { symbol: args.symbol, farbe: args.farbe };
         sessionStorage.setItem("aussehen", JSON.stringify(w.__aussehen));
         // Wie der Kern: erst das Ereignis, dann die Antwort (auch bei Teilerfolg).
-        w.__emit("projekt-aussehen-geaendert", { ...args });
+        if (!w.__aussehenStumm)
+          w.__emit("projekt-aussehen-geaendert", { ...args });
         // Fremdes Speichern, das vor unserer Antwort eintrifft.
         const danach = w.__aussehenDanach;
-        if (danach) w.__emit("projekt-aussehen-geaendert", danach);
+        if (danach) {
+          w.__aussehen[danach.id] = danach;
+          w.__emit("projekt-aussehen-geaendert", danach);
+        }
         if (f) throw f;
         return null;
       }
@@ -183,7 +200,7 @@ test("Aus dem Menü jedes Moduls erreichbar; Standard setzt zurück", async ({
   const ordner = page.locator('[data-folder="projekt:sp1"]');
   await ordner.click({ button: "right" });
   await punkt.click();
-  await waehle(page, "aussehen-symbole", "standard");
+  await waehle(page, "aussehen-symbole", ":standard");
   await page.getByTestId("aussehen-speichern").click();
   await expect(ordner.getByTestId("project-color")).toHaveClass(
     /lucide-folder/,
@@ -270,13 +287,94 @@ test("Zwei Fenster: die eigene Antwort überschreibt keinen neueren Stand", asyn
   }
 });
 
+test("Verlorenes Ereignis nach dem Speichern wird nachgelesen, ein neueres hat Vorrang", async ({
+  page,
+}) => {
+  await oeffnen(page);
+  await raumOeffnen(page, "Privat");
+  const knopf = page.getByTestId("projekt-raum-aussehen");
+  const symbol = knopf.getByTestId("project-color");
+  const gelesen = () =>
+    page.evaluate(
+      () =>
+        (window as any).__aussehenGelesen.filter((id: string) => id === "sp3")
+          .length,
+    );
+  await expect.poll(gelesen).toBe(1);
+  await page.evaluate(() => void ((window as any).__aussehenStumm = true));
+  await knopf.click();
+  await waehle(page, "aussehen-symbole", "stern");
+  await page.getByTestId("aussehen-speichern").click();
+  await expect(symbol).toHaveClass(/lucide-star/);
+
+  // Ein Ereignis während des Lesens gilt vor dem gelesenen Stand.
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__aussehenLesenWartet = new Promise((f) => (w.__lesenFertig = f));
+  });
+  const vorher = await gelesen();
+  await knopf.click();
+  await waehle(page, "aussehen-symbole", "rakete");
+  await page.getByTestId("aussehen-speichern").click();
+  await expect.poll(gelesen).toBe(vorher + 1);
+  await page.evaluate(async () => {
+    const w = window as any;
+    w.__emit("projekt-aussehen-geaendert", {
+      id: "sp3",
+      symbol: "haus",
+      farbe: null,
+    });
+    w.__lesenFertig();
+    await new Promise((f) => setTimeout(f, 50));
+  });
+  await expect(symbol).toHaveClass(/lucide-house/);
+});
+
+test("Änderung vor dem Anmelden auf Ereignisse erscheint trotzdem", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    sessionStorage.setItem("listeAlt", "1");
+    sessionStorage.setItem(
+      "aussehen",
+      JSON.stringify({ sp3: { symbol: "stern", farbe: "rot" } }),
+    );
+  });
+  await oeffnen(page);
+  await chatSeitenleiste(page);
+  const symbol = startZeile(page, "sp3").getByTestId("project-color");
+  await expect(symbol).toHaveClass(/lucide-star/);
+  await expect(symbol).toHaveCSS("color", await farbeVon(page, "rot"));
+});
+
+test("Eine neu geladene Liste deckt ein verlorenes Ereignis auf", async ({
+  page,
+}) => {
+  await oeffnen(page);
+  await chatSeitenleiste(page);
+  const symbol = startZeile(page, "sp3").getByTestId("project-color");
+  await expect(symbol).toHaveClass(/lucide-folder/);
+  // „Haus“ kommt an, die Rückkehr zum Standard geht verloren.
+  await page.evaluate(() =>
+    (window as any).__emit("projekt-aussehen-geaendert", {
+      id: "sp3",
+      symbol: "haus",
+      farbe: null,
+    }),
+  );
+  await expect(symbol).toHaveClass(/lucide-house/);
+  await gehe(page, "Gespräche");
+  await gehe(page, "Start");
+  await expect(symbol).toHaveClass(/lucide-folder/);
+});
+
 test("Unbekannte Schlüssel bleiben beim Speichern erhalten und lassen sich zurücksetzen", async ({
   page,
 }) => {
   await page.addInitScript(() =>
     sessionStorage.setItem(
       "aussehen",
-      JSON.stringify({ sp3: { symbol: "raumstation", farbe: "neon" } }),
+      JSON.stringify({ sp3: { symbol: "standard", farbe: "neon" } }),
     ),
   );
   await oeffnen(page);
@@ -293,11 +391,11 @@ test("Unbekannte Schlüssel bleiben beim Speichern erhalten und lassen sich zur�
   await expect(dialog(page)).toHaveCount(0);
   expect(await letzter()).toEqual({
     id: "sp3",
-    symbol: "raumstation",
+    symbol: "standard",
     farbe: "rot",
   });
   await page.getByTestId("projekt-raum-aussehen").click();
-  await waehle(page, "aussehen-symbole", "standard");
+  await waehle(page, "aussehen-symbole", ":standard");
   await page.getByTestId("aussehen-speichern").click();
   await expect(dialog(page)).toHaveCount(0);
   expect(await letzter()).toEqual({ id: "sp3", symbol: null, farbe: "rot" });

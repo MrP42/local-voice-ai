@@ -1,5 +1,7 @@
+import { useEffect } from "react";
 import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type { SuiteProjekt } from "../bindings";
 
 /**
@@ -54,11 +56,27 @@ export function projektFarbe(
   return rueckfall || farbWert(autoFarbe(id));
 }
 
-/** Felder, die der Kern an Projekten und Ordnern mitliefert (lva#1418). */
+const OHNE_WAHL: Aussehen = { symbol: null, farbe: null };
+const GELADEN = new WeakMap<object, Aussehen>();
+
+/**
+ * Felder, die der Kern an Projekten und Ordnern mitliefert (lva#1418). Je
+ * geladenem Objekt immer dasselbe Ergebnis: daran erkennt `useAussehen`, dass
+ * eine Liste neu geladen wurde.
+ */
 export const aussehenVon = (p: object | null | undefined): Aussehen => {
-  const { symbol, farbe } = (p ?? {}) as Partial<Aussehen>;
-  return { symbol: symbol ?? null, farbe: farbe ?? null };
+  if (!p) return OHNE_WAHL;
+  let a = GELADEN.get(p);
+  if (!a) {
+    const { symbol, farbe } = p as Partial<Aussehen>;
+    a = { symbol: symbol ?? null, farbe: farbe ?? null };
+    GELADEN.set(p, a);
+  }
+  return a;
 };
+
+const gleich = (a: Aussehen | undefined, b: Aussehen) =>
+  a?.symbol === b.symbol && a.farbe === b.farbe;
 
 interface Ziel extends Aussehen {
   id: string;
@@ -67,13 +85,15 @@ interface Ziel extends Aussehen {
 
 interface Stand {
   /**
-   * Seit dem Start geänderte Projekte. Sie gelten vor den geladenen Listen:
+   * Vom Kern bestätigter Stand je Projekt. Er gilt vor den geladenen Listen:
    * nach dem Speichern wird bewusst keine Projektliste neu geladen, das würde
-   * den Versandschutz laufender Chats neu prüfen lassen. Gefüllt wird nur aus
-   * dem Ereignis des Kerns: es kommt in der Reihenfolge des Speicherns an, die
-   * Antwort eines Befehls kann einen neueren Stand überholen.
+   * den Versandschutz laufender Chats neu prüfen lassen. Gefüllt aus dem
+   * Ereignis des Kerns und aus `nachlesen`, nie aus der Antwort des Speicherns:
+   * die kann einen neueren Stand überholen.
    */
   werte: Record<string, Aussehen>;
+  /** Das Fenster hört auf Ereignisse; erst danach lohnt das Nachlesen. */
+  bereit: boolean;
   ziel: Ziel | null;
   setzen: (id: string, a: Aussehen) => void;
   bearbeiten: (p: Pick<SuiteProjekt, "id" | "title">, a: Aussehen) => void;
@@ -82,9 +102,14 @@ interface Stand {
 
 export const useAussehenStand = create<Stand>((set) => ({
   werte: {},
+  bereit: false,
   ziel: null,
   setzen: (id, { symbol, farbe }) =>
-    set((s) => ({ werte: { ...s.werte, [id]: { symbol, farbe } } })),
+    set((s) =>
+      gleich(s.werte[id], { symbol, farbe })
+        ? s
+        : { werte: { ...s.werte, [id]: { symbol, farbe } } },
+    ),
   bearbeiten: (p, a) =>
     set((s) => ({
       ziel: { id: p.id, title: p.title, ...(s.werte[p.id] ?? a) },
@@ -98,9 +123,69 @@ export const bearbeiteAussehen = (
   a: Aussehen = aussehenVon(p),
 ) => useAussehenStand.getState().bearbeiten(p, a);
 
-/** Geltendes Aussehen: seit dem Start geändert, sonst wie geladen. */
-export const useAussehen = (id: string, geladen: Aussehen): Aussehen =>
-  useAussehenStand((s) => s.werte[id]) ?? geladen;
+/** Zähler je Projekt: ein Ereignis oder ein neueres Lesen entwertet ältere. */
+const folge = new Map<string, number>();
+const weiter = (id: string) => {
+  const n = (folge.get(id) ?? 0) + 1;
+  folge.set(id, n);
+  return n;
+};
+const vorgemerkt = new Set<string>();
+
+/**
+ * Aktuellen Stand eines Projekts gezielt beim Kern lesen. Nötig, weil
+ * Ereignisse verloren gehen können. Trifft währenddessen ein Ereignis ein,
+ * gilt das Ereignis.
+ */
+export function nachlesen(id: string): void {
+  if (vorgemerkt.has(id)) return;
+  vorgemerkt.add(id);
+  // Mehrere Zeilen desselben Projekts fragen im selben Zug nur einmal.
+  queueMicrotask(async () => {
+    vorgemerkt.delete(id);
+    const n = weiter(id);
+    try {
+      const a = await invoke<Aussehen | null>("projekt_aussehen_lesen", { id });
+      if (a && folge.get(id) === n)
+        useAussehenStand.getState().setzen(id, aussehenVon(a));
+    } catch {
+      // Projekt inzwischen gelöscht oder Datei gerade nicht lesbar: der
+      // bisherige Stand bleibt stehen.
+    }
+  });
+}
+
+/** Auf Änderungen aus allen Fenstern hören; liefert das Abmelden zurück. */
+export function hoereAufAussehen(): () => void {
+  const ab = listen<Aussehen & { id: string }>(AUSSEHEN_EREIGNIS, (e) => {
+    weiter(e.payload.id);
+    useAussehenStand.getState().setzen(e.payload.id, e.payload);
+  });
+  const bereit = () => useAussehenStand.setState({ bereit: true });
+  ab.then(bereit, bereit);
+  return () => void ab.then((f) => f()).catch(() => undefined);
+}
+
+/**
+ * Geltendes Aussehen: bestätigter Stand, sonst wie geladen. Liest nach, wenn
+ * das Projekt noch nicht bestätigt ist oder eine neu geladene Liste etwas
+ * anderes sagt als der bestätigte Stand.
+ */
+export function useAussehen(id: string, geladen: Aussehen): Aussehen {
+  const wert = useAussehenStand((s) => s.werte[id]);
+  const bereit = useAussehenStand((s) => s.bereit);
+  useEffect(() => {
+    if (bereit && !gleich(useAussehenStand.getState().werte[id], geladen))
+      nachlesen(id);
+  }, [bereit, id, geladen]);
+  return wert ?? geladen;
+}
+
+/** Alte Ordnerfarbe nur ohne Projekt, sonst wichen Gespräche und Start ab. */
+export const ordnerRueckfall = (f: {
+  projekt_id?: string | null;
+  color?: string | null;
+}): string | null => (f.projekt_id ? null : (f.color ?? null));
 
 /** Speichern; `null` setzt auf den Standard zurück. Wirft den Fehlertext des Kerns. */
 export const speichereAussehen = (id: string, { symbol, farbe }: Aussehen) =>
