@@ -95,7 +95,7 @@ test("Erneut bleibt bei Frage A, obwohl B inzwischen die letzte Frage ist", () =
     { role: "user", turnId: "A", text: "Frage A" },
     { role: "user", turnId: "B", text: "Frage B" },
   ];
-  assert.equal(projekt.wiederholungsFrage(h, "c1", lines), "Frage A");
+  assert.equal(projekt.wiederholungsFrage(h, "c1", lines), lines[0]);
   assert.equal(projekt.wiederholungsFrage(h, "c2", lines), null);
   assert.equal(projekt.wiederholungsFrage(h, "c1", lines.slice(1)), null);
 });

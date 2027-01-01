@@ -136,6 +136,8 @@ export interface OrchestrationDeps {
   conversationId?(): string | null | Promise<string | null>;
   /** Schlüssel der letzten Ausgabe in Rust (Tor: „ja“ nach einer Rückfrage, „wiederholen“); sonst `conversationId`. */
   ausgabeKey?(): string | null | Promise<string | null>;
+  /** Der selbst eingegebene Text zur Anfrage `requestId`; `null` mit Anhang. */
+  eingabe?(requestId: string): string | null;
   /** Denktext (Reasoning) eines Modells zur Anfrage `requestId`; nur für die Denk-Anzeige. */
   onDenktext?(requestId: string, text: string): void;
   /** Belegstatus der tatsächlichen Antwort, nicht des Sofort-Sprechers. */
@@ -378,12 +380,18 @@ export const TURN_TIMEOUT_TEXT = "Das Modell antwortet gerade nicht.";
 export const TOOL_TIMEOUT_TEXT =
   "Das Werkzeug hat nicht rechtzeitig geantwortet.";
 
+/** `eingabe`: der selbst eingegebene Text dieses Schritts; Rust prüft, ob er allein gehen darf (lva#1414). */
 function wireMessages(
   messages: ModelMessage[],
-): { role: string; content: string }[] {
-  return messages.map((m) => ({
+  eingabe: string | null = null,
+): { role: string; content: string; selbst?: boolean }[] {
+  const eigene = messages
+    .map((m) => m.role === "user" && m.content === eingabe)
+    .lastIndexOf(true);
+  return messages.map((m, i) => ({
     role: m.role === "tool" ? "user" : m.role,
     content: m.content,
+    ...(i === eigene ? { selbst: true } : {}),
   }));
 }
 
@@ -475,7 +483,10 @@ function makeModel(
       try {
         const text = await invoke<string>("voice_call_turn", {
           requestId: turnId,
-          messages: wireMessages(req.messages),
+          messages: wireMessages(
+            req.messages,
+            deps.eingabe?.(req.requestId) ?? null,
+          ),
           modelId: info.id,
           stufe,
           forFunction,

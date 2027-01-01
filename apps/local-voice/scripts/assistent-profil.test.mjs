@@ -1340,7 +1340,7 @@ test("Engine: ein leerer Anruf, der ohne ein Wort endete, hat kein Gespräch beg
   t.engine.state = "idle";
   assert.equal(t.engine.assistent, lp);
   assert.equal(t.log.stand.at(-1).ausstehend, true);
-  await t.engine.sendText("Hallo");
+  await t.engine.sendText("Hallo", true);
   assert.equal(t.engine.assistent, bn);
   assert.equal(t.log.stand.at(-1).ausstehend, false);
   assert.equal(t.preps.at(-1).assistent.grenze[0], "meetings");
@@ -1373,7 +1373,7 @@ test("Engine: eine wartende Auswahl nach einem leeren Anruf bekommt Name und Uhr
   assert.equal(t.engine.rolleWerte.name, "Anna");
   // Der Anruf endet leer, ein Text beginnt das Gespräch: B gilt mit den Werten von jetzt.
   t.engine.state = "idle";
-  await t.engine.sendText("Hallo");
+  await t.engine.sendText("Hallo", true);
   assert.equal(t.engine.assistent, b);
   const rolle = t.preps.at(-1).assistent.rolle(1200).text;
   assert.match(rolle, /Es ist 17:42 Uhr, du sprichst mit Berta\./);
@@ -1392,7 +1392,7 @@ test("Engine: ohne wartende Auswahl liest ein Gespräch nach einem leeren Anruf 
   t.engine.werteNeu();
   assert.equal(t.engine.rolleWerte.name, "Anna", "im Anruf bleibt es dabei");
   t.engine.state = "idle";
-  await t.engine.sendText("Hallo");
+  await t.engine.sendText("Hallo", true);
   const rolle = t.preps.at(-1).assistent.rolle(1200).text;
   assert.match(rolle, /Es ist 17:42 Uhr, du sprichst mit Berta\./);
   // Ab dem ersten Wort gelten die Werte vom Beginn: eine spätere Änderung wirkt erst im nächsten Gespräch.
@@ -1433,7 +1433,7 @@ test("Engine: jede Stelle, an der ein Assistent gilt, liest Name und Uhrzeit neu
   t.engine.setAssistent(a);
   stand.name = "Clara";
   t.engine.state = "idle";
-  await t.engine.sendText("Hallo");
+  await t.engine.sendText("Hallo", true);
   assert.equal(t.engine.assistent, a);
   assert.equal(gelesen(t).name, "Clara");
   assert.equal(t.log.errors.length, 0);
@@ -1701,7 +1701,7 @@ test("Speicher: der erste Schritt wartet auf das Laden, die Rolle ist von Anfang
     return { side: null, blocked: false, systemPrompt: cfg.systemPrompt };
   };
   tauri.calls = [];
-  const gesendet = store.getState().sendText("Erste Frage");
+  const gesendet = store.getState().sendText("Erste Frage", "selbst");
   await settle(30);
   assert.equal(preps.length, 0, "vor dem Laden geht nichts los");
   offen.resolve({
@@ -1733,7 +1733,7 @@ test("Speicher: hängt das Laden, geht das Gespräch nach der Wartezeit mit „A
     return { side: null, blocked: false, systemPrompt: cfg.systemPrompt };
   };
   const t0 = Date.now();
-  await store.getState().sendText("Frage trotz hängendem Speicher");
+  await store.getState().sendText("Frage trotz hängendem Speicher", "selbst");
   const gewartet = Date.now() - t0;
   assert.ok(
     gewartet >= LADEN_WARTEZEIT_MS - 50 && gewartet < LADEN_WARTEZEIT_MS + 1500,
@@ -1808,7 +1808,7 @@ test("Speicher: ein spät geladener Assistent wechselt die Rolle nie mitten im G
   tauri.calls = [];
   const engine = globalThis.window.__voiceCallEngine;
   // Die Wartezeit läuft ab, das Gespräch beginnt mit „Alles“ …
-  await store.getState().sendText("Erste Frage");
+  await store.getState().sendText("Erste Frage", "selbst");
   assert.equal(preps[0].assistent ?? null, null);
   assert.equal(store.getState().assistentStand.ausstehend, false);
   // … und erst danach kommt das Laden an.
@@ -1829,7 +1829,7 @@ test("Speicher: ein spät geladener Assistent wechselt die Rolle nie mitten im G
   );
   assert.equal(store.getState().assistentStand.ausstehend, true);
   assert.equal(store.getState().assistentStand.gilt, null);
-  await store.getState().sendText("Zweite Frage");
+  await store.getState().sendText("Zweite Frage", "selbst");
   assert.equal(
     preps.at(-1).assistent ?? null,
     null,
@@ -1840,7 +1840,7 @@ test("Speicher: ein spät geladener Assistent wechselt die Rolle nie mitten im G
   await store.getState().newConversation();
   assert.equal(store.getState().assistentStand.ausstehend, false);
   assert.equal(engine.assistent?.profil.id, "vorlage-lernpartner");
-  await store.getState().sendText("Dritte Frage");
+  await store.getState().sendText("Dritte Frage", "selbst");
   assert.match(
     preps.at(-1).assistent.rolle(1200).text,
     /^ROLLE \(vom Nutzer eingestellt, Assistent „Lernpartner“\)/,
@@ -1866,7 +1866,7 @@ test("Speicher: ein nachgeladener, geänderter Text des aktiven Assistenten gilt
     preps.push(cfg);
     return { side: null, blocked: false, systemPrompt: cfg.systemPrompt };
   };
-  await store.getState().sendText("Erste Frage");
+  await store.getState().sendText("Erste Frage", "selbst");
   assert.match(preps.at(-1).assistent.rolle(1200).text, /Alt\./);
   // Die Datei ändert sich (z. B. im Editor) und wird nachgeladen: das Gespräch bleibt bei „Alt.“.
   s.dateien.set(
@@ -1875,12 +1875,12 @@ test("Speicher: ein nachgeladener, geänderter Text des aktiven Assistenten gilt
   );
   await assistenten.getState().laden();
   assert.equal(store.getState().assistentStand.ausstehend, true);
-  await store.getState().sendText("Zweite Frage");
+  await store.getState().sendText("Zweite Frage", "selbst");
   assert.match(preps.at(-1).assistent.rolle(1200).text, /Alt\./);
   assert.doesNotMatch(preps.at(-1).assistent.rolle(1200).text, /Neu\./);
   await store.getState().newConversation();
   assert.equal(store.getState().assistentStand.ausstehend, false);
-  await store.getState().sendText("Dritte Frage");
+  await store.getState().sendText("Dritte Frage", "selbst");
   assert.match(preps.at(-1).assistent.rolle(1200).text, /Neu\./);
   assert.doesNotMatch(preps.at(-1).assistent.rolle(1200).text, /Alt\./);
   await engine.dispose();
@@ -1896,7 +1896,7 @@ for (const fehler of ["read_failed", "unsafe_path"]) {
       preps.push(cfg);
       return { side: null, blocked: false, systemPrompt: cfg.systemPrompt };
     };
-    await store.getState().sendText("Erste Frage");
+    await store.getState().sendText("Erste Frage", "selbst");
     assert.match(
       preps.at(-1).assistent.rolle(1200).text,
       /Besprechung nachbereiten/,
@@ -1917,7 +1917,7 @@ for (const fehler of ["read_failed", "unsafe_path"]) {
       "vorlage-besprechung-nachbereiten",
     );
     // Die Engine gilt, was die Anzeige sagt: Rolle und Begrenzung des laufenden Gesprächs bleiben.
-    await store.getState().sendText("Zweite Frage");
+    await store.getState().sendText("Zweite Frage", "selbst");
     assert.match(
       preps.at(-1).assistent.rolle(1200).text,
       /Besprechung nachbereiten/,
@@ -1929,7 +1929,7 @@ for (const fehler of ["read_failed", "unsafe_path"]) {
     assert.equal(danach.ausstehend, false);
     assert.equal(danach.gilt, null);
     assert.equal(engine.assistent, null);
-    await store.getState().sendText("Dritte Frage");
+    await store.getState().sendText("Dritte Frage", "selbst");
     assert.equal(preps.at(-1).assistent ?? null, null);
     await engine.dispose();
   });
@@ -1937,7 +1937,7 @@ for (const fehler of ["read_failed", "unsafe_path"]) {
 
 test("Speicher: gelingt das Lesen wieder, bevor das nächste Gespräch beginnt, entfällt das Vermerkte (M2)", async () => {
   const { s, engine } = await speicherNeu({ aktiv: "vorlage-lernpartner" });
-  await store.getState().sendText("Erste Frage");
+  await store.getState().sendText("Erste Frage", "selbst");
   s.listeFehler = "read_failed";
   await assistenten.getState().laden();
   assert.equal(store.getState().assistentStand.ausstehend, true);

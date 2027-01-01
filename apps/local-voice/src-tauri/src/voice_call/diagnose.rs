@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use crate::llm_versand::fehler::grund;
 use once_cell::sync::Lazy;
 
 mod protokoll;
@@ -16,6 +17,12 @@ pub(super) enum Code {
     Abgebrochen,
     TorVerworfen,
     SchutzGesperrt,
+    SchutzHerkunft,
+    SchutzLesefehler,
+    SchutzZeit,
+    SchutzAltbestand,
+    SchutzAppBezug,
+    SchutzAnweisung,
     NurLokal,
     Einstufung,
     AnbieterFehlt,
@@ -34,6 +41,12 @@ impl Code {
             Self::Abgebrochen => "abgebrochen",
             Self::TorVerworfen => "tor_verworfen",
             Self::SchutzGesperrt => "schutz_gesperrt",
+            Self::SchutzHerkunft => "schutz_herkunft",
+            Self::SchutzLesefehler => "schutz_lesefehler",
+            Self::SchutzZeit => "schutz_zeit",
+            Self::SchutzAltbestand => "schutz_altbestand",
+            Self::SchutzAppBezug => "schutz_app_bezug",
+            Self::SchutzAnweisung => "schutz_anweisung",
             Self::NurLokal => "nur_lokal",
             Self::Einstufung => "einstufung",
             Self::AnbieterFehlt => "anbieter_fehlt",
@@ -53,13 +66,28 @@ pub(super) fn code(roh: &str) -> Code {
     let text = roh.strip_prefix("voiceCall.fehler.").unwrap_or(roh);
     let kopf = text.split(':').next().unwrap_or_default();
     match kopf {
+        "schutz_herkunft" => Code::SchutzHerkunft,
+        "schutz_lesefehler" => Code::SchutzLesefehler,
+        "schutz_zeit" => Code::SchutzZeit,
+        "schutz_altbestand" => Code::SchutzAltbestand,
+        "schutz_app_bezug" => Code::SchutzAppBezug,
+        "schutz_anweisung" => Code::SchutzAnweisung,
+        "besprechung_cloud_gesperrt" => match crate::llm_versand::fehler::sperrgrund_aus_text(text) {
+            Some(grund::UNBESTIMMT) => Code::SchutzHerkunft,
+            Some(grund::LESEFEHLER) => Code::SchutzLesefehler,
+            Some(grund::PRUEFZEIT) => Code::SchutzZeit,
+            Some(grund::ALTBESTAND) => Code::SchutzAltbestand,
+            Some(grund::APP_BEZUG) => Code::SchutzAppBezug,
+            Some(grund::ANWEISUNG) => Code::SchutzAnweisung,
+            _ => Code::SchutzGesperrt,
+        },
         "cli_missing" | "claude_not_native" => Code::CliMissing,
         "cli_login" | "cli_not_logged_in" => Code::CliLogin,
         "cli_limit" | "cli_limit_reached" => Code::CliLimit,
         "zeitueberschreitung" | "cli_timeout" => Code::Zeitueberschreitung,
         "abgebrochen" | "cli_cancelled" => Code::Abgebrochen,
         "tor_verworfen" => Code::TorVerworfen,
-        "schutz_gesperrt" | "besprechung_cloud_gesperrt" | "projekt.ki_gesperrt" |
+        "schutz_gesperrt" | "projekt.ki_gesperrt" |
         "projekt.bindung" | "projekt.register" | "projekt.fremdkontext" |
         "projekt.ablage" | "projekt.stand_veraltet" => Code::SchutzGesperrt,
         "nur_lokal" | "projekt.ziel_lokal" | "projekt.ziel_compliance" => Code::NurLokal,
@@ -334,6 +362,14 @@ mod tests {
             ("HTTP request failed: GEHEIM", Code::Netz),
             ("voiceCall.fehler.tor_verworfen", Code::TorVerworfen),
             ("voiceCall.fehler.schutz_gesperrt", Code::SchutzGesperrt),
+            ("besprechung_cloud_gesperrt:nur_lokal", Code::SchutzGesperrt),
+            ("besprechung_cloud_gesperrt:unbestimmt", Code::SchutzHerkunft),
+            ("besprechung_cloud_gesperrt:lesefehler", Code::SchutzLesefehler),
+            ("besprechung_cloud_gesperrt:pruefzeit", Code::SchutzZeit),
+            ("besprechung_cloud_gesperrt:altbestand", Code::SchutzAltbestand),
+            ("besprechung_cloud_gesperrt:app_bezug", Code::SchutzAppBezug),
+            ("besprechung_cloud_gesperrt:anweisung", Code::SchutzAnweisung),
+            ("voiceCall.fehler.schutz_herkunft", Code::SchutzHerkunft),
             ("voiceCall.fehler.nur_lokal", Code::NurLokal),
             ("voiceCall.fehler.einstufung", Code::Einstufung),
             ("voiceCall.fehler.anbieter_fehlt", Code::AnbieterFehlt),

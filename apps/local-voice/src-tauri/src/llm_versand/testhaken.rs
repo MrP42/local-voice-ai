@@ -39,6 +39,7 @@ struct Haken {
     regelwerk: Option<Regelwerk>,
     cli: Option<CliHaken>,
     cli_versuche: usize,
+    cli_nutzdaten: Vec<String>,
     aktualisierer: Option<Rc<dyn Fn() -> bool>>,
     cloud_proxy: Option<String>,
     aufloesungen: usize,
@@ -76,6 +77,7 @@ pub(in crate::llm_versand) fn setze_cli(
         let mut h = h.borrow_mut();
         h.cli = Some(Rc::new(haken));
         h.cli_versuche = 0;
+        h.cli_nutzdaten.clear();
     });
 }
 
@@ -90,6 +92,11 @@ pub(crate) fn setze_cloud_proxy(adresse: &str) {
 /// Wie viele CLI-Versuche der Haken schon bedient hat.
 pub(in crate::llm_versand) fn cli_versuche() -> usize {
     HAKEN.with(|h| h.borrow().cli_versuche)
+}
+
+/// System- und Gesprächstext, den die CLI je freigegebenem Versuch bekommen hätte.
+pub(in crate::llm_versand) fn cli_nutzdaten() -> Vec<String> {
+    HAKEN.with(|h| h.borrow().cli_nutzdaten.clone())
 }
 
 /// Für `Lauf::regelwerk_und_budget`: `None`, solange kein Haken gesetzt ist (dann laufen die
@@ -116,6 +123,7 @@ pub(in crate::llm_versand) async fn cli_versuch(
     ziel: &Ziel,
     quellen: &Quellen,
     senke: Option<DenkSenke>,
+    (system, nutzer): (Option<&str>, &str),
 ) -> Result<Versuch<ChatReply>, Versandfreigabe> {
     if HAKEN.with(|h| h.borrow().cli.is_none()) {
         return Err(freigabe);
@@ -131,6 +139,8 @@ pub(in crate::llm_versand) async fn cli_versuch(
         let mut h = h.borrow_mut();
         let nr = h.cli_versuche;
         h.cli_versuche += 1;
+        h.cli_nutzdaten
+            .push(format!("{}\n\n{nutzer}", system.unwrap_or_default()));
         nr
     });
     drop(schutz);

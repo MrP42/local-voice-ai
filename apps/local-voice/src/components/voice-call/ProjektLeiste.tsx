@@ -161,10 +161,12 @@ const Hinweis: React.FC<{ hinweis: ProjektHinweis; projektId: string }> = ({
     if (aktion === "erneut") {
       const s = useVoiceCallStore.getState();
       const frage = wiederholungsFrage(hinweis, s.conversationId, s.lines);
-      if (frage && !busy) {
+      if (frage?.herkunft && !busy) {
         setBusy(true);
-        void s.sendText(frage, undefined, undefined, hinweis.turnId).finally(() => setBusy(false)).catch(() => undefined);
+        void s.sendText(frage.text, frage.herkunft, undefined, frage.attachments, hinweis.turnId).finally(() => setBusy(false)).catch(() => undefined);
       }
+    } else if (aktion === "neu") {
+      void useVoiceCallStore.getState().newConversation();
     } else {
       // Modellwahl und Verbindungen liegen gemeinsam unter KI-Modelle & Anbieter.
       openSettingsTab("models");
@@ -200,7 +202,7 @@ const Hinweis: React.FC<{ hinweis: ProjektHinweis; projektId: string }> = ({
       >
         {turnFehler && (
           <FluentButton size="small" disabled={busy} onClick={beheben} data-testid="turn-fehler-aktion">
-            {t(`voiceCall.fehler.aktion.${aktion}`)}
+            {aktion === "neu" ? t("voiceCall.newConversation") : t(`voiceCall.fehler.aktion.${aktion}`)}
           </FluentButton>
         )}
         {limit && (
