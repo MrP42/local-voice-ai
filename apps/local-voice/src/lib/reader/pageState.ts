@@ -502,6 +502,32 @@ export function createPageStateStore(options: PageStateStoreOptions) {
     }, page);
   }
 
+  /** Steht ein Text nur im Speicher und ginge beim Beenden verloren? Ein
+   *  gescheitertes Sichern mit unverändertem Text zählt nicht. */
+  const hasUnsavedText = (): boolean =>
+    heldTexts.size > 0 ||
+    [...failedSaves.values()].some((e) => textField(e.snapshot) !== e.known);
+
+  /**
+   * Vor dem Ende der App (lva#1449): alles Eingereihte abwarten, dann jeden
+   * gescheiterten Stand einmal erneut sichern. `exists` schützt gelöschte Seiten:
+   * ihr Stand entfällt, statt die Seite neu anzulegen. Der ausgehändigte Stand
+   * der offenen Seite gehört der Oberfläche und bleibt ihr überlassen.
+   */
+  async function retryFailed(exists: (page: string) => boolean): Promise<void> {
+    await tail;
+    for (const page of new Set([...failedSaves.keys(), ...heldTexts.keys()])) {
+      if (!exists(page)) {
+        failedSaves.delete(page);
+        heldTexts.delete(page);
+        continue;
+      }
+      if (!(failedSaves.get(page)?.handedOut && live.isLive(page)))
+        await resolveFailed(page).catch(() => undefined);
+      await enqueue(() => flushHeld(page), page).catch(() => undefined);
+    }
+  }
+
   /**
    * Seite lesen, hinter allen eingereihten Aufträgen dieser Seite: wer eine
    * Seite (wieder) öffnet, sieht so immer den Stand nach allen ausstehenden
@@ -588,6 +614,8 @@ export function createPageStateStore(options: PageStateStoreOptions) {
     save,
     read,
     hasFailedSave,
+    hasUnsavedText,
+    retryFailed,
     /** Verdrängte ältere Stände, die nur im Speicher liegen (Sichern als Fassung gescheitert). */
     held: (page: string): string[] => heldTexts.get(page) ?? [],
     mutate,

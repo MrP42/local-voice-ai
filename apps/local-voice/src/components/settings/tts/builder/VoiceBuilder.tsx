@@ -37,6 +37,8 @@ export const VoiceBuilder: React.FC<{ onSaved: (voiceId: string) => void }> = ({
     error,
     setError,
     patch,
+    imKern,
+    vergessen,
   } = useBuilderDraft();
   const [busy, setBusy] = useState(false);
   // Der Assistent muss auch ohne laufenden Sprachserver bedienbar bleiben:
@@ -111,8 +113,12 @@ export const VoiceBuilder: React.FC<{ onSaved: (voiceId: string) => void }> = ({
     setServerHint(false);
     setProgress({ done: 0, total: CANDIDATE_COUNT });
     try {
-      const res = await commands.ttsBuilderGenerate(draft.id, CANDIDATE_COUNT);
-      if (res.status === "ok") {
+      const res = await imKern(draft.id, () =>
+        commands.ttsBuilderGenerate(draft.id, CANDIDATE_COUNT),
+      );
+      if (res === null) {
+        setError(t("tts.builder.errorNotSaved"));
+      } else if (res.status === "ok") {
         setDraft(res.data);
       } else {
         setError(res.error);
@@ -147,13 +153,18 @@ export const VoiceBuilder: React.FC<{ onSaved: (voiceId: string) => void }> = ({
     setError(null);
     setServerHint(false);
     try {
-      const res = await commands.ttsBuilderAddWav(
-        draft.id,
-        picked,
-        seconds(trimStart),
-        seconds(trimEnd),
+      const pfad = picked;
+      const res = await imKern(draft.id, () =>
+        commands.ttsBuilderAddWav(
+          draft.id,
+          pfad,
+          seconds(trimStart),
+          seconds(trimEnd),
+        ),
       );
-      if (res.status === "ok") {
+      if (res === null) {
+        setError(t("tts.builder.errorNotSaved"));
+      } else if (res.status === "ok") {
         setDraft(res.data);
       } else {
         setError(res.error);
@@ -192,8 +203,13 @@ export const VoiceBuilder: React.FC<{ onSaved: (voiceId: string) => void }> = ({
     setError(null);
     setServerHint(false);
     try {
-      const res = await commands.ttsBuilderCommit(draft.id, meta);
-      if (res.status === "ok") {
+      const res = await imKern(draft.id, () =>
+        commands.ttsBuilderCommit(draft.id, meta),
+      );
+      if (res === null) {
+        setError(t("tts.builder.errorNotSaved"));
+      } else if (res.status === "ok") {
+        void vergessen(draft.id);
         setDraft(null);
         reloadDrafts();
         onSaved(res.data);
@@ -209,6 +225,7 @@ export const VoiceBuilder: React.FC<{ onSaved: (voiceId: string) => void }> = ({
 
   const discard = async () => {
     if (!draft) return;
+    await vergessen(draft.id);
     try {
       await commands.ttsBuilderDeleteDraft(draft.id);
     } catch (e) {

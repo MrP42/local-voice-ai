@@ -693,6 +693,7 @@
         "doppelt": "This word is already in the list."
       }
     },
+    "quitBlocked": "Your changes in Read aloud could not be saved. Local Voice stays open, and your text is still there.",
     "pageSaveFailed": "The page could not be saved. The action was not carried out.",
     "pageSaveFailedLeft": "The page “{{title}}” could not be saved. Its text only exists in memory for now; saving will be tried again the next time the page is opened.",
     "pageSaveFailedLost": "The page “{{title}}” could not be saved. Its latest text is not secured.",
@@ -2568,6 +2569,7 @@
       "empty": "No voices yet - record or import a voice under Voices first."
     },
     "builder": {
+      "quitBlocked": "The voice builder draft could not be saved. Local Voice stays open, and your input is still there.",
       "open": "Create new voice",
       "title": "Create a voice",
       "nameLabel": "Name",
@@ -2596,6 +2598,7 @@
       "emptySearch": "No recipes match your search.",
       "seedNote": "Fish-Speech cannot build a voice from a description — each candidate is a different random voice. The description shapes the sample sentence, the tags and the saved metadata.",
       "errorNoServer": "The speech server is not running — start it on the Read aloud page.",
+      "errorNotSaved": "Your latest input could not be saved. Please try again.",
       "errorNoCandidate": "Pick a candidate first.",
       "addWav": "Use your own recording",
       "addWavHint": "The reliable route when the lottery never hits the character you want: your own WAV file becomes a candidate directly.",

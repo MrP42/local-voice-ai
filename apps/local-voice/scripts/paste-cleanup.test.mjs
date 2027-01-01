@@ -3649,3 +3649,29 @@ test("pageState R6: scheitert das Sichern der Fassung für den Dateitext beim Re
   assert.deepEqual(h.store.held("A"), ["v2"]);
   assert.deepEqual(h.rescues, [["A", "held"]]);
 });
+
+test("pageState: vor dem Beenden wird ein gescheiterter Stand erneut gesichert; gelöschte Seiten bleiben gelöscht (lva#1449)", async () => {
+  const h = harness({
+    A: stateWith({ text: "alt" }),
+    B: stateWith({ text: "alt" }),
+  });
+  for (const page of ["A", "B"]) {
+    h.failNextSave = true;
+    await assert.rejects(h.store.save(page, stateWith({ text: "neu" })));
+  }
+  assert.equal(h.store.hasUnsavedText(), true);
+  await h.store.retryFailed((page) => page === "A");
+  assert.equal(h.store.hasUnsavedText(), false);
+  assert.equal(h.fileState("A").text, "neu");
+  assert.equal(h.fileState("B").text, "alt", "nicht neu angelegt");
+});
+
+test("pageState: ein gescheitertes Sichern ohne geänderten Text hält das Beenden nicht auf (lva#1449)", async () => {
+  const h = harness({ A: stateWith({ text: "gleich" }) });
+  h.failNextSave = true;
+  await assert.rejects(
+    h.store.save("A", stateWith({ text: "gleich", tab: "translation" })),
+  );
+  assert.equal(h.store.hasFailedSave("A"), true);
+  assert.equal(h.store.hasUnsavedText(), false);
+});

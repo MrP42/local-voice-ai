@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { titleId } from "../src/lib/kurzbuch/kurzbuch";
+import { geheZu } from "./profilmenue";
 
 // Vorlesen: Übersetzung und Zusammenfassung zeigen Fortschritt und lassen sich
 // abbrechen, haben ein Menü (Skript prüfen …), und die Sprecher der Übersetzung
@@ -1535,4 +1536,212 @@ for (const width of [1440, 390]) test(`KI-Dokument zeigt vorher die Token-Progno
   await card.scrollIntoViewIfNeeded();
   if (wide) await page.screenshot({ path: `${shots}/04-liste-verbrauch-${suffix}.png` });
   else await card.screenshot({ path: `${shots}/04-liste-verbrauch-${suffix}.png` });
+});
+
+// ---------------------------------------------------------------------------
+// Beenden über den Infobereich (lva#1449): was im Vorlesen und im
+// Stimmen-Baukasten eben getippt wurde, ist gespeichert, bevor die App endet.
+// ---------------------------------------------------------------------------
+test.describe("Beenden sichert Vorlesen und Stimmen-Baukasten (lva#1449)", () => {
+  type Fenster = Window & {
+    __stoerung: Record<string, string | null>;
+    __loesen?: () => void;
+    __entwuerfe: Record<string, unknown>[];
+    __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
+  };
+  const entwurf = {
+    id: "01E",
+    display_name: "Drache",
+    description: "Tief und rau",
+    probe_text: "Hallo.",
+    tags: [],
+    depth: 1,
+    candidates: [] as unknown[],
+    selected: null,
+    created_at: 1,
+    updated_at: 1,
+  };
+
+  /** Der Kern: hält den Versuch 1 oder 2 offen und führt die Entwürfe; je Befehl störbar. */
+  const kernAnschliessen = (page: Page) =>
+    page.evaluate((e) => {
+      const w = window as unknown as Fenster;
+      w.__stoerung = {};
+      w.__entwuerfe = [e];
+      const echt = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+        if (w.__stoerung[cmd] === "haengt") await new Promise<void>((r) => (w.__loesen = r));
+        if (w.__stoerung[cmd] === "scheitert") throw "store_failed";
+        const antwort = await echt(cmd, args);
+        if (cmd === "quit_attempt") return 1;
+        if (cmd === "tts_builder_list_drafts") return structuredClone(w.__entwuerfe);
+        if (cmd === "tts_builder_update_draft") {
+          w.__entwuerfe = [structuredClone(args!.draft) as Record<string, unknown>];
+          return null;
+        }
+        if (cmd === "tts_builder_generate") {
+          // Wie der Kern: er arbeitet auf seinem Stand vom Anfang und schreibt ihn am Ende.
+          const stand = structuredClone(w.__entwuerfe[0]);
+          await new Promise<void>((r) => (w.__loesen = r));
+          stand.candidates = [{ seed: 7, file: "cand_7.wav", created_at: 1, source: "Seed" }];
+          w.__entwuerfe = [stand];
+          return structuredClone(stand);
+        }
+        return antwort;
+      };
+    }, entwurf);
+  const stoeren = (page: Page, cmd: string, art: string | null) =>
+    page.evaluate(([c, a]) => void ((window as unknown as Fenster).__stoerung[c!] = a), [cmd, art] as const);
+  const loesen = async (page: Page) => {
+    await expect.poll(() => page.evaluate(() => !!(window as unknown as Fenster).__loesen)).toBe(true);
+    await page.evaluate(() => (window as unknown as Fenster).__loesen!());
+  };
+  const antworten = async (page: Page, event = "app-quit-ready") =>
+    (await calls(page))
+      .filter(([c, a]) => c === "plugin:event|emit" && (a as { event: string }).event === event)
+      .map(([, a]) => (a as { payload: unknown }).payload);
+  const geschrieben = async (page: Page, cmd: string) =>
+    JSON.stringify((await calls(page)).filter(([c]) => c === cmd).at(-1)?.[1] ?? null);
+
+  const baukasten = async (page: Page) => {
+    await page.goto("/");
+    await geheZu(page, "Einstellungen");
+    await page.getByRole("tab", { name: "Ausgabe", exact: true }).click();
+    await kernAnschliessen(page);
+    await page.getByRole("button", { name: "Neue Stimme erschaffen" }).click();
+    await page.getByRole("button", { name: /Drache/ }).last().click();
+    return page.locator("#builder-desc");
+  };
+  const dokument = async (page: Page) => {
+    await page.addInitScript((docs) => {
+      (window as unknown as { __kidocs: unknown[] }).__kidocs = docs;
+    }, manyKiDocs.slice(0, 2));
+    await open(page);
+    await page.getByRole("tab", { name: "KI-Dokumente" }).click();
+    await page.getByTestId(`kidocs-card-${manyKiDocs[0].id}`).locator("button").first().click();
+    await expect(page.getByText("Kurz gesagt: alles gut.").first()).toBeVisible();
+    const bearbeiten = page.getByTestId("reader-mode-edit");
+    if (await bearbeiten.count()) await bearbeiten.click();
+    await kernAnschliessen(page);
+    return page.locator("textarea").first();
+  };
+  const faelle = [
+    {
+      name: "Seitentext",
+      cmd: "page_state_save",
+      meldung: "Deine Änderungen in „Vorlesen“ ließen sich nicht sichern",
+      feld: async (page: Page) => {
+        await open(page);
+        await page.waitForTimeout(800);
+        await kernAnschliessen(page);
+        return page.locator("textarea").first();
+      },
+    },
+    {
+      name: "KI-Dokument",
+      cmd: "book_ai_document_update",
+      meldung: "Deine Änderungen in „Vorlesen“ ließen sich nicht sichern",
+      feld: dokument,
+    },
+    {
+      name: "korrigierte Übersetzung",
+      cmd: "tts_store_translation",
+      meldung: "Deine Änderungen in „Vorlesen“ ließen sich nicht sichern",
+      feld: async (page: Page) => {
+        await open(page);
+        await page.getByRole("tab", { name: "Übersetzung" }).click();
+        await page.getByTestId("tts-action-translate").click();
+        await finish(page, "tts_translate", "Good day.");
+        await expect(page.locator("textarea").first()).toHaveValue("Good day.");
+        await page.waitForTimeout(800);
+        await kernAnschliessen(page);
+        return page.locator("textarea").first();
+      },
+    },
+    {
+      name: "Stimmen-Baukasten",
+      cmd: "tts_builder_update_draft",
+      meldung: "Der Entwurf im Stimmen-Baukasten ließ sich nicht sichern",
+      feld: baukasten,
+    },
+  ];
+
+  for (const { name, cmd, meldung, feld } of faelle) {
+    test(`${name}: eben Getipptes ist gespeichert, bevor die App antwortet`, async ({ page }) => {
+      const f = await feld(page);
+      await stoeren(page, cmd, "haengt");
+      await f.fill("Letzter Satz vor dem Ende");
+      await emit(page, "app-quit-requested", 1);
+      await page.waitForTimeout(200);
+      expect(await antworten(page)).toEqual([]);
+      await loesen(page);
+      await expect.poll(() => antworten(page)).toEqual([{ nummer: 1, gesichert: true }]);
+      expect(await geschrieben(page, cmd)).toContain("Letzter Satz vor dem Ende");
+    });
+
+    test(`${name}: scheitert das Speichern, bleibt die App offen und der Text erhalten`, async ({ page }) => {
+      const f = await feld(page);
+      await stoeren(page, cmd, "scheitert");
+      await f.fill("Bleibt hier");
+      // Der erste Versuch ist schon gescheitert, bevor beendet wird.
+      await page.waitForTimeout(900);
+      await emit(page, "app-quit-requested", 1);
+      await expect.poll(() => antworten(page)).toEqual([{ nummer: 1, gesichert: false }]);
+      await emit(page, "app-quit-held", 1);
+      await expect(page.getByText(meldung, { exact: false })).toBeVisible();
+      await f.fill("Bleibt hier, und mehr");
+      await expect.poll(() => antworten(page, "app-quit-invalidated")).toEqual([{ nummer: 1 }]);
+      await stoeren(page, cmd, null);
+      await emit(page, "app-quit-requested", 2);
+      await expect.poll(() => antworten(page)).toContainEqual({ nummer: 2, gesichert: true });
+      expect(await geschrieben(page, cmd)).toContain("Bleibt hier, und mehr");
+    });
+  }
+
+  test("Hängt das Speichern, antwortet die App trotzdem vor der Frist des Kerns", async ({ page }) => {
+    const f = await faelle[0].feld(page);
+    await stoeren(page, "page_state_save", "haengt");
+    await f.fill("Hängt");
+    await emit(page, "app-quit-requested", 1);
+    await expect.poll(() => antworten(page), { timeout: 6000 }).toEqual([{ nummer: 1, gesichert: false }]);
+  });
+
+  test("Ohne neue Eingabe hält ein hängender Kern das Beenden nicht auf", async ({ page }) => {
+    await faelle[0].feld(page);
+    await stoeren(page, "page_state_save", "haengt");
+    await emit(page, "app-quit-requested", 1);
+    await expect.poll(() => antworten(page), { timeout: 1500 }).toEqual([{ nummer: 1, gesichert: true }]);
+  });
+
+  test("Ein nicht gesichertes KI-Dokument zeigt beim erneuten Öffnen die eigene Fassung", async ({ page }) => {
+    const f = await dokument(page);
+    await stoeren(page, "book_ai_document_update", "scheitert");
+    await f.fill("Meine Fassung");
+    await page.waitForTimeout(900);
+    await page.getByTestId("kidoc-back").click();
+    await page.getByTestId(`kidocs-card-${manyKiDocs[0].id}`).locator("button").first().click();
+    await expect(page.getByText("Meine Fassung").first()).toBeVisible();
+  });
+
+  test("Stimmen-Baukasten: Schließen sofort nach dem Tippen speichert", async ({ page }) => {
+    const f = await baukasten(page);
+    await f.fill("Gerade noch getippt");
+    await page.keyboard.press("Escape");
+    await expect(f).toHaveCount(0);
+    await expect.poll(() => geschrieben(page, "tts_builder_update_draft")).toContain("Gerade noch getippt");
+  });
+
+  test("Stimmen-Baukasten: Eingaben während des Erzeugens bleiben, die Kandidaten auch", async ({ page }) => {
+    const f = await baukasten(page);
+    await f.fill("Vor dem Erzeugen");
+    await page.getByRole("button", { name: "Kandidaten erzeugen" }).click();
+    await expect.poll(() => page.evaluate(() => !!(window as unknown as Fenster).__loesen)).toBe(true);
+    await f.fill("Während des Erzeugens");
+    await page.waitForTimeout(800);
+    await loesen(page);
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as Fenster).__entwuerfe[0]))
+      .toMatchObject({ description: "Während des Erzeugens", candidates: [{ seed: 7 }] });
+    await expect(f).toHaveValue("Während des Erzeugens");
+  });
 });

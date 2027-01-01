@@ -693,6 +693,7 @@
         "doppelt": "Dieses Wort steht schon in der Liste."
       }
     },
+    "quitBlocked": "Deine Änderungen in „Vorlesen“ ließen sich nicht sichern. Local Voice bleibt offen, dein Text steht noch dort.",
     "pageSaveFailed": "Die Seite konnte nicht gespeichert werden. Die Aktion wurde nicht ausgeführt.",
     "pageSaveFailedLeft": "Die Seite „{{title}}“ konnte nicht gespeichert werden. Ihr Text liegt vorerst nur im Speicher; beim nächsten Öffnen der Seite wird das Speichern erneut versucht.",
     "pageSaveFailedLost": "Die Seite „{{title}}“ konnte nicht gespeichert werden. Ihr letzter Text ist nicht gesichert.",
@@ -2568,6 +2569,7 @@
       "empty": "Noch keine Stimmen — zuerst unter „Stimmen“ eine Stimme aufnehmen oder importieren."
     },
     "builder": {
+      "quitBlocked": "Der Entwurf im Stimmen-Baukasten ließ sich nicht sichern. Local Voice bleibt offen, deine Eingaben stehen noch dort.",
       "open": "Neue Stimme erschaffen",
       "title": "Stimme erschaffen",
       "nameLabel": "Name",
@@ -2596,6 +2598,7 @@
       "emptySearch": "Keine Rezepte gefunden.",
       "seedNote": "Fish-Speech kann eine Stimme nicht aus einer Beschreibung bauen — jeder Kandidat ist eine andere Zufallsstimme. Die Beschreibung prägt Probesatz, Tags und die gespeicherten Angaben.",
       "errorNoServer": "Der Sprachserver läuft nicht — starte ihn auf der Vorlesen-Seite.",
+      "errorNotSaved": "Deine letzten Eingaben ließen sich nicht speichern. Bitte versuche es noch einmal.",
       "errorNoCandidate": "Wähle zuerst einen Kandidaten.",
       "addWav": "Eigene Aufnahme verwenden",
       "addWavHint": "Der zuverlässige Weg, wenn die Lotterie den gewünschten Charakter nicht trifft: eine eigene WAV-Aufnahme wird direkt zum Kandidaten.",
