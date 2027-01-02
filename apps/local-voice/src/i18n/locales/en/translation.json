@@ -6071,6 +6071,7 @@
       "runningHint": "The existing transcript is kept as a version. While the run progresses the view shows the new text; only at the end does it become the active version. If you stop early, the existing transcript stays active. This can take a while for long recordings."
     },
     "notes": {
+      "quitBlocked": "Your notes could not be saved. Local Voice stays open, and your text is still in the meeting.",
       "tab": "Notes",
       "view": {
         "mine": "My notes",
