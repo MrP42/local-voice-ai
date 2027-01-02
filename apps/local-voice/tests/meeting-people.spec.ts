@@ -1029,6 +1029,146 @@ test.describe("Personen", () => {
     expect(await gespeicherterText(page)).toBe("Preis zu hoch (geprüft)");
   });
 
+  test("Klick auf einen anderen Treffer: war ein anderes Fenster schneller, bleibt die Besprechung mit beiden Ständen offen", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    await page.addInitScript(() => ((window as any).__updateHold = true));
+    const entry = await tippeInKiNotiz(page);
+    await filtereNachBernd(page);
+    await expect
+      .poll(() => page.evaluate(() => !!(window as any).__releaseUpdate))
+      .toBe(true);
+    // Das Sichern läuft noch, da speichert das andere Fenster einen Eintrag.
+    await page.evaluate(() => {
+      const w = window as any;
+      const doc = w.__documents[0];
+      const notes = JSON.parse(doc.body);
+      const [erster] = notes.sections[0].entries;
+      notes.sections[0].entries.push({
+        ...erster,
+        id: "E2",
+        text: "Aus dem anderen Fenster",
+      });
+      w.__documents = [
+        { ...doc, body: JSON.stringify(notes), updated_at: 200 },
+      ];
+    });
+    await treffer(page, "Teamrunde").click();
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__updateHold = false;
+      w.__releaseUpdate();
+    });
+    await expect(
+      page.getByText("Die KI-Notizen ließen sich nicht sichern", {
+        exact: false,
+      }),
+    ).toBeVisible();
+    await expect(titel(page)).toContainText("Kundentermin Meyer");
+    await expect(
+      page.getByText("Die KI-Notizen wurden zwischenzeitlich geändert", {
+        exact: false,
+      }),
+    ).toBeVisible();
+    await expect(entry).toContainText("Preis zu hoch (geprüft)");
+    await expect(
+      page.locator('[data-testid=enhanced-entry][data-entry-id="E2"]'),
+    ).toContainText("Aus dem anderen Fenster");
+    await expect(page.getByTestId("person-filter-chip")).toContainText(
+      "Person: Bernd Alt",
+    );
+    // Der Hinweis hält nur einmal auf: derselbe Klick wechselt jetzt.
+    await treffer(page, "Teamrunde").click();
+    await expect(titel(page)).toContainText("Teamrunde");
+    expect(
+      await page.evaluate(() =>
+        JSON.parse((window as any).__documents[0].body).sections[0].entries.map(
+          (e: any) => e.text,
+        ),
+      ),
+    ).toEqual(["Preis zu hoch (geprüft)", "Aus dem anderen Fenster"]);
+  });
+
+  test("Klick auf einen anderen Treffer: hängt das Speichern, bleibt die Besprechung nach der Frist offen", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    await page.addInitScript(() => ((window as any).__updateHold = true));
+    const entry = await tippeInKiNotiz(page);
+    await filtereNachBernd(page);
+    await treffer(page, "Teamrunde").click();
+    await expect(
+      page.getByText("Die KI-Notizen ließen sich nicht sichern", {
+        exact: false,
+      }),
+    ).toBeVisible({ timeout: 12_000 });
+    await expect(titel(page)).toContainText("Kundentermin Meyer");
+    await expect(entry).toContainText("Preis zu hoch (geprüft)");
+    await expect(page.getByTestId("person-filter-chip")).toContainText(
+      "Person: Bernd Alt",
+    );
+    // Die späte Antwort sichert noch, wechselt aber nicht mehr von selbst.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__updateHold = false;
+      w.__releaseUpdate();
+    });
+    await expect(page.getByTestId("enhanced-status")).toHaveAttribute(
+      "data-status",
+      "saved",
+    );
+    await expect(titel(page)).toContainText("Kundentermin Meyer");
+    expect(await gespeicherterText(page)).toBe("Preis zu hoch (geprüft)");
+    await treffer(page, "Teamrunde").click();
+    await expect(titel(page)).toContainText("Teamrunde");
+  });
+
+  test("Personenfilter A, dann B: die verspätete Antwort zu A ändert die Liste zu B nicht", async ({
+    page,
+  }) => {
+    await openDetail(page);
+    await page.evaluate(() => {
+      const w = window as any;
+      const person = (name: string) =>
+        w.__participants.m1.find((p: any) => p.name === name);
+      const m2 = w.__meetings.find((m: any) => m.id === "m2");
+      w.__meetings.push({ ...m2, id: "m3", title: "Nachbesprechung" });
+      w.__participants.m2 = [person("Anna Berg")];
+      w.__participants.m3 = [person("Bernd Alt")];
+      const invoke = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
+        const antwort = await invoke(cmd, args);
+        if (
+          cmd !== "meetings_search" ||
+          args.filter.person_id !== person("Bernd Alt").human_id
+        )
+          return antwort;
+        await new Promise<void>((r) => (w.__releaseA = r));
+        // Zwei Makrotasks nach der Antwort ist sie im Fenster verarbeitet.
+        setTimeout(() => setTimeout(() => (w.__aDa = true), 0), 0);
+        return antwort;
+      };
+    });
+    await openPeople(page);
+    await chip(page, "Bernd Alt").getByTestId("person-meetings").click();
+    await expect
+      .poll(() => page.evaluate(() => typeof (window as any).__releaseA))
+      .toBe("function");
+    await openPeople(page);
+    await chip(page, "Anna Berg").getByTestId("person-meetings").click();
+    await expect(treffer(page, "Teamrunde")).toBeVisible();
+    await page.evaluate(() => (window as any).__releaseA());
+    await expect
+      .poll(() => page.evaluate(() => (window as any).__aDa))
+      .toBe(true);
+    await expect(page.getByTestId("person-filter-chip")).toContainText(
+      "Person: Anna Berg",
+    );
+    await expect(treffer(page, "Teamrunde")).toBeVisible();
+    await expect(treffer(page, "Nachbesprechung")).toHaveCount(0);
+  });
+
   test("Nach A → B gescheitert und Klick auf C wirkt „Ohne Sichern wechseln“ zu B nicht mehr", async ({
     page,
   }) => {
