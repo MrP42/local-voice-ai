@@ -270,7 +270,13 @@ function App() {
   // Das Protokoll wird nicht (weiter) geschrieben: Ordner unbrauchbar oder Grenze erreicht (lva#1356).
   useEffect(() => {
     const warnen = (grund: unknown) => {
-      if (grund !== "ordner" && grund !== "gesamt" && grund !== "lauf") return;
+      if (
+        grund !== "ordner" &&
+        grund !== "gesamt" &&
+        grund !== "lauf" &&
+        grund !== "aufraeumen"
+      )
+        return;
       toast.warning(t(`errors.protokoll.${grund}`), {
         id: "protokoll-stoerung",
         duration: 15000,

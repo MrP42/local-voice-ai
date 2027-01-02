@@ -7,7 +7,7 @@
 //! Jeder Programmlauf legt eine eigene, neue Datei `local-voice-<Zeit>-<Prozess>.log` an. Zwei Läufe
 //! teilen sich nie eine Datei, also braucht es weder Sperre noch Rotation, und ein vorhandener
 //! Verweis oder Hardlink wird nie beschrieben. Dieses Modul löscht, leert und benennt nichts um;
-//! alte Protokolle (`handy.log`) behandelt lva#1412.
+//! abgeschlossene Läufe räumt `protokolle_aufraeumen` auf, alte Protokolle (`handy.log`) sichert `altprotokolle`.
 use log::{LevelFilter, Metadata};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -17,7 +17,7 @@ use std::sync::{Mutex, OnceLock};
 const PRAEFIX: &str = "local-voice-";
 const ENDUNG: &str = ".log";
 /// So viel schreibt ein Lauf höchstens.
-const MAX_JE_LAUF: u64 = 5_000_000;
+pub(crate) const MAX_JE_LAUF: u64 = 5_000_000;
 /// So viel dürfen alle eigenen Protokolle zusammen belegen, danach schreibt kein neuer Lauf mehr.
 const MAX_GESAMT: u64 = 50_000_000;
 /// Mit weniger Platz lohnt kein neuer Lauf.
@@ -65,6 +65,8 @@ pub enum Stoerung {
     Gesamt,
     /// Dieser Lauf hat `MAX_JE_LAUF` erreicht.
     Lauf,
+    /// Frühere Protokolle blieben liegen, weil sie sich nicht sicher zuordnen oder entfernen ließen.
+    Aufraeumen,
 }
 
 impl Stoerung {
@@ -73,6 +75,7 @@ impl Stoerung {
             Self::Ordner => "ordner",
             Self::Gesamt => "gesamt",
             Self::Lauf => "lauf",
+            Self::Aufraeumen => "aufraeumen",
         }
     }
 }
@@ -99,8 +102,15 @@ pub fn stoerung() -> Option<Stoerung> {
     *STOERUNG.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn melden(stoerung: Stoerung) {
-    *STOERUNG.lock().unwrap_or_else(|e| e.into_inner()) = Some(stoerung);
+pub(crate) fn melden(stoerung: Stoerung) {
+    {
+        let mut bisher = STOERUNG.lock().unwrap_or_else(|e| e.into_inner());
+        // Dass nichts mehr protokolliert wird, wiegt schwerer als liegen gebliebene Dateien.
+        if stoerung == Stoerung::Aufraeumen && bisher.is_some() {
+            return;
+        }
+        *bisher = Some(stoerung);
+    }
     if let Some(melder) = MELDER.get() {
         melder(stoerung);
     }
@@ -126,7 +136,7 @@ pub(crate) fn ordner_pruefen(ordner: &Path) -> io::Result<()> {
 }
 
 /// `local-voice-<14 Ziffern>-<Prozess>[-<Nr>].log`, nichts anderes.
-fn ist_eigene(name: &str) -> bool {
+pub(crate) fn ist_eigene(name: &str) -> bool {
     let Some(rest) = name
         .strip_prefix(PRAEFIX)
         .and_then(|r| r.strip_suffix(ENDUNG))
@@ -141,6 +151,12 @@ fn ist_eigene(name: &str) -> bool {
             .all(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// Erste Zeile jeder Datei. Sie nennt den Namen: So erkennt das Aufräumen eigene Dateien, auch gegen Kopien unter
+/// anderem Namen.
+pub(crate) fn kopf(name: &str) -> String {
+    format!("Local Voice AI, Protokoll {name}\n")
+}
+
 fn belegt(ordner: &Path) -> io::Result<u64> {
     let mut summe = 0;
     for eintrag in std::fs::read_dir(ordner)? {
@@ -153,7 +169,7 @@ fn belegt(ordner: &Path) -> io::Result<u64> {
 }
 
 /// Neue Datei und wie viel dieser Lauf hineinschreiben darf.
-fn oeffnen(ordner: &Path, zeit: &str, prozess: u32) -> Result<(File, u64), Stoerung> {
+pub(crate) fn oeffnen(ordner: &Path, zeit: &str, prozess: u32) -> Result<(File, u64), Stoerung> {
     ordner_pruefen(ordner).map_err(|_| Stoerung::Ordner)?;
     let frei = MAX_GESAMT.saturating_sub(belegt(ordner).map_err(|_| Stoerung::Ordner)?);
     if frei < MINDESTENS {
@@ -170,12 +186,21 @@ fn oeffnen(ordner: &Path, zeit: &str, prozess: u32) -> Result<(File, u64), Stoer
         match OpenOptions::new()
             .append(true)
             .create_new(true)
-            .open(ordner.join(name))
+            .open(ordner.join(&name))
         {
             // Wurde der Ordner zwischen Prüfung und Anlegen ausgetauscht, bleibt nur eine leere Datei zurück.
-            Ok(datei) => {
+            Ok(mut datei) => {
                 ordner_pruefen(ordner).map_err(|_| Stoerung::Ordner)?;
-                return Ok((datei, frei.min(MAX_JE_LAUF)));
+                // Daran erkennt das Aufräumen einen laufenden Schreiber. Unter Windows genügt die offene Datei, eine
+                // Sperre hielte dort auch Leser ab.
+                if cfg!(not(windows)) {
+                    let _ = datei.try_lock();
+                }
+                let kopf = kopf(&name);
+                datei
+                    .write_all(kopf.as_bytes())
+                    .map_err(|_| Stoerung::Ordner)?;
+                return Ok((datei, frei.min(MAX_JE_LAUF) - kopf.len() as u64));
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(_) => break,
@@ -340,6 +365,13 @@ mod tests {
 
     const ZEIT: &str = "20261230120000";
 
+    /// Der Inhalt ohne die Kopfzeile, die den eigenen Dateinamen nennen muss.
+    fn nach_kopf(datei: &Path) -> String {
+        let text = std::fs::read_to_string(datei).unwrap();
+        let kopf = kopf(datei.file_name().unwrap().to_str().unwrap());
+        text.strip_prefix(&kopf).unwrap().to_string()
+    }
+
     fn namen(ordner: &Path) -> Vec<String> {
         let mut n: Vec<String> = std::fs::read_dir(ordner)
             .unwrap()
@@ -376,7 +408,7 @@ mod tests {
         }
         for (name, text) in [("7", "eins"), ("7-1", "zwei"), ("8", "drei")] {
             let datei = ordner.join(format!("local-voice-{ZEIT}-{name}.log"));
-            assert_eq!(std::fs::read_to_string(datei).unwrap(), text);
+            assert_eq!(nach_kopf(&datei), text);
         }
         assert_eq!(namen(&ordner).len(), alt.len() + 3);
     }
@@ -411,7 +443,7 @@ mod tests {
             .set_len(MAX_GESAMT - MINDESTENS)
             .unwrap();
         let (_, frei) = oeffnen(temp.path(), ZEIT, 2).unwrap();
-        assert_eq!(frei, MINDESTENS);
+        assert!(frei < MINDESTENS && frei > MINDESTENS - 100);
         File::options()
             .write(true)
             .open(&gross)
@@ -436,7 +468,7 @@ mod tests {
             write!(schreiber, "{text}").unwrap();
         }
         let datei = temp.path().join(format!("local-voice-{ZEIT}-1.log"));
-        assert_eq!(std::fs::read_to_string(datei).unwrap(), "sechs.");
+        assert_eq!(nach_kopf(&datei), "sechs.");
         assert_eq!(*GEMELDET.lock().unwrap(), [Stoerung::Lauf]);
     }
 
@@ -483,14 +515,14 @@ mod tests {
         let (mut datei, _) = oeffnen(&logs, ZEIT, 1).unwrap();
         datei.write_all(b"neu").unwrap();
         assert_eq!(std::fs::read_to_string(&ziel).unwrap(), "fremd");
-        assert_eq!(std::fs::read_to_string(name("-2")).unwrap(), "neu");
+        assert_eq!(nach_kopf(&name("-2")), "neu");
         // Ordner im laufenden Betrieb ausgetauscht: Geschrieben wird weiter nur in die eigene Datei.
         let weg = temp.path().join("weg");
         std::fs::rename(&logs, &weg).unwrap();
         symlink(&fremd, &logs).unwrap();
         datei.write_all(b" mehr").unwrap();
         let eigene = weg.join(format!("local-voice-{ZEIT}-1-2.log"));
-        assert_eq!(std::fs::read_to_string(eigene).unwrap(), "neu mehr");
+        assert_eq!(nach_kopf(&eigene), "neu mehr");
         assert!(namen(&fremd).is_empty());
     }
 
@@ -538,11 +570,7 @@ mod tests {
             schreiben("local_voice_ai_lib", Level::Debug, "eigene Zeile");
             logger.flush();
             let datei = temp.path().join(format!("local-voice-{ZEIT}-1.log"));
-            assert_eq!(
-                std::fs::read_to_string(datei).unwrap(),
-                "eigene Zeile\n",
-                "{fall}"
-            );
+            assert_eq!(nach_kopf(&datei), "eigene Zeile\n", "{fall}");
         }
     }
 }

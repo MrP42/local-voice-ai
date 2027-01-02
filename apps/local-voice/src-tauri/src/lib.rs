@@ -73,6 +73,7 @@ pub fn lva_extrakt_main(args: &[String]) -> i32 {
     ablage::extrakt::haupt(args)
 }
 mod protokolldatei; // Protokoll: was darin steht, eine Datei je Lauf
+mod protokolle_aufraeumen;
 mod projekte; // ADR-0026 PR-7: Suite-Projekte und Recherche
 pub mod provision;
 pub mod richtlinie; // lva#882: unveraenderliches Firmenprofil

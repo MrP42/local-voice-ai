@@ -4560,7 +4560,8 @@
     "protokoll": {
       "ordner": "The log cannot be written: its folder is redirected or not writable. The app keeps running.",
       "gesamt": "The logs take up 50 MB. Nothing more is logged until you remove old files from the log folder.",
-      "lauf": "This session's log has reached 5 MB. Logging resumes after you restart the app."
+      "lauf": "This session's log has reached 5 MB. Logging resumes after you restart the app.",
+      "aufraeumen": "Some earlier logs could not be cleaned up: it is unclear whether they belong to the app, or deleting them failed. Check the log folder if needed."
     },
     "loadDirectory": "Error loading directory: {{error}}",
     "micPermissionDeniedTitle": "Microphone Access Denied",

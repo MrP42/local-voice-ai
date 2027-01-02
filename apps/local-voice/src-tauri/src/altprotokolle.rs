@@ -174,8 +174,8 @@ fn ist_protokoll(inhalt: &[u8]) -> bool {
 // ---------------------------------------------------------------- Original
 
 /// Ein geöffnetes Original. Geprüft, gelesen und entfernt wird immer dasselbe Objekt.
-struct Original {
-    datei: File,
+pub(crate) struct Original {
+    pub(crate) datei: File,
     #[cfg(not(windows))]
     pfad: PathBuf,
 }
@@ -193,7 +193,7 @@ fn grund_von(e: io::Error) -> Grund {
 impl Original {
     /// Ohne jede Freigabe: Solange diese Öffnung besteht, kann niemand schreiben, umbenennen oder löschen. Hat ein
     /// anderes Programm die Datei offen (etwa eine ältere Version, die noch protokolliert), scheitert sie.
-    fn oeffnen(pfad: &Path) -> Result<Self, Grund> {
+    pub(crate) fn oeffnen(pfad: &Path) -> Result<Self, Grund> {
         use std::os::windows::fs::OpenOptionsExt;
         const GENERIC_READ: u32 = 0x8000_0000;
         const DELETE: u32 = 0x0001_0000;
@@ -220,7 +220,7 @@ impl Original {
     }
 
     /// Gewöhnliche Datei mit genau einem Namen?
-    fn eindeutig(&self) -> io::Result<bool> {
+    pub(crate) fn eindeutig(&self) -> io::Result<bool> {
         use std::os::windows::io::AsRawHandle;
         use windows::Win32::Foundation::HANDLE;
         use windows::Win32::Storage::FileSystem::{
@@ -235,7 +235,7 @@ impl Original {
     }
 
     /// Entfernt das geöffnete Objekt über sein Handle, nicht über den Pfad.
-    fn entfernen(self, _gelesen: u64) -> Result<(), Grund> {
+    pub(crate) fn entfernen(self, _gelesen: u64) -> Result<(), Grund> {
         use std::os::windows::io::AsRawHandle;
         use windows::Win32::Foundation::HANDLE;
         use windows::Win32::Storage::FileSystem::{
@@ -259,7 +259,7 @@ impl Original {
 
 #[cfg(not(windows))]
 impl Original {
-    fn oeffnen(pfad: &Path) -> Result<Self, Grund> {
+    pub(crate) fn oeffnen(pfad: &Path) -> Result<Self, Grund> {
         use std::os::unix::fs::OpenOptionsExt;
         let datei = OpenOptions::new()
             .read(true)
@@ -272,7 +272,7 @@ impl Original {
         })
     }
 
-    fn eindeutig(&self) -> io::Result<bool> {
+    pub(crate) fn eindeutig(&self) -> io::Result<bool> {
         use std::os::unix::fs::MetadataExt;
         let m = self.datei.metadata()?;
         Ok(m.is_file() && m.nlink() == 1)
@@ -280,7 +280,7 @@ impl Original {
 
     /// Hier gibt es kein Löschen über die offene Datei. Deshalb unmittelbar davor: Steht unter dem Pfad noch
     /// dasselbe Objekt, und ist seit dem Lesen nichts dazugekommen?
-    fn entfernen(self, gelesen: u64) -> Result<(), Grund> {
+    pub(crate) fn entfernen(self, gelesen: u64) -> Result<(), Grund> {
         use std::os::unix::fs::MetadataExt;
         let offen = self.datei.metadata().map_err(|_| Grund::Datei)?;
         let pfad = std::fs::symlink_metadata(&self.pfad).map_err(|_| Grund::Datei)?;
@@ -297,7 +297,7 @@ impl Original {
 // ---------------------------------------------------------------- Ablage
 
 /// Nur ein Programm arbeitet am Altbestand. Die Sperre endet mit dem Prozess, auch nach einem Absturz.
-fn sperren(tresorordner: &Path) -> Result<Option<File>, Grund> {
+pub(crate) fn sperren(tresorordner: &Path) -> Result<Option<File>, Grund> {
     ordner_pruefen(tresorordner).map_err(|_| Grund::Ordner)?;
     let datei = OpenOptions::new()
         .create(true)
@@ -491,7 +491,7 @@ fn reste_entfernen(tresorordner: &Path) {
 }
 
 /// Ist der Protokollordner selbst oder der App-Ordner darüber ein Verweis? Im Zweifel ja.
-fn ordner_umgeleitet(ordner: &Path) -> bool {
+pub(crate) fn ordner_umgeleitet(ordner: &Path) -> bool {
     ist_verweis(ordner).unwrap_or(true)
         || ordner
             .parent()
@@ -705,6 +705,12 @@ pub fn starten(app: &AppHandle) {
         }
         *LAUF.lock().unwrap_or_else(|e| e.into_inner()) = Some(ergebnis);
         let _ = app.emit(EREIGNIS, ());
+        // Danach, weil beide dieselbe Sperre brauchen.
+        if let Ok(o) = orte(&app) {
+            if !crate::protokolle_aufraeumen::aufraeumen(&o.quellen[0], &o.tresor) {
+                crate::protokolldatei::melden(crate::protokolldatei::Stoerung::Aufraeumen);
+            }
+        }
     });
 }
 

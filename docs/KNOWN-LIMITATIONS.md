@@ -192,8 +192,12 @@ speichern. Grenzen:
 
 `scripts/check-old-log.ps1` findet verbliebene alte Dateien, auch in Ordnern früherer Produktnamen.
 Neue Einträge stehen unter `%LOCALAPPDATA%\de.wolffappliedai.localvoiceai\logs\`, eine Datei
-`local-voice-<Zeit>-<Prozess>.log` je Programmstart: höchstens 5 MB je Start und 50 MB zusammen. Danach stoppt das
-Protokoll mit einer Meldung, gelöscht wird nichts.
+`local-voice-<Zeit>-<Prozess>.log` je Programmstart: höchstens 5 MB je Start und 50 MB zusammen, danach stoppt das
+Protokoll mit einer Meldung. Beim Start der Oberfläche bleiben fünf abgeschlossene Protokolle liegen, ältere löscht die
+App (lva#1356): der jüngste Lauf, der jüngste, der nicht gleich wieder endete, bis zu drei mit Fehlern, dann die
+jüngsten übrigen. Dateien laufender Programme zählen nicht mit. Gelöscht wird nur, was mit der Kopfzeile der App und dem
+eigenen Namen beginnt und kein Verweis oder Hardlink ist; sonst bleibt die Datei und die App weist darauf hin. Reine
+Kommandozeilenläufe räumen nicht auf.
 
 **Achtung bei einem Rückfall auf 0.31.33 oder älter:** Diese Versionen schreiben auf der Stufe Debug wieder getippte
 Diktate im Klartext in `handy.log`.
