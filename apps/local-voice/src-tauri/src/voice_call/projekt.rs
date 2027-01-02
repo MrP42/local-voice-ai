@@ -408,6 +408,21 @@ impl StimmPruefung {
         }
     }
 
+    pub(crate) fn hat_projektantwort(&self) -> bool {
+        !self.fest && self.lauf.as_ref().is_some_and(|l| l.projekt.is_some())
+    }
+
+    pub(crate) async fn dateilose_generation(&self) -> Option<crate::projekte::tor_herkunft::Generation> {
+        let beleg = self.aktueller_lauf()?.projekt.as_ref()?;
+        self.tor.as_ref()?.stimme_dateilos(self.gespraech.as_ref()?, beleg).await
+    }
+
+    pub(crate) fn bindung_gueltig(&self) -> bool {
+        !self.gesperrt.load(std::sync::atomic::Ordering::Acquire)
+            && self.aktueller_lauf().is_some()
+            && self.gespraech.as_deref().is_some_and(|g| !ist_geloescht(g))
+    }
+
     pub(crate) fn buch_id(&self) -> Option<&str> {
         Some(self.lauf.as_ref()?.buch.as_ref()?.seite.id())
     }
@@ -452,15 +467,16 @@ impl StimmPruefung {
         if self.recherche.is_some() {
             return !self.gesperrt.load(std::sync::atomic::Ordering::Acquire);
         }
-        self.netz_erlaubt_mit(None).await
+        self.netz_erlaubt_mit(None, true).await
     }
 
     pub(crate) async fn unter_sperre(
         &self,
         dienst: &crate::projekte::dienst::ProjektDienst,
         klassen: &crate::projekte::versandschutz::Klassen,
+        mit_ablage: bool,
     ) -> bool {
-        self.netz_erlaubt_mit(Some((dienst, klassen))).await
+        self.netz_erlaubt_mit(Some((dienst, klassen)), mit_ablage).await
     }
 
     async fn netz_erlaubt_mit(
@@ -469,6 +485,7 @@ impl StimmPruefung {
             &crate::projekte::dienst::ProjektDienst,
             &crate::projekte::versandschutz::Klassen,
         )>,
+        mit_ablage: bool,
     ) -> bool {
         let (Some(store), Some(id)) = (&self.store, &self.id) else {
             return false;
@@ -545,7 +562,7 @@ impl StimmPruefung {
                 if gesperrt.is_some_and(|(_, k)| !k.gespraech_frei(g, Some(&p))) {
                     return false;
                 }
-                self.projekt_erlaubt(g, &p, gesperrt.map(|(dienst, _)| dienst))
+                self.projekt_erlaubt(g, &p, gesperrt.map(|(dienst, _)| dienst), mit_ablage)
                     .await
             }
         }
@@ -556,6 +573,7 @@ impl StimmPruefung {
         g: &str,
         p: &str,
         gesperrt: Option<&crate::projekte::dienst::ProjektDienst>,
+        mit_ablage: bool,
     ) -> bool {
         let Some(tor) = &self.tor else {
             return false;
@@ -590,7 +608,7 @@ impl StimmPruefung {
             StimmText::Satz(None) => false,
             StimmText::Zeile => l.antwort == self.text,
         };
-        passt && tor.netzstimme_erlaubt(g, beleg, gesperrt).await
+        passt && tor.netzstimme_erlaubt(g, beleg, gesperrt, mit_ablage).await
     }
 }
 
