@@ -725,6 +725,22 @@ fn index_laden(data: &Path) -> Result<Option<serde_json::Value>, String> {
         .map_err(|e| format!("Seitenindex unlesbar: {e}"))
 }
 
+/// Hat die Seite einen Indexeintrag, auch mit dem Buch im Papierkorb? Ein fehlender
+/// oder unlesbarer Index belegt nichts (`false`). Der Aufrufer hält die Seitensperre.
+pub fn im_index(data: &Path, seite: &str) -> bool {
+    let Ok(Some(index)) = index_laden(data) else {
+        return false;
+    };
+    index
+        .get("pages")
+        .and_then(|p| p.as_array())
+        .is_some_and(|seiten| {
+            seiten
+                .iter()
+                .any(|p| p.get("id").and_then(|i| i.as_str()) == Some(seite))
+        })
+}
+
 /// Feld `buch` des Index-Eintrags einer Seite (nur gültige Buch-Kennungen).
 fn index_buch_in(index: &serde_json::Value, seite: &str) -> Option<String> {
     index
@@ -6707,6 +6723,33 @@ mod tests {
             buch_endgueltig_loeschen(&data, &korb.join("book_1")).unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn im_index_kennt_den_papierkorb_und_raet_nicht() {
+        let data = standardlage("im_index");
+        buch_anlegen(&data, "book_77", "page_771", &["page_771"]);
+        index_schreiben(&data, &[("page_771", None), ("page_779", None)]);
+        migrieren(&data, &optionen()).unwrap();
+        let korb = data.join(BIBLIOTHEK).join(BIBLIOTHEK_PAPIERKORB);
+        fs::create_dir_all(&korb).unwrap();
+        fs::rename(data.join("library/book_77"), korb.join("book_77")).unwrap();
+        assert!(im_index(&data, "page_771"));
+        assert!(!im_index(&data, "page_778"));
+        let heil = index_roh(&data);
+        fs::remove_file(index_pfad(&data)).unwrap();
+        assert!(!im_index(&data, "page_771"));
+        for kaputt in [&b"{\"pages\": [{"[..], b"{}"] {
+            fs::write(index_pfad(&data), kaputt).unwrap();
+            assert!(!im_index(&data, "page_771"));
+        }
+        fs::write(index_pfad(&data), &heil).unwrap();
+        buch_endgueltig_loeschen(&data, &korb.join("book_77")).unwrap();
+        assert!(!im_index(&data, "page_771"));
+        assert!(im_index(&data, "page_779"));
+        // Wiederhergestellt und später erneut verschwunden: kein Rest von früher.
+        fs::write(index_pfad(&data), &heil).unwrap();
+        assert!(im_index(&data, "page_771"));
     }
 
     #[test]

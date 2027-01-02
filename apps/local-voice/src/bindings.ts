@@ -7325,10 +7325,12 @@ async ttsServerKill() : Promise<Result<string, string>> {
 /**
  * Text uebersetzen, ohne ihn abzuspielen. Zwischengespeichert je Text und
  * Sprache; laeuft der Fish-Server, rechnet die Uebersetzung auf der CPU.
+ * `leer_ersetzen`: ausdrücklicher Auftrag, auch eine geleerte Übersetzung neu zu
+ * erzeugen; sonst bleibt sie leer (Antwort: leerer Text).
  */
-async ttsTranslate(text: string, targetLang: string, pageId: string | null) : Promise<Result<string, string>> {
+async ttsTranslate(text: string, targetLang: string, pageId: string | null, leerErsetzen: boolean) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_translate", { text, targetLang, pageId }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_translate", { text, targetLang, pageId, leerErsetzen }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -8059,8 +8061,10 @@ async pagesRename(id: string, title: string) : Promise<Result<null, string>> {
 /**
  * Seite löschen — mitsamt ihrem Ordner und allen Dateien darin. Die
  * Rückfrage dazu stellt die Oberfläche; hier wird nur noch ausgeführt.
+ * `true`, wenn ein Ordner entfernt wurde; ohne Ordner (etwa mit dem Buch im
+ * Papierkorb) entfällt nur der Eintrag, der Text bleibt wiederherstellbar.
  */
-async pagesDelete(id: string) : Promise<Result<null, string>> {
+async pagesDelete(id: string) : Promise<Result<boolean, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("pages_delete", { id }) };
 } catch (e) {
@@ -8488,8 +8492,13 @@ async ttsVoiceChanged() : Promise<void> {
  * Die vom Nutzer korrigierte Uebersetzung zu diesem Text und dieser Sprache
  * ablegen; `tts_cached_translation` liefert danach SIE statt der maschinellen.
  */
-async ttsStoreTranslation(text: string, targetLang: string, translation: string) : Promise<void> {
-    await TAURI_INVOKE("tts_store_translation", { text, targetLang, translation });
+async ttsStoreTranslation(text: string, targetLang: string, translation: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("tts_store_translation", { text, targetLang, translation }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 },
 /**
  * Die Piper-Stimme, die diesen Text tatsaechlich liest, wenn die automatische

@@ -444,7 +444,8 @@ async fn translate(
     let range = window(&list, request.source_offset, request.rate)?;
     let (generation, rx) = state.begin(request)?;
     let existing = app.state::<Arc<TtsManager>>()
-        .cached_translation(request.text.trim(), &request.target_lang);
+        .cached_translation(request.text.trim(), &request.target_lang)
+        .filter(|t| !t.is_empty());
     let result = prefer_existing(existing, || {
         translate_local(app, state, request, &list, range, generation, rx)
     })

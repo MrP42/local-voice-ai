@@ -47,12 +47,16 @@ export function useTextHistory(
    *  den geladenen Text als aktuellen Stand, ohne eigenen Schritt. Sonst
    *  landete beim Wechsel A → B → A der Text von B in der Historie von A. */
   gesperrt = false,
+  /** Der Text ist gerade nicht bearbeitbar: mitschreiben ja, zurückspringen nein. */
+  nurLesen = false,
 ) {
   const entries = useRef(new Map<string, HistoryEntry>());
   const skipNext = useRef(false);
   const warGesperrt = useRef(gesperrt);
   const gesperrtRef = useRef(gesperrt);
   gesperrtRef.current = gesperrt;
+  const springenGesperrt = useRef(false);
+  springenGesperrt.current = gesperrt || nurLesen;
   const [, bump] = useState(0);
 
   const entryFor = (k: string): HistoryEntry => {
@@ -128,7 +132,7 @@ export function useTextHistory(
   }, []);
 
   const undo = useCallback(() => {
-    if (gesperrtRef.current) return;
+    if (springenGesperrt.current) return;
     const e = entryFor(key);
     const prev = e.past.pop();
     if (prev === undefined) return;
@@ -139,7 +143,7 @@ export function useTextHistory(
   }, [key, setValue]);
 
   const redo = useCallback(() => {
-    if (gesperrtRef.current) return;
+    if (springenGesperrt.current) return;
     const e = entryFor(key);
     const next = e.future.pop();
     if (next === undefined) return;
@@ -153,7 +157,7 @@ export function useTextHistory(
    *  setValue, damit der Editor nicht n-mal neu rendert. */
   const jump = useCallback(
     (n: number) => {
-      if (gesperrtRef.current) return;
+      if (springenGesperrt.current) return;
       const e = entryFor(key);
       let current = e.present;
       if (n > 0) {
