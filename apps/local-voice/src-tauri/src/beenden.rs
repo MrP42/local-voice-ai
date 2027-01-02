@@ -17,7 +17,7 @@
 //! Installation, und während einer Installation beginnt kein Beenden. Geht eine
 //! `FREIGABE` verloren, sagt `quit_attempt`, ob der Versuch noch läuft.
 
-mod systemdialog;
+pub mod systemdialog;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};

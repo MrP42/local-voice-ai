@@ -51,11 +51,12 @@ import { useSettings } from "./hooks/useSettings";
 import { usePersistentState } from "./hooks/usePersistentState";
 import { useSettingsStore } from "./stores/settingsStore";
 import { commands } from "@/bindings";
-import { altbestandLesen } from "@/lib/altbestand";
 import { initializeShortcutsWithNotice } from "@/lib/initializeShortcuts";
 import { installMainCallBridge } from "./components/voice-call/mainCall";
 import { installQuitGuard } from "@/lib/quitGuard";
 import { AufnahmenFrage } from "./components/voice-call/AufnahmenFrage";
+import { AltprotokolleFrage } from "./components/altprotokolle/AltprotokolleFrage";
+import { AltprotokolleHinweis } from "./components/altprotokolle/AltprotokolleHinweis";
 import { getLanguageDirection, initializeRTL } from "@/lib/utils/rtl";
 import { pasteNoticeKeys } from "@/lib/utils/pasteNotice";
 import {
@@ -79,7 +80,6 @@ const renderSettingsContent = (section: SidebarSection) => {
   return <ActiveComponent />;
 };
 
-const ALTBESTAND_GEMELDET = "lva-protokoll-altbestand-gemeldet";
 
 function App() {
   useEffect(() => connectDeepLinks(listen, () => invoke("deep_link_ready")), []);
@@ -290,39 +290,6 @@ function App() {
     return () => {
       unlisten.then((fn) => fn());
     };
-  }, [t, meldenMoeglich]);
-
-  // Alte Protokolle mit möglichem Klartext: einmal melden, dauerhaft steht es bei „Log-Verzeichnis“ (lva#1356).
-  useEffect(() => {
-    if (!meldenMoeglich) return;
-    void altbestandLesen().then(
-      (bestand) => {
-        if (bestand.dateien.length === 0 && bestand.vollstaendig) return;
-        // Kommt etwas dazu oder wird ein Ordner unlesbar, meldet die App erneut.
-        const stand = JSON.stringify(bestand);
-        if (localStorage.getItem(ALTBESTAND_GEMELDET) === stand) return;
-        const gemeldet = () =>
-          localStorage.setItem(ALTBESTAND_GEMELDET, stand);
-        toast.warning(t("errors.protokoll.altbestand.title"), {
-          id: "protokoll-altbestand",
-          description: t(
-            bestand.vollstaendig
-              ? "errors.protokoll.altbestand.text"
-              : "errors.protokoll.altbestand.incomplete",
-          ),
-          duration: Infinity,
-          closeButton: true,
-          onDismiss: gemeldet,
-          action: {
-            label: t("errors.protokoll.altbestand.open"),
-            onClick: () => {
-              gemeldet();
-              void commands.openLogDir();
-            },
-          },
-        });
-      },
-    );
   }, [t, meldenMoeglich]);
 
   // Geschützter Inhalt: Der Kern liest mit einer lokalen Stimme weiter statt über das Netz.
@@ -737,6 +704,7 @@ function App() {
           />
           {/* Inhaltsschicht (heller, Radius 8 oben links), nur sie scrollt */}
           <div className="lv-content flex-1 flex flex-col overflow-hidden min-w-0">
+            <AltprotokolleHinweis />
             <main
               id="workspace-content"
               className={`flex-1 workspace-main ${currentSection === "tts" || currentSection === "meetings" || shownSection === "home" || currentSection === "projekte" ? "workspace-main--fill" : ""} ${currentSection === "meetings" || shownSection === "home" || currentSection === "projekte" ? "workspace-main--fixed" : ""}`}
@@ -813,6 +781,7 @@ function App() {
           {toaster}
           {content}
           <AufnahmenFrage />
+          {meldenMoeglich && <AltprotokolleFrage />}
         </HelpDockSlotContext.Provider>
       </TitleContextSlotContext.Provider>
     </PageHeaderSlotContext.Provider>

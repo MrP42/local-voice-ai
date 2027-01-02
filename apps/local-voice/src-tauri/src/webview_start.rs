@@ -75,27 +75,27 @@ pub fn absichern<R: tauri::Runtime>(fenster: &tauri::WebviewWindow<R>, sprache: 
             });
             if let Err(fehler) = gestartet {
                 log::error!("Neustart gescheitert: {fehler}");
-                zeige_hinweis(sprache);
+                fehlermeldung(hinweis(sprache));
             }
             std::process::exit(1);
         }
         Schritt::Hinweis => {
             log::error!("Hauptfenster nach {HOECHSTENS} Neustarts nicht erstellt");
-            zeige_hinweis(sprache);
+            fehlermeldung(hinweis(sprache));
             std::process::exit(1);
         }
     }
 }
 
 #[cfg(windows)]
-fn zeige_hinweis(sprache: &str) {
+pub fn fehlermeldung(text: &str) {
     use windows::core::{w, HSTRING};
     use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
     // SAFETY: beide Texte sind nullterminiert und leben bis zum Ende des Aufrufs.
     unsafe {
         MessageBoxW(
             None,
-            &HSTRING::from(hinweis(sprache)),
+            &HSTRING::from(text),
             w!("Local Voice AI"),
             MB_OK | MB_ICONERROR,
         );
