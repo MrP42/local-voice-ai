@@ -13,7 +13,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useSyncExternalStore } from "react";
 import { commands, type KiDocument } from "@/bindings";
 import i18n from "@/i18n";
-import { ausstandWert } from "@/lib/ausstand";
+import { ausstandMarke, ausstandWert, geaendertSeit } from "@/lib/ausstand";
 import {
   korrekturAblegen,
   uebersetzungAusstand,
@@ -131,19 +131,34 @@ function pump(kind: BookJobKind) {
   });
 }
 
-/** Übersetzungen, die schon beim Anfordern geleert waren: nur sie ersetzt der Auftrag.
- *  Was danach geleert wird, bleibt leer (lva#1449). */
-const warLeer = new Map<string, Promise<boolean>>();
+/** Nur eine Übersetzung, die schon beim Anfordern geleert war, ersetzt der Auftrag:
+ *  derselbe Text, dieselbe Sprache, seither keine Korrektur (lva#1449). */
+interface Leerstand {
+  /** Text, dessen Übersetzung leer war; sonst `null`. */
+  text: string | null;
+  marke: number;
+}
+const leerstaende = new Map<string, Promise<Leerstand>>();
 
-async function istGeleert(pageId: string, target: string): Promise<boolean> {
+async function leerstand(pageId: string, target: string): Promise<Leerstand> {
+  const marke = ausstandMarke();
   const state = await commands.pageStateLoad(pageId);
   const text = state.status === "ok" ? pageText(state.data) : "";
-  if (!text.trim()) return false;
+  if (!text.trim()) return { text: null, marke };
   const stand =
     ausstandWert<string>(uebersetzungAusstand(text, target)) ??
     (await commands.ttsCachedTranslation(text, target));
-  return stand === "";
+  return { text: stand === "" ? text : null, marke };
 }
+
+/** Gilt die Erlaubnis noch? Vor jedem Versuch fragen. */
+const darfErsetzen = (
+  stand: Leerstand | undefined,
+  text: string,
+  target: string,
+): boolean =>
+  stand?.text === text &&
+  !geaendertSeit(uebersetzungAusstand(text, target), stand.marke);
 
 async function run(job: BookJob): Promise<BookJobResult> {
   try {
@@ -152,7 +167,7 @@ async function run(job: BookJob): Promise<BookJobResult> {
       const text = state.status === "ok" ? pageText(state.data) : "";
       if (!text.trim())
         return { job, ok: false, error: "book_ai:page_without_text" };
-      const leerErsetzen = (await warLeer.get(job.id)) ?? false;
+      const leer = await leerstaende.get(job.id);
       const r = await whenFree(job, async () => {
         // Je Versuch: Während des Wartens kann eine Korrektur dazukommen.
         if (!(await korrekturAblegen(text, job.target!)))
@@ -166,7 +181,7 @@ async function run(job: BookJob): Promise<BookJobResult> {
             text,
             job.target!,
             job.pageId,
-            leerErsetzen,
+            darfErsetzen(leer, text, job.target!),
           );
         } finally {
           ownTranslation = null;
@@ -201,7 +216,7 @@ async function run(job: BookJob): Promise<BookJobResult> {
     return { job, ok: false, error: String(e) };
   } finally {
     cancelled.delete(job.id);
-    warLeer.delete(job.id);
+    leerstaende.delete(job.id);
   }
 }
 
@@ -236,9 +251,12 @@ export function startBookJob(
     { ...input, id: `job${++counter}`, status: "queued", done: 0, total: 0 },
   ];
   if (input.kind === "translation" && input.target)
-    warLeer.set(
+    leerstaende.set(
       `job${counter}`,
-      istGeleert(input.pageId, input.target).catch(() => false),
+      leerstand(input.pageId, input.target).catch(() => ({
+        text: null,
+        marke: 0,
+      })),
     );
   emit();
   pump(input.kind);
@@ -250,7 +268,7 @@ export function cancelBookJob(id: string) {
   const job = jobs.find((j) => j.id === id);
   if (!job) return;
   if (job.status === "queued") {
-    warLeer.delete(id);
+    leerstaende.delete(id);
     jobs = jobs.filter((j) => j.id !== id);
     emit();
     return;

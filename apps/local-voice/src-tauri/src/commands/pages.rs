@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use tauri::AppHandle;
 
-use crate::library_layout::{self, Aufloesung, Loeschstand};
+use crate::library_layout::{self, Aufloesung};
 
 /// Eine Sperre fuer alle Lese-Aendern-Schreib-Zyklen an Index und
 /// Seitenstand: die Oberflaeche (Befehle unten) und der Geraete-Sync
@@ -576,20 +576,22 @@ pub fn pages_rename(app: AppHandle, id: String, title: String) -> Result<(), Str
 
 /// Seite löschen — mitsamt ihrem Ordner und allen Dateien darin. Die
 /// Rückfrage dazu stellt die Oberfläche; hier wird nur noch ausgeführt.
+/// `true`, wenn ein Ordner entfernt wurde; ohne Ordner (etwa mit dem Buch im
+/// Papierkorb) entfällt nur der Eintrag, der Text bleibt wiederherstellbar.
 #[tauri::command]
 #[specta::specta]
-pub fn pages_delete(app: AppHandle, id: String) -> Result<(), String> {
+pub fn pages_delete(app: AppHandle, id: String) -> Result<bool, String> {
     let _schutz = crate::projekte::versandschutz::bibliothek()?;
     let _guard = lock();
     // Liegt die Seite doppelt vor, wird nichts gelöscht (Fehler mit allen Pfaden).
-    if let Some(dir) = page_lookup(&app, &id)? {
-        std::fs::remove_dir_all(&dir).map_err(|e| format!("could not delete page: {e}"))?;
+    let dir = page_lookup(&app, &id)?;
+    if let Some(dir) = &dir {
+        std::fs::remove_dir_all(dir).map_err(|e| format!("could not delete page: {e}"))?;
     }
     let mut index = load_index(&app)?;
     index.pages.retain(|p| p.id != id);
     store_index(&app, &index)?;
-    library_layout::loeschung_vermerken(&id);
-    Ok(())
+    Ok(dir.is_some())
 }
 
 /// Neue Reihenfolge, als vollständige Liste der Kennungen. Unbekannte werden
@@ -641,31 +643,15 @@ pub fn page_state_save(app: AppHandle, id: String, state: String) -> Result<(), 
 }
 
 /// Ordner einer Seite, bei Bedarf neu angelegt. Ein verspäteter Aufruf legt eine
-/// gelöschte Seite nicht neu an (lva#1449). Nur unter der Seitensperre aufrufen.
+/// Seite ohne Ordner und Indexeintrag nicht neu an (lva#1449). Nur unter der
+/// Seitensperre aufrufen.
 fn ordner_anlegen(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
-    if stand(app, id)? != Loeschstand::Vorhanden {
+    if page_lookup(app, id)?.is_none() && !library_layout::im_index(&data_root(app)?, id) {
         return Err(library_layout::meldung_fehlt(id));
     }
     let dir = page_path_or_new(app, id)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("could not create page dir: {e}"))?;
     Ok(dir)
-}
-
-fn stand(app: &AppHandle, id: &str) -> Result<Loeschstand, String> {
-    let auffindbar = page_lookup(app, id)?.is_some();
-    Ok(library_layout::loeschstand(
-        &data_root(app)?,
-        id,
-        auffindbar,
-    ))
-}
-
-/// Darf ungesicherter Text dieser Seite verworfen werden? Nur bei `geloescht`.
-#[tauri::command]
-#[specta::specta]
-pub fn page_loeschstand(app: AppHandle, id: String) -> Result<Loeschstand, String> {
-    let _guard = lock_lesend()?;
-    stand(&app, &id)
 }
 
 #[tauri::command]

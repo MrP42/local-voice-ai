@@ -30,6 +30,9 @@ const eintraege = new Map<string, Eintrag>();
 const laeufe = new Map<string, Promise<boolean>>();
 const teilnehmer = new Set<Teilnehmer>();
 const hoerer = new Set<() => void>();
+/** Laufende Nummer jeder Vormerkung und je Schlüssel die letzte. */
+let nummer = 0;
+const letzte = new Map<string, number>();
 
 const anhalten = (e: Eintrag | undefined): void => {
   if (!e || e.timer === null) return;
@@ -56,8 +59,16 @@ export function vormerken<T>(v: Vormerkung<T>): void {
   if (v.warten !== null)
     e.timer = setTimeout(() => void ausstandSichern(v.schluessel), v.warten);
   eintraege.set(v.schluessel, e);
+  letzte.set(v.schluessel, ++nummer);
   eingabeMelden();
 }
+
+/** Zeitpunkt für `geaendertSeit`. */
+export const ausstandMarke = (): number => nummer;
+
+/** Kam nach `marke` ein neuer Wert für den Schlüssel, auch ein schon gespeicherter? */
+export const geaendertSeit = (schluessel: string, marke: number): boolean =>
+  (letzte.get(schluessel) ?? 0) > marke;
 
 export const hatAusstand = (schluessel: string): boolean =>
   eintraege.has(schluessel);

@@ -1770,13 +1770,7 @@ export const TtsSettings = () => {
         offen: () => textOffen.current.size > 0 || store.hasUnsavedText(),
         sichern: async () => {
           await pendingSave.current?.run();
-          await store.retryFailed(async (page) => {
-            // Nicht die Seitenliste fragen: dort fehlen auch Bücher im Papierkorb.
-            const stand = await commands.pageLoeschstand(page);
-            if (stand.status !== "ok") return null;
-            if (stand.data === "vorhanden") return true;
-            return stand.data === "geloescht" ? false : null;
-          });
+          await store.retryFailed();
         },
       }),
     [],
@@ -5350,6 +5344,7 @@ export const TtsSettings = () => {
             onToggle={() => setPagesCollapsed(pagesCollapsed === "1" ? "0" : "1")}
             onSelect={setActivePage}
             onChanged={() => void reloadPages()}
+            onDeleted={store.discard}
             onReplaceSpeaker={() => setReplaceSpeaker({})}
             onOpened={() => setMobileLevel("reader")}
             mobileLevel={mobileLevel}

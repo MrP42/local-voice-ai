@@ -2817,7 +2817,6 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::pages::pages_reorder,
             commands::pages::page_state_load,
             commands::pages::page_state_save,
-            commands::pages::page_loeschstand,
             commands::pages::page_dir,
             commands::pages::page_files,
             commands::pages::page_audio_note,

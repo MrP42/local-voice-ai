@@ -884,6 +884,97 @@ test("Übersetzen aus der Bibliothek: nach dem Anfordern Geleertes bleibt leer",
   await expect.poll(auftraege).toEqual([false, false, true]);
 });
 
+for (const [fall, erlaubt] of [
+  ["unverändert", true],
+  ["anderer Text", false],
+  ["korrigiert und wieder geleert", false],
+] as const)
+  test(`Übersetzen aus der Bibliothek: wartender Auftrag, ${fall}: Geleertes wird ${erlaubt ? "ersetzt" : "nicht überschrieben"}`, async ({
+    page,
+  }) => {
+    type Fenster = Window & {
+      __text: string;
+      __gelesen: number;
+      __auftraege: [string, string, boolean][];
+      __frei?: () => void;
+      __TAURI_INTERNALS__: {
+        invoke: (cmd: string, args?: unknown) => Promise<unknown>;
+      };
+    };
+    await page.goto("/");
+    await page.evaluate(async () => {
+      const w = window as unknown as Fenster;
+      w.__text = "Text A";
+      w.__gelesen = 0;
+      w.__auftraege = [];
+      const echt = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+        if (cmd === "page_state_load")
+          return JSON.stringify({ text: w.__text });
+        if (cmd === "tts_cached_translation") {
+          w.__gelesen += 1;
+          return "";
+        }
+        if (cmd !== "tts_translate") return echt(cmd, args);
+        const a = args as {
+          text: string;
+          targetLang: string;
+          leerErsetzen: boolean;
+        };
+        w.__auftraege.push([a.text, a.targetLang, a.leerErsetzen]);
+        // Der erste Auftrag läuft, der zweite wartet dahinter.
+        if (w.__auftraege.length === 1)
+          await new Promise<void>((r) => (w.__frei = r));
+        return "übersetzt";
+      };
+      const pfad = "/src/lib/library/bookJobs.ts";
+      const { startBookJob } = await import(pfad);
+      for (const target of ["French", "English"])
+        startBookJob({
+          pageId: "page_1",
+          bookTitle: "Buch",
+          kind: "translation",
+          target,
+        });
+    });
+    const lesen = <T>(name: string) =>
+      page.evaluate(
+        (n) => (window as unknown as Record<string, unknown>)[n] as T,
+        name,
+      );
+    await expect.poll(() => lesen<number>("__gelesen")).toBe(2);
+    await expect
+      .poll(async () => (await lesen<[]>("__auftraege")).length)
+      .toBe(1);
+    await page.evaluate(async (was) => {
+      const w = window as unknown as Fenster;
+      if (was === "anderer Text") w.__text = "Text B";
+      if (was === "korrigiert und wieder geleert") {
+        const laden = (datei: string) => import(`/src/lib/${datei}.ts`);
+        const { vormerken, ausstandSichern } = await laden("ausstand");
+        const { uebersetzungAusstand } = await laden("uebersetzungAusstand");
+        const schluessel = uebersetzungAusstand("Text A", "English");
+        for (const wert of ["Korrektur", ""]) {
+          vormerken({
+            schluessel,
+            wert,
+            schreiben: async () => true,
+            warten: null,
+            grund: "tts.quitBlocked",
+          });
+          await ausstandSichern(schluessel);
+        }
+      }
+      w.__frei!();
+    }, fall);
+    await expect
+      .poll(() => lesen("__auftraege"))
+      .toEqual([
+        ["Text A", "French", true],
+        [fall === "anderer Text" ? "Text B" : "Text A", "English", erlaubt],
+      ]);
+  });
+
 test("Übersetzen aus der Bibliothek: läuft im Hintergrund und trägt die Sprache in die Seite ein", async ({
   page,
 }) => {

@@ -135,6 +135,8 @@ export const PagesSidebar: React.FC<{
   onToggle: () => void;
   onSelect: (id: string) => void;
   onChanged: () => void;
+  /** Die Seite ist samt Ordner gelöscht. */
+  onDeleted: (id: string) => void;
   /** Eintrag "Sprecher auf allen Seiten ersetzen" im Rechtsklick-Menue. */
   onReplaceSpeaker?: () => void;
   /** Breite in Pixeln (Ziehgriff); ohne Angabe gilt die Standardbreite. */
@@ -175,6 +177,7 @@ export const PagesSidebar: React.FC<{
   onToggle,
   onSelect,
   onChanged,
+  onDeleted,
   onReplaceSpeaker,
   width,
   folders,
@@ -250,7 +253,9 @@ export const PagesSidebar: React.FC<{
 
   const remove = async (page: PageInfo) => {
     setDeleteTarget(null);
-    await commands.pagesDelete(page.id);
+    const geloescht = await commands.pagesDelete(page.id);
+    // `false`: kein Ordner entfernt, etwa weil das Buch im Papierkorb liegt.
+    if (geloescht.status === "ok" && geloescht.data) onDeleted(page.id);
     onChanged();
     if (page.id === activeId) {
       // Nachfolger aus der sichtbaren Liste (Nachbar), damit der Ordner bleibt.

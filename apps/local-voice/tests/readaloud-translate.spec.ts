@@ -2024,29 +2024,43 @@ test.describe("Beenden sichert Vorlesen und Stimmen-Baukasten (lva#1449)", () =>
     expect(await abgelegt()).toEqual(["Frisch übersetzt", "Alt, ohne Marken"]);
   });
 
-  for (const [stand, gesichert] of [
-    ["geloescht", true],
-    ["unbekannt", false],
-  ] as const)
-    test(`Seitentext einer verlassenen Seite: „${stand}“ ${gesichert ? "gibt ihn frei" : "hält ihn fest"}`, async ({ page }) => {
+  for (const entfernt of [true, false])
+    test(`Seite löschen: ${entfernt ? "endgültig gelöscht entfällt ihr ungesicherter Text" : "ohne entfernten Ordner (Papierkorb) bleibt er und wird nachgeholt"}`, async ({ page }) => {
       const f = await zweiSeiten(page, "Text B");
       await f.fill("Text A");
       await expect.poll(() => geschrieben(page, "page_state_save")).toContain("Text A");
       await kernAnschliessen(page);
-      await page.evaluate((s) => {
+      await page.evaluate((weg) => {
         const w = window as unknown as Fenster;
         const davor = w.__TAURI_INTERNALS__.invoke;
         w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
           const antwort = await davor(cmd, args);
-          return cmd === "page_loeschstand" ? s : antwort;
+          return cmd === "pages_delete" ? weg : antwort;
         };
-      }, stand);
+      }, entfernt);
       await stoeren(page, "page_state_save", "scheitert");
       await f.fill("Nur im Speicher");
-      await zuB(page);
+      await page.locator("[data-page-row='pa']").hover();
+      await page.getByRole("button", { name: "Seite löschen", exact: true }).first().click();
+      await page.getByRole("dialog").getByRole("button", { name: "Seite löschen", exact: true }).click();
+      await expect.poll(() => bestaetigt(page, "pages_delete")).toBe(JSON.stringify({ id: "pa" }));
+      await expect(page.getByText("Text B").first()).toBeVisible();
       await emit(page, "app-quit-requested", 1);
-      await expect.poll(() => antworten(page)).toEqual([{ nummer: 1, gesichert }]);
-      expect(await bestaetigt(page, "page_loeschstand")).toBe(JSON.stringify({ id: "pa" }));
+      await expect.poll(() => antworten(page)).toEqual([{ nummer: 1, gesichert: entfernt }]);
+      if (entfernt) return;
+      // Das Buch ist wiederhergestellt: der nächste Versuch sichert den Text.
+      await emit(page, "app-quit-held", 1);
+      await stoeren(page, "page_state_save", null);
+      await emit(page, "app-quit-requested", 2);
+      await expect.poll(() => antworten(page)).toContainEqual({ nummer: 2, gesichert: true });
+      expect(
+        (await calls(page)).some(
+          ([c, a]) =>
+            c === "page_state_save" &&
+            (a as { id: string }).id === "pa" &&
+            JSON.stringify(a).includes("Nur im Speicher"),
+        ),
+      ).toBe(true);
     });
 
   test("Seitentext: ohne neue Eingabe gilt der Verzicht, der nächste Versuch sichert", async ({ page }) => {
