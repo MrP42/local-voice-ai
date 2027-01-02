@@ -3,6 +3,7 @@ mod agent; // C1 (Goal Lokaler Agent)
 pub mod agent_bridge; // A7
 #[allow(dead_code)] // reine Helfer teils nur in Tests und Folgepaketen (P3/P4)
 mod app_context; // Globaler Sprachassistent: Abrufindex über alle Inhalte
+mod altprotokolle; // lva#1412: Klartext alter Protokolle verschlüsselt sichern
 mod appdata_migration;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod apple_intelligence;
@@ -2307,6 +2308,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::get_default_settings,
             commands::get_log_dir_path,
             commands::protokoll_stoerung,
+            altprotokolle::altprotokolle_stand,
+            altprotokolle::altprotokolle_loeschen,
+            altprotokolle::altprotokolle_behalten,
+            altprotokolle::altprotokolle_wiederherstellen,
             commands::set_log_level,
             commands::open_recordings_folder,
             commands::open_log_dir,
@@ -3848,6 +3853,7 @@ pub fn run(cli_args: CliArgs) {
             app.manage(TranscriptionCoordinator::new(app_handle.clone()));
 
             initialize_core_logic(&app_handle);
+            altprotokolle::starten(&app_handle);
 
             // Kontextmenü-Eintrag mit dem Setting synchronisieren (aktualisiert
             // auch den EXE-Pfad, wenn Builds wandern).

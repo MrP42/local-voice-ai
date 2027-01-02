@@ -362,6 +362,19 @@ pub(crate) fn delete_all_for_integration_in(dir: &Path, integration_id: &str) ->
     removed
 }
 
+fn altprotokoll_zusatz(id: &str) -> Vec<u8> {
+    format!("local-voice-ai/altprotokoll@1:{id}").into_bytes()
+}
+
+/// Alte Protokolle (lva#1412): gleicher Schutz, eigener Raum, ohne die Grenze fuer Geheimnisse.
+pub(crate) fn altprotokoll_schuetzen(klar: &[u8], id: &str) -> Result<Vec<u8>, String> {
+    dpapi::protect(klar, &altprotokoll_zusatz(id))
+}
+
+pub(crate) fn altprotokoll_oeffnen(blob: &[u8], id: &str) -> Result<Zeroizing<Vec<u8>>, String> {
+    dpapi::unprotect(blob, &altprotokoll_zusatz(id))
+}
+
 #[cfg(windows)]
 mod dpapi {
     use windows::core::PCWSTR;

@@ -106,14 +106,14 @@ fn melden(stoerung: Stoerung) {
     }
 }
 
-fn ist_verweis(pfad: &Path) -> io::Result<bool> {
+pub(crate) fn ist_verweis(pfad: &Path) -> io::Result<bool> {
     // Unter Windows gelten auch Junctions als Verweis, Cloud-Platzhalter (OneDrive) nicht.
     Ok(std::fs::symlink_metadata(pfad)?.file_type().is_symlink())
 }
 
 /// Legt den Protokollordner an und lehnt ihn ab, wenn er oder der App-Ordner darüber umgeleitet ist. Weiter oben sind
 /// Verweise üblich (`/var` auf dem Mac, umgeleitete Profile) und Sache des Systems.
-fn ordner_pruefen(ordner: &Path) -> io::Result<()> {
+pub(crate) fn ordner_pruefen(ordner: &Path) -> io::Result<()> {
     let eltern = ordner.parent().filter(|e| !e.as_os_str().is_empty());
     if eltern.is_some_and(|e| ist_verweis(e).unwrap_or(false)) {
         return Err(io::Error::other("App-Ordner ist umgeleitet"));
