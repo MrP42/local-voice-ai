@@ -133,9 +133,9 @@ export const AussehenDialog: React.FC = () => {
 
   const lesefehler = useAussehenStand((s) => s.lesefehler);
   useEffect(() => {
-    if (!lesefehler) return;
-    toast.error(fehlerText(lesefehler, t), { id: "aussehen-lesefehler" });
-    useAussehenStand.setState({ lesefehler: null });
+    if (!lesefehler.length) return;
+    for (const f of lesefehler) toast.error(fehlerText(f, t));
+    useAussehenStand.setState({ lesefehler: [] });
   }, [lesefehler, t]);
 
   useEffect(() => {

@@ -75,11 +75,11 @@ interface Stand {
   /** Nach dem ersten Abgleich gilt nur noch `werte`; wer fehlt, hat keine Wahl. */
   abgeglichen: boolean;
   /**
-   * Noch nicht angezeigter Fehlertext zur unlesbaren Datei. Erst die Anzeige
-   * leert ihn, damit ein sofort folgender erfolgreicher Abgleich die Meldung
+   * Noch nicht angezeigte Fehlertexte zur unlesbaren Datei, einer je Störung.
+   * Erst die Anzeige leert sie, damit ein sofort folgender erfolgreicher Abgleich die Meldung
    * nicht verschluckt.
    */
-  lesefehler: string | null;
+  lesefehler: string[];
   ziel: Ziel | null;
   bearbeiten: (p: Pick<SuiteProjekt, "id" | "title">, a: Aussehen) => void;
   schliessen: () => void;
@@ -91,7 +91,7 @@ const geltend = (s: Stand, id: string, geladen: Aussehen): Aussehen =>
 export const useAussehenStand = create<Stand>((set) => ({
   werte: {},
   abgeglichen: false,
-  lesefehler: null,
+  lesefehler: [],
   ziel: null,
   bearbeiten: (p, a) =>
     set((s) => ({
@@ -149,7 +149,10 @@ export async function gleicheAussehenAb(): Promise<void> {
       if (!UNLESBAR.test(roh)) continue;
       useAussehenStand.setState({ werte: inzwischen, abgeglichen: true });
       // Einmal je Störung melden, nicht bei jedem Takt.
-      if (defekt !== roh) useAussehenStand.setState({ lesefehler: roh });
+      if (defekt !== roh)
+        useAussehenStand.setState((s) => ({
+          lesefehler: [...s.lesefehler, roh],
+        }));
       defekt = roh;
     }
   } while (nochmal);

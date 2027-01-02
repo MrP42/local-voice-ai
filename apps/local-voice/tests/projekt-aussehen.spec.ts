@@ -468,6 +468,32 @@ test("Meldung zur unlesbaren Datei bleibt, auch wenn der nächste Abgleich sofor
   expect(await abgleiche(page)).toBe(3);
 });
 
+test("Fehler, Erfolg und derselbe Fehler ergeben zwei Meldungen, ein anhaltender nur eine", async ({
+  page,
+}) => {
+  await oeffnen(page);
+  await chatSeitenleiste(page);
+  await expect.poll(() => abgleiche(page)).toBe(1);
+  const meldungen = page.locator("[data-sonner-toast]", {
+    hasText: "Die Datei mit Symbolen und Farben ist nicht lesbar",
+  });
+  const fehler = "projekte.aussehen.unlesbar: Roher Kerntext";
+  // Direkt hintereinander, ohne dass die Anzeige dazwischen an die Reihe kommt.
+  await page.evaluate(async (f) => {
+    const w = window as any;
+    const { gleicheAussehenAb } = await import(
+      "/src/lib/projektAussehen.ts" as string
+    );
+    for (const einmal of [f, f, null, f]) {
+      w.__leseFehlerEinmal = einmal;
+      await gleicheAussehenAb();
+    }
+  }, fehler);
+  // Gleiche Meldungen fasst die App zu einer mit Zähler zusammen (lva#654).
+  await expect(meldungen).toHaveText(/\(2×\)/);
+  expect(await abgleiche(page)).toBe(5);
+});
+
 test("Abgelehnte Anmeldung: Änderung in der Lücke erscheint nach der Neuanmeldung", async ({
   page,
 }) => {
