@@ -2884,11 +2884,66 @@ async protokollStoerung() : Promise<string | null> {
     return await TAURI_INVOKE("protokoll_stoerung");
 },
 /**
- * Pfade alter Protokolle, die getippten Text enthalten können. Nur lesend; eigener Faden, der Ordner kann im Netz liegen.
+ * Alte Protokolle und was über sie entschieden ist. Ändert keine von ihnen.
  */
-async protokollAltbestand() : Promise<Result<Altbestand, string>> {
+async altprotokolleStand() : Promise<Result<AltprotokollStand, AltprotokollGrund>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("protokoll_altbestand") };
+    return { status: "ok", data: await TAURI_INVOKE("altprotokolle_stand") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Keine weitere Nachfrage für genau diese Dateifassungen.
+ */
+async altprotokolleBehalten(liste: string, ids: number[]) : Promise<Result<null, AltprotokollGrund>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("altprotokolle_behalten", { liste, ids }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Nach sieben Tagen erneut fragen.
+ */
+async altprotokolleSpaeter(liste: string, ids: number[]) : Promise<Result<null, AltprotokollGrund>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("altprotokolle_spaeter", { liste, ids }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Erster Schritt zum Löschen: Auswahl im Kern festhalten. Löscht nichts.
+ */
+async altprotokolleFreigeben(liste: string, ids: number[]) : Promise<Result<string, AltprotokollGrund>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("altprotokolle_freigeben", { liste, ids }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Zweiter Schritt, nach der ausdrücklichen Bestätigung. Endgültig.
+ */
+async altprotokolleLoeschen(freigabe: string) : Promise<Result<AltprotokollErgebnis[], AltprotokollGrund>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("altprotokolle_loeschen", { freigabe }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Öffnet den Ordner einer gezeigten Datei.
+ */
+async altprotokolleOrdner(liste: string, id: number) : Promise<Result<null, AltprotokollGrund>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("altprotokolle_ordner", { liste, id }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -10870,15 +10925,95 @@ export type AlignGroup = { a: number[]; b: number[]; confirmed: boolean }
  * Kapitelzuordnung zweier Fassungen, lückenlos in Gruppen.
  */
 export type Alignment = { a: string; b: string; updated: number; device?: string; groups: AlignGroup[] }
-export type Altbestand = { 
+export type AltprotokollDatei = { id: number; name: string; ordner: string; groesse: number; 
 /**
- * Ganze Pfade, sortiert.
+ * Millisekunden seit 1970.
  */
-dateien: string[]; 
+geaendert: number; 
 /**
- * `false`: Ein Ordner war nicht ganz lesbar, dort können weitere liegen.
+ * Warum die App sie nicht löschen kann.
  */
-vollstaendig: boolean }
+hindernis: AltprotokollGrund | null; entscheidung: AltprotokollEntscheidung; 
+/**
+ * Ein bestätigtes Löschen wurde nicht fertig.
+ */
+abgebrochen: boolean }
+export type AltprotokollEntscheidung = "offen" | "spaeter" | "behalten"
+export type AltprotokollErgebnis = { name: string; ordner: string; 
+/**
+ * `None`: gelöscht.
+ */
+grund: AltprotokollGrund | null }
+/**
+ * Warum etwas nicht geht. Die Oberfläche übersetzt das Kürzel.
+ */
+export type AltprotokollGrund = 
+/**
+ * Die Datei oder ein Ordner darüber ist ein Verweis.
+ */
+"verweis" | 
+/**
+ * Hardlink: Die Datei hat einen weiteren Namen.
+ */
+"mehrere_namen" | 
+/**
+ * Es hängen weitere Datenströme an der Datei.
+ */
+"zusatz" | 
+/**
+ * Liegt nur in der Cloud.
+ */
+"cloud" | 
+/**
+ * Der Inhalt weist die Datei nicht als Protokoll der App aus.
+ */
+"herkunft" | 
+/**
+ * Inhalt von uns, aber kein Name, den wir vergeben.
+ */
+"name" | 
+/**
+ * Ein anderes Programm oder Fenster arbeitet damit.
+ */
+"benutzt" | "unlesbar" | 
+/**
+ * Seit der Bestätigung geändert, ersetzt oder verschwunden.
+ */
+"geaendert" | 
+/**
+ * Das Löschen ist gescheitert.
+ */
+"datei" | 
+/**
+ * Inzwischen wurde anderswo entschieden, oder die Bestätigung ist abgelaufen.
+ */
+"veraltet" | 
+/**
+ * Die Entscheidung ließ sich nicht festhalten. Ohne Nachweis wird nichts gelöscht.
+ */
+"nachweis"
+export type AltprotokollOrdner = { pfad: string; grund: AltprotokollGrund }
+export type AltprotokollStand = { 
+/**
+ * Weist diese Liste aus; jede Entscheidung nennt sie.
+ */
+liste: string; dateien: AltprotokollDatei[]; 
+/**
+ * Hier konnte die App nicht nachsehen.
+ */
+ungeprueft: AltprotokollOrdner[]; 
+/**
+ * Jetzt fragen: etwas ist neu oder die Frist ist um.
+ */
+fragen: boolean; 
+/**
+ * Löscht die App auf diesem System selbst?
+ */
+kann_loeschen: boolean; 
+/**
+ * Wo die Entscheidungen festgehalten sind, sobald es welche gibt.
+ */
+nachweis: string | null }
 export type AnmeldeErgebnis = { status: SyncStatus; 
 /**
  * `Some`: das Modal zeigen; `None`: ohne Rückfrage freigegeben.

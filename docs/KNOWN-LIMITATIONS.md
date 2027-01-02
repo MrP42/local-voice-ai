@@ -175,9 +175,25 @@ Kernfunktion ist:
 Beides ist die vom Nutzer gewollte Verlaufsfunktion und unterliegt der
 Aufbewahrungseinstellung, nicht dem Logging.
 
-**Alte Logdateien bleiben vorerst liegen** (lva#1356, lva#1412): `handy.log` früherer Versionen kann getippte
-Diktate im Klartext enthalten. Die App schreibt nicht mehr hinein, ändert und löscht sie nicht und weist beim Start
-und unter „Einstellungen ▸ Allgemein“ beim Log-Verzeichnis darauf hin. Was damit geschehen soll, fragt sie ab lva#1412. `scripts/check-old-log.ps1` findet alte Dateien, auch in Ordnern früherer Produktnamen.
+**Alte Logdateien: Die App fragt und erinnert** (lva#1356, lva#1412). `handy.log` früherer Versionen und Kopien davon
+können getippte Diktate im Klartext enthalten, auch im Ordner der früheren Kennung „Sprechstift“. Ausgaben der KI- und
+Stimmserver (`llm\server.log`, `llm\embed-server.log`, jeweils mit `.crash.log`, und `fish-speech-start.log`) erfasst die App
+ebenfalls. Beim Start zeigt sie die Dateien mit drei Antworten: ausgewählte löschen (mit zweiter Bestätigung), bewusst
+behalten, später entscheiden. Schließen zählt als „Später“, nach sieben Tagen fragt sie erneut, bis dahin bleibt ein
+Hinweis über dem Inhalt stehen. Verwalten lässt es sich unter „Einstellungen ▸ Allgemein“ beim Log-Verzeichnis. Grenzen:
+
+- Ohne Bestätigung löscht, verschiebt oder ändert die App keine dieser Dateien. Wer nicht entscheidet, behält den Klartext.
+- Nur anzeigen kann sie Dateien, die sie nicht sicher zuordnen kann: Verweise, Hardlinks, Zusatzströme (auch die Markierung
+  „aus dem Internet“), reine Cloud-Dateien, unbekannte Namen, Inhalt ohne Kopfzeile der App, Dateien auf Netzlaufwerken.
+- Auf macOS und Linux löscht die App gar nicht selbst, weil sich dort der Pfad bis zum Löschen austauschen ließe.
+- In umgeleitete Ordner (Verweis, Junction) sieht sie nicht hinein und meldet das. Auch der Umzug der Daten von
+  „Sprechstift“ entfällt dann.
+- Jedes Benutzerkonto und jede portable Installation wird beim eigenen Start geprüft, nicht von einem anderen Konto aus.
+- Löschen ist ein normales Löschen. Auf SSDs, in Schattenkopien und Datensicherungen kann der Text weiter vorhanden sein.
+- Entscheidungen, Dateifassung, Zeitpunkt, Fehler und Ergebnis stehen ohne Inhalte in
+  `%LOCALAPPDATA%\de.wolffappliedai.localvoiceai\altprotokolle\entscheidungen.jsonl`. Ohne diesen Nachweis löscht die App nichts.
+
+`scripts/check-old-log.ps1` findet alte Dateien ebenfalls.
 Neue Einträge stehen unter `%LOCALAPPDATA%\de.wolffappliedai.localvoiceai\logs\`, eine Datei
 `local-voice-<Zeit>-<Prozess>.log` je Programmstart: höchstens 5 MB je Start und 50 MB zusammen. Danach stoppt das
 Protokoll mit einer Meldung, gelöscht wird nichts.

@@ -1,6 +1,7 @@
 mod actions;
 mod agent; // C1 (Goal Lokaler Agent)
 pub mod agent_bridge; // A7
+mod altprotokolle; // lva#1412: nach alten Protokollen fragen, nur Bestätigtes löschen
 #[allow(dead_code)] // reine Helfer teils nur in Tests und Folgepaketen (P3/P4)
 mod app_context; // Globaler Sprachassistent: Abrufindex über alle Inhalte
 mod appdata_migration;
@@ -2311,7 +2312,12 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::get_default_settings,
             commands::get_log_dir_path,
             commands::protokoll_stoerung,
-            commands::protokoll_altbestand,
+            altprotokolle::altprotokolle_stand,
+            altprotokolle::altprotokolle_behalten,
+            altprotokolle::altprotokolle_spaeter,
+            altprotokolle::altprotokolle_freigeben,
+            altprotokolle::altprotokolle_loeschen,
+            altprotokolle::altprotokolle_ordner,
             commands::set_log_level,
             commands::open_recordings_folder,
             commands::open_log_dir,
