@@ -2665,7 +2665,11 @@ mod tests {
 
     #[test]
     fn completion_claim_rejects_cancel_before_any_page_write() {
-        let r = rig(RigOptions::default());
+        // Ohne eigenen Takt: Der Verteiler schreibt sonst gleichzeitig in die Datenbank.
+        let r = rig(RigOptions {
+            manual_ticks: true,
+            ..RigOptions::default()
+        });
         r.recording.store(true, Ordering::SeqCst);
         let book = r.add_part("synthetic", None);
         r.store
