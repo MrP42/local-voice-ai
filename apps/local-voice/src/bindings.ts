@@ -1568,6 +1568,25 @@ async projekteListe() : Promise<Result<SuiteProjekt[], string>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Alle gespeicherten Symbole und Farben auf einmal, für den Abgleich nach Anmeldung und Fokus (lva#1418).
+ */
+async projekteAussehenLesen() : Promise<Result<Partial<{ [key in string]: Aussehen }>, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("projekte_aussehen_lesen") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async projektAussehenSetzen(id: string, symbol: string | null, farbe: string | null) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("projekt_aussehen_setzen", { id, symbol, farbe }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async projektAnlegen(titel: string, dataClass: string, specialCategory: boolean) : Promise<Result<SuiteProjekt, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("projekt_anlegen", { titel, dataClass, specialCategory }) };
@@ -11799,6 +11818,7 @@ export type Aufbereitung = { id: string; dokument: Dokument; basis: Basis; vorga
 export type AufbereitungEntscheidung = "angenommen" | "abgelehnt" | "offen"
 export type AufbereitungQuelle = "buch" | "seite" | "transkript"
 export type AufbereitungStatus = "laeuft" | "entwurf" | "aktiv" | "abgeloest" | "verworfen" | "veraltet" | "abgebrochen"
+export type Aussehen = { symbol: string | null; farbe: string | null }
 /**
  * Ein Stück des Sprechtexts: unveränderter Text oder die Aussprache eines Treffers. Dieselbe Form
  * liefert `zerlegeAussprache` im Frontend.
@@ -13330,7 +13350,7 @@ export type FlaggedSentence = { segment_index: number;
  * `numbers`, `names`, `sentences`, `empty`, `length`, `not_translated`.
  */
 reasons: string[] }
-export type Folder = { id: string; name: string; color: string | null; sort: number; meeting_count: number; created_at: number; updated_at: number; 
+export type Folder = { symbol: string | null; farbe: string | null; id: string; name: string; color: string | null; sort: number; meeting_count: number; created_at: number; updated_at: number; 
 /**
  * ADR-0026 PR-7: Suite-Projekt, auf das dieser Ordner zeigt (`None` = nicht verknuepft).
  */
@@ -16715,7 +16735,7 @@ recommended: boolean }
 /**
  * Suite-Projekt in der Sicht der Oberflaeche.
  */
-export type SuiteProjekt = { id: string; title: string; goal: string | null; dataClass: string; specialCategory: boolean; archived: boolean; 
+export type SuiteProjekt = { symbol: string | null; farbe: string | null; id: string; title: string; goal: string | null; dataClass: string; specialCategory: boolean; archived: boolean; 
 /**
  * Web ist fuer dieses Projekt freigegeben (Opt-in, protokolliert).
  */

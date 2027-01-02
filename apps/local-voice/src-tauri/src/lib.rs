@@ -2163,6 +2163,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             assistent::assistent_ausgabe_vergessen,
             assistent::change_assistent_einstufung_aktiv_setting,
             projekte::befehle::projekte_liste,
+            projekte::befehle::projekte_aussehen_lesen,
+            projekte::befehle::projekt_aussehen_setzen,
             projekte::befehle::projekt_anlegen,
             projekte::befehle::projekt_web_freigabe,
             projekte::befehle::projekt_loeschen,

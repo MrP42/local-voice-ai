@@ -1,0 +1,36 @@
+/* Projektfarben (lva#1418): je Schlüssel ein Wert für hell und dunkel,
+   beide mit mindestens 4,5:1 auf den Leisten beider Designs, auch auf der
+   gewählten Zeile (Akzent mit 20 %) in jeder Akzentfarbe. */
+:root,
+:root[data-theme="light"] {
+  --projekt-farbe-blau: #0c5294;
+  --projekt-farbe-petrol: #005a5a;
+  --projekt-farbe-gruen: #0c5f0c;
+  --projekt-farbe-gold: #6b4a00;
+  --projekt-farbe-orange: #8e3409;
+  --projekt-farbe-rot: #a30d1a;
+  --projekt-farbe-violett: #574199;
+  --projekt-farbe-grau: #515151;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --projekt-farbe-blau: #92c5f8;
+    --projekt-farbe-petrol: #7acec7;
+    --projekt-farbe-gruen: #82d377;
+    --projekt-farbe-gold: #eac030;
+    --projekt-farbe-orange: #ffae78;
+    --projekt-farbe-rot: #fbabae;
+    --projekt-farbe-violett: #c7b7f7;
+    --projekt-farbe-grau: #c0c0c0;
+  }
+}
+:root[data-theme="dark"] {
+  --projekt-farbe-blau: #92c5f8;
+  --projekt-farbe-petrol: #7acec7;
+  --projekt-farbe-gruen: #82d377;
+  --projekt-farbe-gold: #eac030;
+  --projekt-farbe-orange: #ffae78;
+  --projekt-farbe-rot: #fbabae;
+  --projekt-farbe-violett: #c7b7f7;
+  --projekt-farbe-grau: #c0c0c0;
+}

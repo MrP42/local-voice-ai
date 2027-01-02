@@ -1340,7 +1340,7 @@ tokio::task_local! {
 
 /// Der Zähler gilt für den ganzen Testprozess, auch andere Tests erhöhen ihn.
 #[cfg(test)]
-pub(super) fn testfassung() -> u64 {
+pub(crate) fn testfassung() -> u64 {
     FASSUNG.load(Ordering::SeqCst)
 }
 

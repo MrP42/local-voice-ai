@@ -2348,4 +2348,120 @@ mod chat_ueber_das_abo {
             })
             .await;
     }
+
+    async fn chat_probe(
+        empfaenger: &Empfaenger,
+        dienst: &Arc<crate::projekte::dienst::ProjektDienst>,
+        data: &std::path::Path,
+        store: &Arc<ConversationStore>,
+        id: &str,
+    ) -> (bool, usize) {
+        let nachrichten = [chat::grundtext(), frage("Eigene Frage?")];
+        let vor = empfaenger.uebergeben().len();
+        let ergebnis = TESTBESTAND
+            .scope((dienst.clone(), data.to_path_buf()), async {
+                let n = pruefen(store, id, &nachrichten, false).await;
+                empfaenger.senden(Weg::Cli, n, &nachrichten).await
+            })
+            .await;
+        (ergebnis.is_ok(), empfaenger.uebergeben().len() - vor)
+    }
+
+    #[tokio::test]
+    async fn aussehen_abnahme_3_defekte_datei_laesst_liste_und_chat_frei() {
+        let _wache = testhaken::wache();
+        let _pruefungen = regelwerk(None);
+        let empfaenger = Empfaenger::neu().await;
+        let (_dirs, d, store, data) = crate::projekte::tests_p4::leere_chatumgebung().await;
+        let p = d
+            .anlegen("Probe", wai_projekte::Klasse::Personal, false)
+            .await
+            .unwrap();
+        let id = neu(&store).await;
+        let datei = data.join("projekte/projekt-aussehen.json");
+        let kopie = datei.with_extension("json.bak");
+        let principal = crate::projekte::lokaler_principal();
+        let speichern = || {
+            d.aussehen
+                .setzen(&principal, p.id.clone(), Some("stern".into()), None, |_| {})
+        };
+        speichern().await.unwrap();
+        let sicherung = std::fs::read(&kopie).unwrap();
+        for (roh, code) in [
+            ("{".to_owned(), "projekte.aussehen.unlesbar"),
+            (serde_json::json!({"version": 1, "projekte": { (p.id.clone()): {"symbol": "stern"} }}).to_string(),
+                "projekte.aussehen.unlesbar"),
+            (r#"{"version":2,"projekte":{}}"#.to_owned(), "projekte.aussehen.version"),
+        ] {
+            std::fs::write(&datei, &roh).unwrap();
+            let mut liste = d.projekte().await.unwrap();
+            d.aussehen.lesen().await.projekte(&mut liste);
+            assert_eq!(liste, vec![p.clone()]);
+            assert_eq!(speichern().await.unwrap_err().code, code);
+            assert_eq!(chat_probe(&empfaenger, &d, &data, &store, &id).await, (true, 1));
+            assert_eq!(std::fs::read(&datei).unwrap(), roh.as_bytes());
+            assert_eq!(std::fs::read(&kopie).unwrap(), sicherung);
+        }
+    }
+
+    #[tokio::test]
+    async fn aussehen_abnahme_7_chat_fassung_und_projektjournale() {
+        use crate::projekte::versandschutz::testfassung;
+        use wai_projekte::Klasse;
+        let _wache = testhaken::wache();
+        let _pruefungen = regelwerk(None);
+        let empfaenger = Empfaenger::neu().await;
+        let principal = crate::projekte::lokaler_principal();
+        for (klasse, art9) in [
+            (Klasse::Public, false),
+            (Klasse::Internal, false),
+            (Klasse::Personal, false),
+            (Klasse::Special, false),
+            (Klasse::Restricted, false),
+            (Klasse::Internal, true),
+        ] {
+            let (_dirs, d, store, data) = crate::projekte::tests_p4::leere_chatumgebung().await;
+            let p = d.anlegen("Probe", klasse, art9).await.unwrap();
+            let id = neu(&store).await;
+            let vorher = chat_probe(&empfaenger, &d, &data, &store, &id).await;
+            assert_eq!(vorher, (true, 1));
+            // Andere Tests können den gemeinsamen Zähler gleichzeitig erhöhen.
+            let mut unveraendert = false;
+            for _ in 0..200 {
+                let fassung = testfassung();
+                d.aussehen
+                    .setzen(&principal, p.id.clone(), Some("stern".into()), None, |_| {})
+                    .await
+                    .unwrap();
+                if fassung == testfassung() {
+                    unveraendert = true;
+                    break;
+                }
+            }
+            assert!(unveraendert);
+            for archiviert in [false, true] {
+                if archiviert {
+                    d.archivieren_fuer_test(&p.id).await.unwrap();
+                }
+                assert_eq!(
+                    chat_probe(&empfaenger, &d, &data, &store, &id).await,
+                    vorher
+                );
+                d.versandbestand_leeren_fuer_test().await;
+                for _ in 0..2 {
+                    assert_eq!(
+                        chat_probe(&empfaenger, &d, &data, &store, &id).await,
+                        vorher
+                    );
+                }
+            }
+            let ordner = data.join("projekte").join(&p.id);
+            std::fs::create_dir(&ordner).unwrap();
+            std::fs::write(ordner.join(crate::projekte::dateien::JOURNAL), b"{").unwrap();
+            assert_eq!(
+                chat_probe(&empfaenger, &d, &data, &store, &id).await,
+                (false, 0)
+            );
+        }
+    }
 }
