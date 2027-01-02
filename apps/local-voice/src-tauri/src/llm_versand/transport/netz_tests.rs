@@ -457,7 +457,9 @@ async fn ein_json_post_ist_bei_abgelaufener_zeit_ein_zeitfehler_auch_beim_lesen_
 
 #[tokio::test]
 async fn ein_json_post_ohne_server_ist_ein_transportfehler() {
-    let ziel = Ziel::http("local", "http://127.0.0.1:1", "");
+    // Port 0 scheitert sofort. An einem geschlossenen Port versucht es Windows
+    // rund 2 s lang und hielte so lange die gemeinsame Versandsperre.
+    let ziel = Ziel::http("local", "http://127.0.0.1:0", "");
     let fehler = json_post(&ziel, "/x", Duration::from_secs(5))
         .await
         .unwrap_err();
@@ -512,7 +514,7 @@ async fn jeder_andere_fehlerstatus_traegt_nur_die_zahl() {
 
 #[tokio::test]
 async fn ohne_server_ist_es_ein_transportfehler_ohne_text() {
-    let (ziel, anbieter) = lokal("http://127.0.0.1:1/v1");
+    let (ziel, anbieter) = lokal("http://127.0.0.1:0/v1");
     let f = fehler(chat(&ziel, &anbieter).await);
     assert_eq!(f, VersandFehler::Transport);
     // Die Aufrufer unterscheiden „keine Verbindung“ am Präfix (`meetings/chat/controller.rs`).
@@ -942,7 +944,7 @@ async fn schlechte_bilder_und_serverfehler_tragen_einen_code_aber_keinen_servert
     let fehlertext = bild_senden(&basis, fehlend).await.unwrap_err();
     assert!(fehlertext.starts_with("image_unreadable"), "{fehlertext}");
     // Kein Server: Verbindungsfehler, kein Hänger.
-    let fehlertext = bild_senden("http://127.0.0.1:1/v1", &datei)
+    let fehlertext = bild_senden("http://127.0.0.1:0/v1", &datei)
         .await
         .unwrap_err();
     assert!(fehlertext.starts_with("request_failed"), "{fehlertext}");
@@ -1001,7 +1003,7 @@ async fn das_entladen_schickt_keep_alive_null_und_scheitert_still() {
     assert_eq!(server.treffer(), 1);
     assert!(server.anfragen()[0].zeile.starts_with("POST /api/generate"));
     // Ohne Server: kein Fehler, kein Hänger.
-    let tot = Ziel::http("ollama", "http://127.0.0.1:1/api/generate", "m");
+    let tot = Ziel::http("ollama", "http://127.0.0.1:0/api/generate", "m");
     ollama::entladen(
         freigabe_uebergang(&tot).freigabe,
         &tot,
