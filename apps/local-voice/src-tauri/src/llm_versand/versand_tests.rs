@@ -18,7 +18,7 @@ use crate::llm_client::{mit_denksenke, ChatReply};
 use crate::llm_versand::fehler::{cli_code, CODE_BESPRECHUNG_CLOUD_GESPERRT};
 use crate::llm_versand::pruefer::{AppFreigabeQuelle, TestQuelle};
 use crate::llm_versand::testhilfe::{
-    anbieter as provider, mock, sse_denken, sse_text, Mock, MockAnfrage, RohAntwort,
+    anbieter as provider, mock, mock_ollama, sse_denken, sse_text, Mock, MockAnfrage, RohAntwort,
 };
 use crate::managers::meetings::ki_freigabe::KiSperre;
 
@@ -1257,7 +1257,7 @@ async fn gesperrt_hat_vorrang_auch_vor_dem_echten_regelwerk() {
     let basis = "https://api.example.com/v1";
     let anbieter = provider("custom", basis);
     assert!(
-        crate::managers::compliance::check_call(&anbieter).is_err(),
+        crate::managers::compliance::check_call(&anbieter, "m").is_err(),
         "Voraussetzung: das echte Regelwerk sperrt diesen Anbieter"
     );
     let ziel = Ziel::http("custom", basis, "m");
@@ -1337,6 +1337,51 @@ async fn ad_hoc_cloud_braucht_nachweis_und_bleibt_bei_nur_lokal_gesperrt() {
 }
 
 #[tokio::test]
+async fn nur_lokal_an_der_uebergabe_auch_ohne_besprechungsquellen() {
+    use crate::projekte::versandschutz::{testprofil, Nachweis};
+    let _wache = testhaken::wache();
+    regelwerk(None);
+    let dir = tempfile::tempdir().unwrap();
+    let pfad = dir.path().join("profil.json");
+    std::fs::write(&pfad, r#"{"settings":{"compliance_profile":"local_only"}}"#).unwrap();
+    testprofil(&pfad);
+    let server = mock_ollama("probe:klein", |_| RohAntwort::json("ok", "stop", 1, 1)).await;
+    let p = provider("ollama", &server.basis());
+    let cloud = Ziel::aus_provider(&p, "probe:cloud");
+    let lokal = Ziel::aus_provider(&p, "probe:klein");
+    let quelle = TestQuelle::neu(1, richtlinie(true));
+    let quellen = Quellen::keine();
+    for zweck in [
+        Purpose::Chat,
+        Purpose::PostProcess,
+        Purpose::Translation,
+        Purpose::Document,
+        Purpose::Summary,
+        Purpose::Extract,
+        Purpose::AgentRoute,
+    ] {
+        let mut anfrage = chat_anfrage(&p);
+        anfrage.zweck = zweck;
+        let result = Nachweis::eigene_eingabe()
+            .mit(versenden(&quelle, &cloud, &quellen, anfrage))
+            .await;
+        assert_eq!(result, Err(gesperrt(grund::NUR_LOKAL)));
+        assert_eq!(server.treffer(), 0);
+    }
+    let on_delta = |_: &str| {};
+    let strom = strom_anfrage(&p, "Frage", &on_delta);
+    assert_eq!(
+        versenden(&quelle, &cloud, &quellen, strom).await,
+        Err(gesperrt(grund::NUR_LOKAL))
+    );
+    assert_eq!(server.treffer(), 0);
+    assert!(versenden(&quelle, &lokal, &quellen, chat_anfrage(&p))
+        .await
+        .is_ok());
+    assert_eq!(server.treffer(), 1);
+}
+
+#[tokio::test]
 async fn cloud_mit_kundenprofil_nur_lokal_meldet_besprechung_cloud_gesperrt() {
     let _wache = testhaken::wache();
     let server = cloud_server(|_| RohAntwort::json("ok", "stop", 1, 1)).await;
@@ -1358,17 +1403,19 @@ async fn cloud_mit_kundenprofil_nur_lokal_meldet_besprechung_cloud_gesperrt() {
     assert!(fehler.is_terminal());
     assert_eq!(server.treffer(), 0);
 
-    // Dieselbe Quelle, lokal: erlaubt.
-    let lokaler_server = mock("m", |_| RohAntwort::json("lokal", "stop", 1, 1)).await;
-    let (lokal, lokaler_anbieter) = lokal_bei(&lokaler_server);
-    let antwort = versenden(
-        &quelle,
-        &lokal,
-        &besprechung(),
-        chat_anfrage(&lokaler_anbieter),
-    )
-    .await
-    .unwrap();
+    // Dieselbe Verbindung, verschiedenes Modell.
+    let lokaler_server = mock_ollama("m", |_| RohAntwort::json("lokal", "stop", 1, 1)).await;
+    let ollama = provider("ollama", &lokaler_server.basis());
+    let cloud = Ziel::aus_provider(&ollama, "probe:cloud");
+    assert_eq!(
+        versenden(&quelle, &cloud, &besprechung(), chat_anfrage(&ollama)).await,
+        Err(gesperrt(grund::NUR_LOKAL))
+    );
+    assert_eq!(lokaler_server.treffer(), 0);
+    let lokal = Ziel::aus_provider(&ollama, "m");
+    let antwort = versenden(&quelle, &lokal, &besprechung(), chat_anfrage(&ollama))
+        .await
+        .unwrap();
     assert_eq!(antwort.text.as_deref(), Some("lokal"));
 }
 
@@ -1488,11 +1535,9 @@ async fn ein_verworfenes_ergebnis_bucht_seinen_verbrauch_als_fehlgeschlagen() {
 #[tokio::test]
 async fn ein_transportfehler_ohne_server_ist_gebucht_und_hat_r3_durchlaufen() {
     let _wache = testhaken::wache();
-    // Der „Proxy“ ist eine Adresse, an der nichts lauscht.
-    let frei = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = frei.local_addr().unwrap().port();
-    drop(frei);
-    testhaken::setze_cloud_proxy(&format!("http://127.0.0.1:{port}"));
+    // Port 0 scheitert sofort. An einem geschlossenen Port versucht es Windows
+    // rund 2 s lang und hielte so lange die gemeinsame Versandsperre.
+    testhaken::setze_cloud_proxy("http://127.0.0.1:0");
     regelwerk(None);
     let (ziel, anbieter) = cloud();
     let quelle = quelle_mit_m1();
@@ -2050,6 +2095,101 @@ mod chat_ueber_das_abo {
             .await;
     }
 
+    #[tokio::test]
+    async fn eu_ollama_freier_chat_ohne_projekte_braucht_belegten_text() {
+        use crate::managers::compliance::{check_call_for, ComplianceProfile};
+        let _wache = testhaken::wache();
+        let server = mock_ollama("probe:klein", |_| RohAntwort::strom(&["ok"])).await;
+        let mut s = crate::settings::AppSettings::test_ollama();
+        s.compliance_profile = ComplianceProfile::Eu;
+        s.llm_connections[0].base_url = server.basis();
+        s.sync_legacy_from_llm();
+        let p = s.active_post_process_provider().unwrap().clone();
+        let settings = s.clone();
+        testhaken::setze_regelwerk(move |art, provider, model| {
+            if art == "compliance" {
+                check_call_for(Some(&s), provider, model)
+            } else {
+                Ok(())
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let pfad = dir.path().join("profil.json");
+        std::fs::write(&pfad, r#"{"settings":{"compliance_profile":"eu"}}"#).unwrap();
+        testprofil(&pfad);
+        let (_dirs, dienst, store, data) = crate::projekte::tests_p4::leere_chatumgebung().await;
+        crate::managers::compliance::TEST_SETTINGS
+            .scope(
+                settings,
+                TESTBESTAND.scope((dienst, data), async {
+                    let id = neu(&store).await;
+                    let messages = [chat::grundtext(), frage("Frage?")];
+                    let belegt = pruefen(&store, &id, &messages, false).await;
+                    let on_delta = |_: &str| {};
+                    let senden = |modell: &str| {
+                        let ziel = Ziel::aus_provider(&p, modell);
+                        let anfrage = strom_anfrage(&p, "Frage?", &on_delta);
+                        async move {
+                            super::super::ausfuehren(
+                                Pruefung::Uebergang,
+                                &ziel,
+                                &Quellen::unbestimmt(),
+                                anfrage,
+                            )
+                            .await
+                        }
+                    };
+                    assert!(Nachweis::ohne().mit(senden("probe:cloud")).await.is_err());
+                    assert!(belegt
+                        .clone()
+                        .mit_freitext()
+                        .mit(senden("probe:cloud"))
+                        .await
+                        .is_err());
+                    assert_eq!(server.treffer(), 0);
+                    assert!(belegt.mit(senden("probe:cloud")).await.is_ok());
+                    assert!(Nachweis::ohne().mit(senden("probe:klein")).await.is_ok());
+                    assert_eq!(server.treffer(), 2);
+                    store
+                        .append_entry(&id, chat::eintrag("user", "Frage?"))
+                        .unwrap();
+                    store
+                        .append_entry(&id, chat::eintrag("assistant", "Freie Antwort"))
+                        .unwrap();
+                    let verlauf = [
+                        chat::grundtext(),
+                        chat::nachricht("user", "Frage?", false),
+                        chat::nachricht("assistant", "Freie Antwort", false),
+                        frage("Und danach?"),
+                    ];
+                    let vor = pruefen(&store, &id, &verlauf, false).await;
+                    assert!(vor.eigener_text());
+                    app_bezug_merken(&store, &id).await.unwrap();
+                    store
+                        .append_entry(&id, chat::eintrag("user", "Und danach?"))
+                        .unwrap();
+                    store
+                        .append_entry(&id, chat::eintrag("assistant", "Antwort aus einer Notiz"))
+                        .unwrap();
+                    let mut gemischt = verlauf.to_vec();
+                    gemischt[3].selbst = false;
+                    gemischt.push(chat::nachricht(
+                        "assistant",
+                        "Antwort aus einer Notiz",
+                        false,
+                    ));
+                    gemischt.push(frage("Und jetzt?"));
+                    let nach = pruefen(&store, &id, &gemischt, false).await;
+                    assert!(!nach.eigener_text());
+                    let ziel = Ziel::aus_provider(&p, "probe:cloud");
+                    assert!(vor.cloud_fuer(Some(&ziel)).await.is_err());
+                    assert!(nach.mit(senden("probe:cloud")).await.is_err());
+                    assert_eq!(server.treffer(), 2);
+                }),
+            )
+            .await;
+    }
+
     /// Ohne ein einziges Projekt bleibt der Sofort-Sprecher auf dem Gerät, auch über ein Ollama, das
     /// weiterleitet. Danach geht die gewöhnliche Nachricht hinaus.
     #[tokio::test]
@@ -2402,5 +2542,121 @@ mod chat_ueber_das_abo {
                 assert!(e.uebergeben().is_empty());
             })
             .await;
+    }
+
+    async fn chat_probe(
+        empfaenger: &Empfaenger,
+        dienst: &Arc<crate::projekte::dienst::ProjektDienst>,
+        data: &std::path::Path,
+        store: &Arc<ConversationStore>,
+        id: &str,
+    ) -> (bool, usize) {
+        let nachrichten = [chat::grundtext(), frage("Eigene Frage?")];
+        let vor = empfaenger.uebergeben().len();
+        let ergebnis = TESTBESTAND
+            .scope((dienst.clone(), data.to_path_buf()), async {
+                let n = pruefen(store, id, &nachrichten, false).await;
+                empfaenger.senden(Weg::Cli, n, &nachrichten).await
+            })
+            .await;
+        (ergebnis.is_ok(), empfaenger.uebergeben().len() - vor)
+    }
+
+    #[tokio::test]
+    async fn aussehen_abnahme_3_defekte_datei_laesst_liste_und_chat_frei() {
+        let _wache = testhaken::wache();
+        let _pruefungen = regelwerk(None);
+        let empfaenger = Empfaenger::neu().await;
+        let (_dirs, d, store, data) = crate::projekte::tests_p4::leere_chatumgebung().await;
+        let p = d
+            .anlegen("Probe", wai_projekte::Klasse::Personal, false)
+            .await
+            .unwrap();
+        let id = neu(&store).await;
+        let datei = data.join("projekte/projekt-aussehen.json");
+        let kopie = datei.with_extension("json.bak");
+        let principal = crate::projekte::lokaler_principal();
+        let speichern = || {
+            d.aussehen
+                .setzen(&principal, p.id.clone(), Some("stern".into()), None, |_| {})
+        };
+        speichern().await.unwrap();
+        let sicherung = std::fs::read(&kopie).unwrap();
+        for (roh, code) in [
+            ("{".to_owned(), "projekte.aussehen.unlesbar"),
+            (serde_json::json!({"version": 1, "projekte": { (p.id.clone()): {"symbol": "stern"} }}).to_string(),
+                "projekte.aussehen.unlesbar"),
+            (r#"{"version":2,"projekte":{}}"#.to_owned(), "projekte.aussehen.version"),
+        ] {
+            std::fs::write(&datei, &roh).unwrap();
+            let mut liste = d.projekte().await.unwrap();
+            d.aussehen.lesen().await.projekte(&mut liste);
+            assert_eq!(liste, vec![p.clone()]);
+            assert_eq!(speichern().await.unwrap_err().code, code);
+            assert_eq!(chat_probe(&empfaenger, &d, &data, &store, &id).await, (true, 1));
+            assert_eq!(std::fs::read(&datei).unwrap(), roh.as_bytes());
+            assert_eq!(std::fs::read(&kopie).unwrap(), sicherung);
+        }
+    }
+
+    #[tokio::test]
+    async fn aussehen_abnahme_7_chat_fassung_und_projektjournale() {
+        use crate::projekte::versandschutz::testfassung;
+        use wai_projekte::Klasse;
+        let _wache = testhaken::wache();
+        let _pruefungen = regelwerk(None);
+        let empfaenger = Empfaenger::neu().await;
+        let principal = crate::projekte::lokaler_principal();
+        for (klasse, art9) in [
+            (Klasse::Public, false),
+            (Klasse::Internal, false),
+            (Klasse::Personal, false),
+            (Klasse::Special, false),
+            (Klasse::Restricted, false),
+            (Klasse::Internal, true),
+        ] {
+            let (_dirs, d, store, data) = crate::projekte::tests_p4::leere_chatumgebung().await;
+            let p = d.anlegen("Probe", klasse, art9).await.unwrap();
+            let id = neu(&store).await;
+            let vorher = chat_probe(&empfaenger, &d, &data, &store, &id).await;
+            assert_eq!(vorher, (true, 1));
+            // Andere Tests können den gemeinsamen Zähler gleichzeitig erhöhen.
+            let mut unveraendert = false;
+            for _ in 0..200 {
+                let fassung = testfassung();
+                d.aussehen
+                    .setzen(&principal, p.id.clone(), Some("stern".into()), None, |_| {})
+                    .await
+                    .unwrap();
+                if fassung == testfassung() {
+                    unveraendert = true;
+                    break;
+                }
+            }
+            assert!(unveraendert);
+            for archiviert in [false, true] {
+                if archiviert {
+                    d.archivieren_fuer_test(&p.id).await.unwrap();
+                }
+                assert_eq!(
+                    chat_probe(&empfaenger, &d, &data, &store, &id).await,
+                    vorher
+                );
+                d.versandbestand_leeren_fuer_test().await;
+                for _ in 0..2 {
+                    assert_eq!(
+                        chat_probe(&empfaenger, &d, &data, &store, &id).await,
+                        vorher
+                    );
+                }
+            }
+            let ordner = data.join("projekte").join(&p.id);
+            std::fs::create_dir(&ordner).unwrap();
+            std::fs::write(ordner.join(crate::projekte::dateien::JOURNAL), b"{").unwrap();
+            assert_eq!(
+                chat_probe(&empfaenger, &d, &data, &store, &id).await,
+                (false, 0)
+            );
+        }
     }
 }

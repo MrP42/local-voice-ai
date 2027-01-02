@@ -1517,13 +1517,15 @@ async fn nur_lokal_sperrt_extern_rechnendes_modell_am_lokalen_server() {
     testprofil(&pfad);
     TESTBESTAND
         .scope((e.dienst.clone(), data.clone()), async {
-            for (wert, extern_frei) in [("eu", true), ("local_only", false)] {
+            for (wert, extern_frei) in [("none", true), ("eu", false), ("local_only", false)] {
                 profil(wert);
                 for modell in ["extern", "m:cloud"] {
-                    let ergebnis = Nachweis::ohne().ollama(&basis, modell, true).await;
+                    let ziel = crate::llm_versand::Ziel::http("ollama", &basis, modell);
+                    let ergebnis = Nachweis::ohne().ollama(&ziel).await;
                     assert_eq!(ergebnis.is_ok(), extern_frei, "{wert} {modell}");
                 }
-                let lokal = Nachweis::ohne().ollama(&basis, "m", true).await.unwrap();
+                let ziel = crate::llm_versand::Ziel::http("ollama", &basis, "m");
+                let lokal = Nachweis::ohne().ollama(&ziel).await.unwrap();
                 assert!(lokal.netzschutz.is_none(), "{wert}");
             }
         })

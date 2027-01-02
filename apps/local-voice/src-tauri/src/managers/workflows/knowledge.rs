@@ -352,11 +352,10 @@ pub(super) fn record_llm(
     entry.duration_ms = Some(meta.duration_ms);
     entry.sources = sources.to_vec();
     entry.params = Some(params);
-    if let Err(e) = ctx.record_provenance(entry) {
+    if ctx.record_provenance(entry).is_err() {
         log::warn!(
-            "workflows: Provenienz fuer {}/{} nicht geschrieben: {e}",
-            ctx.run_id,
-            ctx.step_id
+            "workflows: Provenienz fuer {} nicht geschrieben",
+            ctx.run_id
         );
     }
 }

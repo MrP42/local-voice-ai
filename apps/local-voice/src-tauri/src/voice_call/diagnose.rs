@@ -8,6 +8,28 @@ use once_cell::sync::Lazy;
 
 mod protokoll;
 
+/// Warum eine Äußerung im Gespräch keinen Beitrag ergeben hat (Stufe vor dem Turn).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum Verwerfgrund {
+    /// Laut genug für Sprache, aber Silero hat keinen Sprechbeginn erkannt.
+    KeinBeginn,
+    /// Weniger Sprache als die Mindestdauer.
+    ZuKurz,
+    /// Während die KI sprach, ohne sie zu unterbrechen.
+    KiSpricht,
+    /// Kein Ton mehr im Puffer.
+    KeinTon,
+    /// Ohne Pause bis zur Höchstdauer.
+    Hoechstdauer,
+    /// Die Spracherkennung lieferte keinen verwertbaren Text.
+    OhneText,
+}
+
+pub(super) fn verworfen(grund: Verwerfgrund, dauer_ms: u32) {
+    protokoll::verworfen_schreiben(grund, dauer_ms);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Code {
     CliMissing,
@@ -171,14 +193,18 @@ pub(super) fn versandziel(id: &str) -> Option<String> {
         .map(|(_, art)| art.clone())
 }
 
-pub(super) fn versand(provider: &crate::settings::PostProcessProvider) {
+pub(super) fn versand(provider: &crate::settings::PostProcessProvider, model: &str) {
     let _ = ANFRAGE.try_with(|id| {
         let mut ziele = VERSANDZIELE.lock().unwrap_or_else(|e| e.into_inner());
         versandziel_merken(&mut ziele, id, &provider.id);
     });
     let weg = if crate::managers::llm::cli::Cli::from_base_url(&provider.base_url).is_some() {
         Weg::Cli
-    } else if super::receiver_is_local(provider) { Weg::Lokal } else { Weg::Http };
+    } else if super::receiver_is_local(provider, model) {
+        Weg::Lokal
+    } else {
+        Weg::Http
+    };
     let _ = WEG.try_with(|w| w.set(weg));
     let _ = LAUF.try_with(|l| l.lock().unwrap_or_else(|e| e.into_inner()).weg = weg);
 }
@@ -293,7 +319,7 @@ mod tests {
         let limit = |id: &'static str, art: &'static str| {
             let p = anbieter(art);
             beobachten(id, async move {
-                versand(&p);
+                versand(&p, "m");
                 Err("cli_limit_reached:".to_owned())
             })
         };
@@ -316,7 +342,7 @@ mod tests {
             p.id = art.to_owned();
             let p = p.clone();
             let ergebnis = beobachten(id, async move {
-                versand(&p);
+                versand(&p, "m");
                 Err("cli_limit_reached:".to_owned())
             })
             .await;

@@ -316,9 +316,9 @@ pub fn apply(s: &mut AppSettings, update: &ModelUpdate, now: i64) -> Result<Stri
         .find(|c| c.id == update.connection_id && c.enabled)
         .cloned()
         .ok_or_else(|| format!("Unbekannte Verbindung: {}", update.connection_id))?;
-    if crate::commands::compliance::assess_connection(s, &connection).verdict
-        == crate::managers::compliance::Verdict::Blocked
-    {
+    let assessment =
+        crate::commands::compliance::assess_connection(s, &connection, &update.remote_id);
+    if !assessment.allows_context() {
         return Err(format!(
             "{}: {}",
             crate::managers::compliance::CODE_COMPLIANCE_BLOCKED,
@@ -852,6 +852,27 @@ mod tests {
         apply(&mut s, &update, 1).unwrap();
         assert_eq!(s.llm_models.len(), 2);
         assert_eq!(s.llm_active_model_id, None, "kein Wechsel ohne Vorgaenger");
+    }
+
+    #[test]
+    fn apply_checks_the_new_model_on_a_mixed_connection() {
+        let mut s = AppSettings::test_ollama();
+        s.compliance_profile = crate::managers::compliance::ComplianceProfile::LocalOnly;
+        s.llm_models.clear();
+        s.llm_active_model_id = None;
+        s.llm_model_history = ["v:probe:cloud", "v:probe:klein"]
+            .into_iter()
+            .map(|key| LlmModelSeen {
+                key: key.into(),
+                status: STATUS_NEW.into(),
+                at: 1,
+                replaced_by: None,
+            })
+            .collect();
+        let updates = pending_updates(&s);
+        assert!(apply(&mut s, &updates[0], 1).is_err());
+        assert!(apply(&mut s, &updates[1], 1).is_ok());
+        assert_eq!(s.llm_models.len(), 1);
     }
 
     #[test]

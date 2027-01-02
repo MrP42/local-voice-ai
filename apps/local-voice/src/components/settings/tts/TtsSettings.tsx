@@ -246,6 +246,21 @@ import type { IsbnBook, LibraryBook, TranslateJob } from "@/bindings";
 import { bindPageStateLive, getPageStateStore } from "@/lib/reader/pageStore";
 import { PageSaveError } from "@/lib/reader/pageState";
 import {
+  ausstandSichern,
+  ausstandSichernAb,
+  ausstandTeilnehmer,
+  ausstandVerwerfen,
+  ausstandWert,
+  eingabeMelden,
+  hatAusstand,
+  vormerken,
+} from "@/lib/ausstand";
+import {
+  korrekturAblegen,
+  uebersetzungAusstand,
+} from "@/lib/uebersetzungAusstand";
+import { DOK_AUSSTAND, dokAusstand } from "./kidocs/kiDocs";
+import {
   READER_FONTS,
   READER_THEMES,
   ReaderToolbar,
@@ -626,14 +641,8 @@ export const TtsSettings = () => {
   } | null>(null);
   const docLoadedFor =
     docLoaded && docLoaded.page === activePage ? docLoaded.id : null;
-  /** Zuletzt gesicherter Text des offenen Dokuments. */
-  const docSaved = useRef<string>("");
-  /** Noch nicht gesicherte Änderung (gebündelt, siehe saveOpenDoc). */
-  const pendingDocSave = useRef<{
-    page: string;
-    id: string;
-    value: string;
-  } | null>(null);
+  /** Zuletzt bestätigt gesicherter Text des offenen Dokuments. */
+  const docSaved = useRef({ schluessel: "", text: "" });
   /** Zusammenfassung aus der Zeit vor den KI-Dokumenten, noch zu übernehmen –
    *  mit ihrer Seite, damit sie nie bei einer anderen Seite landet. */
   const [legacySummary, setLegacySummary] = useState<{
@@ -968,13 +977,14 @@ export const TtsSettings = () => {
                 forLang,
               ));
             if (
-              !final ||
+              final === null ||
               textRef.current !== forText ||
               !giltNochRef.current(stand)
             )
               return;
             translationFor.current = translationKey(forText, forLang);
             savedTranslation.current = final;
+            void ausstandVerwerfen(uebersetzungAusstand(forText, forLang));
             addTranslatedLang(forLang);
             setTranslation(final);
           });
@@ -1228,14 +1238,19 @@ export const TtsSettings = () => {
       // Erst mit Seitenmarken, dann ohne: Übersetzungen vor der Marken-Erhaltung
       // liegen unter dem gestrippten Text im Zwischenspeicher.
       const hit = await commands.ttsCachedTranslation(text, targetLang);
-      if (hit) return hit;
+      // Auch eine geleerte Übersetzung ist ein Treffer (lva#1449).
+      if (hit !== null) return hit;
       const stripped = stripPageMarks(text);
       return stripped !== text
         ? await commands.ttsCachedTranslation(stripped, targetLang)
         : hit;
     };
-    void lookup().then((hit) => {
+    // Eine noch nicht abgelegte Korrektur hat Vorrang vor dem Speicher, auch
+    // wenn sie während des Lesens abgelegt wird (lva#1449).
+    const offen = ausstandWert<string>(uebersetzungAusstand(text, targetLang));
+    void lookup().then((abgelegt) => {
       if (abandoned || !giltNoch(stand)) return;
+      const hit = offen ?? abgelegt;
       if (
         translatingRef.current &&
         streamStand.current !== null &&
@@ -1255,7 +1270,7 @@ export const TtsSettings = () => {
         return;
       }
       translationFor.current = translationKey(text, targetLang);
-      savedTranslation.current = hit;
+      savedTranslation.current = abgelegt;
       // Geladen, nicht bearbeitet: "Rueckgaengig" darf das nicht leeren.
       historyRef.current?.syncPresent(
         translationHistoryKey(activePageRef.current, targetLang),
@@ -1439,6 +1454,8 @@ export const TtsSettings = () => {
         if (!store.changedSince(activePage, read.mark)) publishLog(entries);
       };
       const data = read.text;
+      /** Text, wie er in der Datei steht; `null`: noch nicht gesichert. */
+      let inDatei: string | null = null;
       if (data) {
         try {
           const state = JSON.parse(data) as {
@@ -1461,6 +1478,7 @@ export const TtsSettings = () => {
           // Protokollschreiben war inzwischen schneller (neuerer Stand).
           showFileLog(parsePasteLog(state.einfuegungen));
           setText(state.text ?? "");
+          inDatei = state.text ?? "";
           openModeRef.current?.(state.tab === "summary" ? "" : (state.text ?? ""));
           setAutoTagOptions(state.autoTag ?? null);
           setSummary("");
@@ -1503,6 +1521,7 @@ export const TtsSettings = () => {
           );
         } catch {
           setText(data);
+          inDatei = data;
           openModeRef.current?.(data);
           showFileLog([]);
         }
@@ -1519,6 +1538,7 @@ export const TtsSettings = () => {
         };
         const legacyText = legacy("tts.text");
         setText(legacyText);
+        if (!legacyText) inDatei = "";
         openModeRef.current?.(legacyText);
         setSummary("");
         setDocLoaded(null);
@@ -1539,6 +1559,10 @@ export const TtsSettings = () => {
       }
       setTranslation(null);
       textSeite.current = activePage;
+      textGesichert.current =
+        inDatei === null || read.unsaved
+          ? null
+          : { seite: activePage, text: inDatei };
       ladeNr.current += 1;
       // Vorschläge des Auto-Taggings gehören zum vorigen Stand (lva#1249).
       setTagSuggestions([]);
@@ -1636,7 +1660,14 @@ export const TtsSettings = () => {
   // Arbeitsstand sichern — gebuendelt, eine halbe Sekunde nach der letzten
   // Aenderung. Jeder Tastendruck einzeln waere ein Schreibzugriff zu viel.
   /** Ausstehendes Sichern der zuletzt bearbeiteten Seite (innerhalb der halben Sekunde). */
-  const pendingSave = useRef<{ page: string; run: () => void } | null>(null);
+  const pendingSave = useRef<{
+    page: string;
+    run: () => Promise<unknown>;
+  } | null>(null);
+  /** Bestätigt gesicherter Text der geladenen Seite; `null`: keiner. */
+  const textGesichert = useRef<{ seite: string; text: string } | null>(null);
+  /** Je Seite der Text, dessen Sichern noch nicht bestätigt ist (lva#1449). */
+  const textOffen = useRef(new Map<string, { text: string }>());
   useEffect(() => {
     // Seitenwechsel innerhalb der Wartezeit: der Stand der verlassenen Seite
     // (mit dem Text, der gerade eingefügt wurde) wird sofort gesichert, mit dem
@@ -1644,13 +1675,41 @@ export const TtsSettings = () => {
     const pending = pendingSave.current;
     if (pending && pending.page !== activePage) {
       pendingSave.current = null;
-      pending.run();
+      void pending.run();
     }
     if (!activePage || !pageLoaded.current) return;
     savePending.current = true;
+    const stand = textGesichert.current;
+    if (
+      textOffen.current.get(activePage)?.text !== text &&
+      (textOffen.current.has(activePage) ||
+        stand?.seite !== activePage ||
+        stand.text !== text)
+    ) {
+      textOffen.current.set(activePage, { text });
+      eingabeMelden();
+    }
+    const eigener = textOffen.current.get(activePage);
     const run = () => {
       pendingSave.current = null;
-      void savePageState(activePage, pageStateJson())
+      return savePageState(activePage, pageStateJson())
+        .then(
+          () => {
+            if (textOffen.current.get(activePage)?.text === text)
+              textOffen.current.delete(activePage);
+            if (geladenRef.current === activePage)
+              textGesichert.current = { seite: activePage, text };
+          },
+          (error: unknown) => {
+            // Offene Seite: derselbe Auftrag steht für Seitenwechsel und
+            // Beenden wieder an. Eine verlassene hält der Store (`kept`).
+            if (activePage === activePageRef.current)
+              pendingSave.current ??= { page: activePage, run };
+            else if (textOffen.current.get(activePage) === eigener)
+              textOffen.current.delete(activePage);
+            throw error;
+          },
+        )
         .finally(() => {
           if (activePage === activePageRef.current) savePending.current = false;
         })
@@ -1688,7 +1747,7 @@ export const TtsSettings = () => {
         );
     };
     pendingSave.current = { page: activePage, run };
-    const handle = window.setTimeout(run, 500);
+    const handle = window.setTimeout(() => void run(), 500);
     return () => window.clearTimeout(handle);
   }, [
     activePage,
@@ -1704,6 +1763,20 @@ export const TtsSettings = () => {
     autoTagOptions,
     rescueTick,
   ]);
+
+  // Beenden innerhalb der halben Sekunde: den Seitentext vorher sichern (lva#1449).
+  useEffect(
+    () =>
+      ausstandTeilnehmer({
+        grund: "tts.quitBlocked",
+        offen: () => textOffen.current.size > 0 || store.hasUnsavedText(),
+        sichern: async () => {
+          await pendingSave.current?.run();
+          await store.retryFailed();
+        },
+      }),
+    [],
+  );
 
   // Sekundenzähler nur während des Serverstarts.
   useEffect(() => {
@@ -2753,6 +2826,9 @@ export const TtsSettings = () => {
   summaryRef.current = summary;
   /** Übersetzung läuft und wird im Reiter gezeigt: der Text ist schreibgeschützt. */
   const streaming = translating && tab === "translation";
+  /** Laufende oder abgebrochene Übersetzung: nicht bearbeitbar, auch nicht über die Historie. */
+  const teilergebnis =
+    tab === "translation" && (streaming || translatePartial !== null);
   const setSpokenText = useCallback(
     (next: string) => {
       if (tab === "original") setText(next);
@@ -3479,27 +3555,37 @@ export const TtsSettings = () => {
   const saveOpenDoc = useCallback(
     async (page: string, id: string, value: string) => {
       const r = await commands.bookAiDocumentUpdate(page, id, null, value);
-      if (r.status === "error") toast.error(kiErrorText(r.error, t));
+      if (r.status === "error") {
+        toast.error(kiErrorText(r.error, t), { id: "ki-dokument-offen" });
+        return false;
+      }
+      if (docSaved.current.schluessel === dokAusstand(page, id))
+        docSaved.current.text = value;
+      return true;
     },
     [t],
   );
   /** Ausstehende Änderung sofort sichern – unter ihrer eigenen Seite. */
-  const flushDocSave = useCallback(async () => {
-    const pending = pendingDocSave.current;
-    if (!pending) return;
-    pendingDocSave.current = null;
-    if (pending.value === docSaved.current) return;
-    docSaved.current = pending.value;
-    await saveOpenDoc(pending.page, pending.id, pending.value);
-  }, [saveOpenDoc]);
+  const flushDocSave = useCallback(() => ausstandSichernAb(DOK_AUSSTAND), []);
   // Änderungen von Hand gebündelt sichern.
   useEffect(() => {
     if (!docLoaded || docLoaded.page !== activePage) return;
-    if (summary === docSaved.current) return;
-    pendingDocSave.current = { ...docLoaded, value: summary };
-    const handle = window.setTimeout(() => void flushDocSave(), 600);
-    return () => window.clearTimeout(handle);
-  }, [docLoaded, activePage, summary, flushDocSave]);
+    const { page, id } = docLoaded;
+    const schluessel = dokAusstand(page, id);
+    if (
+      hatAusstand(schluessel)
+        ? ausstandWert(schluessel) === summary
+        : summary === docSaved.current.text
+    )
+      return;
+    vormerken({
+      schluessel,
+      wert: summary,
+      schreiben: (value) => saveOpenDoc(page, id, value),
+      warten: 600,
+      grund: "tts.quitBlocked",
+    });
+  }, [docLoaded, activePage, summary, saveOpenDoc]);
   // Seitenwechsel: Ausstehendes sichern, das Dokument der alten Seite schließen.
   // Beim Verlassen von Vorlesen ebenso.
   useEffect(() => {
@@ -3558,6 +3644,9 @@ export const TtsSettings = () => {
     if (!page || !id || !pageLoaded.current) return;
     if (docLoaded && docLoaded.page === page && docLoaded.id === id) return;
     let alive = true;
+    const schluessel = dokAusstand(page, id);
+    // Noch nicht Gesichertes hat Vorrang vor der Datei (lva#1449).
+    const offen = ausstandWert<string>(schluessel);
     void commands.bookAiDocumentText(page, id).then((r) => {
       if (!alive || activePageRef.current !== page) return;
       if (openDocIdRef.current !== id) return;
@@ -3566,16 +3655,17 @@ export const TtsSettings = () => {
         setOpenDocId(null);
         return;
       }
-      docSaved.current = r.data;
+      docSaved.current = { schluessel, text: r.data };
+      const inhalt = offen ?? r.data;
       // Laden ist kein Bearbeitungsschritt (Rückgängig ließe sonst ein leeres
       // Dokument zurück).
-      historyRef.current?.syncPresent(`${page}:summary:${id}`, r.data);
-      setSummary(r.data);
+      historyRef.current?.syncPresent(`${page}:summary:${id}`, inhalt);
+      setSummary(inhalt);
       setDocLoaded({ page, id });
       // Ein geöffnetes Dokument (Kurzbuch & Co.) zeigt die gemerkte Ansicht,
       // wie eine Seite beim Öffnen. Vorher blieb es im Bearbeiten-Modus, den
       // der leere Text vor dem Laden erzwungen hatte (Patrick 02.11.2026).
-      openModeRef.current?.(r.data);
+      openModeRef.current?.(inhalt);
     });
     return () => {
       alive = false;
@@ -3743,6 +3833,7 @@ export const TtsSettings = () => {
     spokenText,
     setSpokenText,
     seiteGesperrt,
+    teilergebnis,
   );
 
   historyRef.current = history;
@@ -4073,6 +4164,12 @@ export const TtsSettings = () => {
     const forLang = targetLang;
     const key = translationKey(forText, forLang);
     const stand = ladestand();
+    if (!(await korrekturAblegen(forText, forLang))) {
+      setTranslating(false);
+      translatingRef.current = false;
+      setLastError(t("tts.translationNotSaved"));
+      return;
+    }
     streamKey.current = key;
     streamStand.current = stand;
     streamRef.current = emptyStream();
@@ -4082,6 +4179,10 @@ export const TtsSettings = () => {
       forText,
       forLang,
       textSeite.current ?? null,
+      true,
+      // Ohne belegte Herkunft gilt der Text nicht als eigene Eingabe (#1478).
+      null,
+      null,
     );
     setTranslating(false);
     translatingRef.current = false;
@@ -4120,6 +4221,8 @@ export const TtsSettings = () => {
     const fertig = result.data;
     translationFor.current = key;
     savedTranslation.current = fertig;
+    // Die neue Übersetzung ersetzt eine noch ausstehende Korrektur der alten.
+    void ausstandVerwerfen(uebersetzungAusstand(forText, forLang));
     addTranslatedLang(forLang);
     setTranslation(fertig);
     setTab("translation");
@@ -4160,31 +4263,42 @@ export const TtsSettings = () => {
   useEffect(() => {
     if (translation === null) return;
     if (translationFor.current !== translationKey(text, targetLang)) return;
-    if (translation === savedTranslation.current) return;
+    const schluessel = uebersetzungAusstand(text, targetLang);
+    if (
+      hatAusstand(schluessel)
+        ? ausstandWert(schluessel) === translation
+        : translation === savedTranslation.current
+    )
+      return;
     // Ein Teilergebnis (Fehler/Abbruch) darf nie als fertige Übersetzung
     // abgelegt werden — auch nicht nach einer Korrektur daran.
     if (translatePartial) return;
     const forText = text;
     const forLang = targetLang;
-    const value = translation;
     // Nur auf dem geladenen Stand, auf dem die Korrektur entstand (lva#1249).
     const stand = ladestand();
     if (!giltNoch(stand) || stand.seite !== activePage) return;
-    let erledigt = false;
-    const ablegen = () => {
-      if (erledigt) return;
-      erledigt = true;
-      void commands.ttsStoreTranslation(forText, forLang, value).then(() => {
-        if (giltNoch(stand)) savedTranslation.current = value;
-      });
-    };
-    const timer = window.setTimeout(ablegen, 600);
+    vormerken({
+      schluessel,
+      wert: translation,
+      schreiben: async (value) => {
+        const r = await commands.ttsStoreTranslation(forText, forLang, value);
+        if (r.status !== "ok") return false;
+        if (
+          giltNoch(stand) &&
+          translationFor.current === translationKey(forText, forLang)
+        )
+          savedTranslation.current = value;
+        return true;
+      },
+      warten: 600,
+      grund: "tts.quitBlocked",
+    });
     // Seitenwechsel innerhalb der 600 ms: die Korrektur noch für die alte Seite
     // sichern (lva#1249). Bei weiterem Tippen auf derselben Seite ersetzt der
     // nächste Lauf sie.
     return () => {
-      window.clearTimeout(timer);
-      if (!giltNoch(stand)) ablegen();
+      if (!giltNoch(stand)) void ausstandSichern(schluessel);
     };
   }, [translation, text, targetLang, translatePartial, activePage]);
 
@@ -5212,7 +5326,7 @@ export const TtsSettings = () => {
         // etwas rueckgaengig zu machen gibt (ADR-0027 E6). Die Hilfe kommt
         // ueber Profilmenue ▸ Hilfe oder F1 (E4), kein eigener Knopf.
         // Lädt die Seite, ist auch die Historie gesperrt (lva#1250).
-        viewMode === "edit" && !seiteGesperrt ? (
+        viewMode === "edit" && !seiteGesperrt && !teilergebnis ? (
           <HistoryButtons
             past={history.past}
             future={history.future}
@@ -5254,6 +5368,7 @@ export const TtsSettings = () => {
             onToggle={() => setPagesCollapsed(pagesCollapsed === "1" ? "0" : "1")}
             onSelect={setActivePage}
             onChanged={() => void reloadPages()}
+            onDeleted={store.discard}
             onReplaceSpeaker={() => setReplaceSpeaker({})}
             onOpened={() => setMobileLevel("reader")}
             mobileLevel={mobileLevel}
@@ -5318,6 +5433,11 @@ export const TtsSettings = () => {
                   readerFolders.select(key, setActivePage, true);
                   setMobileLevel("list");
                 }}
+                onToggle={(key) =>
+                  key === readerFolders.selection && !readerFolders.searching
+                    ? readerFolders.toggleList()
+                    : readerFolders.select(key, setActivePage, false)
+                }
                 projekte={readerFolders.projekte}
                 countOf={readerFolders.countOf}
                 query={readerFolders.query}
@@ -5753,12 +5873,10 @@ export const TtsSettings = () => {
                 onChange={(v) => {
                   if (tab === "original") setText(v);
                   else if (tab === "translation") {
-                    if (!streaming) setTranslation(v);
+                    if (!streaming && !translatePartial) setTranslation(v);
                   } else setSummary(v);
                 }}
-                readOnly={
-                  (tab === "translation" && streaming) || seiteGesperrt
-                }
+                readOnly={teilergebnis || seiteGesperrt}
                 apiRef={editorApiRef}
                 auftrag={editorAuftrag}
                 inhalt={`${activePage ?? ""}|${textSeite.current ?? ""}#${ladeNr.current}|${tab}`}
@@ -5824,7 +5942,7 @@ export const TtsSettings = () => {
                   <TtsChipEditor
                     value={translation ?? ""}
                     onChange={(v) => {
-                      if (!streaming) setTranslation(v);
+                      if (!streaming && !translatePartial) setTranslation(v);
                     }}
                     providers={chipProviders}
                     insertApiRef={editorApiRef}
@@ -5832,7 +5950,9 @@ export const TtsSettings = () => {
                     engineLabel={engineCaps.providerLabel ?? undefined}
                     spellCheck={spellStored === "1"}
                     placeholder={t("tts.translationPlaceholder")}
-                    readOnly={seiteGesperrt}
+                    // Ein Teilergebnis wird nie abgelegt und beim Fortsetzen
+                    // ersetzt: eine Korrektur daran ginge verloren.
+                    readOnly={seiteGesperrt || translatePartial !== null}
                     className="w-full"
                     lang={targetLangCode(targetLang)}
                     findings={editorFindings}

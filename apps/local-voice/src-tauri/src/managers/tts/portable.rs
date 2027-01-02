@@ -380,7 +380,7 @@ fn import_voice_mit(
                 return Err(e);
             }
             voices::update_registry(fish_dir);
-            log::info!("Stimme '{id}' aus {} eingespielt", archive.display());
+            log::info!("Stimme eingespielt");
             Ok(id)
         }
         Err(e) => {

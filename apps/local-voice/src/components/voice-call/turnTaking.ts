@@ -93,6 +93,9 @@ export class TurnTaker {
   private vadStrongSpeechMs = 0;
   private vadStrongCountedMs = 0;
   private vadLastStrongSpeechAt = 0;
+  private lautMs = 0;
+  private lautZuletzt = 0;
+  private ohneBeginn: number | null = null;
 
   config: TurnConfig;
 
@@ -141,6 +144,28 @@ export class TurnTaker {
     this.candidateSince = null;
     this.bargeSince = null;
     this.resumeSince = null;
+    this.lautMs = 0;
+    this.ohneBeginn = null;
+  }
+
+  /**
+   * Dauer (ms) einer eben beendeten lauten Stelle, die nach dem Pegel Sprache sein konnte, nach
+   * Silero aber keine war; sonst `null`. Nur zur Diagnose, einmal je Stelle.
+   */
+  nimmOhneBeginn(): number | null {
+    const ms = this.ohneBeginn;
+    this.ohneBeginn = null;
+    return ms;
+  }
+
+  private merkeLaut(at: number, dt: number, laut: boolean): void {
+    if (laut) {
+      this.lautMs += dt;
+      this.lautZuletzt = at;
+    } else if (this.lautMs > 0 && at - this.lautZuletzt >= this.config.minUtteranceMs) {
+      if (this.lautMs >= this.config.minSpeechMs) this.ohneBeginn = this.lautMs;
+      this.lautMs = 0;
+    }
   }
 
   /** Silero-Evidenz in Streamzeit; verspätete ältere Frames nicht zurückspielen. */
@@ -232,6 +257,9 @@ export class TurnTaker {
       : this.speaking && !this.earlyFired ? this.vadHolding : this.vadValue >= 0.5;
     const voiced = (silero ? vadVoiced : level > threshold) &&
       !(aiSpeaking && !this.config.bargeIn && (continuation || this.earlyFired));
+
+    if (silero && !aiSpeaking && !this.speaking) this.merkeLaut(at, dt, level > threshold);
+    else this.lautMs = 0;
 
     const quiet = !voiced && !this.speaking && this.candidateSince === null;
     if (!aiSpeaking && quiet && level < this.config.minLevel) {

@@ -345,17 +345,9 @@ impl AgentRuntime {
         &self.config
     }
 
-    /// Laeuft das Modell auf diesem Rechner? Der Manager-Server ja; ein fester Endpunkt nur,
-    /// wenn er auf dem eigenen Rechner lauscht (Provenienz: `local`/`remote`).
+    /// Einstufung für die Provenienz des konkreten Aufrufs.
     pub fn is_local(&self) -> bool {
-        match &self.target {
-            Target::Local { .. } => true,
-            Target::Endpoint { base_url, .. } => {
-                let rest = base_url.split("://").nth(1).unwrap_or(base_url);
-                let host = rest.split(['/', ':']).next().unwrap_or_default();
-                matches!(host, "127.0.0.1" | "localhost" | "[::1]")
-            }
-        }
+        crate::llm_versand::ziel::modell_lokal(&self.ledger_provider(), self.model())
     }
 
     /// Der Kontext (Token), mit dem der Server das Modell bedient.
@@ -421,7 +413,7 @@ impl AgentRuntime {
     async fn post_inner(&self, req: &Request<'_>, user: &str) -> Result<RawReply, AgentError> {
         // Regelwerk: ein fester Endpunkt ausserhalb des Rechners wird wie jeder
         // andere Anbieter geprueft, bevor etwas das Geraet verlaesst.
-        crate::managers::compliance::check_call(&self.ledger_provider())
+        crate::managers::compliance::check_call(&self.ledger_provider(), self.model())
             .map_err(AgentError::NotConfigured)?;
         let base = self.base_url().await?;
         let body = request_body(

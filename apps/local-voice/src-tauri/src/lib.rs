@@ -1,6 +1,7 @@
 mod actions;
 mod agent; // C1 (Goal Lokaler Agent)
 pub mod agent_bridge; // A7
+mod altprotokolle; // lva#1412: nach alten Protokollen fragen, nur Bestätigtes löschen
 #[allow(dead_code)] // reine Helfer teils nur in Tests und Folgepaketen (P3/P4)
 mod app_context; // Globaler Sprachassistent: Abrufindex über alle Inhalte
 mod appdata_migration;
@@ -38,6 +39,7 @@ mod hoersync_live; // Hörbuch-Sync Stufe 2: Live-Abgleich
 mod input;
 mod isbn; // lva#149: Buchdaten per ISBN aus Open Library
 mod keep_awake; // Vorlesen: Bildschirm wach halten (Sonnen-Knopf)
+mod kindausgabe; // Ausgabe von Hilfsprozessen: nur im Arbeitsspeicher, ins Protokoll nur Kürzel
 mod konto; // ADR-0024 Paket 1: Suite-Profil (lokal)
 mod library; // lva#152: Bibliothek für Bücher und Hörbücher
 mod library_export; // lva#236: Fassungen einzeln exportieren (EPUB, PDF, Word, M4B, MP3)
@@ -75,6 +77,10 @@ mod text_aufbereiten; // lva#658: Struktur und Format von Text
 pub fn lva_extrakt_main(args: &[String]) -> i32 {
     ablage::extrakt::haupt(args)
 }
+#[cfg(windows)]
+mod sitzungsende; // lva#1356: Protokoll beim Abmelden abschließen
+mod protokolle_aufraeumen; // lva#1356: eigene Protokolle, fünf vollständige bleiben
+mod protokolldatei; // Protokoll: was darin steht, eine Datei je Lauf
 mod projekte; // ADR-0026 PR-7: Suite-Projekte und Recherche
 pub mod provision;
 pub mod richtlinie; // lva#882: unveraenderliches Firmenprofil
@@ -125,7 +131,7 @@ pub use transcription_coordinator::TranscriptionCoordinator;
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Listener, Manager};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
-use tauri_plugin_log::{Builder as LogBuilder, RotationStrategy, Target, TargetKind};
+use tauri_plugin_log::{Builder as LogBuilder, Target, TargetKind};
 
 use crate::settings::get_settings;
 
@@ -158,11 +164,9 @@ fn build_console_filter() -> env_filter::Filter {
 
     match std::env::var("RUST_LOG") {
         Ok(spec) if !spec.trim().is_empty() => {
-            if let Err(err) = builder.try_parse(&spec) {
+            if builder.try_parse(&spec).is_err() {
                 log::warn!(
-                    "Ignoring invalid RUST_LOG value '{}': {}. Falling back to info-level console logging",
-                    spec,
-                    err
+                    "Ignoring invalid RUST_LOG value. Falling back to info-level console logging"
                 );
                 builder.filter_level(log::LevelFilter::Info);
             }
@@ -365,12 +369,12 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     let meeting_store = match managers::meetings::store::MeetingStore::new(app_handle) {
         Ok(store) => {
             // G9a-2: Richtlinienspiegel fuer KI-Clients abgleichen (Codex #583 Fixrunde 2).
-            if let Err(e) = store.ki_richtlinie_setzen(
+            if let Err(_) = store.ki_richtlinie_setzen(
                 &managers::meetings::ki_freigabe::Richtlinie::aus_einstellungen(
                     &settings::get_settings(app_handle),
                 ),
             ) {
-                log::error!("Richtlinienspiegel fuer KI-Clients nicht geschrieben: {e}");
+                log::error!("Richtlinienspiegel fuer KI-Clients nicht geschrieben");
             }
             let store = Arc::new(store);
             // lva#601: produktive Freigabequelle fuer den Versandvertrag (ohne sie bleibt jeder
@@ -382,12 +386,15 @@ fn initialize_core_logic(app_handle: &AppHandle) {
                         Arc::clone(&store),
                     ));
                 }
-                Err(e) => log::error!("Freigabequelle fuer den Versand nicht installiert: {e}"),
+                Err(_) => log::error!("Freigabequelle fuer den Versand nicht installiert"),
             }
             Some(store)
         }
         Err(e) => {
-            log::error!("Failed to initialize meetings store: {e}");
+            log::error!(
+                "Failed to initialize meetings store: {}",
+                managers::meetings::queue::database_error_class(&e)
+            );
             None
         }
     };
@@ -424,14 +431,20 @@ fn initialize_core_logic(app_handle: &AppHandle) {
         Ok(store) => {
             app_handle.manage(Arc::new(store));
         }
-        Err(e) => log::error!("Failed to initialize conversations store: {e}"),
+        Err(e) => log::error!(
+            "Failed to initialize conversations store: {}",
+            managers::meetings::queue::database_error_class(&e)
+        ),
     }
     // Stufe 3: Lernspeicher der Spracherkennung. Fehlt er, melden die Befehle „nicht verfügbar“.
     match speech_learning::open_store(app_handle) {
         Ok(store) => {
             app_handle.manage(Arc::new(store));
         }
-        Err(e) => log::error!("Failed to initialize speech learning store: {e}"),
+        Err(e) => log::error!(
+            "Failed to initialize speech learning store: {}",
+            managers::meetings::queue::database_error_class(&e)
+        ),
     }
     app_handle.manage(commands::tts::AutoTagRun::default());
     app_handle.manage(Arc::new(reader_live::LiveState::default()));
@@ -467,8 +480,8 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     let own_name = crate::settings::get_settings(app_handle).meeting_self_name;
     managers::meetings::speakers::set_self_name(own_name.as_deref());
     if let (Some(store), Some(name)) = (&meeting_store, own_name.as_deref()) {
-        if let Err(e) = store.set_self_person(Some(name), Some(name)) {
-            log::warn!("meetings: own person not prepared: {e}");
+        if store.set_self_person(Some(name), Some(name)).is_err() {
+            log::warn!("meetings: own person not prepared");
         }
     }
 
@@ -489,7 +502,7 @@ fn initialize_core_logic(app_handle: &AppHandle) {
                 report.dropped
             ),
             Ok(_) => {}
-            Err(e) => log::warn!("meetings: import queue recovery failed: {e}"),
+            Err(_) => log::warn!("meetings: import queue recovery failed"),
         }
         // A meeting still marked 'recording' means the app died mid recording:
         // repair the WAV headers and hand the meeting back as 'ready'.
@@ -2156,6 +2169,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             assistent::assistent_ausgabe_vergessen,
             assistent::change_assistent_einstufung_aktiv_setting,
             projekte::befehle::projekte_liste,
+            projekte::befehle::projekte_aussehen_lesen,
+            projekte::befehle::projekt_aussehen_setzen,
             projekte::befehle::projekt_anlegen,
             projekte::befehle::projekt_web_freigabe,
             projekte::befehle::projekt_einstellungen,
@@ -2301,6 +2316,12 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::get_app_settings,
             commands::get_default_settings,
             commands::get_log_dir_path,
+            commands::protokoll_stoerung,
+            altprotokolle::altprotokolle_stand,
+            altprotokolle::altprotokolle_behalten,
+            altprotokolle::altprotokolle_spaeter,
+            altprotokolle::altprotokolle_loeschen,
+            altprotokolle::altprotokolle_ordner,
             commands::set_log_level,
             commands::open_recordings_folder,
             commands::open_log_dir,
@@ -2509,6 +2530,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             voice_call::voice_call_chat,
             voice_call::voice_call_frist,
             voice_call::voice_call_diagnose_ende,
+            voice_call::voice_call_aeusserung_verworfen,
             voice_call::turn::voice_call_turn,
             voice_call::voice_call_versandziel,
             voice_call::voice_call_cancel,
@@ -3116,10 +3138,6 @@ pub fn run(cli_args: CliArgs) {
         portable_parts::assemble_all(dir);
     }
 
-    // Rebranding-Umzug der App-Daten (Settings, Verlauf, Modelle) — muss vor
-    // dem ersten Store-Zugriff laufen und ist idempotent.
-    appdata_migration::migrate_legacy_app_data();
-
     // Parse console logging directives from RUST_LOG, falling back to info-level logging
     // when the variable is unset
     let console_filter = build_console_filter();
@@ -3175,6 +3193,11 @@ pub fn run(cli_args: CliArgs) {
         || cli_args.agent_bridge_serve // A7
         || cli_args.detect_mic; // M5-P5c
 
+    // Rebranding-Umzug der App-Daten (Settings, Verlauf, Modelle) — muss vor
+    // dem ersten Store-Zugriff laufen und ist idempotent. Lässt sich ein alter
+    // Ordner nicht übernehmen, endet der Start hier (lva#1412).
+    appdata_migration::migrate_legacy_app_data(headless_mode);
+
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default()
         .manage(deep_link::State::default())
@@ -3184,11 +3207,34 @@ pub fn run(cli_args: CliArgs) {
         })
         .device_event_filter(tauri::DeviceEventFilter::Always)
         .plugin(tauri_plugin_dialog::init())
+        // Vor dem Log-Plugin: Plugins starten in dieser Reihenfolge, der Schreiber braucht den Ordner.
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("protokollordner")
+                .setup(|app, _| {
+                    // Nicht aus dem Schreiber heraus senden: Der hält gerade die Sperre des Protokolls.
+                    let (fenster, angelegt) = (app.clone(), app.clone());
+                    protokolldatei::einrichten(
+                        portable::app_log_dir(app).ok(),
+                        move |stoerung| {
+                            let fenster = fenster.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let _ = fenster.emit("protokoll-stoerung", stoerung.kuerzel());
+                            });
+                        },
+                        move || {
+                            let fenster = angelegt.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let _ = fenster.emit("protokoll-angelegt", ());
+                            });
+                        },
+                    );
+                    Ok(())
+                })
+                .build(),
+        )
         .plugin(
             LogBuilder::new()
                 .level(log::LevelFilter::Trace) // Set to most verbose level globally
-                .max_file_size(500_000)
-                .rotation_strategy(RotationStrategy::KeepOne)
                 .clear_targets()
                 .targets([
                     // Console output respects RUST_LOG environment variable. In
@@ -3202,22 +3248,23 @@ pub fn run(cli_args: CliArgs) {
                     })
                     .filter({
                         let console_filter = console_filter.clone();
-                        move |metadata| console_filter.enabled(metadata)
+                        move |metadata| {
+                            console_filter.enabled(metadata) && !protokolldatei::tippt(metadata)
+                        }
                     }),
                     // File logs respect the user's settings (stored in FILE_LOG_LEVEL atomic)
-                    Target::new(if let Some(data_dir) = portable::data_dir() {
-                        TargetKind::Folder {
-                            path: data_dir.join("logs"),
-                            file_name: Some("handy".into()),
-                        }
-                    } else {
-                        TargetKind::LogDir {
-                            file_name: Some("handy".into()),
-                        }
-                    })
+                    // Eigener Schreiber statt des Plugin-Ziels: Das würde Vorhandenes leeren und verlängern.
+                    Target::new(TargetKind::Dispatch(
+                        tauri_plugin_log::fern::Dispatch::new().chain(
+                            tauri_plugin_log::fern::Output::writer(
+                                Box::new(protokolldatei::Schreiber::neu()),
+                                "\n",
+                            ),
+                        ),
+                    ))
                     .filter(|metadata| {
                         let file_level = FILE_LOG_LEVEL.load(Ordering::Relaxed);
-                        metadata.level() <= level_filter_from_u8(file_level)
+                        protokolldatei::erlaubt(metadata, level_filter_from_u8(file_level))
                     }),
                     // Stream logs to the webview (via the `log://log` event) so the
                     // debug panel's live log viewer can show them in real time. Only
@@ -3225,8 +3272,10 @@ pub fn run(cli_args: CliArgs) {
                     // file log level so the "Log Level" setting controls verbosity.
                     Target::new(TargetKind::Webview).filter(|metadata| {
                         WEBVIEW_LOG_STREAMING.load(Ordering::Relaxed)
-                            && metadata.level()
-                                <= level_filter_from_u8(FILE_LOG_LEVEL.load(Ordering::Relaxed))
+                            && protokolldatei::erlaubt(
+                                metadata,
+                                level_filter_from_u8(FILE_LOG_LEVEL.load(Ordering::Relaxed)),
+                            )
                     }),
                 ])
                 .build(),
@@ -3265,8 +3314,8 @@ pub fn run(cli_args: CliArgs) {
                         .clone();
                     match tts.reading_open(&path) {
                         Ok(_) => {
-                            if let Err(e) = tts.reading_play() {
-                                log::error!("--read-file play failed: {e}");
+                            if tts.reading_play().is_err() {
+                                log::error!("--read-file play failed");
                             }
                         }
                         Err(_) => log::error!("--read-file open failed: document_read_failed"),
@@ -3407,7 +3456,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3421,7 +3470,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3437,7 +3486,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3452,7 +3501,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3467,7 +3516,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3482,7 +3531,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3497,7 +3546,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3511,7 +3560,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3527,7 +3576,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3547,7 +3596,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3564,7 +3613,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3581,7 +3630,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3597,7 +3646,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3614,7 +3663,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3635,7 +3684,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3652,7 +3701,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3668,7 +3717,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3684,7 +3733,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3699,7 +3748,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3716,7 +3765,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3760,7 +3809,7 @@ pub fn run(cli_args: CliArgs) {
                     use std::io::Write;
                     let _ = std::io::stdout().flush();
                     let _ = std::io::stderr().flush();
-                    std::process::exit(code);
+                    protokolldatei::beenden(code);
                 });
                 return Ok(());
             }
@@ -3800,7 +3849,7 @@ pub fn run(cli_args: CliArgs) {
             // unbundled binary.
             match Image::from_bytes(include_bytes!("../icons/128x128.png")) {
                 Ok(icon) => win_builder = win_builder.icon(icon).expect("window icon"),
-                Err(error) => log::warn!("Could not load the window icon: {error}"),
+                Err(_) => log::warn!("Could not load the window icon"),
             }
 
             if let Some(data_dir) = portable::data_dir() {
@@ -3811,6 +3860,13 @@ pub fn run(cli_args: CliArgs) {
             let hauptfenster = win_builder.build()?;
             #[cfg(windows)]
             beenden::kanal_beobachten(&hauptfenster);
+            #[cfg(windows)]
+            if !hauptfenster
+                .hwnd()
+                .is_ok_and(|h| sitzungsende::beobachten(h, protokolldatei::abschliessen))
+            {
+                log::warn!("Cannot watch for the end of the Windows session");
+            }
 
             let mut settings = get_settings(app.handle());
 
@@ -3847,8 +3903,8 @@ pub fn run(cli_args: CliArgs) {
             // Kontextmenü-Eintrag mit dem Setting synchronisieren (aktualisiert
             // auch den EXE-Pfad, wenn Builds wandern).
             #[cfg(windows)]
-            if let Err(e) = context_menu::sync(settings.tts_context_menu) {
-                log::warn!("context menu sync failed: {e}");
+            if context_menu::sync(settings.tts_context_menu).is_err() {
+                log::warn!("context menu sync failed");
             }
 
             // Kontextmenü-/CLI-Start mit Dokument: öffnen und sofort vorlesen.
@@ -3861,8 +3917,8 @@ pub fn run(cli_args: CliArgs) {
                         .clone();
                     match tts.reading_open(&path.to_string_lossy()) {
                         Ok(_) => {
-                            if let Err(e) = tts.reading_play() {
-                                log::error!("--read-file play failed: {e}");
+                            if tts.reading_play().is_err() {
+                                log::error!("--read-file play failed");
                             }
                         }
                         Err(_) => log::error!("--read-file open failed: document_read_failed"),
@@ -3986,6 +4042,7 @@ pub fn run(cli_args: CliArgs) {
                 if let Some(tts) = app.try_state::<Arc<managers::tts::TtsManager>>() {
                     tts.stop_server();
                 }
+                protokolldatei::abschliessen();
             }
             _ => {}
         });

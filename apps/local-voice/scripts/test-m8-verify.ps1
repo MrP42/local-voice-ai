@@ -16,6 +16,7 @@
       3. Der Preflight von m8-verify.ps1 warnt VOR dem Lauf bei einer EXE ohne
          eingebettetes Frontend, bricht aber nicht ab (headless bleibt moeglich),
          schweigt bei einer GUI-tauglichen und meldet eine fehlende EXE mit Exit 2.
+      4. m3-verify.ps1 und m8-verify.ps1 sind ohne eigenes Profil gesperrt (lva#1463).
     Exit 0 = alles gruen, sonst 1.
 
 .EXAMPLE
@@ -113,6 +114,22 @@ try {
 
     $p = Invoke-Preflight (Join-Path $tmp 'gibt-es-nicht.exe')
     Check 'Preflight: fehlende EXE endet mit Exit 2' ($p.Code -eq 2) "Exit $($p.Code)"
+
+    # ---- 4. Sperre ohne eigenes Profil ---------------------------------
+    # Ein erfundenes Profil: Es darf weder gelesen noch angelegt oder veraendert werden.
+    $evidence = Join-Path $tmp 'gesperrt'
+    foreach ($name in 'm3-verify.ps1', 'm8-verify.ps1') {
+        $before = @(Get-ChildItem -LiteralPath $tmp -Recurse -Force | ForEach-Object FullName)
+        $old = $env:TEMP, $env:APPDATA, $env:LOCALAPPDATA
+        try {
+            $env:TEMP = $sandboxTemp; $env:APPDATA = $tmp; $env:LOCALAPPDATA = $tmp
+            $out = & $pwsh -NoProfile -File (Join-Path $here $name) -AppExe $gui -ArtifactDir $evidence 2>&1 | Out-String
+            $code = $LASTEXITCODE
+        } finally { $env:TEMP, $env:APPDATA, $env:LOCALAPPDATA = $old }
+        $after = @(Get-ChildItem -LiteralPath $tmp -Recurse -Force | ForEach-Object FullName)
+        Check "${name}: bricht sofort ab" ($code -eq 3 -and $out -match 'LOCKED') "Exit ${code}: $out"
+        Check "${name}: legt nichts an" (-not (Compare-Object $before $after)) (($after | Where-Object { $_ -notin $before }) -join ', ')
+    }
 } finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }

@@ -92,11 +92,7 @@ impl From<ProjektFehler> for Fehler {
                 "projekte.archived",
                 "Das Suite-Projekt ist archiviert.".to_string(),
             ),
-            ProjektFehler::SchemaNeuer { .. } => (
-                "projekte.schema",
-                "Das Projektverzeichnis stammt von einer neueren App-Version. Bitte die App aktualisieren (nur lesend)."
-                    .to_string(),
-            ),
+            ProjektFehler::SchemaNeuer { .. } => return schema_neuer(),
             ProjektFehler::Doppelt => (
                 "projekte.duplicate",
                 "Der Eintrag ist dem Projekt bereits zugeordnet.".to_string(),
@@ -111,6 +107,13 @@ impl From<ProjektFehler> for Fehler {
         };
         Fehler { code, message }
     }
+}
+
+pub(super) fn schema_neuer() -> Fehler {
+    Fehler::neu(
+        "projekte.schema",
+        "Das Projektverzeichnis stammt von einer neueren App-Version. Bitte die App aktualisieren (nur lesend).",
+    )
 }
 
 fn clip(s: &str, n: usize) -> String {
@@ -152,6 +155,8 @@ fn art_text(a: Art) -> String {
 #[derive(Debug, Clone, Serialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SuiteProjekt {
+    pub symbol: Option<String>,
+    pub farbe: Option<String>,
     pub id: String,
     pub title: String,
     pub goal: Option<String>,
@@ -226,7 +231,8 @@ pub struct LoeschErgebnis {
 // ---------------------------------------------------------------- Dienst
 
 pub struct ProjektDienst {
-    pub(super) verz: Projektverzeichnis,
+    pub(super) verz: Arc<Projektverzeichnis>,
+    pub(crate) aussehen: super::aussehen::Speicher,
     pub(super) quellen: Arc<dyn LvaQuellen>,
     pub(super) recherchen: RechercheStore,
     pub(super) principal: Principal,
@@ -235,7 +241,7 @@ pub struct ProjektDienst {
     pub(super) ablage: Option<PathBuf>,
     /// Dokumentenablage (`<Datenordner>/ablage`): Leserecht und Klasse der Verweisart `ablage`
     /// (Spec Ablage §11, D3-Vorbau).
-    dokumentenablage: Option<PathBuf>,
+    pub(super) dokumentenablage: Option<PathBuf>,
     /// Widerruf nach jeder Änderung, die den Kontext eines Projekts betrifft (P4c-1).
     widerruf: Option<Widerruf>,
     widerrufe: tokio::sync::broadcast::Sender<String>,
@@ -249,6 +255,8 @@ pub struct ProjektDienst {
 
 pub(super) fn proj_aus(p: &Projekt, anzahl: u32) -> SuiteProjekt {
     SuiteProjekt {
+        symbol: None,
+        farbe: None,
         id: p.id.clone(),
         title: p.title.clone(),
         goal: p.goal.clone(),
@@ -277,14 +285,28 @@ fn stand_veraltet() -> Fehler {
 
 impl ProjektDienst {
     /// Oeffnet (und migriert) das Projektverzeichnis. Eine neuere Schemaversion oeffnet nur lesend.
+    #[cfg(test)]
     pub async fn open(
         pfad: impl AsRef<Path>,
         quellen: Arc<dyn LvaQuellen>,
         recherchen: RechercheStore,
         principal: Principal,
     ) -> Res<Self> {
-        Ok(Self {
-            verz: Projektverzeichnis::oeffnen(pfad).await?,
+        let aussehen = super::aussehen::Speicher::oeffnen(pfad.as_ref()).await?;
+        Ok(Self::mit_verzeichnis(
+            aussehen, quellen, recherchen, principal,
+        ))
+    }
+
+    pub(super) fn mit_verzeichnis(
+        aussehen: super::aussehen::Speicher,
+        quellen: Arc<dyn LvaQuellen>,
+        recherchen: RechercheStore,
+        principal: Principal,
+    ) -> Self {
+        Self {
+            verz: aussehen.verzeichnis.clone(),
+            aussehen,
             quellen,
             recherchen,
             principal,
@@ -297,7 +319,7 @@ impl ProjektDienst {
             verz_index: tokio::sync::Mutex::new(None),
             gespraeche: None,
             gespraeche_fehlen: false,
-        })
+        }
     }
 
     #[cfg(test)]
@@ -774,6 +796,11 @@ impl ProjektDienst {
             self.protokoll("gemeinsam_angeglichen", "-", "ok", "angeglichen");
         }
         Ok(b)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn versandbestand_leeren_fuer_test(&self) {
+        *self.versandbestand.lock().await = None;
     }
 
     /// Archiviert ein Projekt (nur Tests; die Oberfläche hat dafür keinen Befehl).
@@ -1614,25 +1641,38 @@ impl ProjektDienst {
         self.kontext_lesen(suite_id).await
     }
 
-    pub(super) async fn stand_frei(&self, id: &str, stand: &str) -> bool {
-        PROJEKT_KI_FREIGEGEBEN
-            && self.kontext_lesen(id).await.is_ok_and(|kontext| {
-                kontext.uebersicht.stand == stand
-                    && kontext.texte.iter().all(|t| t.klasse <= Klasse::Internal)
-            })
+    pub(super) async fn stand_frei(
+        &self,
+        id: &str,
+        stand: &str,
+        klassen: &super::versandschutz::Klassen,
+    ) -> Option<Vec<String>> {
+        if !PROJEKT_KI_FREIGEGEBEN {
+            return None;
+        }
+        let kontext = self.kontext_mit_klassen(id, Some(klassen)).await.ok()?;
+        (kontext.uebersicht.stand == stand
+            && kontext.texte.iter().all(|t| t.klasse <= Klasse::Internal))
+        .then_some(kontext.ablage)
     }
 
     pub(super) async fn kontext_lesen(&self, suite_id: &str) -> Res<Kontext> {
+        let ablage = self.ablage()?;
+        let klassen = self.versandklassen(ablage.parent().unwrap_or(ablage), None).await;
+        self.kontext_mit_klassen(suite_id, klassen.as_ref()).await
+    }
+
+    async fn kontext_mit_klassen(
+        &self,
+        suite_id: &str,
+        klassen: Option<&super::versandschutz::Klassen>,
+    ) -> Res<Kontext> {
         Self::projekt_pruefen(suite_id)?;
         let ablage = self.ablage()?.to_path_buf();
         let liste = self.eintraege_lesen(suite_id).await?;
         let mut mitglieder = Self::mitglieder(&liste);
-        let klassen = self
-            .versandklassen(ablage.parent().unwrap_or(&ablage), None)
-            .await;
         for m in &mut mitglieder {
             let klasse = klassen
-                .as_ref()
                 .map_or(Klasse::Restricted, |k| k.klasse(&m.link));
             m.klasse = m.klasse.max(klasse);
         }
@@ -1771,6 +1811,18 @@ impl ProjektDienst {
     /// Loescht ein Suite-Projekt samt Eintraegen, loest die Verknuepfung aller Ordner und loescht die
     /// Recherche-Dokumente des Projekts (Datenschutzloeschung).
     pub async fn loeschen(&self, suite_id: &str) -> Res<LoeschErgebnis> {
+        let mut geloescht = false;
+        let ergebnis = self.loeschen_gesperrt(suite_id, &mut geloescht).await;
+        // Der Versandschutz ist hier wieder frei.
+        if geloescht {
+            if let Err(e) = self.aussehen.entfernen(suite_id).await {
+                log::warn!("Projektaussehen entfernen fehlgeschlagen ({})", e.code);
+            }
+        }
+        ergebnis
+    }
+
+    async fn loeschen_gesperrt(&self, suite_id: &str, geloescht: &mut bool) -> Res<LoeschErgebnis> {
         let _g = self.schreiben_gesichert().await?;
         // Erst die Dokumente, dann das Projekt: scheitert das Loeschen des Projekts, bleibt kein
         // verwaistes Dokument zurueck, das niemand mehr erreicht.
@@ -1782,6 +1834,7 @@ impl ProjektDienst {
             .verz
             .projekt_loeschen(&self.principal, suite_id)
             .await?;
+        *geloescht = true;
         self.widerrufen(suite_id);
         if let Some(ablage) = &self.ablage {
             // Antwortregister des Tors: Merkmale dieses Projekts entfernen (Aufräumen; scheitert es,

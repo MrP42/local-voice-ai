@@ -188,6 +188,62 @@ fn versandkind(marke: &Path, liest: bool) -> std::process::Child {
 
 #[cfg(windows)]
 #[test]
+fn entzug_zwischen_projektpruefung_und_stdin() {
+    use crate::projekte::tests_p4c::{auszug_fuer_versand, entziehen};
+    use crate::projekte::versandschutz::{ONLINE_TESTS, TESTBESTAND};
+    let _test = ONLINE_TESTS.blocking_lock();
+    let profil = Profil::neu();
+    profil.setzen("eu");
+    let (e, ordner, f) = tauri::async_runtime::block_on(auszug_fuer_versand(false));
+    let nachweis = f.schein.nachweis();
+    let bestand = (e.dienst.clone(), e.ordner.parent().unwrap().to_owned());
+    let schutz = tauri::async_runtime::block_on(
+        TESTBESTAND.scope(bestand.clone(), nachweis.clone().cloud()),
+    ).unwrap();
+    assert!(schutz.hat_ablageschutz());
+    let (entzug, mut begonnen) = entziehen(&e, ordner);
+    let (start, signal) = std::sync::mpsc::channel();
+    let (weiter, warten) = std::sync::mpsc::channel();
+    VOR_UEBERGABE.with(|h| {
+        h.set(Some(Box::new(move || {
+            start.send(()).unwrap();
+            warten.recv_timeout(Duration::from_secs(5)).unwrap();
+        })))
+    });
+    let schreiber = std::thread::spawn(move || {
+        signal.recv_timeout(Duration::from_secs(10)).unwrap();
+        tauri::async_runtime::block_on(async {
+            tokio::pin!(entzug);
+            assert!(futures_util::poll!(&mut entzug).is_pending());
+            assert!(matches!(
+                begonnen.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            ));
+            weiter.send(()).unwrap();
+            let (ergebnis, signal) = tokio::join!(entzug, begonnen);
+            signal.unwrap();
+            ergebnis.unwrap();
+        });
+    });
+    let marke = profil.ordner.path().join("eingabe");
+    let text = f.nachrichten.last().unwrap().text.as_bytes().to_vec();
+    let out = run_mit_schutz(
+        versandkind(&marke, true),
+        Some(text.clone()),
+        Duration::from_secs(10),
+        None,
+        false,
+        None,
+        Some(schutz),
+    ).unwrap();
+    schreiber.join().unwrap();
+    assert!(out.status.success());
+    assert_eq!(std::fs::read(marke).unwrap(), text);
+    assert!(tauri::async_runtime::block_on(TESTBESTAND.scope(bestand, nachweis.cloud())).is_err());
+}
+
+#[cfg(windows)]
+#[test]
 fn wechsel_zwischen_freigabe_und_uebergabe() {
     use crate::projekte::versandschutz::{profil_gewechselt, Nachweis, ONLINE_TESTS};
     let _test = ONLINE_TESTS.blocking_lock();

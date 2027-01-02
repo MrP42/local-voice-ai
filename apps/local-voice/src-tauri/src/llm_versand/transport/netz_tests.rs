@@ -17,7 +17,8 @@ use crate::llm_versand::anfrage::ChatInhalt;
 use crate::llm_versand::fehler::{grund, VersandFehler};
 use crate::llm_versand::pruefer::{freigabe_uebergang, quellen_uebergang};
 use crate::llm_versand::testhilfe::{
-    anbieter, ist_kind, kind_ausfuehren, mock, sammler, sse_denken, sse_text, RohAntwort,
+    anbieter, ist_kind, kind_ausfuehren, mock, mock_ollama, sammler, sse_denken, sse_text,
+    RohAntwort,
 };
 use crate::llm_versand::ziel::Ziel;
 use crate::managers::usage::Purpose;
@@ -457,7 +458,9 @@ async fn ein_json_post_ist_bei_abgelaufener_zeit_ein_zeitfehler_auch_beim_lesen_
 
 #[tokio::test]
 async fn ein_json_post_ohne_server_ist_ein_transportfehler() {
-    let ziel = Ziel::http("local", "http://127.0.0.1:1", "");
+    // Port 0 scheitert sofort. An einem geschlossenen Port versucht es Windows
+    // rund 2 s lang und hielte so lange die gemeinsame Versandsperre.
+    let ziel = Ziel::http("local", "http://127.0.0.1:0", "");
     let fehler = json_post(&ziel, "/x", Duration::from_secs(5))
         .await
         .unwrap_err();
@@ -512,7 +515,7 @@ async fn jeder_andere_fehlerstatus_traegt_nur_die_zahl() {
 
 #[tokio::test]
 async fn ohne_server_ist_es_ein_transportfehler_ohne_text() {
-    let (ziel, anbieter) = lokal("http://127.0.0.1:1/v1");
+    let (ziel, anbieter) = lokal("http://127.0.0.1:0/v1");
     let f = fehler(chat(&ziel, &anbieter).await);
     assert_eq!(f, VersandFehler::Transport);
     // Die Aufrufer unterscheiden „keine Verbindung“ am Präfix (`meetings/chat/controller.rs`).
@@ -546,7 +549,7 @@ async fn anbietertext_gelangt_weder_in_einen_fehler_noch_ins_log() {
     log::set_logger(erfasser).expect("ein Logger je Prozess");
     log::set_max_level(log::LevelFilter::Trace);
 
-    let server = mock("m", |anfrage| match anfrage.zeile.as_str() {
+    let server = mock_ollama("m", |anfrage| match anfrage.zeile.as_str() {
         z if z.contains("/models") => RohAntwort::text(500, GEHEIM),
         z if z.contains("/api/chat") => RohAntwort::text(500, GEHEIM),
         _ if anfrage.body.contains("\"stream\":true") => {
@@ -697,6 +700,27 @@ async fn anbietertext_gelangt_weder_in_einen_fehler_noch_ins_log() {
 }
 
 // -- Weg: Strom ---------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn ollama_anfrageform_bleibt_fuer_beide_modelle_gleich() {
+    let server = mock_ollama("probe:klein", |_| RohAntwort::strom(&["ok"])).await;
+    let provider = anbieter("ollama", &server.basis());
+    for model in ["probe:cloud", "probe:klein"] {
+        let ziel = Ziel::aus_provider(&provider, model);
+        assert!(strom(&ziel, &provider, &StreamLimits::default())
+            .await
+            .0
+            .is_ok());
+    }
+    let anfragen = server.anfragen();
+    assert_eq!(anfragen.len(), 2);
+    for (anfrage, model) in anfragen.iter().zip(["probe:cloud", "probe:klein"]) {
+        let body: serde_json::Value = serde_json::from_str(&anfrage.body).unwrap();
+        assert_eq!(body["model"], model);
+        assert!(body.get("chat_template_kwargs").is_none());
+        assert!(body.get("seed").is_none());
+    }
+}
 
 #[tokio::test]
 async fn ein_strom_liefert_die_stuecke_in_reihenfolge_und_den_ganzen_text() {
@@ -942,7 +966,7 @@ async fn schlechte_bilder_und_serverfehler_tragen_einen_code_aber_keinen_servert
     let fehlertext = bild_senden(&basis, fehlend).await.unwrap_err();
     assert!(fehlertext.starts_with("image_unreadable"), "{fehlertext}");
     // Kein Server: Verbindungsfehler, kein Hänger.
-    let fehlertext = bild_senden("http://127.0.0.1:1/v1", &datei)
+    let fehlertext = bild_senden("http://127.0.0.1:0/v1", &datei)
         .await
         .unwrap_err();
     assert!(fehlertext.starts_with("request_failed"), "{fehlertext}");
@@ -957,7 +981,7 @@ async fn schlechte_bilder_und_serverfehler_tragen_einen_code_aber_keinen_servert
 
 #[tokio::test]
 async fn natives_ollama_liefert_text_und_eigene_zaehler_und_laedt_ohne_gpu_wenn_verlangt() {
-    let server = mock("m", |_| {
+    let server = mock_ollama("m", |_| {
         RohAntwort::neu(
             200,
             "application/json",
@@ -990,7 +1014,7 @@ async fn natives_ollama_liefert_text_und_eigene_zaehler_und_laedt_ohne_gpu_wenn_
 
 #[tokio::test]
 async fn das_entladen_schickt_keep_alive_null_und_scheitert_still() {
-    let server = mock("m", |_| RohAntwort::text(200, "{}")).await;
+    let server = mock_ollama("m", |_| RohAntwort::text(200, "{}")).await;
     let ziel = Ziel::http("ollama", &format!("{}/api/generate", server.adresse()), "m");
     ollama::entladen(
         freigabe_uebergang(&ziel).freigabe,
@@ -1001,7 +1025,7 @@ async fn das_entladen_schickt_keep_alive_null_und_scheitert_still() {
     assert_eq!(server.treffer(), 1);
     assert!(server.anfragen()[0].zeile.starts_with("POST /api/generate"));
     // Ohne Server: kein Fehler, kein Hänger.
-    let tot = Ziel::http("ollama", "http://127.0.0.1:1/api/generate", "m");
+    let tot = Ziel::http("ollama", "http://127.0.0.1:0/api/generate", "m");
     ollama::entladen(
         freigabe_uebergang(&tot).freigabe,
         &tot,
@@ -1151,7 +1175,15 @@ async fn fish_und_lokale_clients_ohne_proxy_und_weiterleitung() {
 async fn ollama_cloud_im_namen_oder_in_der_modellauskunft() {
     use crate::managers::tts::providers::test_http::{FakeServer, Reply};
     use crate::projekte::versandschutz::Nachweis;
-    let server = FakeServer::start(|_| {
+    let server = FakeServer::start(|req| {
+        if req.path == "/v1/chat/completions" {
+            return Reply::json(
+                200,
+                serde_json::json!({
+                    "choices":[{"message":{"role":"assistant","content":"ok"}}]
+                }),
+            );
+        }
         Reply::json(
             200,
             serde_json::json!({
@@ -1171,6 +1203,71 @@ async fn ollama_cloud_im_namen_oder_in_der_modellauskunft() {
         assert_eq!(server.count("/v1/chat/completions"), 0);
     }
     assert_eq!(server.count("/api/show"), 1);
+    let dir = tempfile::tempdir().unwrap();
+    let pfad = dir.path().join("profil.json");
+    std::fs::write(&pfad, r#"{"settings":{"compliance_profile":"eu"}}"#).unwrap();
+    crate::projekte::versandschutz::testprofil(&pfad);
+    let mut s = crate::settings::AppSettings::test_ollama();
+    s.llm_connections[0].base_url = basis.clone();
+    s.llm_models[0].remote_id = "alias".into();
+    s.llm_models[0].id = crate::settings::LlmModelConfig::make_id("v", "alias");
+    s.llm_active_model_id = Some(s.llm_models[0].id.clone());
+    s.sync_legacy_from_llm();
+    let ziel = Ziel::http("ollama", &basis, "alias");
+    crate::managers::compliance::TEST_SETTINGS
+        .scope(s, async {
+            let eigen = Nachweis::eigene_eingabe();
+            assert!(eigen.clone().mit(chat(&ziel, &provider)).await.is_ok());
+            use crate::voice_call::freigabe::tests as chat_test;
+            let store = std::sync::Arc::new(
+                crate::conversations::store::ConversationStore::open_in_memory().unwrap(),
+            );
+            let id = store.create(None).unwrap().id;
+            let fragen = [
+                chat_test::grundtext(),
+                chat_test::nachricht("user", "Hallo", true),
+            ];
+            let (verlauf, _) = Nachweis::gespraech(&store, &id, &fragen, &chat_test::keine, false);
+            store.app_bezug_setzen(&id).unwrap();
+            for n in [verlauf, Nachweis::ohne()] {
+                assert_eq!(
+                    fehler(n.mit(chat(&ziel, &provider)).await),
+                    VersandFehler::gesperrt(grund::NUR_LOKAL)
+                );
+            }
+        })
+        .await;
+    assert_eq!(server.count("/v1/chat/completions"), 1);
+    assert_eq!(server.count("/api/show"), 4);
+    // Bei „Nur lokal“ sperrt auch ein Alias ohne geschützten Auftrag.
+    std::fs::write(&pfad, r#"{"settings":{"compliance_profile":"local_only"}}"#).unwrap();
+    for modell in ["probe:cloud", "alias"] {
+        let ziel = Ziel::http("ollama", &basis, modell);
+        let antwort = Nachweis::eigene_eingabe().mit(chat(&ziel, &provider)).await;
+        assert_eq!(fehler(antwort), VersandFehler::gesperrt(grund::NUR_LOKAL));
+    }
+    assert_eq!(server.count("/v1/chat/completions"), 1);
+    assert_eq!(server.count("/api/show"), 5);
+    let ziel = Ziel::aus_provider(&provider, "probe:cloud");
+    let quellen = quellen_uebergang();
+    let frei = || freigabe_uebergang(&ziel).freigabe;
+    let gesperrt = VersandFehler::gesperrt(grund::NUR_LOKAL);
+    assert_eq!(
+        fehler(ollama::nativ(frei(), &ziel, &quellen, "Text".into(), false).await),
+        gesperrt
+    );
+    let agent = json::post(
+        frei(),
+        &ziel,
+        &quellen,
+        "/chat/completions",
+        &serde_json::json!({"model":"probe:cloud"}),
+        Duration::from_secs(2),
+    )
+    .await;
+    assert_eq!(agent.unwrap_err(), gesperrt);
+    assert_eq!(server.count("/v1/chat/completions"), 1);
+    assert_eq!(server.count("/api/show"), 5);
 }
 
 #[tokio::test]

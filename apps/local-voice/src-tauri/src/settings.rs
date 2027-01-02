@@ -1092,6 +1092,9 @@ pub struct AppSettings {
     /// ersten Kalenderabruf des Tages), nur mit einem lokalen Modell. Standard aus.
     #[serde(default)]
     pub meeting_prep_prefetch: bool,
+    /// #1476: Die Wahl zur Vorab-Erzeugung wurde ausdrücklich bestätigt, auch bei „Nein“.
+    #[serde(default)]
+    pub meeting_prep_prefetch_bestaetigt: bool,
     /// M6-P6e (F21, E13): der lokale MCP-Server (`local-voice-ai.exe --mcp`)
     /// gibt Besprechungsinhalte an einen KI-Client weiter. Standard AUS; der
     /// Server liest diese Datei bei jedem Aufruf frisch (`mcp::read_settings`),
@@ -1675,7 +1678,7 @@ fn default_post_process_providers() -> Vec<PostProcessProvider> {
     // Ollama: `/v1` on 11434. vLLM: `/v1` on 8000 (`vllm serve ...`).
     providers.push(PostProcessProvider {
         id: "ollama".to_string(),
-        label: "Ollama (lokal)".to_string(),
+        label: "Ollama".to_string(),
         base_url: "http://localhost:11434/v1".to_string(),
         allow_base_url_edit: true,
         models_endpoint: Some("/models".to_string()),
@@ -2085,6 +2088,7 @@ pub fn get_default_settings() -> AppSettings {
         meeting_reminder_all_events: false,
         meeting_prep_enabled: false,
         meeting_prep_prefetch: false,
+        meeting_prep_prefetch_bestaetigt: false,
         meeting_mcp_enabled: false,
         meeting_mcp_include_transcript: true,
         meeting_own_domains: Vec::new(),
@@ -2170,10 +2174,12 @@ impl AppSettings {
                     .find(|c| c.id == m.connection_id && c.enabled && connection_usable(c))
                     .map(|c| (c, m))
             })
-            .filter(|(c, _)| self.connection_allowed(c));
+            .filter(|(c, m)| self.connection_allowed(c, &m.remote_id));
         let mut first = None;
         for (c, m) in usable {
-            if c.kind == crate::managers::llm::LOCAL_PROVIDER_ID {
+            if c.kind == crate::managers::llm::LOCAL_PROVIDER_ID
+                && crate::llm_versand::Ziel::http(&c.kind, &c.base_url, &m.remote_id).ist_lokal()
+            {
                 return Some((c, m));
             }
             first.get_or_insert((c, m));
@@ -2183,8 +2189,8 @@ impl AppSettings {
 
     /// Laesst das eingestellte Regelwerk die Verbindung zu? Dieselbe Bewertung
     /// wie vor jedem Aufruf; eine unbekannte Vorlage gilt als gesperrt.
-    fn connection_allowed(&self, connection: &LlmConnection) -> bool {
-        use crate::managers::compliance::{assess, today, Verdict};
+    fn connection_allowed(&self, connection: &LlmConnection, model: &str) -> bool {
+        use crate::managers::compliance::{assess, today};
         let Some(template) = self.llm_template(connection) else {
             return false;
         };
@@ -2193,11 +2199,11 @@ impl AppSettings {
         assess(
             self.compliance_profile,
             &provider,
+            model,
             connection.training_opt_out,
             &today(),
         )
-        .verdict
-            != Verdict::Blocked
+        .allows_context()
     }
 
     /// Die Wahl des Nutzers ohne Pruefung, ob sie auf diesem Rechner laeuft.
@@ -2327,6 +2333,50 @@ impl AppSettings {
         s
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_ollama() -> Self {
+        let mut s = get_default_settings();
+        s.llm_connections = vec![LlmConnection {
+            id: "v".into(),
+            kind: "ollama".into(),
+            label: "Test".into(),
+            base_url: "http://localhost:11434/v1".into(),
+            enabled: true,
+            monthly_budget_usd: None,
+            budget_enforced: false,
+            training_opt_out: false,
+        }];
+        s.llm_models = ["probe:cloud", "probe:klein"]
+            .into_iter()
+            .map(|remote| LlmModelConfig {
+                id: LlmModelConfig::make_id("v", remote),
+                connection_id: "v".into(),
+                remote_id: remote.into(),
+                label: "Probe".into(),
+                enabled: true,
+                context_limit: Some(4096),
+                max_input_tokens: None,
+                max_output_tokens: None,
+                price_input_per_mtok: None,
+                price_output_per_mtok: None,
+                tags: Vec::new(),
+                effort: None,
+                fast: false,
+            })
+            .collect();
+        s.llm_active_model_id = Some(s.llm_models[0].id.clone());
+        s.sync_legacy_from_llm();
+        s
+    }
+
+    pub(crate) fn active_model_is_local(&self) -> bool {
+        self.active_post_process_provider().is_some_and(|p| {
+            self.post_process_models
+                .get(&p.id)
+                .is_some_and(|m| crate::llm_versand::ziel::modell_lokal(p, m))
+        })
+    }
+
     pub fn active_post_process_provider(&self) -> Option<&PostProcessProvider> {
         self.post_process_providers
             .iter()
@@ -2366,12 +2416,10 @@ impl AppSettings {
 }
 
 /// Startup entry point. Same load-or-create/salvage/migrate behavior as
-/// `get_settings`; kept as a named alias for call-site clarity, plus a
-/// one-time debug dump of the loaded settings.
+/// `get_settings`; kept as a named alias for call-site clarity. Die Einstellungen
+/// gehören nie ins Protokoll: Wörterliste und Prompts enthalten Diktiertes.
 pub fn load_or_create_app_settings(app: &AppHandle) -> AppSettings {
-    let settings = get_settings(app);
-    debug!("Loaded settings: {:?}", settings);
-    settings
+    get_settings(app)
 }
 
 /// Der Schalter `book_talk_subscription_preview` LIVE aus dem Speicher, ohne
@@ -3160,6 +3208,8 @@ pub(crate) enum Schreibart {
     Allgemein,
     /// Berechtigungsfelder frei (der Aufrufer las frisch unter der Sperre), Richtlinie wie gespeichert.
     Berechtigung,
+    /// Nur die ausdrückliche Wahl zur Vorab-Erzeugung bestätigt den Schalter.
+    VorabWahl,
     /// Nur Richtlinienbefehle: frisch unter der Sperre gelesen, scheitert der
     /// Richtlinienspiegel, wird nichts geschrieben.
     Richtlinie,
@@ -3238,13 +3288,29 @@ pub(crate) fn schreibstand(
     mut settings: AppSettings,
     art: Schreibart,
 ) -> AppSettings {
-    if art == Schreibart::Allgemein {
+    if matches!(art, Schreibart::Allgemein | Schreibart::VorabWahl) {
         crate::app_context::berechtigung::begrenze(alt, &mut settings);
+    }
+    // Schalter und Bestätigung ändert nur die ausdrückliche Wahl. Eine importierte oder vor der
+    // Antwort gelesene Kopie überschreibt sie nicht.
+    if art == Schreibart::VorabWahl {
+        settings.meeting_prep_prefetch_bestaetigt = true;
+    } else {
+        let gespeichert = |feld: &str| alt.is_some_and(|v| v[feld].as_bool() == Some(true));
+        settings.meeting_prep_prefetch = gespeichert("meeting_prep_prefetch");
+        settings.meeting_prep_prefetch_bestaetigt = gespeichert("meeting_prep_prefetch_bestaetigt");
     }
     if art != Schreibart::Richtlinie {
         richtlinie_festhalten(alt, &mut settings);
     }
     settings
+}
+
+pub(crate) fn vorab_wahl_speichern(app: &AppHandle, enabled: bool) -> Result<(), String> {
+    let _sperre = crate::app_context::berechtigung::global().sperren();
+    let mut settings = get_settings(app);
+    settings.meeting_prep_prefetch = enabled;
+    schreibe_unter_sperre(app, settings, Schreibart::VorabWahl)
 }
 
 /// Lesen, aendern, schreiben unter der Sperre des Berechtigungszaehlers: die Updater der vier Werte
@@ -4252,6 +4318,21 @@ mod tests {
         TEST_CLI_MISSING.with(|c| c.set(false));
     }
 
+    #[test]
+    fn ersatz_ueberspringt_ollama_cloud_auf_derselben_verbindung() {
+        let mut s = AppSettings::test_ollama();
+        for profil in [
+            crate::managers::compliance::ComplianceProfile::LocalOnly,
+            crate::managers::compliance::ComplianceProfile::Eu,
+        ] {
+            s.compliance_profile = profil;
+            assert_eq!(s.fallback_llm_model().unwrap().1.remote_id, "probe:klein");
+            s.llm_models[1].enabled = false;
+            assert!(s.fallback_llm_model().is_none());
+            s.llm_models[1].enabled = true;
+        }
+    }
+
     /// Entfernte Modelle verlieren ihre Funktionswahl, Nachfolger erben sie.
     #[test]
     fn function_models_follow_removed_and_replaced_models() {
@@ -4785,6 +4866,7 @@ mod tests {
         let d = get_default_settings();
         assert!(!d.meeting_prep_enabled);
         assert!(!d.meeting_prep_prefetch);
+        assert!(!d.meeting_prep_prefetch_bestaetigt);
         let old: AppSettings =
             serde_json::from_value(serde_json::json!({ "meeting_language": "de" })).unwrap();
         assert!(!old.meeting_prep_enabled);
@@ -4797,6 +4879,46 @@ mod tests {
             .unwrap();
             assert_eq!(chosen.meeting_prep_enabled, enabled);
             assert_eq!(chosen.meeting_prep_prefetch, enabled);
+            assert!(!chosen.meeting_prep_prefetch_bestaetigt);
+        }
+    }
+
+    #[test]
+    fn vorab_wahl_bleibt_nach_dem_laden_erhalten() {
+        let zaehler = crate::app_context::berechtigung::Zaehler::neu();
+        let ablage = SprachAblage::mit("de", std::path::PathBuf::new(), |_, _| false);
+        for enabled in [true, false] {
+            let _sperre = zaehler.sperren();
+            let mut settings = laden(&ablage, &zaehler);
+            settings.meeting_prep_prefetch = enabled;
+            schreiben_in(&ablage, &zaehler, settings, Schreibart::VorabWahl, None).unwrap();
+            let geladen = laden(&ablage, &zaehler);
+            assert_eq!(geladen.meeting_prep_prefetch, enabled);
+            assert!(geladen.meeting_prep_prefetch_bestaetigt);
+        }
+    }
+
+    #[test]
+    fn veraltete_kopien_aendern_die_vorab_wahl_nicht() {
+        for (prefetch, bestaetigt) in [(true, false), (true, true), (false, true), (false, false)] {
+            let gespeichert = serde_json::json!({
+                "meeting_prep_prefetch": prefetch,
+                "meeting_prep_prefetch_bestaetigt": bestaetigt,
+            });
+            for art in [
+                Schreibart::Allgemein,
+                Schreibart::Berechtigung,
+                Schreibart::Richtlinie,
+            ] {
+                let mut kopie = get_default_settings();
+                kopie.meeting_prep_prefetch = !prefetch;
+                kopie.meeting_prep_prefetch_bestaetigt = !bestaetigt;
+                let neu = schreibstand(Some(&gespeichert), kopie.clone(), art);
+                assert_eq!(neu.meeting_prep_prefetch, prefetch);
+                assert_eq!(neu.meeting_prep_prefetch_bestaetigt, bestaetigt);
+                let neu = schreibstand(None, kopie, art);
+                assert!(!neu.meeting_prep_prefetch && !neu.meeting_prep_prefetch_bestaetigt);
+            }
         }
     }
 

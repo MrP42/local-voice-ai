@@ -1,10 +1,12 @@
-//! Eine Sperre für Projektbestand, Bibliotheksfassung und Transportübergabe.
+//! Leseschutz für Projektbestand, Bibliotheksfassung und Transportübergabe.
 use super::dienst::{klasse_aus_text, ProjektDienst};
 use super::herkunft::{besprechung_link, buch_id, buch_link, recherche_link, seite_link};
-use super::tor::klasse_wirksam;
+use super::tor::{klasse_wirksam, Projektbindung};
+use super::tor_herkunft::Generation;
 use super::zustand::{ProjekteZustand, Seitenbindung};
 use crate::library_layout::Fingerabdruck;
 use crate::llm_versand::{fehler::grund, VersandFehler};
+use crate::managers::compliance::ComplianceProfile;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -14,6 +16,8 @@ use tauri::{AppHandle, Manager};
 use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use wai_projekte::Klasse;
 
+// Reihenfolge: Ablageänderung, Versandsperre, Ablagesperre, Lauftabelle.
+pub(super) static ABLAGE_AENDERUNG: RwLock<()> = RwLock::const_new(());
 static SPERRE: RwLock<()> = RwLock::const_new(());
 static FASSUNG: AtomicU64 = AtomicU64::new(0);
 static APP: OnceLock<Option<AppHandle>> = OnceLock::new();
@@ -129,28 +133,45 @@ pub(crate) fn profilstand() -> Option<u64> {
 
 /// Unklare oder unlesbare Einstellungen erlauben nichts.
 pub(crate) fn profil_erlaubt_netz() -> bool {
+    profil() != ComplianceProfile::LocalOnly
+}
+
+fn profil() -> ComplianceProfile {
     use tauri_plugin_store::StoreExt;
+    let datei = |pfad: &Path| {
+        crate::mcp::read_settings_value(pfad)
+            .map(|e| crate::settings::kundenprofil_streng(e.get("compliance_profile")))
+            .unwrap_or(ComplianceProfile::LocalOnly)
+    };
     #[cfg(test)]
     if let Some(pfad) = TESTPROFIL.with(|p| p.borrow().clone()) {
-        return !crate::mcp::read_ki_sperre(&pfad).ganz_gesperrt();
+        return datei(&pfad);
     }
     let Some((app, pfad)) = PROFIL.get() else {
-        return cfg!(test);
+        return if cfg!(test) {
+            ComplianceProfile::None
+        } else {
+            ComplianceProfile::LocalOnly
+        };
     };
-    if crate::mcp::read_ki_sperre(pfad).ganz_gesperrt() {
-        return false;
-    }
+    let gespeichert = datei(pfad);
     let Ok(store) = app.store(crate::portable::store_path(
         crate::settings::SETTINGS_STORE_PATH,
     )) else {
-        return false;
+        return ComplianceProfile::LocalOnly;
     };
-    store.get("settings").is_some_and(|roh| {
-        roh.as_object().is_some_and(|e| {
-            crate::settings::kundenprofil_streng(e.get("compliance_profile"))
-                != crate::managers::compliance::ComplianceProfile::LocalOnly
-        })
-    })
+    let aktuell = store
+        .get("settings")
+        .filter(|roh| roh.is_object())
+        .map(|e| crate::settings::kundenprofil_streng(e.get("compliance_profile")))
+        .unwrap_or(ComplianceProfile::LocalOnly);
+    match (gespeichert, aktuell) {
+        (ComplianceProfile::LocalOnly, _) | (_, ComplianceProfile::LocalOnly) => {
+            ComplianceProfile::LocalOnly
+        }
+        (ComplianceProfile::Eu, _) | (_, ComplianceProfile::Eu) => ComplianceProfile::Eu,
+        _ => ComplianceProfile::None,
+    }
 }
 
 #[cfg(test)]
@@ -168,6 +189,10 @@ pub(crate) fn headless() {
 
 pub(super) async fn lesen() -> RwLockReadGuard<'static, ()> {
     SPERRE.read().await
+}
+
+pub(crate) async fn ablage_schreiben() -> RwLockWriteGuard<'static, ()> {
+    ABLAGE_AENDERUNG.write().await
 }
 
 pub(crate) async fn schreiben() -> RwLockWriteGuard<'static, ()> {
@@ -768,6 +793,9 @@ struct Dateistand {
     index: Option<Arc<Buchindex>>,
     einzelbuch: Option<(String, [u8; 32])>,
     ablage: Option<(PathBuf, BTreeSet<String>)>,
+    projekt: Option<Projektbindung>,
+    stimme: Option<Arc<crate::voice_call::projekt::StimmPruefung>>,
+    generation: Option<Generation>,
 }
 
 impl Dateistand {
@@ -785,20 +813,30 @@ impl Dateistand {
         if let Some(index) = &self.index {
             let data = self.data.clone();
             let stand = tokio::task::spawn_blocking(move || buchstand(&data)).await;
-            return matches!(stand, Ok(Some(aktuell)) if aktuell == index.stand);
+            if !matches!(stand, Ok(Some(aktuell)) if aktuell == index.stand) {
+                return false;
+            }
         }
-        true
+        self.stimme.as_ref().is_none_or(|p| p.bindung_gueltig())
+            && self.projekt.as_ref().is_none_or(Projektbindung::gueltig)
+            && self.generation.as_ref().is_none_or(|g| g.sperren().is_some())
     }
 }
 
 pub(crate) struct Versandschutz {
-    guard: RwLockReadGuard<'static, ()>,
+    _guard: RwLockReadGuard<'static, ()>,
+    _ablage: Option<RwLockReadGuard<'static, ()>>,
     stand: Option<Dateistand>,
 }
 
 pub(crate) const UEBERGABEFRIST: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl Versandschutz {
+    #[cfg(test)]
+    pub(crate) fn hat_ablageschutz(&self) -> bool {
+        self._ablage.is_some()
+    }
+
     pub(super) async fn aktuell(&self, dauer: std::time::Duration) -> bool {
         let Some(stand) = &self.stand else {
             return true;
@@ -873,9 +911,10 @@ pub(crate) async fn senden<E>(
         }
         anfrage.headers_mut().insert(reqwest::header::HOST, host);
     }
-    let Some(Versandschutz { guard, stand }) = netzschutz else {
+    let Some(mut guard) = netzschutz else {
         return client.execute(anfrage).await.map_err(fehler);
     };
+    let stand = guard.stand.take();
     let dauer = UEBERGABEFRIST;
     #[cfg(test)]
     let dauer = TESTFRIST.try_with(|d| *d).unwrap_or(dauer);
@@ -901,16 +940,19 @@ pub(crate) async fn senden<E>(
     if tokio::time::Instant::now() >= frist {
         return Err(fristfehler);
     }
+    // Beim Abbruch fällt der Empfänger vor dem Leseschutz.
     let (mut sender, mut empfang) = tokio::sync::oneshot::channel();
     #[cfg(test)]
     let testbody = TESTBODY.try_with(Clone::clone).ok();
+    #[cfg(test)]
+    let testuebergabe = TESTUEBERGABE.try_with(Clone::clone).ok();
     let body = futures_util::stream::once(async move {
         #[cfg(test)]
         if let Some((abgerufen, weiter)) = testbody {
             abgerufen.notify_one();
             weiter.notified().await;
         }
-        if let Some(stand) = stand {
+        if let Some(stand) = &stand {
             let gleich = tokio::select! {
                 _ = sender.closed() => false,
                 gleich = tokio::time::timeout_at(frist, stand.gleich()) => {
@@ -924,6 +966,17 @@ pub(crate) async fn senden<E>(
                 let _ = sender.send(false);
                 return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
             }
+        }
+        #[cfg(test)]
+        if let Some((geprueft, weiter)) = testuebergabe {
+            geprueft.notify_one();
+            weiter.notified().await;
+        }
+        // Die Registersperre bis zur Bestätigung halten.
+        let register = stand.as_ref().and_then(|s| s.generation.as_ref()).map(Generation::sperren);
+        if matches!(&register, Some(None)) {
+            let _ = sender.send(false);
+            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
         }
         if tokio::time::Instant::now() >= frist || sender.send(true).is_err() {
             return Err(std::io::Error::from(std::io::ErrorKind::TimedOut));
@@ -971,13 +1024,19 @@ enum Herkunft {
     Geschuetzt(&'static str),
     /// Ohne eigene Herkunft; der Text nennt, warum.
     Ohne(&'static str),
+    /// Eigene Eingabe ohne Gesprächskennung, z. B. das gerade gesprochene Diktat.
+    Eigen,
     Buch(String),
     Seite(Seitenbindung),
     Leseseite(Seitenbindung, Option<[u8; 32]>),
     Recherche(String, [u8; 32]),
     Stimme(Arc<crate::voice_call::projekt::StimmPruefung>),
-    /// Gewöhnliches Gespräch; der zweite Wert nennt, warum sein Verlauf nicht belegt ist.
-    Gespraech(String, Option<&'static str>),
+    /// Gewöhnliches Gespräch. Den Vermerk im ursprünglichen Speicher erneut lesen.
+    Gespraech(
+        String,
+        Option<&'static str>,
+        std::sync::Weak<crate::conversations::store::ConversationStore>,
+    ),
     Projekt(super::tor::Projektbindung),
     Besprechungen(Vec<String>),
     Gemischt(Box<Herkunft>),
@@ -990,6 +1049,33 @@ tokio::task_local! {
 impl Nachweis {
     pub(crate) fn ohne() -> Self {
         Self(Herkunft::Ohne(grund::UNBESTIMMT))
+    }
+
+    pub(crate) fn eigene_eingabe() -> Self {
+        Self(Herkunft::Eigen)
+    }
+
+    pub(crate) fn eingabe(text: &str, selbst: Option<bool>, derived: Option<bool>) -> Self {
+        if selbst == Some(true)
+            && derived == Some(false)
+            && !text.trim().is_empty()
+            && !text.lines().any(crate::assistent::tor::werkzeugdaten)
+        {
+            Self::eigene_eingabe()
+        } else {
+            Self::ohne()
+        }
+    }
+
+    pub(crate) fn eigener_text(&self) -> bool {
+        use crate::conversations::store::Versandstand;
+        match &self.0 {
+            Herkunft::Eigen => true,
+            Herkunft::Gespraech(id, None, store) => store.upgrade().is_some_and(|s| {
+                matches!(s.versandbereich(id), Ok(Some((scope, Versandstand::Frei))) if bereich_frei(&scope))
+            }),
+            _ => false,
+        }
     }
 
     pub(crate) fn buch(id: &str) -> Self {
@@ -1031,7 +1117,7 @@ impl Nachweis {
     /// Der zweite Wert verlangt den App-Vermerk vor jeder Antwort: Die Nachrichten enthalten Text, den die
     /// Person nicht selbst eingegeben hat, oder ihre Herkunft ließ sich nicht prüfen.
     pub(crate) fn gespraech(
-        store: &crate::conversations::store::ConversationStore,
+        store: &Arc<crate::conversations::store::ConversationStore>,
         id: &str,
         nachrichten: &[crate::voice_call::VoiceCallMessage],
         werkzeuge: &dyn Fn() -> Vec<crate::agent_bridge::voice::VoiceToolInfo>,
@@ -1062,14 +1148,22 @@ impl Nachweis {
         let fremdtext = belegt.as_ref().is_err_and(|u| u.fremdtext);
         let unbelegt = belegt.err().map(|u| u.grund);
         (
-            Self(Herkunft::Gespraech(id.to_owned(), unbelegt)),
+            Self(Herkunft::Gespraech(
+                id.to_owned(),
+                unbelegt,
+                Arc::downgrade(store),
+            )),
             fremdtext,
         )
     }
 
     #[cfg(test)]
     pub(super) fn gespraech_fuer_test(id: &str) -> Self {
-        Self(Herkunft::Gespraech(id.to_owned(), None))
+        Self(Herkunft::Gespraech(
+            id.to_owned(),
+            None,
+            std::sync::Weak::new(),
+        ))
     }
 
     /// Freie Frage und unbelegter Verlauf haben wie im Sprachgespräch ohne
@@ -1133,13 +1227,9 @@ impl Nachweis {
     /// folgt die Herkunftsprüfung mit Leser bis zur Übergabe.
     pub(crate) async fn ollama(
         self,
-        basis: &str,
-        modell: &str,
-        erwartet_ollama: bool,
+        ziel: &crate::llm_versand::Ziel,
     ) -> Result<Uebergabe, VersandFehler> {
-        if crate::llm_client::cloud_modell(modell) {
-            return self.cloud().await.map(|schutz| Some(schutz).into());
-        }
+        let basis = ziel.basis_url().ok_or(VersandFehler::Transport)?;
         // Die isolierten Rohtransporttests ohne Projektbestand benutzen
         // die bereits vorhandene synthetische Netzfreigabe. Mit einem
         // Testbestand gilt auch für unbelegten Text der echte Prüfweg.
@@ -1147,14 +1237,16 @@ impl Nachweis {
         if matches!(self.0, Herkunft::Ohne(_))
             && APP.get().is_none()
             && TESTBESTAND.try_with(|_| ()).is_err()
+            && TESTPROFIL.with(|p| p.borrow().is_none())
         {
             return self.pruefen().await.map(|schutz| Some(schutz).into());
         }
-        let auskunft = crate::llm_client::ollama_lokal(basis, modell, erwartet_ollama).await;
+        let auskunft =
+            crate::llm_client::ollama_lokal(basis, ziel.modell(), ziel.erwartet_ollama()).await;
         let schutz = if auskunft.lokal {
             None
         } else {
-            Some(self.cloud().await?)
+            Some(self.cloud_fuer(Some(ziel)).await?)
         };
         Ok(Uebergabe {
             netzschutz: schutz,
@@ -1170,16 +1262,40 @@ impl Nachweis {
     /// Für ein Sprachmodell außerhalb dieses Rechners. Die Auswahl des Modells
     /// kann vor einem Wechsel auf „Nur lokal“ liegen, deshalb zählt das Profil
     /// unter der Lesesperre. Ein Wechsel wartet bis zur Übergabe.
+    #[cfg(test)]
     pub(crate) async fn cloud(self) -> Result<Versandschutz, VersandFehler> {
-        let schutz = self.pruefen().await?;
-        if !profil_erlaubt_netz() {
+        self.cloud_fuer(None).await
+    }
+
+    pub(crate) async fn cloud_fuer(
+        self,
+        ziel: Option<&crate::llm_versand::Ziel>,
+    ) -> Result<Versandschutz, VersandFehler> {
+        let schutz = self.clone().pruefen().await?;
+        let profil = profil();
+        if profil == ComplianceProfile::LocalOnly {
             return Err(gesperrt());
+        }
+        // Auch beim Alias zählt der Vermerk erst unter dem Leser endgültig.
+        // Die Angebotsabfrage hat kein Modell und enthält keinen Nutztext.
+        if let Some(ziel) = ziel.filter(|z| {
+            !z.modell().is_empty()
+                && z.basis_url()
+                    .is_some_and(crate::llm_client::is_loopback_url)
+        }) {
+            if !crate::managers::compliance::allows_forwarding(profil, ziel, &self) {
+                return Err(gesperrt());
+            }
         }
         Ok(schutz)
     }
 
     pub(super) async fn web(self, projekt: &str) -> Result<Versandschutz, VersandFehler> {
-        self.pruefen_fuer(Some(projekt)).await
+        let schutz = self.pruefen_fuer(Some(projekt)).await?;
+        if !schutz.aktuell(UEBERGABEFRIST).await {
+            return Err(gesperrt());
+        }
+        Ok(schutz)
     }
 
     async fn pruefen_fuer(self, web: Option<&str>) -> Result<Versandschutz, VersandFehler> {
@@ -1193,10 +1309,7 @@ impl Nachweis {
         let Some(Some(app)) = APP.get() else {
             #[cfg(test)]
             if APP.get().is_none() {
-                return Ok(Versandschutz {
-                    guard: lesen().await,
-                    stand: None,
-                });
+                return self.leseschutz().await.map(|(schutz, _)| schutz);
             }
             return Err(gesperrt());
         };
@@ -1206,25 +1319,52 @@ impl Nachweis {
         self.pruefen_mit(&d.projekte, &data, web).await
     }
 
+    async fn leseschutz(&self) -> Result<(Versandschutz, Option<Generation>), VersandFehler> {
+        let herkunft = match &self.0 {
+            Herkunft::Gemischt(teil) => teil.as_ref(),
+            teil => teil,
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            let mut generation = None;
+            let mit_ablage = match herkunft {
+                Herkunft::Projekt(b) => b.hat_dateien(),
+                Herkunft::Stimme(p) if p.hat_projektantwort() => {
+                    generation = p.dateilose_generation().await;
+                    generation.is_none()
+                }
+                _ => false,
+            };
+            let ablage = if mit_ablage {
+                Some(ABLAGE_AENDERUNG.read().await)
+            } else {
+                None
+            };
+            let schutz = Versandschutz {
+                _guard: lesen().await,
+                _ablage: ablage,
+                stand: None,
+            };
+            (schutz, generation)
+        })
+        .await
+        .map_err(|_| VersandFehler::gesperrt(grund::PRUEFZEIT))
+    }
+
     async fn pruefen_mit(
         self,
         dienst: &ProjektDienst,
         data: &Path,
         web: Option<&str>,
     ) -> Result<Versandschutz, VersandFehler> {
-        let guard = tokio::time::timeout(std::time::Duration::from_secs(3), lesen())
-            .await
-            .map_err(|_| VersandFehler::gesperrt(grund::PRUEFZEIT))?;
+        let (mut schutz, generation) = self.leseschutz().await?;
         let stand = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            self.freigabe(dienst, data, web),
+            self.freigabe(dienst, data, web, schutz._ablage.is_some(), generation),
         )
         .await
         .map_err(|_| VersandFehler::gesperrt(grund::PRUEFZEIT))??;
-        Ok(Versandschutz {
-            guard,
-            stand: Some(stand),
-        })
+        schutz.stand = Some(stand);
+        Ok(schutz)
     }
 
     async fn freigabe(
@@ -1232,6 +1372,8 @@ impl Nachweis {
         dienst: &ProjektDienst,
         data: &Path,
         web: Option<&str>,
+        mit_ablage: bool,
+        generation: Option<Generation>,
     ) -> Result<Dateistand, VersandFehler> {
         let (herkunft, freitext) = match self.0 {
             Herkunft::Gemischt(teil) => (*teil, true),
@@ -1265,21 +1407,22 @@ impl Nachweis {
         let ist_buch = buch.is_some();
         let freitext_frei = || !k.geschuetzt();
         let gespraechssperre = match &herkunft {
-            Herkunft::Gespraech(id, unbelegt) => {
+            Herkunft::Gespraech(id, unbelegt, _) => {
                 dienst.gespraechssperre(id, *unbelegt, k.geschuetzt())
             }
             _ => None,
         };
-        // Unbelegter Text neben geschütztem Bestand: den Grund nennen, nicht „nur lokal“.
-        let sperrgrund = match &herkunft {
+        // Ein konkreter Gesprächsgrund hat Vorrang vor dem unbelegten Freitext.
+        let sperrgrund = gespraechssperre.unwrap_or(match &herkunft {
             _ if freitext && !freitext_frei() => grund::UNBESTIMMT,
             Herkunft::Ohne(warum) if !freitext_frei() => warum,
-            Herkunft::Gespraech(..) => gespraechssperre.unwrap_or(grund::NUR_LOKAL),
             _ => grund::NUR_LOKAL,
-        };
+        });
+        let mut projekt = None;
+        let mut stimme = None;
         let frei = match herkunft {
             Herkunft::Geschuetzt(_) | Herkunft::Gemischt(_) => false,
-            Herkunft::Ohne(_) => freitext_frei(),
+            Herkunft::Ohne(_) | Herkunft::Eigen => freitext_frei(),
             Herkunft::Buch(id) => {
                 k.buchklasse(&id) <= Klasse::Internal
                     && k.buchprojekte
@@ -1292,14 +1435,23 @@ impl Nachweis {
                     && (!k.geschuetzt() || text.is_some_and(|m| s.text_passt(m)))
             }
             Herkunft::Recherche(id, text) => k.recherche_frei(dienst, &id, text).await,
-            Herkunft::Stimme(p) => p.unter_sperre(dienst, &k).await,
+            Herkunft::Stimme(p) => {
+                let frei = p.unter_sperre(dienst, &k, mit_ablage).await;
+                if p.hat_projektantwort() {
+                    stimme = Some(p);
+                }
+                frei
+            }
             Herkunft::Gespraech(..) => gespraechssperre.is_none(),
             Herkunft::Projekt(b) => {
-                k.projekt(&b.projekt)
+                let frei = k
+                    .projekt(&b.projekt)
                     .is_some_and(|klasse| klasse <= Klasse::Internal)
                     && dienst.projekt(&b.projekt).await.is_ok_and(|p| !p.archived)
-                    && dienst.stand_frei(&b.projekt, &b.stand).await
                     && b.gueltig()
+                    && b.dateien_frei(dienst, &k).await;
+                projekt = Some(b);
+                frei
             }
             Herkunft::Besprechungen(ids) => {
                 let alle = dienst.quellen.besprechungen().map_err(|_| gesperrt())?;
@@ -1319,6 +1471,9 @@ impl Nachweis {
             data: data.to_owned(),
             index: k.index,
             einzelbuch: k.einzelbuch,
+            projekt,
+            stimme,
+            generation,
             ablage: match k.ablage {
                 Some(alt) => Some((dienst.ablage.clone().ok_or_else(gesperrt)?, alt)),
                 None => None,
@@ -1336,11 +1491,12 @@ tokio::task_local! {
     pub(crate) static TESTBESTAND: (Arc<ProjektDienst>, PathBuf);
     pub(crate) static TESTFRIST: std::time::Duration;
     pub(crate) static TESTBODY: (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+    pub(crate) static TESTUEBERGABE: (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 }
 
 /// Der Zähler gilt für den ganzen Testprozess, auch andere Tests erhöhen ihn.
 #[cfg(test)]
-pub(super) fn testfassung() -> u64 {
+pub(crate) fn testfassung() -> u64 {
     FASSUNG.load(Ordering::SeqCst)
 }
 

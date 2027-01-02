@@ -190,7 +190,7 @@ mod sys {
         }
     }
 
-    pub fn delete_created(file: &File, path: &Path) {
+    pub fn delete_created(file: &File, _path: &Path) {
         let delete: u8 = 1; // FILE_DISPOSITION_INFO { DeleteFile: TRUE }
                             // SAFETY: gueltiges Handle mit DELETE-Recht, Zeiger auf eine lokale 1-Byte-Struktur.
         let ok = unsafe {
@@ -203,9 +203,8 @@ mod sys {
         };
         if ok == 0 {
             log::warn!(
-                "folder: eigene Datei „{}“ liess sich nicht entfernen: {}",
-                path.display(),
-                io::Error::last_os_error()
+                "folder: eigene Datei liess sich nicht entfernen: {}",
+                io::Error::last_os_error().kind()
             );
         }
     }

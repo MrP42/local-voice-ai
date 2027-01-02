@@ -29,10 +29,11 @@ pub struct ModelCompliance {
     pub assessment: Assessment,
 }
 
-pub fn assess_connection(s: &AppSettings, connection: &LlmConnection) -> Assessment {
+pub fn assess_connection(s: &AppSettings, connection: &LlmConnection, model: &str) -> Assessment {
     compliance::assess(
         s.compliance_profile,
         &provider_for_connection(connection),
+        model,
         connection.training_opt_out,
         &compliance::today(),
     )
@@ -43,13 +44,17 @@ pub fn assess_connection(s: &AppSettings, connection: &LlmConnection) -> Assessm
 #[specta::specta]
 pub fn compliance_assess_models(app: AppHandle) -> Vec<ModelCompliance> {
     let s = settings::get_settings(&app);
+    assess_models(&s)
+}
+
+fn assess_models(s: &AppSettings) -> Vec<ModelCompliance> {
     s.llm_models
         .iter()
         .filter_map(|m| {
             let c = s.llm_connections.iter().find(|c| c.id == m.connection_id)?;
             Some(ModelCompliance {
                 model_id: m.id.clone(),
-                assessment: assess_connection(&s, c),
+                assessment: assess_connection(s, c, &m.remote_id),
             })
         })
         .collect()
@@ -92,6 +97,7 @@ pub fn compliance_status(app: AppHandle) -> ShieldStatus {
     let active = s.active_llm_model().map(|(c, m)| {
         (
             m.label.clone(),
+            m.remote_id.clone(),
             provider_for_connection(c),
             c.training_opt_out,
         )
@@ -106,7 +112,7 @@ pub fn compliance_status(app: AppHandle) -> ShieldStatus {
             events
                 .iter()
                 .filter(|e| now - e.ts < 86_400 && !e.ok)
-                .filter(|e| !matches!(e.connection_kind.as_str(), "local" | "ollama" | "vllm"))
+                .filter(|e| cloud_fehler(&s, &e.connection_id, &e.model_id, &e.connection_kind))
                 .count()
         })
         .unwrap_or(0);
@@ -120,8 +126,50 @@ pub fn compliance_status(app: AppHandle) -> ShieldStatus {
     };
     compliance::shield(
         s.compliance_profile,
-        active.as_ref().map(|(l, p, o)| (l.as_str(), p, *o)),
+        active
+            .as_ref()
+            .map(|(l, m, p, o)| (l.as_str(), p, m.as_str(), *o)),
         &inputs,
         &compliance::today(),
     )
+}
+
+fn cloud_fehler(s: &AppSettings, verbindung: &str, modell: &str, art: &str) -> bool {
+    let einstufung = s
+        .llm_connections
+        .iter()
+        .find(|c| c.id == verbindung)
+        .and_then(|c| {
+            let m = s
+                .llm_models
+                .iter()
+                .find(|m| m.id == modell && m.connection_id == c.id)?;
+            Some(!crate::llm_versand::ziel::modell_lokal(
+                &provider_for_connection(c),
+                &m.remote_id,
+            ))
+        });
+    einstufung.unwrap_or(!matches!(art, "local" | "ollama" | "vllm"))
+}
+
+#[test]
+fn geloeschte_modelle_nutzen_die_gespeicherte_verbindungsart() {
+    let mut s = AppSettings::test_ollama();
+    let id = s.llm_models[0].id.clone();
+    assert!(cloud_fehler(&s, "v", &id, "ollama"));
+    s.llm_models.clear();
+    assert!(!cloud_fehler(&s, "v", &id, "ollama"));
+    assert!(!cloud_fehler(&s, "weg", &id, "local"));
+    assert!(cloud_fehler(&s, "weg", &id, "openai"));
+}
+
+#[test]
+fn gemischte_verbindung_mit_gleichen_anzeigenamen() {
+    let mut s = AppSettings::test_ollama();
+    s.compliance_profile = ComplianceProfile::LocalOnly;
+    let a = assess_models(&s);
+    assert_eq!(a[0].assessment.verdict, compliance::Verdict::Blocked);
+    assert!(a[0].assessment.cloud);
+    assert_eq!(a[1].assessment.verdict, compliance::Verdict::Allowed);
+    assert!(!a[1].assessment.cloud);
 }

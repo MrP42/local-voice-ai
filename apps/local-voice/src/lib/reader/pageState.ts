@@ -196,6 +196,9 @@ export function createPageStateStore(options: PageStateStoreOptions) {
   /** Verdrängte ältere Stände, die sich nicht als Fassung sichern ließen: nur im
    *  Speicher, `read` versucht es erneut. */
   const heldTexts = new Map<string, string[]>();
+  /** Endgültig gelöschte Seiten (`discard`): verspätete Aufträge hinterlegen nichts
+   *  mehr. Gilt bis zum nächsten Lesen oder gelungenen Schreiben der Kennung. */
+  const discarded = new Set<string>();
 
   /** Auftrag in die Kette stellen. Ein Fehler bricht nur diesen Auftrag ab
    *  (er geht an den Aufrufer), die Kette läuft weiter. */
@@ -453,13 +456,14 @@ export function createPageStateStore(options: PageStateStoreOptions) {
         failure = error;
       }
       if (failure === null && fileText !== null) {
+        discarded.delete(page);
         await afterWrite(page, seq, "save", withFileLog(built, fileText)).catch(
           () => undefined,
         );
         return;
       }
       const kept = !openAtEnqueue || !live.isLive(page);
-      if (kept)
+      if (kept && !discarded.has(page))
         keep(page, built, seq, fileText === null ? null : textField(fileText));
       throw new PageSaveError(
         failure instanceof Error ? failure.message : "page state not saved",
@@ -480,26 +484,57 @@ export function createPageStateStore(options: PageStateStoreOptions) {
    *   (Vorrang der Oberfläche, siehe `secureOverwrittenFile`).
    * Lese- oder Schreibfehler lassen den Snapshot samt Konflikt stehen.
    */
-  function resolveFailed(page: string): Promise<void> {
-    return enqueue(async (seq) => {
-      const entry = failedSaves.get(page);
-      if (!entry) return;
-      const text = await io.load(page);
-      if (text === null) return;
-      if (entry.handedOut) {
-        // Die Oberfläche hat den Text gesehen: er behält Vorrang, ein neuerer,
-        // unbekannter Dateitext wird vor dem Überschreiben gesichert.
-        await secureOverwrittenFile(page, text, entry.snapshot).catch(
-          () => undefined,
-        );
-      } else if (newerWrite(page, entry)) {
-        await rescue(page, entry, text);
-        return;
-      }
-      if (!(await io.save(page, withFileLog(entry.snapshot, text)))) return;
-      lastWrite.set(page, seq);
-      if (failedSaves.get(page) === entry) failedSaves.delete(page);
-    }, page);
+  const resolveFailed = (page: string): Promise<void> =>
+    enqueue((seq) => resolveFailedNow(page, seq), page);
+
+  async function resolveFailedNow(page: string, seq: number): Promise<void> {
+    const entry = failedSaves.get(page);
+    if (!entry) return;
+    const text = await io.load(page);
+    if (text === null) return;
+    if (entry.handedOut) {
+      // Die Oberfläche hat den Text gesehen: er behält Vorrang, ein neuerer,
+      // unbekannter Dateitext wird vor dem Überschreiben gesichert.
+      await secureOverwrittenFile(page, text, entry.snapshot).catch(
+        () => undefined,
+      );
+    } else if (newerWrite(page, entry)) {
+      await rescue(page, entry, text);
+      return;
+    }
+    if (!(await io.save(page, withFileLog(entry.snapshot, text)))) return;
+    lastWrite.set(page, seq);
+    if (failedSaves.get(page) === entry) failedSaves.delete(page);
+  }
+
+  /** Steht ein Text nur im Speicher und ginge beim Beenden verloren? Ein
+   *  gescheitertes Sichern mit unverändertem Text zählt nicht. */
+  const hasUnsavedText = (): boolean =>
+    heldTexts.size > 0 ||
+    [...failedSaves.values()].some((e) => textField(e.snapshot) !== e.known);
+
+  /**
+   * Vor dem Ende der App (lva#1449): alles Eingereihte abwarten, dann jeden
+   * gescheiterten Stand einmal erneut sichern. Eine fehlende Seite legt der Kern
+   * nicht neu an; ihr Stand bleibt ausstehend und wird beim Wiederauftauchen
+   * gesichert. Der ausgehändigte Stand der offenen Seite gehört der Oberfläche.
+   */
+  async function retryFailed(): Promise<void> {
+    await tail;
+    for (const page of new Set([...failedSaves.keys(), ...heldTexts.keys()]))
+      await enqueue(async (seq) => {
+        if (!(failedSaves.get(page)?.handedOut && live.isLive(page)))
+          await resolveFailedNow(page, seq).catch(() => undefined);
+        await flushHeld(page);
+      }, page).catch(() => undefined);
+  }
+
+  /** Die Seite wurde auf Wunsch des Nutzers endgültig gelöscht: ihr ausstehender
+   *  Text entfällt mit ihr. Nur nach bestätigter Löschung aufrufen. */
+  function discard(page: string): void {
+    discarded.add(page);
+    failedSaves.delete(page);
+    heldTexts.delete(page);
   }
 
   /**
@@ -521,6 +556,7 @@ export function createPageStateStore(options: PageStateStoreOptions) {
     const tried = new Set<FailedSave>();
     let pending: FailedSave | undefined;
     await settle(page);
+    discarded.delete(page);
     if (heldTexts.has(page))
       await enqueue(() => flushHeld(page), page).catch(() => undefined);
     for (let round = 0; ; round += 1) {
@@ -588,6 +624,9 @@ export function createPageStateStore(options: PageStateStoreOptions) {
     save,
     read,
     hasFailedSave,
+    hasUnsavedText,
+    retryFailed,
+    discard,
     /** Verdrängte ältere Stände, die nur im Speicher liegen (Sichern als Fassung gescheitert). */
     held: (page: string): string[] => heldTexts.get(page) ?? [],
     mutate,

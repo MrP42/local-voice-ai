@@ -703,8 +703,11 @@ impl<H: AblageHub + ?Sized> Lauf<'_, H> {
                     if !e.geaendert.is_empty() || !e.begraben.is_empty() {
                         self.bericht.geaendert = true;
                     }
-                    for id in &e.verworfen {
-                        log::warn!("ablage-sync: {coll}/{} ungültig, übersprungen", log_kennung(id));
+                    if !e.verworfen.is_empty() {
+                        log::warn!(
+                            "ablage-sync: {} ungültige Einträge übersprungen",
+                            e.verworfen.len()
+                        );
                     }
                 }
                 for (k, o) in buch {
@@ -779,10 +782,7 @@ impl<H: AblageHub + ?Sized> Lauf<'_, H> {
                 if echt {
                     eingaenge.push(Eingang::Grab(r.object_id.clone()));
                 } else {
-                    log::warn!(
-                        "ablage-sync: {coll}/{} Grabstein ohne Siegel, angehalten",
-                        log_kennung(&r.object_id)
-                    );
+                    log::warn!("ablage-sync: Grabstein ohne Siegel, angehalten");
                     self.warnen("Ablage: ein Grabstein ohne gültiges Siegel wurde ignoriert");
                 }
                 buch.push((k, ObjStand::grab(r.revision, echt)));
@@ -790,10 +790,7 @@ impl<H: AblageHub + ?Sized> Lauf<'_, H> {
             }
             if r.key_id != self.key_id {
                 // Fremder Schlüssel: ruht wie unlesbar (nie überschreiben), der Pull geht weiter.
-                log::warn!(
-                    "ablage-sync: {coll}/{} fremder Schlüssel, angehalten",
-                    log_kennung(&r.object_id)
-                );
+                log::warn!("ablage-sync: fremder Schlüssel, angehalten");
                 fremd = true;
                 buch.push((
                     k,
@@ -815,7 +812,7 @@ impl<H: AblageHub + ?Sized> Lauf<'_, H> {
                     h
                 }
                 None => {
-                    log::warn!("ablage-sync: {coll}/{} unlesbar, angehalten", log_kennung(&r.object_id));
+                    log::warn!("ablage-sync: unlesbarer Eintrag, angehalten");
                     self.warnen("Ablage: ein Eintrag vom Hub ist hier nicht lesbar und ruht");
                     String::new()
                 }
@@ -1611,13 +1608,8 @@ impl<H: AblageHub + ?Sized> Lauf<'_, H> {
                 );
                 Ok(false)
             }
-            ("rejected", grund) => {
-                log::warn!(
-                    "ablage-sync: {}/{} abgewiesen ({})",
-                    k.collection,
-                    log_kennung(&k.id),
-                    grund.unwrap_or("ohne Grund")
-                );
+            ("rejected", _) => {
+                log::warn!("ablage-sync: Eintrag vom Hub abgewiesen");
                 // Rückstellung mit wachsendem Abstand; bis dahin keine neue Reservierung.
                 let alt = self.z.rueck.get(&schl).copied();
                 self.z

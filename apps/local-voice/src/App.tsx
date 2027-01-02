@@ -47,6 +47,7 @@ import {
 import { useIntroTourStore } from "./stores/introTourStore";
 import { KopplungsDialog } from "./components/integrations/KopplungsDialog";
 import { FreigabeWaechter } from "./components/projekte/FreigabeWaechter";
+import { AussehenDialog } from "./components/projekte/AussehenDialog";
 import { PROJEKT_AUSWAHL_KEY } from "./lib/projekteBus";
 import { useProjektRaum } from "./lib/projektRaum";
 import { useSettings } from "./hooks/useSettings";
@@ -57,6 +58,8 @@ import { initializeShortcutsWithNotice } from "@/lib/initializeShortcuts";
 import { installMainCallBridge } from "./components/voice-call/mainCall";
 import { installQuitGuard } from "@/lib/quitGuard";
 import { AufnahmenFrage } from "./components/voice-call/AufnahmenFrage";
+import { AltprotokolleFrage } from "./components/altprotokolle/AltprotokolleFrage";
+import { AltprotokolleHinweis } from "./components/altprotokolle/AltprotokolleHinweis";
 import { getLanguageDirection, initializeRTL } from "@/lib/utils/rtl";
 import { pasteNoticeKeys } from "@/lib/utils/pasteNotice";
 import {
@@ -79,6 +82,7 @@ const renderSettingsContent = (section: SidebarSection) => {
     SECTIONS_CONFIG[section]?.component || SECTIONS_CONFIG.settings.component;
   return <ActiveComponent />;
 };
+
 
 function App() {
   useEffect(() => connectDeepLinks(listen, () => invoke("deep_link_ready")), []);
@@ -268,6 +272,35 @@ function App() {
       unlisten.then((fn) => fn());
     };
   }, []);
+
+  // Vorher gibt es keinen Toaster, und sonner verwirft frühere Meldungen.
+  const meldenMoeglich = onboardingStep !== null;
+
+  // Das Protokoll wird nicht (weiter) geschrieben: Ordner unbrauchbar oder Grenze erreicht (lva#1356).
+  useEffect(() => {
+    if (!meldenMoeglich) return;
+    const warnen = (grund: unknown) => {
+      if (
+        grund !== "ordner" &&
+        grund !== "gesperrt" &&
+        grund !== "gesamt" &&
+        grund !== "lauf" &&
+        grund !== "aufraeumen"
+      )
+        return;
+      toast.warning(t(`errors.protokoll.${grund}`), {
+        id: "protokoll-stoerung",
+        duration: 15000,
+      });
+    };
+    const unlisten = listen("protokoll-stoerung", (event) =>
+      warnen(event.payload),
+    );
+    commands.protokollStoerung().then(warnen, () => undefined);
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, [t, meldenMoeglich]);
 
   // Geschützter Inhalt: Der Kern liest mit einer lokalen Stimme weiter statt über das Netz.
   // Der Grund für den Stimmwechsel gilt für jeden Vorleseweg, deshalb hier und nur einmal.
@@ -612,6 +645,7 @@ function App() {
         <IntroTour />
         <KopplungsDialog />
         <FreigabeWaechter />
+        <AussehenDialog />
         {/* Titelleiste 40px (ADR-0027 E3): Hamburger, App-Symbol und Name,
             freie Ziehfläche, rechts ⓘ, Suche und Aktionen des Moduls
             (PageShell), Fensterknöpfe. Eine Titelzeile im Modul gibt es
@@ -681,6 +715,7 @@ function App() {
           />
           {/* Inhaltsschicht (heller, Radius 8 oben links), nur sie scrollt */}
           <div className="lv-content flex-1 flex flex-col overflow-hidden min-w-0">
+            <AltprotokolleHinweis />
             <main
               id="workspace-content"
               className={`flex-1 workspace-main ${currentSection === "tts" || currentSection === "meetings" || shownSection === "home" || currentSection === "projekte" ? "workspace-main--fill" : ""} ${currentSection === "meetings" || shownSection === "home" || currentSection === "projekte" ? "workspace-main--fixed" : ""}`}
@@ -757,6 +792,7 @@ function App() {
           {toaster}
           {content}
           <AufnahmenFrage />
+          {meldenMoeglich && <AltprotokolleFrage />}
         </HelpDockSlotContext.Provider>
       </TitleContextSlotContext.Provider>
     </PageHeaderSlotContext.Provider>

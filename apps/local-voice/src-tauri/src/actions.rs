@@ -597,7 +597,15 @@ pub(crate) async fn process_transcription_output(
     transcription: &str,
     post_process: bool,
 ) -> ProcessedTranscription {
-    process_transcription_output_for_model(app, transcription, post_process, None).await
+    // Nur der direkte Mikrofonweg belegt die eigene Eingabe. Ein erneuter
+    // Durchlauf aus dem Verlauf hat diesen Nachweis nicht.
+    crate::llm_versand::uebergang::mit_diktat(process_transcription_output_for_model(
+        app,
+        transcription,
+        post_process,
+        None,
+    ))
+    .await
 }
 
 /// Wie [`process_transcription_output`]; `ran_with` nennt das Modell, mit dem die
@@ -1019,16 +1027,8 @@ impl ShortcutAction for TranscribeAction {
 
                     match transcription_result {
                         Ok(transcription) => {
-                            // The transcript is the user's spoken content; a
-                            // production build logs only its length. Content
-                            // appears in debug builds alone.
-                            #[cfg(debug_assertions)]
-                            debug!(
-                                "Transcription completed in {:?}: '{}'",
-                                transcription_time.elapsed(),
-                                transcription
-                            );
-                            #[cfg(not(debug_assertions))]
+                            // The transcript is the user's spoken content: only its
+                            // length is logged, in debug builds as well (lva#1356).
                             debug!(
                                 "Transcription completed in {:?} ({} chars)",
                                 transcription_time.elapsed(),
@@ -1168,7 +1168,7 @@ impl ShortcutAction for TranscribeAction {
 
                             error!("Transcription failed: {}", err);
                             // Surface the failure to the UI (toast). The full
-                            // message is also in handy.log via the line above.
+                            // message is also in the log file via the line above.
                             let _ = ah.emit("transcription-error", err.to_string());
                             // Save entry with empty text so user can retry
                             if wav_saved {

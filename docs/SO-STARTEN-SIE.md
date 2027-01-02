@@ -100,14 +100,20 @@ Umschalten der Modelle im Hauptfenster unter „Modelle".
 Protokoll (enthält **keine** Diktatinhalte):
 
 ```
-%LOCALAPPDATA%\de.wolffappliedai.localvoiceai\logs\handy.log
+%LOCALAPPDATA%\de.wolffappliedai.localvoiceai\logs\local-voice-<Zeit>-<Prozess>.log
 ```
+
+Jeder Programmstart schreibt eine eigene Datei, höchstens 4 MB. Unter Windows behält die App die fünf jüngsten regulär
+beendeten Läufe und löscht ältere selbst. Über die übrigen entscheiden Sie, ab zehn davon oder ab 40 MB fragt die App. Belegen
+alle zusammen 50 MB, meldet sie das und protokolliert nichts mehr, bis Sie Dateien entfernen. Das Protokoll früherer Versionen (`handy.log`) kann Diktate
+enthalten; die App schreibt nicht mehr hinein und fragt beim Start, ob sie es löschen soll (lva#1412). Später geht das unter
+„Einstellungen ▸ Allgemein“ beim Log-Verzeichnis.
 
 Die Sicherung Ihrer vorherigen Einstellungen liegt unter
 `%APPDATA%\de.wolffappliedai.localvoiceai\settings_store.json.vor-stabilisierung-2026-08-17.bak`.
 
 Die alte Protokolldatei von vor der Bereinigung enthält noch vollständige Diktate im
-Klartext und heißt `handy.log.vor-m3-2026-08-17`. Sie darf gelöscht werden (Issue #6).
+Klartext und heißt `handy.log.vor-m3-2026-08-17`. Auch nach ihr fragt die App; sie darf gelöscht werden (Issue #6).
 
 ## Voice AI: Vorlesen, Stimmen, Übersetzung, Stimmwechsler (Stand 18.08.2026)
 

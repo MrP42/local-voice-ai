@@ -1183,9 +1183,6 @@ impl RechercheDienst {
                 let nachweis = nachweis.clone();
                 Box::pin(async move {
                     let guard = nachweis.web(&projekt).await.ok()?;
-                    if !guard.aktuell(std::time::Duration::from_secs(5)).await {
-                        return None;
-                    }
                     Some(Box::new(guard) as Box<dyn Send>)
                 })
             },
@@ -1718,10 +1715,10 @@ impl RechercheDienst {
         let (modell, schein, notify) = match o.halt {
             None => (self.modelle.modell(&model_id), None, None),
             Some(h) => {
-                let (Some(ki), Some(schein)) = (self.projekt_ki.as_ref(), h.schein) else {
+                let (Some(ki), Some(mut schein)) = (self.projekt_ki.as_ref(), h.schein) else {
                     return Ok(self.kontext_geaendert(id, 0));
                 };
-                let fortsetzung = ki.tor.fortsetzen(&schein, FUNKTION_RECHERCHE, None).await;
+                let fortsetzung = ki.tor.fortsetzen(&mut schein, FUNKTION_RECHERCHE, None).await;
                 let fortsetzung = match fortsetzung {
                     Ok(f) => f,
                     Err(Abbruch::Verspaetet | Abbruch::Widerrufen) => {

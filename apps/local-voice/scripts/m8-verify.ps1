@@ -48,6 +48,14 @@ param(
     [switch]$PreflightOnly
 )
 
+# Locked (lva#1463): the scenarios run against the real user profile, rewrite its settings
+# and still look for handy.log. Only the preflight may run before they have a profile of
+# their own.
+if (-not $PreflightOnly) {
+    Write-Host 'LOCKED: m8-verify needs an isolated profile, see lva#1463. Nothing was read or changed.' -ForegroundColor Red
+    exit 3
+}
+
 # Hilfsfunktionen (Remove-Segments, Test-EmbeddedFrontend), getrennt testbar.
 . (Join-Path $PSScriptRoot 'lib\m8-harness.ps1')
 

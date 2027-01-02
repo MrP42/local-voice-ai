@@ -319,7 +319,7 @@ fn start_freigegeben(app: &tauri::AppHandle) {
                         }
                         Err(e) => {
                             if e != last_error {
-                                log::warn!("meeting-detect: {e}");
+                                log::warn!("meeting-detect: snapshot unavailable");
                                 last_error = e;
                             }
                             continue;
@@ -335,7 +335,10 @@ fn start_freigegeben(app: &tauri::AppHandle) {
                     process_alive: &alive,
                 };
                 for event in detector.step(now_unix_ms(), &snap, &ctx) {
-                    log::info!("meeting-detect: {event:?}");
+                    match &event {
+                        DetectEvent::Started { .. } => log::info!("meeting-detect: started"),
+                        DetectEvent::Ended { .. } => log::info!("meeting-detect: ended"),
+                    }
                     if let Some(state) = app.try_state::<DetectState>() {
                         state.apply(&event);
                     }
@@ -344,7 +347,7 @@ fn start_freigegeben(app: &tauri::AppHandle) {
             }
         });
     if let Err(e) = spawned {
-        log::warn!("meeting-detect: Thread nicht gestartet: {e}");
+        log::warn!("meeting-detect: Thread nicht gestartet: {}", e.kind());
     }
 }
 

@@ -597,7 +597,7 @@ pub struct CapturedCall {
     pub purpose: String,
     /// Anbieter-Kennung (`openai`, `local`, `ollama`, ...).
     pub provider_id: String,
-    /// Laeuft der Anbieter auf diesem Rechner (lokaler Server oder Loopback)?
+    /// Läuft das konkrete Modell auf diesem Rechner?
     pub local: bool,
     pub connection_label: String,
     /// Modellkennung, wie der Anbieter sie kennt.
@@ -647,13 +647,17 @@ tokio::task_local! {
     static CALL_SELECTION: (LlmConnection, LlmModelConfig);
 }
 
-/// Explizite Modellwahl fuer Budget und Buchung desselben Versandaufrufs, auch bei Fallbacks.
+/// Explizite Modellwahl für Regelwerk, Budget und Buchung desselben Versandaufrufs.
 pub(crate) async fn with_model_selection<F: std::future::Future>(
     connection: LlmConnection,
     model: LlmModelConfig,
     future: F,
 ) -> F::Output {
     CALL_SELECTION.scope((connection, model), future).await
+}
+
+pub(crate) fn explicit_model_id() -> Option<String> {
+    CALL_SELECTION.try_with(|(_, m)| m.id.clone()).ok()
 }
 
 fn call_selection(settings: Option<&AppSettings>) -> Option<(LlmConnection, LlmModelConfig)> {
@@ -677,24 +681,6 @@ pub fn captured_calls() -> (Vec<CapturedCall>, u32) {
     CAPTURE
         .try_with(|c| c.snapshot())
         .unwrap_or_else(|_| (Vec::new(), 0))
-}
-
-/// Laeuft der Anbieter auf diesem Rechner? Der eingebaute lokale Server, oder
-/// jede Adresse auf Loopback (`localhost`, `127.0.0.1`, `::1`): so zaehlt auch
-/// ein selbst betriebener Ollama oder vLLM als lokal.
-pub fn provider_is_local(provider: &PostProcessProvider) -> bool {
-    if crate::managers::llm::is_local(provider) {
-        return true;
-    }
-    match url::Url::parse(provider.base_url.trim())
-        .ok()
-        .and_then(|u| u.host().map(|h| h.to_owned()))
-    {
-        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    }
 }
 
 /// Bucht einen Aufruf. Laeuft ohne Ledger (Tests, frueher Start) ins Leere
@@ -732,7 +718,7 @@ pub async fn record_call(
     let captured = capture.as_ref().map(|_| CapturedCall {
         purpose: purpose.as_str().to_string(),
         provider_id: provider.id.clone(),
-        local: provider_is_local(provider),
+        local: crate::llm_versand::ziel::modell_lokal(provider, remote_model),
         connection_label: event.connection_label.clone(),
         model_id: remote_model.to_string(),
         model_label: event.model_label.clone(),
@@ -925,6 +911,21 @@ mod tests {
                 assert_eq!(calls[0].model_label, remote);
             })).await;
         }
+    }
+
+    #[tokio::test]
+    async fn capture_distinguishes_models_on_one_ollama_connection() {
+        let mut p = provider("ollama");
+        p.base_url = "http://localhost:11434/v1".into();
+        let (calls, _) = with_capture(async {
+            for model in ["probe:cloud", "probe:klein"] {
+                record_call(Purpose::Chat, &p, model, TokenUsage::default(), 1, Ok(())).await;
+            }
+            captured_calls()
+        })
+        .await;
+        assert!(!calls[0].local);
+        assert!(calls[1].local);
     }
 
     #[tokio::test]

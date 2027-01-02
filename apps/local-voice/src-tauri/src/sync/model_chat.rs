@@ -32,7 +32,14 @@ impl Purpose {
 #[serde(rename_all = "lowercase")]
 pub enum Role { System, User, Assistant }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct Message { pub role: Role, pub text: String }
+pub struct Message {
+    pub role: Role,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selbst: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derived: Option<bool>,
+}
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Input {
     pub provider: String,
@@ -145,11 +152,21 @@ fn available(settings: &AppSettings) -> Vec<Model> {
         let binding = serde_json::json!({ "connection": c, "model": m,
             "default_effort": settings.llm_default_effort, "template": template,
             "vendor": vendor, "region": facts.map(|f| f.countries.join(", ")) });
-        let configuration_fingerprint = hex(&Sha256::digest(canonical(&binding).as_bytes()));
-        Some(Model { provider: c.id.clone(), model: m.id.clone(), label: m.label.clone(), configuration_fingerprint,
-            vendor, region: facts.map(|f| f.countries.join(", ")), context_tokens: m.context_limit.unwrap_or(DEFAULT_CONTEXT_TOKENS),
-            supports_streaming: true, external: !crate::llm_client::is_loopback_url(&c.base_url) })
-    }).collect()
+            let configuration_fingerprint = hex(&Sha256::digest(canonical(&binding).as_bytes()));
+            Some(Model {
+                provider: c.id.clone(),
+                model: m.id.clone(),
+                label: m.label.clone(),
+                configuration_fingerprint,
+                vendor,
+                region: facts.map(|f| f.countries.join(", ")),
+                context_tokens: m.context_limit.unwrap_or(DEFAULT_CONTEXT_TOKENS),
+                supports_streaming: true,
+                external: !crate::llm_versand::Ziel::http(&c.kind, &c.base_url, &m.remote_id)
+                    .ist_lokal(),
+            })
+        })
+        .collect()
 }
 
 fn check_request(req: &Wire, id: &str, sender: &str, store: &RelayStore,
@@ -385,6 +402,17 @@ fn provider_error(error: &str) -> Error {
     }
 }
 
+fn chat_eingabe(input: &Input) -> Option<(&str, Option<bool>, Option<bool>)> {
+    if input.purpose == Purpose::Talk && input.json_schema.is_none() {
+        if let [frage] = input.messages.as_slice() {
+            if frage.role == Role::User {
+                return Some((&frage.text, frage.selbst, frage.derived));
+            }
+        }
+    }
+    None
+}
+
 #[allow(deprecated)]
 async fn process(ctx: &Arc<Ctx>, app: &AppHandle, req: &Wire, key: &[u8], cancel: Arc<AtomicBool>) {
     use crate::llm_client::{StreamLimits, StreamMessage, CLI_CANCEL, CLI_MAX_TOKENS, CLI_REQUIRE_USAGE, CLI_TIMEOUT, CLI_PREVIEW, CLI_PREVIEW_SWITCH, CLI_META, CliMeta};
@@ -430,6 +458,7 @@ async fn process(ctx: &Arc<Ctx>, app: &AppHandle, req: &Wire, key: &[u8], cancel
         let limits = StreamLimits { max_tokens: Some(input.max_tokens), num_ctx: None, strict: true };
         let llm = crate::llm_versand::uebergang::send_chat_completion_stream_limited(
             input.purpose.ledger(), &provider, api_key, &model, messages, &on_delta, &limits);
+        let llm = crate::llm_versand::uebergang::eingabenachweis(chat_eingabe(input)).mit(llm);
         let llm = crate::managers::usage::with_model_selection(connection.clone(), config.clone(), llm);
         let llm = crate::llm_client::CHAT_TEMPERATURE.scope(input.temperature_milli as f64 / 1000.0,
             CLI_META.scope(meta.clone(), CLI_TIMEOUT.scope(CALL_TIMEOUT, CLI_CANCEL.scope(cancel.clone(),
@@ -533,3 +562,10 @@ async fn process(ctx: &Arc<Ctx>, app: &AppHandle, req: &Wire, key: &[u8], cancel
 #[cfg(test)]
 #[path = "model_chat_tests.rs"]
 mod tests;
+
+#[test]
+fn katalog_unterscheidet_ollama_modelle() {
+    let models = available(&AppSettings::test_ollama());
+    assert!(models[0].external);
+    assert!(!models[1].external);
+}

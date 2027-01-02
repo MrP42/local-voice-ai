@@ -572,14 +572,14 @@ impl Engine {
             Err(e) => {
                 if matches!(e, WorkflowError::QueueFull(_)) {
                     self.inner.queue_full.fetch_add(1, Ordering::Relaxed);
-                    warn!("workflows: Warteschlange voll fuer {} (abgelehnt)", wf.id);
+                    warn!("workflows: Warteschlange voll (abgelehnt)");
                 }
                 return Err(e);
             }
         };
         if inserted.created {
-            if let Err(e) = store::prune(&conn) {
-                warn!("workflows: Aufbewahrung nicht bereinigt: {e}");
+            if store::prune(&conn).is_err() {
+                warn!("workflows: Aufbewahrung nicht bereinigt");
             }
             self.wake();
         }
@@ -631,8 +631,8 @@ impl Engine {
                 for row in store::steps_for(&conn, run_id)? {
                     if row.state == StepState::AwaitingApproval {
                         if let Some(a) = &row.approval_id {
-                            if let Err(e) = approvals::withdraw(&conn, a, now) {
-                                warn!("workflows: Freigabe {a} nicht zurueckgezogen: {e}");
+                            if approvals::withdraw(&conn, a, now).is_err() {
+                                warn!("workflows: Freigabe nicht zurueckgezogen");
                             }
                         }
                     }
@@ -814,8 +814,8 @@ impl Engine {
     /// Gibt Laeufe frei, deren Freigabe entschieden ist (genehmigt, verweigert,
     /// verfallen); der Ausfuehrer wertet die Entscheidung aus.
     fn poll_approvals(&self, conn: &Connection, now: i64) -> Result<usize> {
-        if let Err(e) = approvals::expire_stale(conn, now) {
-            warn!("workflows: Freigaben nicht bereinigt: {e}");
+        if approvals::expire_stale(conn, now).is_err() {
+            warn!("workflows: Freigaben nicht bereinigt");
         }
         let mut released = 0;
         for run in store::list_awaiting(conn)? {
@@ -1081,8 +1081,8 @@ impl Engine {
             error_code,
             self.now(),
         )?;
-        if let Err(e) = store::prune(conn) {
-            warn!("workflows: Aufbewahrung nicht bereinigt: {e}");
+        if store::prune(conn).is_err() {
+            warn!("workflows: Aufbewahrung nicht bereinigt");
         }
         Ok(match state {
             RunState::Done => RunOutcome::Done,
@@ -1237,8 +1237,8 @@ impl Engine {
                         "step": step.id
                     })),
                 };
-                if let Err(e) = audit::record_at(conn, &entry, now) {
-                    warn!("workflows: Audit der Ablehnung nicht geschrieben: {e}");
+                if audit::record_at(conn, &entry, now).is_err() {
+                    warn!("workflows: Audit der Ablehnung nicht geschrieben");
                 }
                 return self.fail_step(
                     sc,
@@ -1679,11 +1679,8 @@ impl Engine {
             "origin": run.origin.as_str(),
         }));
         // Eine fehlende Herkunft darf den Schritt nie scheitern lassen.
-        if let Err(e) = provenance::record_at(conn, &entry, now) {
-            warn!(
-                "workflows: Provenienz fuer {}/{} nicht geschrieben: {e}",
-                run.id, step.id
-            );
+        if provenance::record_at(conn, &entry, now).is_err() {
+            warn!("workflows: Provenienz fuer {} nicht geschrieben", run.id);
         }
     }
 
@@ -1885,9 +1882,8 @@ impl Engine {
             Ok(StepFlow::Next)
         } else {
             info!(
-                "workflows: Lauf {} endet bei Schritt {} ({}): {clean}",
+                "workflows: Lauf {} endet bei Schritt {ordinal} ({}): {run_code}",
                 run.id,
-                step.id,
                 state.as_str()
             );
             Ok(StepFlow::Stop {
@@ -1937,11 +1933,14 @@ impl Engine {
         while !stop.load(Ordering::Acquire) {
             match catch_unwind(AssertUnwindSafe(|| self.tick())) {
                 Ok(Ok(report)) => {
-                    for e in &report.errors {
-                        warn!("workflows: {e}");
+                    if !report.errors.is_empty() {
+                        warn!("workflows: Takt mit {} Fehlern", report.errors.len());
                     }
                 }
-                Ok(Err(e)) => warn!("workflows: Takt gescheitert: {e}"),
+                Ok(Err(WorkflowError::Store(_))) => {
+                    warn!("workflows: Takt gescheitert (Datenbank)")
+                }
+                Ok(Err(_)) => warn!("workflows: Takt gescheitert"),
                 Err(_) => warn!("workflows: Takt abgestuerzt (Panik), der Arbeiter laeuft weiter"),
             }
             let (m, cv) = &self.inner.wake;
@@ -1969,8 +1968,8 @@ impl Engine {
             if stop.load(Ordering::Acquire) {
                 break;
             }
-            if let Err(e) = self.heartbeat() {
-                warn!("workflows: Herzschlag gescheitert: {e}");
+            if self.heartbeat().is_err() {
+                warn!("workflows: Herzschlag gescheitert");
             }
         }
     }

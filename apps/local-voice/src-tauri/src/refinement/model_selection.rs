@@ -20,10 +20,7 @@ pub(crate) fn select_model(installed: &[String], configured: Option<&str>) -> Op
 
 fn is_eligible(name: &str) -> bool {
     let lowercase = name.to_lowercase();
-    let cloud_tag = lowercase
-        .split_once(':')
-        .is_some_and(|(_, tag)| tag.contains("cloud"));
-    !cloud_tag
+    crate::llm_versand::Ziel::http("ollama", super::ollama::DEFAULT_OLLAMA_BASE, name).ist_lokal()
         && !EMBEDDING_NAME_PATTERNS
             .iter()
             .any(|pattern| lowercase.contains(pattern))
@@ -83,6 +80,9 @@ mod tests {
 
     #[test]
     fn automatic_selection_rejects_cloud_suffixes_inside_a_tag() {
+        let models = installed(&["qwen3-cloud", "qwen3:cloud", "qwen3:klein"]);
+        assert_eq!(select_model(&models, None).as_deref(), Some("qwen3:klein"));
+        assert_eq!(select_model(&models, Some("qwen3-cloud")), None);
         let models = installed(&["qwen3-vl:235b-cloud", "mistral:7b"]);
 
         assert_eq!(select_model(&models, None).as_deref(), Some("mistral:7b"));

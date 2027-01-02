@@ -192,15 +192,16 @@ impl Versandfreigabe {
     ) -> Result<crate::projekte::versandschutz::Uebergabe, VersandFehler> {
         self.bindung(ziel, quellen)?;
         if ziel.ist_lokal() {
-            let basis = ziel.basis_url().ok_or(VersandFehler::Transport)?;
-            let schutz = self
-                .nachweis
-                .ollama(basis, ziel.modell(), ziel.erwartet_ollama())
-                .await?;
+            let schutz = self.nachweis.ollama(ziel).await?;
             // Bei einem weiterreichenden Modell war die lokale
             // Eingangsprüfung kein Beleg für die Cloud-Sichtbarkeit.
             if schutz.netzschutz.is_some() && quellen.besprechungs_ids().next().is_some() {
                 let quelle = app::produktiv();
+                // Auch die nachträgliche Prüfung eines Ollama-Alias braucht die Testfreigaben.
+                #[cfg(test)]
+                let testquelle = testquelle_fuer_aufruf();
+                #[cfg(test)]
+                let quelle = testquelle.as_ref().map_or(quelle, |q| q.as_ref());
                 let stand = lesen(quelle)?;
                 quellen_pruefen(quelle, &stand, quellen)?;
                 if lesen(quelle)? != stand {
@@ -210,7 +211,7 @@ impl Versandfreigabe {
             return Ok(schutz);
         }
         self.nachweis
-            .cloud()
+            .cloud_fuer(Some(ziel))
             .await
             .map(|schutz| Some(schutz).into())
     }

@@ -10,6 +10,7 @@ use crate::conversations::store::{ConversationDetail, ConversationStore};
 use crate::llm_versand::fehler::grund;
 use crate::projekte::versandschutz::Nachweis;
 use once_cell::sync::Lazy;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager};
@@ -509,7 +510,7 @@ pub(crate) fn belegt(
     });
     let mut ergebnis = Ok(());
     for (i, n) in nachrichten.iter().enumerate() {
-        let daten = !tor::datenbloecke(&n.content).is_empty();
+        let daten = n.content.lines().any(tor::werkzeugdaten);
         let urteil = match n.role.as_str() {
             _ if n.derived => fehler(grund::APP_BEZUG, true),
             "system" if i == 0 && fester_systemtext(&n.content, werkzeuge) => Ok(()),
@@ -557,6 +558,78 @@ pub(crate) fn belegt(
     ergebnis
 }
 
+/// Ohne Kennung zählt nur ein exakt wiederkehrender, zuvor freier Verlauf.
+/// Im Speicher liegen ausschließlich Prüfsummen abgeschlossener Durchgänge.
+static FREIE_VERLAEUFE: Lazy<Mutex<VecDeque<[u8; 32]>>> = Lazy::new(|| Mutex::new(VecDeque::new()));
+
+fn verlauf(beitraege: &[VoiceCallMessage]) -> Sha256 {
+    let mut hash = Sha256::new();
+    for n in beitraege {
+        hash.update((n.content.len() as u64).to_le_bytes());
+        hash.update(n.content.as_bytes());
+    }
+    hash
+}
+
+pub(super) fn freier_verlauf(
+    id: Option<&str>,
+    nachweis: &Nachweis,
+    pruefung: &crate::assistent::schutz::Pruefung,
+) -> Option<Sha256> {
+    if id.is_some() || !nachweis.eigener_text() || pruefung.geschuetzt || pruefung.ersetzt != 0 {
+        return None;
+    }
+    Some(verlauf(&pruefung.nachrichten[1..]))
+}
+
+pub(super) fn verlauf_merken(hash: Option<Sha256>, antwort: &str) {
+    let Some(mut hash) = hash else { return };
+    if antwort.trim().is_empty() || antwort.lines().any(tor::werkzeugdaten) {
+        return;
+    }
+    hash.update((antwort.len() as u64).to_le_bytes());
+    hash.update(antwort.as_bytes());
+    let mut verlaeufe = FREIE_VERLAEUFE.lock().unwrap_or_else(|e| e.into_inner());
+    verlaeufe.push_back(hash.finalize().into());
+    if verlaeufe.len() > MAX_AUSGABEN {
+        verlaeufe.pop_front();
+    }
+}
+
+fn freie_eingabe(
+    nachrichten: &[VoiceCallMessage],
+    werkzeuge: &dyn Fn() -> Vec<VoiceToolInfo>,
+) -> bool {
+    let [system, vorher @ .., frage] = nachrichten else {
+        return false;
+    };
+    if system.role != "system"
+        || system.derived
+        || !fester_systemtext(&system.content, werkzeuge)
+        || frage.role != "user"
+        || !Nachweis::eingabe(&frage.content, Some(frage.selbst), Some(frage.derived))
+            .eigener_text()
+    {
+        return false;
+    }
+    if vorher.is_empty() {
+        return true;
+    }
+    if vorher.len() % 2 != 0
+        || vorher.iter().enumerate().any(|(i, n)| {
+            let rolle = if i % 2 == 0 { "user" } else { "assistant" };
+            n.derived || n.role != rolle || n.content.lines().any(tor::werkzeugdaten)
+        })
+    {
+        return false;
+    }
+    let hash: [u8; 32] = verlauf(vorher).finalize().into();
+    FREIE_VERLAEUFE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&hash)
+}
+
 /// Herkunftsnachweis eines Durchgangs außerhalb eines Projekts. Kommt Fremdtext oder App-Kontext dazu,
 /// steht das dauerhaft am Gespräch, bevor eine Antwort daraus entstehen kann.
 pub(super) async fn nachweis(
@@ -569,7 +642,13 @@ pub(super) async fn nachweis(
     use super::diagnose::Code;
     let gesperrt = || Code::SchutzGesperrt.fehler();
     let Some(id) = id else {
-        return Ok(je_sprecher(Nachweis::ohne(), sofort));
+        let werkzeuge = || crate::commands::voice_tools::werkzeug_katalog(app);
+        let nachweis = if !app_kontext && freie_eingabe(nachrichten, &werkzeuge) {
+            Nachweis::eigene_eingabe()
+        } else {
+            Nachweis::ohne()
+        };
+        return Ok(je_sprecher(nachweis, sofort));
     };
     let store = app
         .try_state::<Arc<ConversationStore>>()
@@ -595,6 +674,16 @@ pub(crate) async fn aus_speicher(
     if app_kontext || vermerken {
         app_bezug_merken(store, id).await?;
     }
+    let eigene_frage = nachrichten
+        .iter()
+        .rev()
+        .find(|n| n.role == "user")
+        .is_some_and(|n| n.selbst && !n.content.trim().is_empty());
+    let nachweis = if app_kontext || !eigene_frage {
+        nachweis.mit_freitext()
+    } else {
+        nachweis
+    };
     Ok(je_sprecher(nachweis, sofort))
 }
 

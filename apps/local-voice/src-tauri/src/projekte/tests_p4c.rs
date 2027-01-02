@@ -161,6 +161,8 @@ fn kontext_von(texte: &[(&str, Klasse, &str)], ablage: &[String], stand: &str) -
 
 pub(crate) fn suite_projekt(klasse: &str) -> SuiteProjekt {
     SuiteProjekt {
+        symbol: None,
+        farbe: None,
         id: P.into(),
         title: "Test".into(),
         goal: None,
@@ -460,27 +462,35 @@ impl KontextQuelle for GesperrteQuelle {
 /// `frei`: die Testquelle (der Dienst ohne Sperre, unabhängig vom Wert der Konstante); sonst die
 /// nachgestellte Sperre (Rückbau).
 pub(crate) async fn env_mit(frei: bool) -> Env {
-    env_baut(if frei { Quelle::Test } else { Quelle::Gesperrt }, false).await
+    env_baut(if frei { Quelle::Test } else { Quelle::Gesperrt }, false, None).await
 }
 
 /// Wie `env`, mit angeschlossener Dokumentenablage: Der Dienst kennt ihre Dateien als Herkunft, das Tor
 /// liest sie wie in der App (`DateiAblage`).
 pub(crate) async fn env_mit_ablage() -> Env {
-    env_baut(Quelle::Test, true).await
+    env_baut(Quelle::Test, true, None).await
 }
 
 /// Der echte Dienst als Kontextquelle, wie die App ihn einsetzt (mit Sperre): für die Abnahme Spec §9, die
 /// `freigeschaltet()` voraussetzt.
 pub(crate) async fn env_echt() -> Env {
-    env_baut(Quelle::Echt, false).await
+    env_baut(Quelle::Echt, false, None).await
 }
 
 /// Wie [`env_echt`], mit angeschlossener Dokumentenablage.
 pub(crate) async fn env_echt_mit_ablage() -> Env {
-    env_baut(Quelle::Echt, true).await
+    env_baut(Quelle::Echt, true, None).await
 }
 
-async fn env_baut(art: Quelle, mit_ablage: bool) -> Env {
+pub(crate) async fn env_mit_stimme(store: Arc<crate::conversations::store::ConversationStore>) -> Env {
+    env_baut(Quelle::Test, true, Some(store)).await
+}
+
+async fn env_baut(
+    art: Quelle,
+    mit_ablage: bool,
+    gespraeche: Option<Arc<crate::conversations::store::ConversationStore>>,
+) -> Env {
     let dir = tempfile::tempdir().unwrap();
     let (mdir, store) = tmp_store();
     let store = Arc::new(store);
@@ -537,6 +547,9 @@ async fn env_baut(art: Quelle, mit_ablage: bool) -> Env {
     .with_widerruf(hook);
     if mit_ablage {
         d = d.with_dokumentenablage(ablage_dir.clone());
+    }
+    if let Some(store) = gespraeche {
+        d.gespraeche_fuer_test(store);
     }
     let dienst = Arc::new(d);
     let ziele = FakeZiel::neu(ziel(false));
@@ -2892,7 +2905,7 @@ fn dienst_aenderungen_widerrufen_laufende_projektlaeufe() {
         "ordner_loesen",
         "datei_entfernen",
         "kontext_schalten_mit_stand",
-        "loeschen",
+        "loeschen_gesperrt",
         "abgleich_ohne_sperre",
         "sync_ohne_sperre",
         "verweis_entfernen",
@@ -2902,6 +2915,7 @@ fn dienst_aenderungen_widerrufen_laufende_projektlaeufe() {
             "{name} ruft widerrufen nicht"
         );
     }
+    assert!(rumpf(&q, "loeschen").contains("self.loeschen_gesperrt("));
     for name in ["buch_entfernen", "besprechung_entfernen", "seite_entfernen"] {
         assert!(
             rumpf(&q, name).contains("self.verweis_entfernen("),
@@ -3042,6 +3056,21 @@ fn allowlist_kontextquelle_und_quellen_nur_im_tor() {
 #[test]
 fn ablage_aenderungen_widerrufen_laufende_projektlaeufe() {
     let q = quelltext("ablage/befehle.rs");
+    let befehl = q.split_once("async fn widerrufen<").unwrap().1;
+    let befehl = befehl.split_once("\n}").unwrap().0;
+    assert!(befehl.contains("mit_widerruf("));
+    assert!(befehl.contains("|| crate::projekte::zustand::ablage_geaendert(&widerruf)"));
+    let helper = q.split_once("fn mit_widerruf<T:").unwrap().1;
+    let helper = helper.split_once("\n}").unwrap().0;
+    let sperre = helper.find("versandschutz::ablage_schreiben().await").unwrap();
+    let aufgabe = helper.find("spawn_blocking(move ||").unwrap();
+    let speichern = helper.find("catch_unwind(").unwrap();
+    let widerruf = helper.find("widerruf();").unwrap();
+    let freigabe = helper.find("drop(schutz);").unwrap();
+    let nachlauf = helper.find("danach(a, ergebnis.is_ok());").unwrap();
+    assert!(sperre < aufgabe && aufgabe < speichern && speichern < widerruf);
+    assert!(widerruf < freigabe && freigabe < nachlauf);
+    assert!(!helper[speichern..widerruf].contains('?'));
     for name in crate::ablage::befehle::ABLAGE_WIDERRUF {
         let start = q
             .find(&format!("pub async fn {name}("))
@@ -3054,7 +3083,374 @@ fn ablage_aenderungen_widerrufen_laufende_projektlaeufe() {
             rest[..ende].contains("widerrufen(&app, "),
             "{name} ruft widerrufen nicht"
         );
+        assert!(
+            !rest[..ende].contains("mit_nachlauf("),
+            "{name} hat einen eigenen Nachlauf"
+        );
     }
+}
+
+// ---------------------------------------------------------------- Versand bereits erzeugter Auszüge
+
+pub(crate) async fn auszug_fuer_versand(lokal: bool) -> (Env, String, Freigabe) {
+    let e = env_mit_ablage().await;
+    let p = projekt(&e, Klasse::Internal).await;
+    e.dienst.web_freigabe(&p, true).await.unwrap();
+    let ordner = probe_zuordnen(&e, &p, lokal, "Amsel Kontrollwort").await;
+    let f = e
+        .tor
+        .vor_versand(real_auftrag("r1", &p, "g1", vec![], "Kontrollwort"))
+        .await
+        .unwrap();
+    assert_eq!(f.schein.marken().1.len(), 1);
+    assert!(alle_texte(&f).contains("Amsel"));
+    (e, ordner, f)
+}
+
+pub(crate) async fn probe_zuordnen(
+    e: &Env,
+    p: &str,
+    lokal: bool,
+    text: &str,
+) -> String {
+    use crate::ablage::{
+        freigabe::KiStufe,
+        speicher::{Ablage, AblageEinstellungen},
+    };
+    let a = Ablage::neu(e.ablage_dir.clone());
+    let wurzel = a.ansicht().unwrap().ordner[0].id.clone();
+    let ordner = a.ordner_anlegen(Some(&wurzel), "Probe").unwrap();
+    a.ordner_einstellungen(&ordner, &AblageEinstellungen {
+        datenklasse: Some("internal".into()),
+        ..Default::default()
+    }).unwrap();
+    a.ki_setzen(&ordner, Some(KiStufe::An)).unwrap();
+    e.ziele.setzen(ziel(lokal));
+    let quelle = e._dir.path().join("probe.txt");
+    std::fs::write(&quelle, text).unwrap();
+    let dat = a.importieren(&quelle, &ordner, None).unwrap()[0].dat.clone().unwrap();
+    // Der Index startet eine eigene Laufzeit.
+    tokio::task::spawn_blocking(move || crate::ablage::test_textfassungen(&a)).await.unwrap();
+    e.dienst.ablage_zuordnen(
+        p, &dat, "Probe", AblageKlasse::Internal, wai_projekte::ZugeordnetDurch::Person,
+    ).await.unwrap();
+    ordner
+}
+
+async fn pruefen(e: &Env, f: &Freigabe) -> bool {
+    super::versandschutz::TESTBESTAND
+        .scope((e.dienst.clone(), e._dir.path().to_owned()), f.schein.nachweis().cloud())
+        .await.is_ok()
+}
+
+#[tokio::test]
+async fn entzug_vor_dem_nachlauf_sperrt_bereits_erzeugte_auszuege() {
+    use crate::ablage::{befehle::mit_widerruf, freigabe::KiStufe, speicher::Ablage};
+    let _test = super::versandschutz::ONLINE_TESTS.lock().await;
+    for fall in ["ki", "fehler", "panik", "verwerfen"] {
+        let (e, ordner, f) = auszug_fuer_versand(false).await;
+        let a = Ablage::neu(e.ablage_dir.clone());
+        let marken = f.schein.marken().1;
+        let bereich = ki::KiBereich::Projekt(vec![super::herkunft::ablage_link(&ordner)]);
+        let ziel = &f.ziel.anbieter;
+        let urteil = || ki::herkunft_pruefen(&a, &marken, &bereich, ziel)[0].urteil;
+        assert_eq!(urteil(), Urteil::Berechtigt);
+        let (signal, erreicht) = tokio::sync::oneshot::channel();
+        let (weiter, warten) = std::sync::mpsc::channel();
+        let tor = e.tor.clone();
+        let panik = matches!(fall, "panik" | "verwerfen");
+        let mut pause = Some(move || {
+            signal.send(()).unwrap();
+            warten.recv().unwrap();
+        });
+        let vor_panik = if panik { pause.take() } else { None };
+        let mut lauf = Box::pin(mit_widerruf(
+            a.clone(),
+            move |a| {
+                a.ki_setzen(&ordner, Some(KiStufe::Gesperrt))?;
+                if let Some(pause) = vor_panik {
+                    pause();
+                    panic!("Speicherprobe");
+                }
+                if fall == "fehler" {
+                    return Err(crate::ablage::Fehler::speicher("Test"));
+                }
+                Ok(())
+            },
+            move || {
+                tor.widerrufen_ablage();
+            },
+            move |_, _| pause.unwrap()(),
+        ));
+        tokio::select! {
+            _ = &mut lauf => panic!("vorzeitig beendet"),
+            r = erreicht => r.unwrap(),
+        }
+        assert_eq!(urteil(), Urteil::Entzogen);
+        let leser = super::versandschutz::ABLAGE_AENDERUNG.read();
+        tokio::pin!(leser);
+        if panik {
+            assert!(super::versandschutz::ABLAGE_AENDERUNG.try_read().is_err());
+            assert!(futures_util::poll!(&mut leser).is_pending());
+        } else {
+            assert!(f.ist_widerrufen());
+            assert!(!pruefen(&e, &f).await);
+        }
+        let lauf = (fall != "verwerfen").then_some(lauf);
+        weiter.send(()).unwrap();
+        if let Some(lauf) = lauf {
+            let ergebnis = lauf.await;
+            if panik {
+                assert_eq!(
+                    ergebnis.unwrap_err(),
+                    "ablage.speicher: Die Ablage ist gerade nicht verfügbar."
+                );
+            } else {
+                assert_eq!(ergebnis.is_err(), fall == "fehler");
+            }
+        } else {
+            drop(leser.await);
+        }
+        assert!(f.ist_widerrufen());
+        assert!(!pruefen(&e, &f).await);
+    }
+}
+
+#[tokio::test]
+async fn aktueller_bestand_zaehlt_auch_ohne_widerrufsmeldung() {
+    use crate::ablage::{freigabe::KiStufe, speicher::Ablage};
+    let _test = super::versandschutz::ONLINE_TESTS.lock().await;
+    let (e, ordner, f) = auszug_fuer_versand(false).await;
+    assert!(pruefen(&e, &f).await);
+    Ablage::neu(e.ablage_dir.clone())
+        .ki_setzen(&ordner, Some(KiStufe::Gesperrt))
+        .unwrap();
+    assert!(!f.ist_widerrufen());
+    assert!(!pruefen(&e, &f).await);
+}
+
+pub(crate) fn entziehen(
+    e: &Env,
+    ordner: String,
+) -> (
+    impl std::future::Future<Output = Result<(), String>> + Send + 'static,
+    tokio::sync::oneshot::Receiver<()>,
+) {
+    use crate::ablage::{befehle::mit_widerruf, freigabe::KiStufe, speicher::Ablage};
+    let tor = e.tor.clone();
+    let (signal, begonnen) = tokio::sync::oneshot::channel();
+    let entzug = mit_widerruf(
+        Ablage::neu(e.ablage_dir.clone()),
+        move |a| a.ki_setzen(&ordner, Some(KiStufe::Gesperrt)),
+        move || {
+            tor.widerrufen_ablage();
+        },
+        |_, _| {},
+    );
+    let entzug = crate::ablage::befehle::SCHREIBSIGNAL.scope(std::sync::Mutex::new(Some(signal)), entzug);
+    (entzug, begonnen)
+}
+
+pub(crate) async fn entzug_bei_body(
+    e: &Env,
+    ordner: String,
+    nachweis: super::versandschutz::Nachweis,
+    text: String,
+) {
+    use super::versandschutz::{senden, TESTBESTAND, TESTUEBERGABE};
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use tokio::sync::Notify;
+
+    let _test = super::versandschutz::ONLINE_TESTS.lock().await;
+    let server = FakeServer::start(|_| Reply::text(200, "ok")).await;
+    let data = e.ordner.parent().unwrap().to_owned();
+    TESTBESTAND.scope((e.dienst.clone(), data), async {
+        let schutz = nachweis.clone().cloud().await.unwrap();
+        assert!(schutz.hat_ablageschutz());
+        let req = crate::llm_client::lokaler_client()
+            .build().unwrap().post(format!("{}/chat", server.root)).body(text.clone());
+        let geprueft = Arc::new(Notify::new());
+        let weiter = Arc::new(Notify::new());
+        let versand = TESTUEBERGABE.scope(
+            (geprueft.clone(), weiter.clone()),
+            senden(req, Some(schutz), |_| "transport", "frist", "gesperrt"),
+        );
+        tokio::pin!(versand);
+        tokio::select! {
+            _ = &mut versand => panic!("Body vor der Prüfmarke beendet"),
+            _ = geprueft.notified() => {}
+        }
+        let aenderung = async {
+            let (entzug, mut begonnen) = entziehen(e, ordner);
+            tokio::pin!(entzug);
+            assert!(futures_util::poll!(&mut entzug).is_pending());
+            assert!(matches!(
+                begonnen.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            ));
+            weiter.notify_one();
+            let (ergebnis, signal) = tokio::join!(entzug, begonnen);
+            signal.unwrap();
+            ergebnis.unwrap();
+        };
+        let (antwort, ()) = tokio::join!(versand, aenderung);
+        assert!(antwort.is_ok());
+        assert_eq!(server.requests()[0].body, text.as_bytes());
+        assert!(nachweis.cloud().await.is_err());
+        assert_eq!(server.count("/chat"), 1);
+    }).await;
+}
+
+#[tokio::test]
+async fn entzug_zwischen_http_pruefung_und_body() {
+    let (e, ordner, f) = auszug_fuer_versand(false).await;
+    entzug_bei_body(&e, ordner, f.schein.nachweis(), alle_texte(&f)).await;
+    assert!(f.ist_widerrufen());
+}
+
+#[tokio::test]
+async fn entzug_zwischen_web_pruefung_und_uebergabe() {
+    use super::versandschutz::TESTBESTAND;
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    let _test = super::versandschutz::ONLINE_TESTS.lock().await;
+    let (e, ordner, f) = auszug_fuer_versand(false).await;
+    let p = f.schein.projekt();
+    let nachweis = f.schein.nachweis();
+    let server = FakeServer::start(|_| Reply::text(200, "ok")).await;
+    let data = e.ordner.parent().unwrap().to_owned();
+    TESTBESTAND.scope((e.dienst.clone(), data), async {
+        let schutz = nachweis.clone().web(p).await.unwrap();
+        assert!(schutz.hat_ablageschutz());
+        let (entzug, mut begonnen) = entziehen(&e, ordner);
+        tokio::pin!(entzug);
+        assert!(futures_util::poll!(&mut entzug).is_pending());
+        assert!(matches!(
+            begonnen.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+        let anfrage = crate::llm_client::lokaler_client().build().unwrap()
+            .get(format!("{}/search?q=Amsel", server.root));
+        anfrage.send().await.unwrap();
+        drop(schutz);
+        let (ergebnis, signal) = tokio::join!(entzug, begonnen);
+        signal.unwrap();
+        ergebnis.unwrap();
+        assert!(nachweis.web(p).await.is_err());
+        assert_eq!(server.requests().len(), 1);
+    }).await;
+}
+
+#[tokio::test]
+async fn lokale_modelle_und_projekte_ohne_dateien_bleiben_frei() {
+    let _test = super::versandschutz::ONLINE_TESTS.lock().await;
+    let (e, ordner, lokal) = auszug_fuer_versand(true).await;
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    let server = FakeServer::start(|_| Reply::json(200, serde_json::json!({"details": {}}))).await;
+    let ollama = crate::llm_versand::Ziel::http("ollama", &server.root, "m");
+    let uebergabe = lokal.schein.nachweis().ollama(&ollama).await.unwrap();
+    assert!(uebergabe.netzschutz.is_none());
+    let req = crate::llm_client::lokaler_client().build().unwrap()
+        .post(format!("{}/chat", server.root)).body(alle_texte(&lokal));
+    super::versandschutz::senden(req, uebergabe, |_| "transport", "frist", "gesperrt")
+        .await.unwrap();
+    assert_eq!(server.count("/chat"), 1);
+    e.ziele.setzen(ziel(false));
+    let p = projekt(&e, Klasse::Internal).await;
+    let f = e
+        .tor
+        .vor_versand(real_auftrag("r2", &p, "g2", vec![], "Probe"))
+        .await
+        .unwrap();
+    assert!(f.schein.marken().1.is_empty());
+    let daten = e.ordner.parent().unwrap().to_owned();
+    let schutz = super::versandschutz::TESTBESTAND
+        .scope((e.dienst.clone(), daten), f.schein.nachweis().cloud())
+        .await.unwrap();
+    assert!(!schutz.hat_ablageschutz());
+    let (entzug, begonnen) = entziehen(&e, ordner);
+    let (ergebnis, signal) = tokio::join!(entzug, begonnen);
+    signal.unwrap();
+    ergebnis.unwrap();
+    assert!(schutz.aktuell(Duration::from_secs(5)).await);
+    drop(schutz);
+    assert!(lokal.ist_widerrufen());
+    assert!(!f.ist_widerrufen());
+    // Nur der Lauf mit Dateiauszug ist betroffen, er ist noch eingetragen.
+    assert_eq!(e.tor.widerrufen_ablage(), ["r1"]);
+    assert!(!f.ist_widerrufen());
+    let schutz = super::versandschutz::TESTBESTAND
+        .scope((e.dienst.clone(), e._dir.path().to_owned()), f.schein.nachweis().cloud())
+        .await.unwrap();
+    let req = crate::llm_client::lokaler_client().build().unwrap()
+        .post(format!("{}/chat", server.root)).body(alle_texte(&f));
+    super::versandschutz::senden(req, Some(schutz), |_| "transport", "frist", "gesperrt")
+        .await.unwrap();
+    assert_eq!(server.count("/chat"), 2);
+}
+
+#[tokio::test]
+async fn loeschen_blockiert_nur_versand_mit_dateiauszug() {
+    use super::versandschutz::{senden, Nachweis, TESTBESTAND};
+    use crate::ablage::{befehle::mit_widerruf, speicher::{Ablage, AblageArt}};
+    use crate::llm_versand::{fehler::grund, VersandFehler};
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+
+    let _test = super::versandschutz::ONLINE_TESTS.lock().await;
+    let (e, _, auszug) = auszug_fuer_versand(false).await;
+    assert!(pruefen(&e, &auszug).await);
+    let p = projekt(&e, Klasse::Internal).await;
+    let leer = e.tor.vor_versand(real_auftrag("r2", &p, "g2", vec![], "Probe")).await.unwrap();
+    assert!(leer.schein.marken().1.is_empty());
+    let a = Ablage::neu(e.ablage_dir.clone());
+    let wurzel = a.ansicht().unwrap().ordner[0].id.clone();
+    let ordner = a.ordner_anlegen(Some(&wurzel), "Papierprobe").unwrap();
+    a.in_papierkorb(AblageArt::Ordner, &ordner).unwrap();
+    let server = FakeServer::start(|_| Reply::text(200, "ok")).await;
+    let (signal, begonnen) = tokio::sync::oneshot::channel();
+    let (weiter, warten) = std::sync::mpsc::channel();
+    let tor = e.tor.clone();
+    let loeschen = mit_widerruf(
+        a,
+        move |a| {
+            signal.send(()).unwrap();
+            warten.recv().unwrap();
+            a.endgueltig_loeschen(AblageArt::Ordner, &ordner)
+        },
+        move || {
+            tor.widerrufen_ablage();
+        },
+        |_, _| {},
+    );
+    let versand = TESTBESTAND.scope((e.dienst.clone(), e._dir.path().to_owned()), async {
+        begonnen.await.unwrap();
+        assert!(super::versandschutz::ABLAGE_AENDERUNG.try_read().is_err());
+        for (nachweis, text) in [
+            (Nachweis::ohne(), "Guten Tag".to_owned()),
+            (leer.schein.nachweis(), alle_texte(&leer)),
+        ] {
+            let schutz = nachweis.cloud().await.unwrap();
+            let req = crate::llm_client::lokaler_client().build().unwrap()
+                .post(format!("{}/chat", server.root)).body(text);
+            senden(req, Some(schutz), |_| "transport", "frist", "gesperrt").await.unwrap();
+        }
+        assert_eq!(server.count("/chat"), 2);
+        tokio::time::pause();
+        let anfrage = auszug.schein.nachweis().cloud();
+        tokio::pin!(anfrage);
+        assert!(futures_util::poll!(&mut anfrage).is_pending());
+        tokio::time::advance(Duration::from_secs(4)).await;
+        let ergebnis = futures_util::poll!(&mut anfrage);
+        tokio::time::resume();
+        assert!(matches!(
+            ergebnis,
+            std::task::Poll::Ready(Err(fehler)) if fehler == VersandFehler::gesperrt(grund::PRUEFZEIT)
+        ));
+        weiter.send(()).unwrap();
+    });
+    let (bericht, ()) = tokio::join!(loeschen, versand);
+    assert_eq!(bericht.unwrap().ordner, 1);
+    assert!(auszug.ist_widerrufen());
+    assert!(!leer.ist_widerrufen());
 }
 
 /// Der Projektzweig kennt keine Allokation im Audiopfad: das Tor ist reiner Kontrollfluss. Dieser Test

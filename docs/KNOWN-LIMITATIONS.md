@@ -150,7 +150,7 @@ Bis 2026-08-17 schrieb STREAMDIAG bei `debug_mode: true` vollständige Transkrip
 im Klartext nach `handy.log` — im vorgefundenen Log standen 264 solcher Zeilen mit
 Diktatinhalten des Nutzers.
 
-Seither gilt: **Klartext nur in Debug-Builds.** Im Release-Build loggen STREAMDIAG,
+Seither gilt: **kein Klartext**, seit lva#1356 auch nicht in Debug-Builds. Es loggen STREAMDIAG,
 der Segmenter, der Abschlusslog der Transkription, das Transkriptionsergebnis und
 die Refinement-Ablehnung ausschließlich Längen und Gate-Namen, unabhängig von
 `debug_mode`.
@@ -175,9 +175,49 @@ Kernfunktion ist:
 Beides ist die vom Nutzer gewollte Verlaufsfunktion und unterliegt der
 Aufbewahrungseinstellung, nicht dem Logging.
 
-**Die alte Logdatei wurde nicht automatisch gelöscht.** Wer die Altlast entfernen
-will, löscht sie von Hand:
-`%LOCALAPPDATA%\de.wolffappliedai.localvoiceai\logs\handy.log`
+**Alte Logdateien: Die App fragt und erinnert** (lva#1356, lva#1412). `handy.log` früherer Versionen und Kopien davon
+können getippte Diktate im Klartext enthalten, auch im Ordner der früheren Kennung „Sprechstift“. Ausgaben der KI- und
+Stimmserver (`llm\server.log`, `llm\embed-server.log`, jeweils mit `.crash.log`, und `fish-speech-start.log`) erfasst die App
+ebenfalls. Beim Start zeigt sie die Dateien mit drei Antworten: ausgewählte löschen (der Kern fragt in einem eigenen Systemfenster nach), bewusst
+behalten, später entscheiden. Schließen zählt als „Später“, nach sieben Tagen fragt sie erneut, bis dahin bleibt ein
+Hinweis über dem Inhalt stehen. Verwalten lässt es sich unter „Einstellungen ▸ Allgemein“ beim Log-Verzeichnis. Grenzen:
+
+- Ohne Bestätigung löscht, verschiebt oder ändert die App keine dieser Dateien. Wer nicht entscheidet, behält den Klartext.
+- Nur anzeigen kann sie Dateien, die sie nicht sicher zuordnen kann: Verweise, Hardlinks, Zusatzströme (auch die Markierung
+  „aus dem Internet“), reine Cloud-Dateien, unbekannte Namen, Inhalt ohne Kopfzeile der App, Dateien auf Netzlaufwerken und alle
+  Ausgaben der KI- und Stimmserver, weil deren Inhalt auch ein anderes Programm geschrieben haben kann.
+- Auf macOS und Linux löscht die App gar nicht selbst, weil sich dort der Pfad bis zum Löschen austauschen ließe.
+- In umgeleitete Ordner (Verweis, Junction) sieht sie nicht hinein und meldet das.
+- Der einmalige Umzug der Daten von „Sprechstift“ benennt den ganzen alten Datenordner um, samt alter Protokolle. Ihr
+  Inhalt bleibt gleich, danach fragt die App auch zu ihnen. Ist ein alter Ordner umgeleitet, nicht prüfbar oder in
+  Benutzung und fehlt der neue, startet die App nicht, verschiebt keinen weiteren Ordner und sagt, was zu tun ist.
+- Jedes Benutzerkonto und jede portable Installation wird beim eigenen Start geprüft, nicht von einem anderen Konto aus.
+- Löschen ist ein normales Löschen. Auf SSDs, in Schattenkopien und Datensicherungen kann der Text weiter vorhanden sein.
+- Entscheidungen, Dateifassung, Zeitpunkt, Fehler und Ergebnis stehen ohne Inhalte in
+  `%LOCALAPPDATA%\de.wolffappliedai.localvoiceai\altprotokolle\entscheidungen.jsonl`. Ohne diesen Nachweis löscht die App nichts.
+
+`scripts/check-old-log.ps1` findet alte Dateien ebenfalls.
+Neue Einträge stehen unter `%LOCALAPPDATA%\de.wolffappliedai.localvoiceai\logs\`, eine Datei
+`local-voice-<Zeit>-<Prozess>.log` je Programmstart: höchstens 4 MB je Start und 50 MB zusammen. Danach stoppt das
+Protokoll mit einer Meldung.
+
+**Eigene Protokolle räumt die App unter Windows auf** (lva#1356), und zwar vor jedem neuen Lauf: Es bleiben die fünf
+jüngsten vollständigen, Kurzstarts eingeschlossen. Vollständig heißt: regulär beendet, ohne verlorene Einträge und seither
+unverändert. Das prüft die App an der ersten Zeile (Format, Lauf, Dateiname, Volume, Dateinummer) und der letzten (Größe und
+Prüfsumme).
+
+- **Unvollständige Läufe** (Absturz, hartes Ende, Grenze erreicht, Einträge verloren) löscht die App nie von selbst. Ab zehn
+  davon oder ab 40 MB für alle Protokolle zusammen fragt sie. Vorher stehen sie unter „Protokolle verwalten …“.
+- **Kopierte, umbenannte, ausgetauschte oder geänderte Dateien** und solche mit zweitem Namen oder Zusatzstrom löscht die App
+  auch auf Wunsch nicht. Sie zeigt sie an, bis jemand „Bewusst behalten“ wählt.
+- **Letzte Einträge:** Beim Beenden oder Abmelden schließt die App das Protokoll ab. Was sie danach noch meldet, steht nicht
+  mehr darin.
+- Protokolle aus Versionen ohne diese erste Zeile bleiben liegen. Sie stehen nur in der Verwaltung.
+- Schreibt ein anderes Programm im selben Benutzerkonto absichtlich eine passende Datei, erkennt die App das nicht.
+- Auf macOS und Linux löscht die App nichts. Dort gilt nur die Grenze von 50 MB.
+
+**Achtung bei einem Rückfall auf 0.31.35 oder älter:** Diese Versionen schreiben auf der Stufe Debug wieder getippte
+Diktate im Klartext in `handy.log`.
 
 ## Besprechungen (Stand 2026-09-29)
 

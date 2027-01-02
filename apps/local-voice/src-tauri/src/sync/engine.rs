@@ -243,8 +243,8 @@ impl SyncEngine {
             Err(HubError::Unauthorized) => {
                 // Token widerrufen (Gerät im Portal abgemeldet): lokal abmelden,
                 // die Daten bleiben. Vorher die Herkunft festhalten (lva#400 U6).
-                if let Err(e) = super::uebernahme::herkunft_schreiben(app, &cfg) {
-                    log::warn!("Sync: Herkunft nicht geschrieben: {e}");
+                if super::uebernahme::herkunft_schreiben(app, &cfg).is_err() {
+                    log::warn!("Sync: Herkunft nicht geschrieben");
                 }
                 account::remove(app);
                 self.refresh_from_config(app);
@@ -519,7 +519,7 @@ async fn cycle(app: &AppHandle, cfg: &SyncConfig) -> Result<Outcome, HubError> {
                 }
                 Err(HubError::Unauthorized) => return Err(HubError::Unauthorized),
                 Err(e) => {
-                    log::warn!("Sync: Datei von {} nicht hochgeladen: {e}", book.id);
+                    log::warn!("Sync: Datei nicht hochgeladen");
                     warning = Some(format!("Datei nicht hochgeladen: {e}"));
                     blocked.insert(book.id.clone());
                     // Geänderte Datei: Prüfsumme im nächsten Lauf neu.
@@ -580,7 +580,7 @@ async fn cycle(app: &AppHandle, cfg: &SyncConfig) -> Result<Outcome, HubError> {
             Err(HubError::Unauthorized) => return Err(HubError::Unauthorized),
             Err(e) => {
                 // Der Fehlertext kann einen Pfad enthalten: nur in die Statusanzeige.
-                log::warn!("Sync: Datei {} nicht hochgeladen", o.id);
+                log::warn!("Sync: Datei nicht hochgeladen");
                 warning = Some(format!("Datei nicht hochgeladen: {e}"));
                 blocked_files.insert(o.id.clone());
                 let text = e.to_string();
@@ -978,7 +978,7 @@ async fn cycle(app: &AppHandle, cfg: &SyncConfig) -> Result<Outcome, HubError> {
             Ok(sha) => sha,
             Err(HubError::Unauthorized) => return Err(HubError::Unauthorized),
             Err(e) => {
-                log::warn!("Sync: Datei für {} nicht geladen: {e}", w.book_id);
+                log::warn!("Sync: Datei nicht geladen");
                 warning = Some(format!("Datei nicht geladen: {e}"));
                 led.note_failure(&w.blob.blob, now_ms());
                 if e.to_string().contains("nicht erreichbar") {
@@ -1014,7 +1014,7 @@ async fn cycle(app: &AppHandle, cfg: &SyncConfig) -> Result<Outcome, HubError> {
                 }
             }
             Err(e) => {
-                log::warn!("Sync: Datei für {} nicht abgelegt: {e}", w.book_id);
+                log::warn!("Sync: Datei nicht abgelegt");
                 warning = Some(format!("Datei nicht abgelegt: {e}"));
                 led.note_failure(&w.blob.blob, now_ms());
                 continue;
@@ -1064,7 +1064,7 @@ async fn cycle(app: &AppHandle, cfg: &SyncConfig) -> Result<Outcome, HubError> {
             Ok(_) => {}
             Err(HubError::Unauthorized) => return Err(HubError::Unauthorized),
             Err(e) => {
-                log::warn!("Sync: Datei für {} nicht geladen: {e}", w.book_id);
+                log::warn!("Sync: Datei nicht geladen");
                 warning = Some(format!("Datei nicht geladen: {e}"));
                 led.note_failure(&w.blob.blob, now_ms());
                 if e.to_string().contains("nicht erreichbar") {
@@ -1081,7 +1081,7 @@ async fn cycle(app: &AppHandle, cfg: &SyncConfig) -> Result<Outcome, HubError> {
                 changed = true;
             }
             Err(e) => {
-                log::warn!("Sync: Datei für {} nicht abgelegt: {e}", w.book_id);
+                log::warn!("Sync: Datei nicht abgelegt");
                 warning = Some(format!("Datei nicht abgelegt: {e}"));
                 led.note_failure(&w.blob.blob, now_ms());
             }
@@ -1260,12 +1260,8 @@ fn settle(
         Ok(a) => a,
         // Ein unbrauchbares Objekt (fremde Kennung, kaputter Verweis) darf
         // den Abgleich nicht anhalten: als gesehen verbuchen, überspringen.
-        Err(books::ApplyError::Invalid(e)) => {
-            log::warn!(
-                "Sync: {}/{} übersprungen: {e}",
-                remote.collection,
-                remote.object_id
-            );
+        Err(books::ApplyError::Invalid(_)) => {
+            log::warn!("Sync: ungültiges Objekt übersprungen");
             books::Applied::default()
         }
         // Ablage gerade nicht beschreibbar: Revision NICHT verbuchen, der
@@ -1376,8 +1372,8 @@ fn apply_remote(
                 &cfg.device_name,
             )
         }
-        other => {
-            log::warn!("Sync: unbekannte Sammlung {other} übersprungen");
+        _ => {
+            log::warn!("Sync: unbekannte Sammlung übersprungen");
             Ok(changed(false))
         }
     }

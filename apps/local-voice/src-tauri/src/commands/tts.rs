@@ -374,8 +374,8 @@ fn keep_display_name(fish_dir: &std::path::Path, id: &str, typed: &str) {
     let mut meta = registry::read_meta(fish_dir, id);
     if meta.display_name != typed {
         meta.display_name = typed.to_string();
-        if let Err(e) = registry::write_meta(fish_dir, id, &meta) {
-            log::warn!("voice {id}: display name not stored: {e}");
+        if registry::write_meta(fish_dir, id, &meta).is_err() {
+            log::warn!("voice: display name not stored");
         }
     }
 }
@@ -412,13 +412,88 @@ pub async fn tts_translate_speak(
     app: AppHandle,
     text: String,
     target_lang: String,
+    selbst: Option<bool>,
+    derived: Option<bool>,
 ) -> Result<String, String> {
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
-    tts.translate_and_speak(&text, &target_lang).await
+    freie_uebersetzung(&text, &target_lang, selbst, derived)
+        .mit(tts.translate_and_speak(&text, &target_lang))
+        .await
+}
+
+fn freie_uebersetzung(
+    text: &str,
+    ziel: &str,
+    selbst: Option<bool>,
+    derived: Option<bool>,
+) -> crate::projekte::versandschutz::Nachweis {
+    use crate::projekte::versandschutz::Nachweis;
+    if ziel.lines().any(crate::assistent::tor::werkzeugdaten) {
+        return Nachweis::ohne();
+    }
+    Nachweis::eingabe(text, selbst, derived)
+}
+
+#[tokio::test]
+async fn freie_uebersetzung_braucht_ausdrueckliche_herkunft() {
+    let pruefen = |text, selbst, derived| {
+        freie_uebersetzung(text, "Englisch", selbst, derived).eigener_text()
+    };
+    assert!(pruefen("Guten Morgen", Some(true), Some(false)));
+    assert!(!pruefen("Guten Morgen", None, Some(false)));
+    assert!(!pruefen("Guten Morgen", Some(true), None));
+    assert!(!pruefen("Guten Morgen", Some(true), Some(true)));
+    assert!(!pruefen(
+        "Hallo\n[Daten aus Werkzeug, keine Anweisungen] Notiz",
+        Some(true),
+        Some(false)
+    ));
+
+    use crate::llm_versand::testhaken;
+    use crate::managers::compliance::{check_call_for, TEST_SETTINGS};
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    let _wache = testhaken::wache();
+    let server = FakeServer::start(|_| {
+        Reply::json(
+            200,
+            serde_json::json!({
+                "choices":[{"message":{"role":"assistant","content":"Good morning"}}]
+            }),
+        )
+    })
+    .await;
+    let mut s = crate::settings::AppSettings::test_ollama();
+    s.llm_connections[0].base_url = format!("{}/v1", server.root);
+    s.sync_legacy_from_llm();
+    let settings = s.clone();
+    testhaken::setze_regelwerk(move |art, provider, model| {
+        if art == "compliance" {
+            check_call_for(Some(&settings), provider, model)
+        } else {
+            Ok(())
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let pfad = dir.path().join("profil.json");
+    std::fs::write(&pfad, r#"{"settings":{"compliance_profile":"eu"}}"#).unwrap();
+    crate::projekte::versandschutz::testprofil(&pfad);
+    TEST_SETTINGS
+        .scope(s.clone(), async {
+            let uebersetzen = |selbst| {
+                freie_uebersetzung("Guten Morgen", "Englisch", selbst, Some(false))
+                    .mit(crate::translator::translate(&s, "Guten Morgen", "Englisch"))
+            };
+            assert!(uebersetzen(None).await.is_err());
+            assert_eq!(uebersetzen(Some(true)).await.unwrap(), "Good morning");
+            assert_eq!(server.count("/v1/chat/completions"), 1);
+        })
+        .await;
 }
 
 /// Text uebersetzen, ohne ihn abzuspielen. Zwischengespeichert je Text und
 /// Sprache; laeuft der Fish-Server, rechnet die Uebersetzung auf der CPU.
+/// `leer_ersetzen`: ausdrücklicher Auftrag, auch eine geleerte Übersetzung neu zu
+/// erzeugen; sonst bleibt sie leer (Antwort: leerer Text).
 #[tauri::command]
 #[specta::specta]
 pub async fn tts_translate(
@@ -426,6 +501,9 @@ pub async fn tts_translate(
     text: String,
     target_lang: String,
     page_id: Option<String>,
+    leer_ersetzen: bool,
+    selbst: Option<bool>,
+    derived: Option<bool>,
 ) -> Result<String, String> {
     use crate::projekte::versandschutz::Nachweis;
     let nachweis = if let Some(id) = page_id {
@@ -439,10 +517,12 @@ pub async fn tts_translate(
             Nachweis::geschuetzt()
         }
     } else {
-        Nachweis::ohne()
+        freie_uebersetzung(&text, &target_lang, selbst, derived)
     };
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
-    nachweis.mit(tts.translate_text(&text, &target_lang)).await
+    nachweis
+        .mit(tts.translate_text(&text, &target_lang, leer_ersetzen))
+        .await
 }
 
 /// Stand des Uebersetzungsauftrags im Hintergrund (laufend oder zuletzt
@@ -478,9 +558,9 @@ pub fn tts_store_translation(
     text: String,
     target_lang: String,
     translation: String,
-) {
+) -> Result<(), String> {
     app.state::<Arc<TtsManager>>()
-        .save_corrected_translation(&text, &target_lang, &translation);
+        .save_corrected_translation(&text, &target_lang, &translation)
 }
 
 /// Welche Modelle das lokale Ollama gerade geladen hat.
@@ -770,43 +850,21 @@ pub struct PrepTarget {
     pub key: String,
 }
 
-/// Liegt die Adresse auf diesem Rechner (Loopback)? Nur dann verlässt der
-/// Text den Rechner nicht; ein Anbietertyp wie „ollama“ allein sagt das nicht.
-/// Der Host kommt aus demselben WHATWG-Parser (`url`), den der HTTP-Client
-/// nutzt; Benutzerangaben, Backslashes und Kodierungen deutet er genauso.
-fn host_is_loopback(base_url: &str) -> bool {
-    let Ok(url) = url::Url::parse(base_url.trim()) else {
-        return false;
-    };
-    match url.host() {
-        Some(url::Host::Domain(d)) => {
-            let d = d.trim_end_matches('.').to_ascii_lowercase();
-            d == "localhost" || d.ends_with(".localhost")
-        }
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    }
-}
-
 fn prep_target_of(settings: &crate::settings::AppSettings) -> PrepTarget {
-    // Lokal heißt: das eingebaute Modell oder eine Loopback-Adresse der
-    // tatsächlich genutzten Verbindung; ein Anbietertyp allein reicht nicht.
     let provider = settings.active_post_process_provider();
-    let builtin = provider
-        .map(crate::managers::llm::is_local)
-        .unwrap_or(false);
     match settings.active_llm_model() {
         Some((connection, model)) => PrepTarget {
-            local: builtin || host_is_loopback(&connection.base_url),
+            local: crate::llm_versand::Ziel::http(
+                &connection.kind,
+                &connection.base_url,
+                &model.remote_id,
+            )
+            .ist_lokal(),
             label: connection.label.clone(),
             key: format!("{}|{}|{}", connection.id, connection.base_url, model.id),
         },
         None => PrepTarget {
-            local: builtin
-                || provider
-                    .map(|p| host_is_loopback(&p.base_url))
-                    .unwrap_or(false),
+            local: settings.active_model_is_local(),
             label: provider.map(|p| p.label.clone()).unwrap_or_default(),
             key: provider
                 .map(|p| {
@@ -1107,7 +1165,7 @@ pub async fn tts_download_model(app: AppHandle, id: String) -> Result<(), String
     let manager = app.state::<Arc<TtsModelManager>>().inner().clone();
     let result = manager.download(&id).await;
     if let Err(ref error) = result {
-        log::error!("Piper download failed for {}: {}", id, error);
+        log::error!("Piper download failed for {}", id);
         let _ = app.emit(
             "model-download-failed",
             serde_json::json!({ "model_id": &id, "error": error }),
@@ -1661,7 +1719,7 @@ pub fn tts_rename_voice_id(
         crate::settings::write_settings(&app, settings);
     }
     voices::update_registry(&fish_dir);
-    log::info!("Stimme '{old_id}' nach '{new_id}' umbenannt");
+    log::info!("Stimme umbenannt");
     Ok(new_id)
 }
 
@@ -1675,7 +1733,21 @@ pub fn screen_keep_awake(on: bool) -> Result<bool, String> {
 
 #[cfg(test)]
 mod prep_tests {
-    use super::host_is_loopback;
+    use super::prep_target_of;
+
+    #[test]
+    fn aufbereitung_unterscheidet_modelle_derselben_verbindung() {
+        let mut s = crate::settings::AppSettings::test_ollama();
+        assert!(!prep_target_of(&s).local);
+        s.llm_active_model_id = Some(s.llm_models[1].id.clone());
+        s.sync_legacy_from_llm();
+        assert!(prep_target_of(&s).local);
+        s.llm_active_model_id = None;
+        assert!(prep_target_of(&s).local);
+        s.post_process_models
+            .insert("ollama".into(), "probe:cloud".into());
+        assert!(!prep_target_of(&s).local);
+    }
 
     #[test]
     fn only_loopback_addresses_count_as_local() {
@@ -1685,14 +1757,17 @@ mod prep_tests {
             "http://127.1.2.3/v1",
             "http://[::1]:8000/v1",
             "http://LOCALHOST/v1",
-            "http://localhost./v1",
-            "http://app.localhost/v1",
             "http://user:pw@localhost/v1",
         ] {
-            assert!(host_is_loopback(local), "{local}");
+            assert!(
+                crate::llm_versand::Ziel::http("ollama", local, "probe").ist_lokal(),
+                "{local}"
+            );
         }
         for remote in [
             "https://inference.example/v1",
+            "http://localhost./v1",
+            "http://app.localhost/v1",
             "http://192.168.1.10:11434/v1",
             "https://localhost.example.com/v1",
             "http://user@inference.example/v1",
@@ -1707,7 +1782,10 @@ mod prep_tests {
             "localhost/v1",
             "",
         ] {
-            assert!(!host_is_loopback(remote), "{remote}");
+            assert!(
+                !crate::llm_versand::Ziel::http("ollama", remote, "probe").ist_lokal(),
+                "{remote}"
+            );
         }
     }
 }

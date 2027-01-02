@@ -113,6 +113,14 @@ pub fn get_log_dir_path(app: AppHandle) -> Result<String, String> {
     Ok(log_dir.to_string_lossy().to_string())
 }
 
+/// Warum dieser Lauf nicht (weiter) protokolliert: `ordner`, `gesperrt`, `gesamt`, `lauf` oder nichts.
+/// `aufraeumen`: Es läuft, aber frühere Protokolle blieben liegen.
+#[specta::specta]
+#[tauri::command]
+pub fn protokoll_stoerung() -> Option<String> {
+    crate::protokolldatei::stoerung().map(|s| s.kuerzel().to_string())
+}
+
 #[specta::specta]
 #[tauri::command]
 pub fn set_log_level(app: AppHandle, level: LogLevel) -> Result<(), String> {

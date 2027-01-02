@@ -752,8 +752,8 @@ fn audit_channel(
         outcome,
         detail: Some(detail),
     };
-    if let Err(e) = audit::record_at(conn, &entry, now_ms) {
-        log::warn!("workflows: Audit des Kanals nicht geschrieben: {e}");
+    if audit::record_at(conn, &entry, now_ms).is_err() {
+        log::warn!("workflows: Audit des Kanals nicht geschrieben");
     }
 }
 
@@ -808,7 +808,7 @@ pub fn on_tick(
             Ok(i) => i,
             Err(reason) => {
                 if state.note_problem(wf, &reason) {
-                    log::warn!("workflows: Kanal-Ausloeser „{}“: {reason}", a.row.name);
+                    log::warn!("workflows: Kanal-Ausloeser übersprungen");
                     report.skipped.push(format!("{}: {reason}", a.row.name));
                 }
                 continue;
@@ -835,11 +835,7 @@ pub fn on_tick(
             Ok(feed) => {
                 let recovered = state.record_ok(wf, &spec.channel_id, now_ms, spec.poll_ms);
                 if recovered {
-                    log::info!(
-                        "workflows: Kanal {} ist wieder erreichbar ({})",
-                        spec.channel_id,
-                        a.row.name
-                    );
+                    log::info!("workflows: Kanal ist wieder erreichbar");
                     report
                         .skipped
                         .push(format!("{}: Der Kanal ist wieder erreichbar.", a.row.name));
@@ -868,11 +864,7 @@ pub fn on_tick(
             Err(FeedError::LocalOnly) => break,
             Err(err) => {
                 let outage = state.record_failure(wf, &spec.channel_id, &err, now_ms, spec.poll_ms);
-                log::warn!(
-                    "workflows: Kanal {} nicht abgerufen ({}): {err}",
-                    spec.channel_id,
-                    a.row.name
-                );
+                log::warn!("workflows: Kanal nicht abgerufen");
                 if outage {
                     report.errors.push(format!(
                         "{}: Der Kanal ist seit {OUTAGE_AFTER} Abrufen nicht erreichbar: {err}",
@@ -969,7 +961,7 @@ fn process_feed(
                 e.run_id = Some(run_id);
                 if let Err(err) = ledger::put(conn, &e) {
                     // Der Lauf steht; beim naechsten Abruf ist es ein Duplikat der Engine.
-                    log::warn!("workflows: Ledger nicht geschrieben: {err}");
+                    log::warn!("workflows: Ledger nicht geschrieben");
                     report.errors.push(format!("{wf_name}: Ledger: {err}"));
                 }
             }
@@ -1004,8 +996,8 @@ fn process_feed(
     if enqueue_failed || ledger_failed {
         state.retry_soon(wf, channel, now_ms);
     }
-    if let Err(e) = ledger::prune_family(conn, "yt:", ledger::VIDEO_CAP) {
-        log::warn!("workflows: Ledger nicht bereinigt: {e}");
+    if ledger::prune_family(conn, "yt:", ledger::VIDEO_CAP).is_err() {
+        log::warn!("workflows: Ledger nicht bereinigt");
     }
 }
 

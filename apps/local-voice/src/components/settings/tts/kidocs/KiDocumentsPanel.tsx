@@ -16,6 +16,7 @@ import {
   docProgressKey,
   removeProgress,
 } from "@/lib/library/progress";
+import { ausstandVerwerfen } from "@/lib/ausstand";
 import { clearResumePoint } from "@/lib/reader/resumePoint";
 import { removeHeard } from "@/lib/kurzbuch/heard";
 import { ActionMenu } from "../../../ui/ActionMenu";
@@ -25,6 +26,7 @@ import { Input } from "../../../ui/Input";
 import type { KiDocumentsState } from "./useKiDocuments";
 import {
   categoryOf,
+  dokAusstand,
   exportKiDocument,
   kiErrorText,
   listenedFraction,
@@ -129,6 +131,7 @@ export function KiDocumentsPanel({
       toast.error(kiErrorText(result.error, t));
       return;
     }
+    void ausstandVerwerfen(dokAusstand(pageId, doc.id));
     // Mit dem Dokument gehen seine Weiterlese-Stelle und sein Fortschritt.
     clearResumePoint(`${pageId}:doc:${doc.id}`);
     removeProgress(docProgressKey(pageId, doc.id));

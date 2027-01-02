@@ -90,6 +90,8 @@ pub fn waehle(settings: &AppSettings) -> Result<Wahl, SprachFehler> {
                     verbindung.id == modell.connection_id
                         && verbindung.enabled
                         && verbindung.kind == crate::managers::llm::LOCAL_PROVIDER_ID
+                        && Ziel::http(&verbindung.kind, &verbindung.base_url, &modell.remote_id)
+                            .ist_lokal()
                 })
                 && settings.llm_model_usable(&modell.id)
         };
@@ -121,11 +123,7 @@ pub fn waehle(settings: &AppSettings) -> Result<Wahl, SprachFehler> {
         .filter(|modell| !modell.is_empty())
         .ok_or(fehler)?
         .clone();
-    let art = if crate::managers::llm::is_local(&provider) {
-        ZielArt::Lokal
-    } else {
-        Ziel::aus_provider(&provider, &modell).art()
-    };
+    let art = Ziel::aus_provider(&provider, &modell).art();
     if !explizit && art != ZielArt::Lokal {
         return Err(fehler);
     }
@@ -225,6 +223,27 @@ pub(crate) mod tests {
         assert!(!wahl.explizit());
         s.llm_models.retain(|m| m.connection_id != "local");
         assert_eq!(waehle(&s), Err(SprachFehler::KeinLokalesModell));
+    }
+
+    #[test]
+    fn cloudmodell_wird_nicht_automatisch_als_lokal_gewaehlt() {
+        let mut s = einstellungen(false, false);
+        modell_hinzufuegen(
+            &mut s,
+            "local",
+            "local",
+            "http://127.0.0.1:0/v1",
+            "probe:cloud",
+        );
+        assert!(waehle(&s).is_err());
+        modell_hinzufuegen(
+            &mut s,
+            "local",
+            "local",
+            "http://127.0.0.1:0/v1",
+            "probe:klein",
+        );
+        assert_eq!(waehle(&s).unwrap().modell(), "probe:klein");
     }
 
     #[test]

@@ -100,6 +100,29 @@ pub fn llm_remove_model(app: AppHandle, id: String) -> Result<(), String> {
     Ok(())
 }
 
+fn check_selection(s: &AppSettings, id: &str) -> Result<(), String> {
+    let (c, m) = s
+        .llm_models
+        .iter()
+        .filter(|m| m.enabled && m.id == id)
+        .find_map(|m| {
+            s.llm_connections
+                .iter()
+                .find(|c| c.enabled && c.id == m.connection_id)
+                .map(|c| (c, m))
+        })
+        .ok_or_else(|| format!("Modell nicht waehlbar: {id}"))?;
+    let a = crate::commands::compliance::assess_connection(s, c, &m.remote_id);
+    if a.verdict == crate::managers::compliance::Verdict::Blocked {
+        return Err(format!(
+            "{}: {}",
+            crate::managers::compliance::CODE_COMPLIANCE_BLOCKED,
+            a.reasons.join(", ")
+        ));
+    }
+    Ok(())
+}
+
 /// Das aktive Modell setzen. Nur ein freigegebenes Modell einer
 /// eingeschalteten Verbindung ist waehlbar -- alles andere waere ein Verweis
 /// ins Leere, und die Funktionen liefen gegen die Wand.
@@ -108,33 +131,7 @@ pub fn llm_remove_model(app: AppHandle, id: String) -> Result<(), String> {
 pub fn llm_set_active_model(app: AppHandle, id: Option<String>) -> Result<(), String> {
     let mut s = settings::get_settings(&app);
     if let Some(ref wanted) = id {
-        let selectable = s.llm_models.iter().any(|m| {
-            m.id == *wanted
-                && m.enabled
-                && s.llm_connections
-                    .iter()
-                    .any(|c| c.id == m.connection_id && c.enabled)
-        });
-        if !selectable {
-            return Err(format!("Modell nicht waehlbar: {wanted}"));
-        }
-        // Regelwerk: ein gesperrtes Modell ist nicht waehlbar -- sonst liefe
-        // jede Funktion gegen die Sperre in `llm_client`.
-        if let Some(c) = s
-            .llm_models
-            .iter()
-            .find(|m| m.id == *wanted)
-            .and_then(|m| s.llm_connections.iter().find(|c| c.id == m.connection_id))
-        {
-            let a = crate::commands::compliance::assess_connection(&s, c);
-            if a.verdict == crate::managers::compliance::Verdict::Blocked {
-                return Err(format!(
-                    "{}: {}",
-                    crate::managers::compliance::CODE_COMPLIANCE_BLOCKED,
-                    a.reasons.join(", ")
-                ));
-            }
-        }
+        check_selection(&s, wanted)?;
     }
     s.llm_active_model_id = id;
     s.sync_legacy_from_llm();
@@ -269,8 +266,10 @@ pub async fn llm_check_new_models(app: AppHandle) -> Result<ModelCheck, String> 
             .cloned()
             .collect();
         for c in connections {
-            if crate::commands::compliance::assess_connection(&work, &c).verdict
-                == crate::managers::compliance::Verdict::Blocked
+            // Die Angebotsabfrage hat noch kein Modell und versendet keinen Nutztext.
+            if !crate::llm_versand::Ziel::http(&c.kind, &c.base_url, "").ist_lokal()
+                && crate::commands::compliance::assess_connection(&work, &c, "").verdict
+                    == crate::managers::compliance::Verdict::Blocked
             {
                 continue;
             }
@@ -281,7 +280,7 @@ pub async fn llm_check_new_models(app: AppHandle) -> Result<ModelCheck, String> 
                 continue;
             }
             let Ok(offered) = offered_models(&work, &c).await else {
-                log::debug!("Modellpruefung: {} nicht erreichbar", c.label);
+                log::debug!("Modellpruefung: Verbindung nicht erreichbar");
                 continue;
             };
             // Erste Runde: das Angebot des Anbieters. Sie setzt auch die
@@ -342,7 +341,7 @@ pub async fn llm_check_new_models(app: AppHandle) -> Result<ModelCheck, String> 
         for u in std::mem::take(&mut pending) {
             match updates::apply(&mut s, &u, now) {
                 Ok(_) => applied.push(u),
-                Err(e) => log::warn!("Modell {} nicht uebernommen: {e}", u.remote_id),
+                Err(e) => log::warn!("Modell nicht uebernommen: {e}"),
             }
         }
     } else if mode == updates::MODE_OFF {
@@ -378,7 +377,7 @@ pub fn llm_answer_model_updates(
             for u in updates::pending_updates(&s) {
                 match updates::apply(&mut s, &u, now) {
                     Ok(_) => applied.push(u),
-                    Err(e) => log::warn!("Modell {} nicht uebernommen: {e}", u.remote_id),
+                    Err(e) => log::warn!("Modell nicht uebernommen: {e}"),
                 }
             }
         }
@@ -690,24 +689,7 @@ pub fn llm_set_function_model(
             s.function_models.remove(&function);
         }
         Some(id) => {
-            if !s.llm_model_selectable(&id) {
-                return Err(format!("Modell nicht waehlbar: {id}"));
-            }
-            if let Some(c) = s
-                .llm_models
-                .iter()
-                .find(|m| m.id == id)
-                .and_then(|m| s.llm_connections.iter().find(|c| c.id == m.connection_id))
-            {
-                let a = crate::commands::compliance::assess_connection(&s, c);
-                if a.verdict == crate::managers::compliance::Verdict::Blocked {
-                    return Err(format!(
-                        "{}: {}",
-                        crate::managers::compliance::CODE_COMPLIANCE_BLOCKED,
-                        a.reasons.join(", ")
-                    ));
-                }
-            }
+            check_selection(&s, &id)?;
             s.function_models.insert(
                 function,
                 settings::FunctionModel {
@@ -1119,6 +1101,18 @@ mod tests {
         )
         .await;
         assert_eq!(ergebnis.err().as_deref(), Some("nur_lokal"));
+    }
+
+    #[test]
+    fn modellwahl_prueft_die_remote_id() {
+        let mut s = AppSettings::test_ollama();
+        s.compliance_profile = crate::managers::compliance::ComplianceProfile::LocalOnly;
+        assert!(check_selection(&s, &s.llm_models[0].id)
+            .unwrap_err()
+            .contains("cloud_not_allowed"));
+        assert!(check_selection(&s, &s.llm_models[1].id).is_ok());
+        s.compliance_profile = crate::managers::compliance::ComplianceProfile::Eu;
+        assert!(check_selection(&s, &s.llm_models[0].id).is_ok());
     }
 
     /// Ein zweiter Aufrufer bekommt keinen Guard und laesst die Sperre stehen.
