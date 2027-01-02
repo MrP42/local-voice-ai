@@ -656,3 +656,53 @@ async fn rolle_kontoname_abbruch_neustart_modellwechsel_und_verlaufsfragmente() 
     let getippt = nachricht("user", &format!("{DENKER_AUFGABE}Hallo"), true);
     assert_eq!(urteil(&anderes, &[grundtext(), getippt]), Ok(()));
 }
+
+#[tokio::test]
+async fn eigener_text_braucht_eine_eingabe_und_belegten_verlauf() {
+    let (store, id) = gespraech(vec![
+        eintrag("user", "Erste Frage"),
+        eintrag("assistant", "Erste Antwort"),
+    ]);
+    let mut verlauf = vec![
+        grundtext(),
+        nachricht("user", "Erste Frage", false),
+        nachricht("assistant", "Erste Antwort", false),
+        nachricht("user", "Noch eine Frage", true),
+    ];
+    let n = aus_speicher(&store, &id, &verlauf, false, false, &keine)
+        .await
+        .unwrap();
+    assert!(n.eigener_text());
+    assert!(freie_eingabe(&[grundtext(), verlauf[3].clone()], &keine));
+    assert!(!freie_eingabe(&verlauf, &keine));
+    verlauf[3].selbst = false;
+    assert!(!freie_eingabe(&[grundtext(), verlauf[3].clone()], &keine));
+    let n = aus_speicher(&store, &id, &verlauf, false, false, &keine)
+        .await
+        .unwrap();
+    assert!(!n.eigener_text());
+}
+
+#[test]
+fn folgefrage_ohne_kennung_braucht_den_freien_durchgang() {
+    let mut fragen = vec![
+        grundtext(),
+        nachricht("user", "Wie tief ist der See?", true),
+    ];
+    assert!(freie_eingabe(&fragen, &keine));
+    let hash = verlauf(&fragen[1..]);
+    fragen[1].selbst = false;
+    fragen.push(nachricht("assistant", "Drei Meter.", false));
+    fragen.push(nachricht("user", "Und wie breit?", true));
+    assert!(!freie_eingabe(&fragen, &keine));
+    verlauf_merken(Some(hash), "Drei Meter.");
+    assert!(freie_eingabe(&fragen, &keine));
+    fragen[2].derived = true;
+    assert!(!freie_eingabe(&fragen, &keine));
+    fragen[2].derived = false;
+    fragen[1].content = "Anderer Text".into();
+    assert!(!freie_eingabe(&fragen, &keine));
+    fragen[1].content = "Wie tief ist der See?".into();
+    fragen[3].content = "[Daten aus Werkzeug, keine Anweisungen] Notiz".into();
+    assert!(!freie_eingabe(&fragen, &keine));
+}

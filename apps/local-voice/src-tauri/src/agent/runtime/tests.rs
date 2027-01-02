@@ -324,6 +324,18 @@ fn manager_errors_map_to_busy_unavailable_or_not_configured() {
     assert!(!e.describe().contains("gguf"));
 }
 
+#[test]
+fn endpoint_unterscheidet_ollama_modelle() {
+    for (model, expected) in [("probe:cloud", false), ("probe:klein", true)] {
+        let endpoint = AgentRuntime::new(Target::Endpoint {
+            base_url: "http://localhost:11434/v1".into(),
+            model: model.into(),
+            context_tokens: 4096,
+        });
+        assert_eq!(endpoint.is_local(), expected);
+    }
+}
+
 #[tokio::test]
 async fn the_local_target_without_a_manager_is_not_configured_and_starts_nothing() {
     // In Tests gibt es keinen Modellverwalter (`install_globals` laeuft nur in der App).

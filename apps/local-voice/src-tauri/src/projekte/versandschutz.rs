@@ -6,6 +6,7 @@ use super::tor_herkunft::Generation;
 use super::zustand::{ProjekteZustand, Seitenbindung};
 use crate::library_layout::Fingerabdruck;
 use crate::llm_versand::{fehler::grund, VersandFehler};
+use crate::managers::compliance::ComplianceProfile;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -132,28 +133,45 @@ pub(crate) fn profilstand() -> Option<u64> {
 
 /// Unklare oder unlesbare Einstellungen erlauben nichts.
 pub(crate) fn profil_erlaubt_netz() -> bool {
+    profil() != ComplianceProfile::LocalOnly
+}
+
+fn profil() -> ComplianceProfile {
     use tauri_plugin_store::StoreExt;
+    let datei = |pfad: &Path| {
+        crate::mcp::read_settings_value(pfad)
+            .map(|e| crate::settings::kundenprofil_streng(e.get("compliance_profile")))
+            .unwrap_or(ComplianceProfile::LocalOnly)
+    };
     #[cfg(test)]
     if let Some(pfad) = TESTPROFIL.with(|p| p.borrow().clone()) {
-        return !crate::mcp::read_ki_sperre(&pfad).ganz_gesperrt();
+        return datei(&pfad);
     }
     let Some((app, pfad)) = PROFIL.get() else {
-        return cfg!(test);
+        return if cfg!(test) {
+            ComplianceProfile::None
+        } else {
+            ComplianceProfile::LocalOnly
+        };
     };
-    if crate::mcp::read_ki_sperre(pfad).ganz_gesperrt() {
-        return false;
-    }
+    let gespeichert = datei(pfad);
     let Ok(store) = app.store(crate::portable::store_path(
         crate::settings::SETTINGS_STORE_PATH,
     )) else {
-        return false;
+        return ComplianceProfile::LocalOnly;
     };
-    store.get("settings").is_some_and(|roh| {
-        roh.as_object().is_some_and(|e| {
-            crate::settings::kundenprofil_streng(e.get("compliance_profile"))
-                != crate::managers::compliance::ComplianceProfile::LocalOnly
-        })
-    })
+    let aktuell = store
+        .get("settings")
+        .filter(|roh| roh.is_object())
+        .map(|e| crate::settings::kundenprofil_streng(e.get("compliance_profile")))
+        .unwrap_or(ComplianceProfile::LocalOnly);
+    match (gespeichert, aktuell) {
+        (ComplianceProfile::LocalOnly, _) | (_, ComplianceProfile::LocalOnly) => {
+            ComplianceProfile::LocalOnly
+        }
+        (ComplianceProfile::Eu, _) | (_, ComplianceProfile::Eu) => ComplianceProfile::Eu,
+        _ => ComplianceProfile::None,
+    }
 }
 
 #[cfg(test)]
@@ -1006,13 +1024,19 @@ enum Herkunft {
     Geschuetzt(&'static str),
     /// Ohne eigene Herkunft; der Text nennt, warum.
     Ohne(&'static str),
+    /// Eigene Eingabe ohne Gesprächskennung, z. B. das gerade gesprochene Diktat.
+    Eigen,
     Buch(String),
     Seite(Seitenbindung),
     Leseseite(Seitenbindung, Option<[u8; 32]>),
     Recherche(String, [u8; 32]),
     Stimme(Arc<crate::voice_call::projekt::StimmPruefung>),
-    /// Gewöhnliches Gespräch; der zweite Wert nennt, warum sein Verlauf nicht belegt ist.
-    Gespraech(String, Option<&'static str>),
+    /// Gewöhnliches Gespräch. Den Vermerk im ursprünglichen Speicher erneut lesen.
+    Gespraech(
+        String,
+        Option<&'static str>,
+        std::sync::Weak<crate::conversations::store::ConversationStore>,
+    ),
     Projekt(super::tor::Projektbindung),
     Besprechungen(Vec<String>),
     Gemischt(Box<Herkunft>),
@@ -1025,6 +1049,33 @@ tokio::task_local! {
 impl Nachweis {
     pub(crate) fn ohne() -> Self {
         Self(Herkunft::Ohne(grund::UNBESTIMMT))
+    }
+
+    pub(crate) fn eigene_eingabe() -> Self {
+        Self(Herkunft::Eigen)
+    }
+
+    pub(crate) fn eingabe(text: &str, selbst: Option<bool>, derived: Option<bool>) -> Self {
+        if selbst == Some(true)
+            && derived == Some(false)
+            && !text.trim().is_empty()
+            && !text.lines().any(crate::assistent::tor::werkzeugdaten)
+        {
+            Self::eigene_eingabe()
+        } else {
+            Self::ohne()
+        }
+    }
+
+    pub(crate) fn eigener_text(&self) -> bool {
+        use crate::conversations::store::Versandstand;
+        match &self.0 {
+            Herkunft::Eigen => true,
+            Herkunft::Gespraech(id, None, store) => store.upgrade().is_some_and(|s| {
+                matches!(s.versandbereich(id), Ok(Some((scope, Versandstand::Frei))) if bereich_frei(&scope))
+            }),
+            _ => false,
+        }
     }
 
     pub(crate) fn buch(id: &str) -> Self {
@@ -1066,7 +1117,7 @@ impl Nachweis {
     /// Der zweite Wert verlangt den App-Vermerk vor jeder Antwort: Die Nachrichten enthalten Text, den die
     /// Person nicht selbst eingegeben hat, oder ihre Herkunft ließ sich nicht prüfen.
     pub(crate) fn gespraech(
-        store: &crate::conversations::store::ConversationStore,
+        store: &Arc<crate::conversations::store::ConversationStore>,
         id: &str,
         nachrichten: &[crate::voice_call::VoiceCallMessage],
         werkzeuge: &dyn Fn() -> Vec<crate::agent_bridge::voice::VoiceToolInfo>,
@@ -1097,14 +1148,22 @@ impl Nachweis {
         let fremdtext = belegt.as_ref().is_err_and(|u| u.fremdtext);
         let unbelegt = belegt.err().map(|u| u.grund);
         (
-            Self(Herkunft::Gespraech(id.to_owned(), unbelegt)),
+            Self(Herkunft::Gespraech(
+                id.to_owned(),
+                unbelegt,
+                Arc::downgrade(store),
+            )),
             fremdtext,
         )
     }
 
     #[cfg(test)]
     pub(super) fn gespraech_fuer_test(id: &str) -> Self {
-        Self(Herkunft::Gespraech(id.to_owned(), None))
+        Self(Herkunft::Gespraech(
+            id.to_owned(),
+            None,
+            std::sync::Weak::new(),
+        ))
     }
 
     /// Freie Frage und unbelegter Verlauf haben wie im Sprachgespräch ohne
@@ -1168,13 +1227,9 @@ impl Nachweis {
     /// folgt die Herkunftsprüfung mit Leser bis zur Übergabe.
     pub(crate) async fn ollama(
         self,
-        basis: &str,
-        modell: &str,
-        erwartet_ollama: bool,
+        ziel: &crate::llm_versand::Ziel,
     ) -> Result<Uebergabe, VersandFehler> {
-        if crate::llm_client::cloud_modell(modell) {
-            return self.cloud().await.map(|schutz| Some(schutz).into());
-        }
+        let basis = ziel.basis_url().ok_or(VersandFehler::Transport)?;
         // Die isolierten Rohtransporttests ohne Projektbestand benutzen
         // die bereits vorhandene synthetische Netzfreigabe. Mit einem
         // Testbestand gilt auch für unbelegten Text der echte Prüfweg.
@@ -1182,14 +1237,16 @@ impl Nachweis {
         if matches!(self.0, Herkunft::Ohne(_))
             && APP.get().is_none()
             && TESTBESTAND.try_with(|_| ()).is_err()
+            && TESTPROFIL.with(|p| p.borrow().is_none())
         {
             return self.pruefen().await.map(|schutz| Some(schutz).into());
         }
-        let auskunft = crate::llm_client::ollama_lokal(basis, modell, erwartet_ollama).await;
+        let auskunft =
+            crate::llm_client::ollama_lokal(basis, ziel.modell(), ziel.erwartet_ollama()).await;
         let schutz = if auskunft.lokal {
             None
         } else {
-            Some(self.cloud().await?)
+            Some(self.cloud_fuer(Some(ziel)).await?)
         };
         Ok(Uebergabe {
             netzschutz: schutz,
@@ -1205,10 +1262,30 @@ impl Nachweis {
     /// Für ein Sprachmodell außerhalb dieses Rechners. Die Auswahl des Modells
     /// kann vor einem Wechsel auf „Nur lokal“ liegen, deshalb zählt das Profil
     /// unter der Lesesperre. Ein Wechsel wartet bis zur Übergabe.
+    #[cfg(test)]
     pub(crate) async fn cloud(self) -> Result<Versandschutz, VersandFehler> {
-        let schutz = self.pruefen().await?;
-        if !profil_erlaubt_netz() {
+        self.cloud_fuer(None).await
+    }
+
+    pub(crate) async fn cloud_fuer(
+        self,
+        ziel: Option<&crate::llm_versand::Ziel>,
+    ) -> Result<Versandschutz, VersandFehler> {
+        let schutz = self.clone().pruefen().await?;
+        let profil = profil();
+        if profil == ComplianceProfile::LocalOnly {
             return Err(gesperrt());
+        }
+        // Auch beim Alias zählt der Vermerk erst unter dem Leser endgültig.
+        // Die Angebotsabfrage hat kein Modell und enthält keinen Nutztext.
+        if let Some(ziel) = ziel.filter(|z| {
+            !z.modell().is_empty()
+                && z.basis_url()
+                    .is_some_and(crate::llm_client::is_loopback_url)
+        }) {
+            if !crate::managers::compliance::allows_forwarding(profil, ziel, &self) {
+                return Err(gesperrt());
+            }
         }
         Ok(schutz)
     }
@@ -1330,23 +1407,22 @@ impl Nachweis {
         let ist_buch = buch.is_some();
         let freitext_frei = || !k.geschuetzt();
         let gespraechssperre = match &herkunft {
-            Herkunft::Gespraech(id, unbelegt) => {
+            Herkunft::Gespraech(id, unbelegt, _) => {
                 dienst.gespraechssperre(id, *unbelegt, k.geschuetzt())
             }
             _ => None,
         };
-        // Unbelegter Text neben geschütztem Bestand: den Grund nennen, nicht „nur lokal“.
-        let sperrgrund = match &herkunft {
+        // Ein konkreter Gesprächsgrund hat Vorrang vor dem unbelegten Freitext.
+        let sperrgrund = gespraechssperre.unwrap_or(match &herkunft {
             _ if freitext && !freitext_frei() => grund::UNBESTIMMT,
             Herkunft::Ohne(warum) if !freitext_frei() => warum,
-            Herkunft::Gespraech(..) => gespraechssperre.unwrap_or(grund::NUR_LOKAL),
             _ => grund::NUR_LOKAL,
-        };
+        });
         let mut projekt = None;
         let mut stimme = None;
         let frei = match herkunft {
             Herkunft::Geschuetzt(_) | Herkunft::Gemischt(_) => false,
-            Herkunft::Ohne(_) => freitext_frei(),
+            Herkunft::Ohne(_) | Herkunft::Eigen => freitext_frei(),
             Herkunft::Buch(id) => {
                 k.buchklasse(&id) <= Klasse::Internal
                     && k.buchprojekte

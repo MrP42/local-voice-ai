@@ -65,6 +65,11 @@ pub struct Assessment {
 }
 
 impl Assessment {
+    /// Automatisch ergänzte Inhalte brauchen eine reguläre Freigabe.
+    pub fn allows_context(&self) -> bool {
+        self.verdict != Verdict::Blocked && !self.reasons.iter().any(|r| r == "facts_unknown")
+    }
+
     fn local() -> Self {
         Self {
             verdict: Verdict::Allowed,
@@ -77,25 +82,30 @@ impl Assessment {
     }
 }
 
-/// Laeuft der Anbieter auf diesem Rechner? Dieselbe Regel wie im
-/// Verbrauchsbuch (eingebauter Server oder Loopback-Adresse).
-pub fn is_local(provider: &PostProcessProvider) -> bool {
-    crate::managers::usage::provider_is_local(provider)
-}
-
-/// Bewertet einen Anbieter (Vorlage + Adresse) unter `profile`. `today` als
+/// Bewertet ein Modell (Vorlage + Adresse + Modellkennung) unter `profile`. `today` als
 /// `YYYY-MM-DD` fuer das Alter der Angaben (Tests geben es vor).
 /// `training_opt_out`: der Nutzer hat bestaetigt, dass das Training im Konto
 /// abgeschaltet ist (zaehlt nur, wo der Anbieter das anbietet).
 pub fn assess(
     profile: ComplianceProfile,
     provider: &PostProcessProvider,
+    model: &str,
     training_opt_out: bool,
     today: &str,
 ) -> Assessment {
-    if is_local(provider) {
+    if crate::llm_versand::ziel::modell_lokal(provider, model) {
         return Assessment::local();
     }
+    assess_cloud(profile, provider, model, training_opt_out, today)
+}
+
+fn assess_cloud(
+    profile: ComplianceProfile,
+    provider: &PostProcessProvider,
+    model: &str,
+    training_opt_out: bool,
+    today: &str,
+) -> Assessment {
     let facts = facts_for(&provider.id, &provider.base_url);
     let countries = facts
         .map(|f| f.countries.iter().map(|c| c.to_string()).collect())
@@ -108,6 +118,21 @@ pub fn assess(
         ComplianceProfile::None => (Verdict::Allowed, vec!["no_restriction".to_string()]),
         ComplianceProfile::LocalOnly => (Verdict::Blocked, vec!["cloud_not_allowed".to_string()]),
         ComplianceProfile::Eu => match facts {
+            // Nur ein erkennbares Cloudmodell hinter einem lokalen Ollama-Dienst.
+            // Die Freigabe für eigene Eingaben wird erst beim Aufruf geprüft.
+            None if crate::llm_client::is_ollama(provider)
+                && crate::llm_versand::Ziel::aus_provider(provider, "").ist_lokal()
+                && !model.trim().is_empty() =>
+            {
+                (
+                    Verdict::Conditional,
+                    vec![
+                        "cloud_processing".into(),
+                        "facts_unknown".into(),
+                        "own_input_only".into(),
+                    ],
+                )
+            }
             None => (Verdict::Blocked, vec!["facts_unknown".to_string()]),
             Some(f) => eu_verdict(f, training_opt_out, today),
         },
@@ -185,17 +210,21 @@ pub fn today() -> String {
 /// Vor jedem Aufruf (`llm_client`): unter dem eingestellten Profil gesperrte
 /// Anbieter werden abgewiesen, bevor etwas das Geraet verlaesst. Ohne
 /// Einstellungen (Tests, frueher Start) gilt das Standardprofil.
-pub fn check_call(provider: &PostProcessProvider) -> Result<(), String> {
+pub fn check_call(provider: &PostProcessProvider, model: &str) -> Result<(), String> {
     let settings = crate::managers::usage::settings_snapshot();
-    let profile = settings
-        .as_ref()
-        .map(|s| s.compliance_profile)
-        .unwrap_or_default();
-    let opt_out = settings
-        .as_ref()
-        .is_some_and(|s| training_opt_out_for(s, provider));
-    let a = assess(profile, provider, opt_out, &today());
-    if a.verdict == Verdict::Blocked {
+    check_call_for(settings.as_ref(), provider, model)
+}
+
+pub(crate) fn check_call_for(
+    settings: Option<&crate::settings::AppSettings>,
+    provider: &PostProcessProvider,
+    model: &str,
+) -> Result<(), String> {
+    let profile = settings.map(|s| s.compliance_profile).unwrap_or_default();
+    let opt_out = settings.is_some_and(|s| training_opt_out_for(s, provider));
+    let a = assess(profile, provider, model, opt_out, &today());
+    let nachweis = crate::projekte::versandschutz::Nachweis::auftrag();
+    if !allows_call(&a, settings, provider, model, &nachweis) {
         record_block(&provider.label);
         return Err(format!(
             "{CODE_COMPLIANCE_BLOCKED}: {} ({})",
@@ -204,6 +233,93 @@ pub fn check_call(provider: &PostProcessProvider) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+fn allows_call(
+    a: &Assessment,
+    settings: Option<&crate::settings::AppSettings>,
+    provider: &PostProcessProvider,
+    model: &str,
+    nachweis: &crate::projekte::versandschutz::Nachweis,
+) -> bool {
+    a.allows_context()
+        || (a.reasons.iter().any(|r| r == "own_input_only")
+            && nachweis.eigener_text()
+            && settings.is_some_and(|s| chosen_for_input(s, provider, model)))
+}
+
+/// Die Modellauskunft hat die lokale Einstufung widerlegt. Die Modellkennung
+/// bleibt für die Auswahlprüfung unverändert, auch bei einem Alias.
+pub(crate) fn allows_forwarding(
+    profile: ComplianceProfile,
+    ziel: &crate::llm_versand::Ziel,
+    nachweis: &crate::projekte::versandschutz::Nachweis,
+) -> bool {
+    if profile == ComplianceProfile::None {
+        return true;
+    }
+    let settings = crate::managers::usage::settings_snapshot();
+    #[cfg(test)]
+    let settings = TEST_SETTINGS.try_with(Clone::clone).ok().or(settings);
+    let Some(s) = settings.as_ref() else {
+        return false;
+    };
+    let Some(c) = s.llm_connections.iter().find(|c| {
+        c.kind == ziel.anbieter_id()
+            && ziel.basis_url().is_some_and(|url| {
+                c.base_url.trim_end_matches('/') == url.trim_end_matches('/')
+                    || crate::llm_client::ollama_native_url(&c.base_url).as_deref() == Some(url)
+            })
+    }) else {
+        return false;
+    };
+    let provider = crate::commands::compliance::provider_for_connection(c);
+    let model = ziel.modell();
+    let a = assess_cloud(
+        profile,
+        &provider,
+        model,
+        training_opt_out_for(s, &provider),
+        &today(),
+    );
+    allows_call(&a, Some(s), &provider, model, nachweis)
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_SETTINGS: crate::settings::AppSettings;
+}
+
+/// Der Gesprächsdurchgang kann ausdrücklich ein anderes Modell als den Standard wählen.
+fn chosen_for_input(
+    s: &crate::settings::AppSettings,
+    provider: &PostProcessProvider,
+    model: &str,
+) -> bool {
+    let explicit = crate::managers::usage::explicit_model_id();
+    s.llm_models.iter().any(|m| {
+        m.enabled
+            && m.remote_id == model
+            && explicit.as_ref().map_or_else(
+                || {
+                    s.llm_active_model_id.as_ref() == Some(&m.id)
+                        || [
+                            crate::settings::FN_VOICE_SPEAKER,
+                            crate::settings::FN_DICTATION_REFINE,
+                            crate::settings::FN_READ_ALOUD,
+                        ]
+                        .iter()
+                        .any(|f| s.function_model(f).is_some_and(|w| w.model_id == m.id))
+                },
+                |id| id == &m.id,
+            )
+            && s.llm_connections.iter().any(|c| {
+                c.enabled
+                    && c.id == m.connection_id
+                    && c.kind == provider.id
+                    && c.base_url.trim_end_matches('/') == provider.base_url.trim_end_matches('/')
+            })
+    })
 }
 
 /// Hat der Nutzer an einer passenden Verbindung (gleiche Vorlage und
@@ -295,7 +411,7 @@ pub struct ShieldInputs {
 /// Fasst alles zu einer Ampel zusammen; das Schlimmste bestimmt die Farbe.
 pub fn shield(
     profile: ComplianceProfile,
-    active: Option<(&str, &PostProcessProvider, bool)>,
+    active: Option<(&str, &PostProcessProvider, &str, bool)>,
     inputs: &ShieldInputs,
     today: &str,
 ) -> ShieldStatus {
@@ -304,9 +420,9 @@ pub fn shield(
         level: ShieldLevel::Green,
         detail: None,
     }];
-    let assessment = active.map(|(_, p, opt_out)| assess(profile, p, opt_out, today));
+    let assessment = active.map(|(_, p, model, opt_out)| assess(profile, p, model, opt_out, today));
     match (&assessment, active) {
-        (Some(a), Some((label, _, _))) => checks.push(ShieldCheck {
+        (Some(a), Some((label, _, _, _))) => checks.push(ShieldCheck {
             id: match (a.cloud, a.verdict) {
                 (false, _) => "model_local",
                 (true, Verdict::Allowed) => "model_cloud_ok",
@@ -369,7 +485,7 @@ pub fn shield(
     ShieldStatus {
         level,
         profile,
-        active_model: active.map(|(l, _, _)| l.to_string()),
+        active_model: active.map(|(l, _, _, _)| l.to_string()),
         active: assessment,
         checks,
     }

@@ -40,10 +40,6 @@ fn darf_lokal_uebersetzen(is_local: bool) -> Result<(), UebersetzungsFehler> {
     }
 }
 
-fn ist_streng_lokal(url_oder_none: Option<&str>, ist_eingebaut: bool) -> bool {
-    ist_eingebaut || url_oder_none.is_some_and(crate::llm_client::is_loopback_url)
-}
-
 fn uebersetzer_kennung(anbieter: &str, modell: &str, base_url: &str) -> String {
     format!("{anbieter}|{modell}|{base_url}")
 }
@@ -61,17 +57,7 @@ pub struct LokalerUebersetzer {
 
 impl Uebersetzer for LokalerUebersetzer {
     fn uebersetzen(&mut self, satz: &str) -> Result<String, UebersetzungsFehler> {
-        // Streng: massgeblich ist die aufgeloeste Adresse, nicht die Anbieter-ID (ein Anbieter
-        // "ollama" kann auf einen entfernten Server zeigen).
-        let lokal = self
-            .settings
-            .active_post_process_provider()
-            .is_some_and(|anbieter| {
-                ist_streng_lokal(
-                    Some(anbieter.base_url.as_str()),
-                    crate::managers::llm::is_local(anbieter),
-                )
-            });
+        let lokal = self.settings.active_model_is_local();
         darf_lokal_uebersetzen(lokal)?;
         uebersetzung_kuerzen(self.handle.block_on(crate::translator::translate_on(
             &self.settings,
@@ -730,30 +716,29 @@ mod tests {
 
     #[test]
     fn nur_loopback_oder_eingebautes_modell_darf_uebersetzen() {
+        let mut s = AppSettings::test_ollama();
+        assert!(darf_lokal_uebersetzen(s.active_model_is_local()).is_err());
+        s.llm_active_model_id = Some(s.llm_models[1].id.clone());
+        s.sync_legacy_from_llm();
         for url in [
             "http://127.0.0.1:11434/v1",
             "http://localhost:11434/v1",
             "http://[::1]:11434/v1",
         ] {
-            assert!(ist_streng_lokal(Some(url), false));
+            s.post_process_provider_mut("ollama").unwrap().base_url = url.into();
+            assert!(s.active_model_is_local());
         }
         for url in [
             "http://entfernter-server:11434/v1",
             "https://api.example.com",
             "http://127.0.0.1.evil.example/",
         ] {
-            // Gegenprobe: Eine Anbieter-ID wie ollama oder vllm darf die URL nicht freigeben.
-            assert!(!ist_streng_lokal(Some(url), false));
+            s.post_process_provider_mut("ollama").unwrap().base_url = url.into();
+            assert!(!s.active_model_is_local());
         }
-        assert!(!ist_streng_lokal(None, false));
-        assert!(ist_streng_lokal(None, true));
-        assert!(ist_streng_lokal(Some("https://api.example.com"), true));
         let mut aufgerufen = false;
-        let ergebnis = darf_lokal_uebersetzen(ist_streng_lokal(
-            Some("http://entfernter-server:11434/v1"),
-            false,
-        ))
-        .map(|()| aufgerufen = true);
+        let ergebnis =
+            darf_lokal_uebersetzen(s.active_model_is_local()).map(|()| aufgerufen = true);
         // Gegenprobe: Ohne lokale Freigabe würde der nachgelagerte Aufruf stattfinden.
         assert_eq!(
             ergebnis,

@@ -262,7 +262,7 @@ pub fn resolve_provider_coded(settings: &AppSettings) -> Result<ResolvedProvider
         return Err(ProviderError {
             code: CODE_NO_MODEL,
             message: format!(
-                "Für '{}' ist kein Modell eingetragen (Einstellungen → Nachbearbeitung → Modell). Ganz lokal geht es mit dem Anbieter 'Ollama (lokal)' oder 'vLLM (lokal)'. Bleibt die Modellliste leer, prüfe die Netzverbindung und den Proxy (Einstellungen → Proxy).",
+                "Für '{}' ist kein Modell eingetragen (Einstellungen → Nachbearbeitung → Modell). Wähle bei Ollama oder vLLM ein lokal ausgeführtes Modell, wenn der Text auf diesem Rechner bleiben soll. Bleibt die Modellliste leer, prüfe die Netzverbindung und den Proxy (Einstellungen → Proxy).",
                 provider.label
             ),
         });
@@ -846,6 +846,24 @@ mod tests {
     async fn ask_json_sendet_lokal_auch_ohne_freigabe() {
         let (port, requests) = gezaehlter_antwort_mock().await;
         let cloud = testen::cloud_einrichten(&format!("http://127.0.0.1:{port}"), true, &[]);
+        let mut settings = settings_with_mock_provider(port);
+        settings
+            .post_process_models
+            .insert("custom".into(), "probe:cloud".into());
+        let err = ask_json::<Answer>(
+            &settings,
+            &besprechungs_opts(),
+            "sys",
+            &schema,
+            "prompt",
+            &never,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, "besprechung_cloud_gesperrt:nur_lokal");
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
+        let before = cloud.lesungen();
+        assert_eq!(before, 1);
         let answer = ask_json::<Answer>(
             &settings_with_mock_provider(port),
             &besprechungs_opts(),
@@ -857,7 +875,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(answer.text, "ok");
-        assert_eq!(cloud.lesungen(), 0);
+        assert_eq!(cloud.lesungen(), before);
         assert_eq!(requests.load(Ordering::SeqCst), 1);
     }
 

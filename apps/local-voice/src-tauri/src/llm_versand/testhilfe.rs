@@ -141,8 +141,8 @@ impl Mock {
 pub(crate) const KEINE_AUSKUNFT: &[u8] =
     b"HTTP/1.1 404 Mock\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
-/// Die Modellauskunft vor jedem lokalen Versand. Der Testserver ist kein Ollama und kennt die Wege
-/// nicht; sie zählen nicht als Treffer. Trägt der Körper mehr als den Modellnamen, zählt er doch: So
+/// Die Modellauskunft vor jedem lokalen Versand zählt nicht als Treffer.
+/// Trägt der Körper mehr als den Modellnamen, zählt er doch: So
 /// fiele Inhalt auf diesem Weg in jedem Test auf.
 pub(crate) fn ist_modellauskunft(zeile: &str, body: &str, modell: &str) -> bool {
     #[derive(serde::Deserialize)]
@@ -164,6 +164,23 @@ pub(crate) fn ist_modellauskunft(zeile: &str, body: &str, modell: &str) -> bool 
 /// die inhaltsfreie Modellauskunft ([`ist_modellauskunft`]).
 pub(super) async fn mock(
     modell: &'static str,
+    handler: impl Fn(&MockAnfrage) -> RohAntwort + Send + Sync + 'static,
+) -> Mock {
+    mock_mit_auskunft(modell, KEINE_AUSKUNFT, handler).await
+}
+
+/// Ollama bestätigt ausschließlich das angegebene lokale Modell.
+pub(super) async fn mock_ollama(
+    modell: &'static str,
+    handler: impl Fn(&MockAnfrage) -> RohAntwort + Send + Sync + 'static,
+) -> Mock {
+    let auskunft = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"details\":{\"format\":\"gguf\"}}";
+    mock_mit_auskunft(modell, auskunft, handler).await
+}
+
+async fn mock_mit_auskunft(
+    modell: &'static str,
+    auskunft: &'static [u8],
     handler: impl Fn(&MockAnfrage) -> RohAntwort + Send + Sync + 'static,
 ) -> Mock {
     let handler = Arc::new(handler);
@@ -212,7 +229,12 @@ pub(super) async fn mock(
                     }
                 };
                 if ist_modellauskunft(&zeile, &body, modell) {
-                    let _ = sock.write_all(KEINE_AUSKUNFT).await;
+                    let antwort = if zeile == "POST /api/show HTTP/1.1" {
+                        auskunft
+                    } else {
+                        KEINE_AUSKUNFT
+                    };
+                    let _ = sock.write_all(antwort).await;
                     let _ = sock.shutdown().await;
                     return;
                 }

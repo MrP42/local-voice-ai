@@ -98,15 +98,21 @@ fn enabled_settings(app: &AppHandle) -> Result<MeetingNoticeSettings, String> {
 /// ohne aktiven Anbieter, wie in der Oberflaeche).
 fn external_providers(app: &AppHandle) -> Vec<String> {
     let all = settings::get_settings(app);
+    external_names(&all)
+}
+
+fn external_names(all: &settings::AppSettings) -> Vec<String> {
     let for_notes = all.for_function(settings::FN_MEETING_PROTOCOL);
-    let used: Vec<(String, bool)> = [&all, &for_notes]
+    let used: Vec<(String, bool)> = [all, &for_notes]
         .into_iter()
         .filter_map(|s| {
-            s.post_process_providers
-                .iter()
-                .find(|p| p.id == s.post_process_provider_id)
+            let p = s.active_post_process_provider()?;
+            let model = s.post_process_models.get(&p.id)?;
+            if model.trim().is_empty() {
+                return None;
+            }
+            Some((p.label.clone(), s.active_model_is_local()))
         })
-        .map(|p| (p.label.clone(), crate::managers::compliance::is_local(p)))
         .collect();
     nc::external_names(used.iter().map(|(label, local)| (label.as_str(), *local)))
 }
@@ -461,6 +467,18 @@ pub fn change_meeting_notice_setting(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hinweis_unterscheidet_modelle_derselben_verbindung() {
+        let mut s = settings::AppSettings::test_ollama();
+        assert_eq!(
+            external_names(&s),
+            vec![s.active_post_process_provider().unwrap().label.clone()]
+        );
+        s.llm_active_model_id = Some(s.llm_models[1].id.clone());
+        s.sync_legacy_from_llm();
+        assert!(external_names(&s).is_empty());
+    }
 
     #[test]
     fn every_paste_fallback_maps_to_a_notice_fallback_except_an_unverified_clipboard() {

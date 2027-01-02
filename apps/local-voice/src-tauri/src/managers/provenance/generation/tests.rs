@@ -226,9 +226,9 @@ fn a_huge_event_list_is_capped_in_the_params() {
 // -- Anbieter lokal oder entfernt ------------------------------------------------
 
 #[test]
-fn a_provider_counts_as_local_when_it_is_the_built_in_one_or_listens_on_loopback() {
+fn local_models_need_a_loopback_address_even_for_the_built_in_provider() {
     for (id, url, expected) in [
-        ("local", "http://placeholder/v1", true),
+        ("local", "http://placeholder/v1", false),
         ("ollama", "http://localhost:11434/v1", true),
         ("vllm", "http://127.0.0.1:8000/v1", true),
         ("custom", "http://[::1]:8080/v1", true),
@@ -240,10 +240,26 @@ fn a_provider_counts_as_local_when_it_is_the_built_in_one_or_listens_on_loopback
         ("custom", "", false),
     ] {
         assert_eq!(
-            usage::provider_is_local(&provider(id, url)),
+            crate::llm_versand::ziel::modell_lokal(&provider(id, url), "m"),
             expected,
             "{id} {url}"
         );
+    }
+}
+
+#[test]
+fn fallback_distinguishes_models_on_one_ollama_connection() {
+    let p = provider("ollama", "http://localhost:11434/v1");
+    let mut g = generation("d", Instant::now());
+    for (model, expected) in [
+        ("probe:cloud", Locality::Remote),
+        ("probe:klein", Locality::Local),
+    ] {
+        g.fallback = Some(Fallback {
+            provider: &p,
+            model,
+        });
+        assert_eq!(build(&g, &[], 0).locality, Some(expected));
     }
 }
 

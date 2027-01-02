@@ -4793,7 +4793,10 @@ impl TtsManager {
         if transcript.trim().is_empty() {
             return Err("Es wurde keine Sprache erkannt".into());
         }
-        let translation = self.translate_and_speak(&transcript, target_lang).await?;
+        // Nur die gerade für diesen Auftrag aufgenommene Sprache.
+        let translation = Nachweis::eingabe(&transcript, Some(true), Some(false))
+            .mit(self.translate_and_speak(&transcript, target_lang))
+            .await?;
         Ok((transcript, translation))
     }
 

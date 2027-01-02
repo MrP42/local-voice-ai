@@ -233,9 +233,7 @@ fn prices(settings: &AppSettings) -> (Option<f64>, Option<f64>) {
 
 /// Läuft das aktive Modell auf diesem Rechner?
 pub fn active_is_local(settings: &AppSettings) -> bool {
-    settings
-        .active_post_process_provider()
-        .is_some_and(usage::provider_is_local)
+    settings.active_model_is_local()
 }
 
 fn cost(input: u64, output: u64, price: (Option<f64>, Option<f64>), local: bool) -> Option<i64> {
@@ -460,4 +458,13 @@ mod tests {
         assert_eq!(f.cost_micro, Some(0));
         assert_eq!(f.total(), 175);
     }
+}
+
+#[test]
+fn cloudmodell_hat_keine_lokale_kostenschaetzung() {
+    let mut s = AppSettings::test_ollama();
+    assert!(!active_is_local(&s));
+    s.llm_active_model_id = Some(s.llm_models[1].id.clone());
+    s.sync_legacy_from_llm();
+    assert!(active_is_local(&s));
 }

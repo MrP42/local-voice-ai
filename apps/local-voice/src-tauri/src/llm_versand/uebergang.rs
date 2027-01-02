@@ -118,6 +118,24 @@ pub const AUFRUFER: &[Aufrufer] = &[
     aufrufer("shortcut/mod.rs", "E4", Besprechung::Nein),
 ];
 
+/// Nur für den direkten Mikrofonweg. Die Nachbearbeitung aus dem Verlauf hat keinen Diktatnachweis.
+pub(crate) async fn mit_diktat<T>(lauf: impl std::future::Future<Output = T>) -> T {
+    crate::projekte::versandschutz::Nachweis::eigene_eingabe()
+        .mit(lauf)
+        .await
+}
+
+/// Eine einzelne Nutzereingabe mit Herkunftskennzeichen oder ein unbelegter Auftrag.
+pub(crate) fn eingabenachweis(
+    eingabe: Option<(&str, Option<bool>, Option<bool>)>,
+) -> crate::projekte::versandschutz::Nachweis {
+    use crate::projekte::versandschutz::Nachweis;
+    match eingabe {
+        Some((text, selbst, derived)) => Nachweis::eingabe(text, selbst, derived),
+        None => Nachweis::ohne(),
+    }
+}
+
 /// Regelwerk vor dem Budget, **bevor** die Route aufgelöst wird: wie der Aufruf vor lva#604 darf
 /// ein verweigerter Aufruf nicht einmal den lokalen Server starten. Die Verweigerung bleibt
 /// ungebucht und kommt in der alten Textform (die Meldung der Prüfung) zurück.

@@ -7,12 +7,11 @@
 //!   aktivierten Modellen (`llm_models`), sonst `projekt.kein_modell`.
 //! - `lokal` gilt nur für den eingebauten Server (`managers::llm::is_local`). Ein Endpunkt auf
 //!   `localhost` (Ollama, Proxy, Relay) zählt nicht, weil er weiter ins Netz leiten kann (wie
-//!   `voice_call::receiver_is_local`, Codex M5). `compliance::is_local` und `usage::provider_is_local`
-//!   zählen Loopback mit und gelten hier ausdrücklich nicht.
+//!   `voice_call::receiver_is_local`, Codex M5).
 //! - Cloud nimmt höchstens `Internal`. `Confidential` nur, wenn das Regelwerk unter dem Profil EU mit
 //!   bekannten Anbieterangaben `Allowed` meldet; dann greifen die Ausnahmen je Ablage-Ordner.
 //!   `Personal` und höher gibt es nur lokal.
-//! - Meldet das Regelwerk `Blocked`, gibt es kein Ziel (`projekt.ziel_compliance`).
+//! - Sperrt das Regelwerk den Projektkontext, gibt es kein Ziel (`projekt.ziel_compliance`).
 //! - Das Fenster ist das Kleinste aus `max_input_tokens`, `context_limit` und (lokal) dem Kontext des
 //!   Servers. Kennt ein lokales Ziel nichts davon, gilt [`FENSTER_LOKAL_VORGABE`] (4 096 Token, der
 //!   übliche Mindestkontext). Ein Ziel, das nicht streng lokal ist, braucht ein bekanntes Fenster:
@@ -76,14 +75,15 @@ pub fn aus_einstellungen(
         s.sync_legacy_from_llm();
     }
     let (provider, name, schluessel) = resolve_provider(&s).map_err(|_| kein_modell)?;
-    let lokal = crate::managers::llm::is_local(&provider);
+    let lokal = crate::llm_versand::ziel::eingebaut_lokal(&provider, &name);
     let bewertung = compliance::assess(
         s.compliance_profile,
         &provider,
+        &name,
         compliance::training_opt_out_for(&s, &provider),
         heute,
     );
-    if bewertung.verdict == Verdict::Blocked {
+    if !bewertung.allows_context() {
         return Err(Abbruch::ZielUnklar {
             code: CODE_COMPLIANCE,
         });
@@ -118,4 +118,22 @@ pub fn aus_einstellungen(
         fenster,
         ausgabe,
     })
+}
+
+#[test]
+fn projektziel_sperrt_ollama_cloud_auch_bei_eu_ausnahme() {
+    let mut s = AppSettings::test_ollama();
+    for profil in [ComplianceProfile::Eu, ComplianceProfile::LocalOnly] {
+        s.compliance_profile = profil;
+        let ziel = |i: usize| {
+            aus_einstellungen(&s, "probe", Some(&s.llm_models[i].id), "2026-10-06", None)
+        };
+        assert!(matches!(
+            ziel(0),
+            Err(Abbruch::ZielUnklar {
+                code: CODE_COMPLIANCE
+            })
+        ));
+        assert!(ziel(1).is_ok());
+    }
 }

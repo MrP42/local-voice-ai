@@ -25,6 +25,41 @@ fn shared_vectors_and_wrong_mac() {
 }
 
 #[test]
+fn nur_signierte_eigene_chatfrage_ohne_kontext() {
+    use crate::projekte::versandschutz::Nachweis;
+    let chat_nachweis = |input: &Input| match chat_eingabe(input) {
+        Some((text, selbst, derived)) => Nachweis::eingabe(text, selbst, derived),
+        None => Nachweis::ohne(),
+    };
+    let mut req = vector("req");
+    let input = req.request.as_mut().unwrap();
+    input.purpose = Purpose::Talk;
+    input.json_schema = None;
+    input.messages = vec![Message {
+        role: Role::User,
+        text: "Wie spät ist es?".into(),
+        selbst: None,
+        derived: None,
+    }];
+    assert!(!chat_nachweis(input).eigener_text());
+    input.messages[0].selbst = Some(true);
+    input.messages[0].derived = Some(false);
+    assert!(chat_nachweis(input).eigener_text());
+    req.sign(&[7; 32]);
+    assert!(req.authentic(&[7; 32]));
+    req.request.as_mut().unwrap().messages[0].derived = Some(true);
+    assert!(!req.authentic(&[7; 32]));
+    let input = req.request.as_mut().unwrap();
+    assert!(!chat_nachweis(input).eigener_text());
+    input.messages[0].derived = Some(false);
+    input.purpose = Purpose::MeetingSummary;
+    assert!(!chat_nachweis(input).eigener_text());
+    input.purpose = Purpose::Talk;
+    input.json_schema = Some("{}".into());
+    assert!(!chat_nachweis(input).eigener_text());
+}
+
+#[test]
 fn signed_request_rejects_a_changed_configuration() {
     let req = vector("req");
     let mut grant = new_grant(&req.device_id, "synthetic", vec![], req.created_at * 1000);

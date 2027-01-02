@@ -23,8 +23,8 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager, State};
 
 use crate::llm_versand::anwendung::{chat_geprueft, chat_lokal_geprueft};
-use crate::llm_versand::{ChatInhalt, Quellen, Ziel, ZielArt};
-use crate::managers::compliance::{self, Verdict};
+use crate::llm_versand::{ChatInhalt, Quellen, Ziel};
+use crate::managers::compliance;
 use crate::managers::meetings::llm_call::{resolve_provider_coded, ResolvedProvider};
 use crate::managers::meetings::recorder::MeetingRecorderManager;
 use crate::managers::meetings::store::MeetingStore;
@@ -65,10 +65,21 @@ fn is_recording(app: &AppHandle) -> bool {
 fn configured_choice(resolved: &ResolvedProvider, allowed: bool, busy: bool) -> ModelChoice {
     ModelChoice {
         configured: true,
-        local: Ziel::aus_provider(&resolved.0, &resolved.1).art() == ZielArt::Lokal,
+        local: crate::llm_versand::ziel::modell_lokal(&resolved.0, &resolved.1),
         allowed,
         busy,
     }
+}
+
+fn model_allowed(settings: &AppSettings, resolved: &ResolvedProvider) -> bool {
+    compliance::assess(
+        settings.compliance_profile,
+        &resolved.0,
+        &resolved.1,
+        compliance::training_opt_out_for(settings, &resolved.0),
+        &compliance::today(),
+    )
+    .allows_context()
 }
 
 /// Was ueber das gewaehlte Modell feststeht, samt dem aufloesten Anbieter.
@@ -87,15 +98,7 @@ async fn model_choice(
     };
     let provider = &resolved.0;
     // Auch ein Cloudmodell kann einen lokalen Dienst beanspruchen.
-    let local_service = compliance::is_local(provider);
-    let allowed = compliance::assess(
-        settings.compliance_profile,
-        provider,
-        compliance::training_opt_out_for(settings, provider),
-        &compliance::today(),
-    )
-    .verdict
-        != Verdict::Blocked;
+    let local_service = Ziel::aus_provider(provider, "").ist_lokal();
     let ram_low = local_service && {
         let free = crate::process_guard::available_ram_mb();
         free != 0 && free < crate::process_guard::ram_reserve_mb()
@@ -104,7 +107,7 @@ async fn model_choice(
     if !busy && local_service && is_recording(app) {
         busy = crate::commands::meeting_chat::local_backend_is_cpu(app).await;
     }
-    let choice = configured_choice(&resolved, allowed, busy);
+    let choice = configured_choice(&resolved, model_allowed(settings, &resolved), busy);
     (choice, Some(resolved))
 }
 
@@ -430,6 +433,20 @@ mod tests {
         settings.meeting_prep_prefetch = true;
         settings.meeting_prep_prefetch_bestaetigt = true;
         settings
+    }
+
+    #[test]
+    fn eu_erlaubt_keine_terminpunkte_fuer_ollama_cloud() {
+        let mut s = AppSettings::test_ollama();
+        s.compliance_profile = compliance::ComplianceProfile::Eu;
+        let mut resolved = resolve_provider_coded(&s).unwrap();
+        assert!(!model_allowed(&s, &resolved));
+        assert!(Ziel::aus_provider(&resolved.0, "").ist_lokal());
+        resolved.1 = "probe:klein".into();
+        assert!(model_allowed(&s, &resolved));
+        s.compliance_profile = compliance::ComplianceProfile::None;
+        resolved.1 = "probe:cloud".into();
+        assert!(model_allowed(&s, &resolved));
     }
 
     #[test]

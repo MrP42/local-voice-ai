@@ -18,7 +18,7 @@ use crate::llm_client::{mit_denksenke, ChatReply};
 use crate::llm_versand::fehler::{cli_code, CODE_BESPRECHUNG_CLOUD_GESPERRT};
 use crate::llm_versand::pruefer::{AppFreigabeQuelle, TestQuelle};
 use crate::llm_versand::testhilfe::{
-    anbieter as provider, mock, sse_denken, sse_text, Mock, MockAnfrage, RohAntwort,
+    anbieter as provider, mock, mock_ollama, sse_denken, sse_text, Mock, MockAnfrage, RohAntwort,
 };
 use crate::managers::meetings::ki_freigabe::KiSperre;
 
@@ -1257,7 +1257,7 @@ async fn gesperrt_hat_vorrang_auch_vor_dem_echten_regelwerk() {
     let basis = "https://api.example.com/v1";
     let anbieter = provider("custom", basis);
     assert!(
-        crate::managers::compliance::check_call(&anbieter).is_err(),
+        crate::managers::compliance::check_call(&anbieter, "m").is_err(),
         "Voraussetzung: das echte Regelwerk sperrt diesen Anbieter"
     );
     let ziel = Ziel::http("custom", basis, "m");
@@ -1337,6 +1337,51 @@ async fn ad_hoc_cloud_braucht_nachweis_und_bleibt_bei_nur_lokal_gesperrt() {
 }
 
 #[tokio::test]
+async fn nur_lokal_an_der_uebergabe_auch_ohne_besprechungsquellen() {
+    use crate::projekte::versandschutz::{testprofil, Nachweis};
+    let _wache = testhaken::wache();
+    regelwerk(None);
+    let dir = tempfile::tempdir().unwrap();
+    let pfad = dir.path().join("profil.json");
+    std::fs::write(&pfad, r#"{"settings":{"compliance_profile":"local_only"}}"#).unwrap();
+    testprofil(&pfad);
+    let server = mock_ollama("probe:klein", |_| RohAntwort::json("ok", "stop", 1, 1)).await;
+    let p = provider("ollama", &server.basis());
+    let cloud = Ziel::aus_provider(&p, "probe:cloud");
+    let lokal = Ziel::aus_provider(&p, "probe:klein");
+    let quelle = TestQuelle::neu(1, richtlinie(true));
+    let quellen = Quellen::keine();
+    for zweck in [
+        Purpose::Chat,
+        Purpose::PostProcess,
+        Purpose::Translation,
+        Purpose::Document,
+        Purpose::Summary,
+        Purpose::Extract,
+        Purpose::AgentRoute,
+    ] {
+        let mut anfrage = chat_anfrage(&p);
+        anfrage.zweck = zweck;
+        let result = Nachweis::eigene_eingabe()
+            .mit(versenden(&quelle, &cloud, &quellen, anfrage))
+            .await;
+        assert_eq!(result, Err(gesperrt(grund::NUR_LOKAL)));
+        assert_eq!(server.treffer(), 0);
+    }
+    let on_delta = |_: &str| {};
+    let strom = strom_anfrage(&p, "Frage", &on_delta);
+    assert_eq!(
+        versenden(&quelle, &cloud, &quellen, strom).await,
+        Err(gesperrt(grund::NUR_LOKAL))
+    );
+    assert_eq!(server.treffer(), 0);
+    assert!(versenden(&quelle, &lokal, &quellen, chat_anfrage(&p))
+        .await
+        .is_ok());
+    assert_eq!(server.treffer(), 1);
+}
+
+#[tokio::test]
 async fn cloud_mit_kundenprofil_nur_lokal_meldet_besprechung_cloud_gesperrt() {
     let _wache = testhaken::wache();
     let server = cloud_server(|_| RohAntwort::json("ok", "stop", 1, 1)).await;
@@ -1358,17 +1403,19 @@ async fn cloud_mit_kundenprofil_nur_lokal_meldet_besprechung_cloud_gesperrt() {
     assert!(fehler.is_terminal());
     assert_eq!(server.treffer(), 0);
 
-    // Dieselbe Quelle, lokal: erlaubt.
-    let lokaler_server = mock("m", |_| RohAntwort::json("lokal", "stop", 1, 1)).await;
-    let (lokal, lokaler_anbieter) = lokal_bei(&lokaler_server);
-    let antwort = versenden(
-        &quelle,
-        &lokal,
-        &besprechung(),
-        chat_anfrage(&lokaler_anbieter),
-    )
-    .await
-    .unwrap();
+    // Dieselbe Verbindung, verschiedenes Modell.
+    let lokaler_server = mock_ollama("m", |_| RohAntwort::json("lokal", "stop", 1, 1)).await;
+    let ollama = provider("ollama", &lokaler_server.basis());
+    let cloud = Ziel::aus_provider(&ollama, "probe:cloud");
+    assert_eq!(
+        versenden(&quelle, &cloud, &besprechung(), chat_anfrage(&ollama)).await,
+        Err(gesperrt(grund::NUR_LOKAL))
+    );
+    assert_eq!(lokaler_server.treffer(), 0);
+    let lokal = Ziel::aus_provider(&ollama, "m");
+    let antwort = versenden(&quelle, &lokal, &besprechung(), chat_anfrage(&ollama))
+        .await
+        .unwrap();
     assert_eq!(antwort.text.as_deref(), Some("lokal"));
 }
 
@@ -2045,6 +2092,101 @@ mod chat_ueber_das_abo {
                     }
                 }
             })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn eu_ollama_freier_chat_ohne_projekte_braucht_belegten_text() {
+        use crate::managers::compliance::{check_call_for, ComplianceProfile};
+        let _wache = testhaken::wache();
+        let server = mock_ollama("probe:klein", |_| RohAntwort::strom(&["ok"])).await;
+        let mut s = crate::settings::AppSettings::test_ollama();
+        s.compliance_profile = ComplianceProfile::Eu;
+        s.llm_connections[0].base_url = server.basis();
+        s.sync_legacy_from_llm();
+        let p = s.active_post_process_provider().unwrap().clone();
+        let settings = s.clone();
+        testhaken::setze_regelwerk(move |art, provider, model| {
+            if art == "compliance" {
+                check_call_for(Some(&s), provider, model)
+            } else {
+                Ok(())
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let pfad = dir.path().join("profil.json");
+        std::fs::write(&pfad, r#"{"settings":{"compliance_profile":"eu"}}"#).unwrap();
+        testprofil(&pfad);
+        let (_dirs, dienst, store, data) = crate::projekte::tests_p4::leere_chatumgebung().await;
+        crate::managers::compliance::TEST_SETTINGS
+            .scope(
+                settings,
+                TESTBESTAND.scope((dienst, data), async {
+                    let id = neu(&store).await;
+                    let messages = [chat::grundtext(), frage("Frage?")];
+                    let belegt = pruefen(&store, &id, &messages, false).await;
+                    let on_delta = |_: &str| {};
+                    let senden = |modell: &str| {
+                        let ziel = Ziel::aus_provider(&p, modell);
+                        let anfrage = strom_anfrage(&p, "Frage?", &on_delta);
+                        async move {
+                            super::super::ausfuehren(
+                                Pruefung::Uebergang,
+                                &ziel,
+                                &Quellen::unbestimmt(),
+                                anfrage,
+                            )
+                            .await
+                        }
+                    };
+                    assert!(Nachweis::ohne().mit(senden("probe:cloud")).await.is_err());
+                    assert!(belegt
+                        .clone()
+                        .mit_freitext()
+                        .mit(senden("probe:cloud"))
+                        .await
+                        .is_err());
+                    assert_eq!(server.treffer(), 0);
+                    assert!(belegt.mit(senden("probe:cloud")).await.is_ok());
+                    assert!(Nachweis::ohne().mit(senden("probe:klein")).await.is_ok());
+                    assert_eq!(server.treffer(), 2);
+                    store
+                        .append_entry(&id, chat::eintrag("user", "Frage?"))
+                        .unwrap();
+                    store
+                        .append_entry(&id, chat::eintrag("assistant", "Freie Antwort"))
+                        .unwrap();
+                    let verlauf = [
+                        chat::grundtext(),
+                        chat::nachricht("user", "Frage?", false),
+                        chat::nachricht("assistant", "Freie Antwort", false),
+                        frage("Und danach?"),
+                    ];
+                    let vor = pruefen(&store, &id, &verlauf, false).await;
+                    assert!(vor.eigener_text());
+                    app_bezug_merken(&store, &id).await.unwrap();
+                    store
+                        .append_entry(&id, chat::eintrag("user", "Und danach?"))
+                        .unwrap();
+                    store
+                        .append_entry(&id, chat::eintrag("assistant", "Antwort aus einer Notiz"))
+                        .unwrap();
+                    let mut gemischt = verlauf.to_vec();
+                    gemischt[3].selbst = false;
+                    gemischt.push(chat::nachricht(
+                        "assistant",
+                        "Antwort aus einer Notiz",
+                        false,
+                    ));
+                    gemischt.push(frage("Und jetzt?"));
+                    let nach = pruefen(&store, &id, &gemischt, false).await;
+                    assert!(!nach.eigener_text());
+                    let ziel = Ziel::aus_provider(&p, "probe:cloud");
+                    assert!(vor.cloud_fuer(Some(&ziel)).await.is_err());
+                    assert!(nach.mit(senden("probe:cloud")).await.is_err());
+                    assert_eq!(server.treffer(), 2);
+                }),
+            )
             .await;
     }
 

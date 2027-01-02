@@ -1330,6 +1330,12 @@ async fn the_local_server_counter_and_its_reported_context_decide() {
 #[tokio::test]
 async fn buchmodell_klasse_vor_wahl_und_versand_trotz_zustimmung() {
     use wai_projekte::Klasse;
+    let (seite, _) = Seitenbindung::test(Klasse::Personal);
+    let lokal = crate::llm_versand::testhilfe::anbieter("local", "http://127.0.0.1:0/v1");
+    for (model, expected) in [("probe:cloud", false), ("probe:klein", true)] {
+        let local = crate::llm_versand::ziel::eingebaut_lokal(&lokal, model);
+        assert_eq!(modellwaehlbar(&seite, local), expected);
+    }
     let provider = crate::settings::PostProcessProvider {
         id: "openai".into(),
         label: "Test".into(),

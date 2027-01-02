@@ -417,7 +417,7 @@ pub async fn run_cli(settings: AppSettings, dir: &Path, sandbox: &Path) -> (i32,
         Ok(p) => p,
         Err(e) => return fail(format!("{}: {}", e.code, e.message)),
     };
-    let local = crate::managers::llm::is_local(&provider);
+    let local = crate::llm_versand::ziel::eingebaut_lokal(&provider, &model);
     let store = match MeetingStore::open_at(&sandbox.join("meetings.db")) {
         Ok(s) => Arc::new(s),
         Err(e) => return fail(format!("Sandbox-Store nicht anlegbar: {e}")),
@@ -848,7 +848,11 @@ mod tests {
         let mut settings = crate::settings::get_default_settings();
         apply_model_override(&mut settings, "llm-qwen3.5-9b-q4");
         let (provider, model, _) = resolve_provider_coded(&settings).unwrap();
-        assert!(crate::managers::llm::is_local(&provider));
+        assert!(crate::llm_versand::ziel::eingebaut_lokal(&provider, &model));
+        assert!(!crate::llm_versand::ziel::eingebaut_lokal(
+            &provider,
+            "probe:cloud"
+        ));
         assert_eq!(model, "llm-qwen3.5-9b-q4");
         assert_eq!(
             settings.llm_active_model_id.as_deref(),

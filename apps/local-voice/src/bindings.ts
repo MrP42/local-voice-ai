@@ -7420,9 +7420,9 @@ async ttsServerKill() : Promise<Result<string, string>> {
  * `leer_ersetzen`: ausdrücklicher Auftrag, auch eine geleerte Übersetzung neu zu
  * erzeugen; sonst bleibt sie leer (Antwort: leerer Text).
  */
-async ttsTranslate(text: string, targetLang: string, pageId: string | null, leerErsetzen: boolean) : Promise<Result<string, string>> {
+async ttsTranslate(text: string, targetLang: string, pageId: string | null, leerErsetzen: boolean, selbst: boolean | null, derived: boolean | null) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_translate", { text, targetLang, pageId, leerErsetzen }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_translate", { text, targetLang, pageId, leerErsetzen, selbst, derived }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -8462,9 +8462,9 @@ async ttsDeleteVoice(id: string) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async ttsTranslateSpeak(text: string, targetLang: string) : Promise<Result<string, string>> {
+async ttsTranslateSpeak(text: string, targetLang: string, selbst: boolean | null, derived: boolean | null) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_translate_speak", { text, targetLang }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_translate_speak", { text, targetLang, selbst, derived }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };

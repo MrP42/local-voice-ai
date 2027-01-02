@@ -104,10 +104,10 @@ fn resolve(
         }
     }
     let assessment = {
-        let (connection, _) = chosen
+        let (connection, model) = chosen
             .active_llm_model()
             .ok_or_else(|| Code::AnbieterFehlt.fehler())?;
-        crate::commands::compliance::assess_connection(&chosen, connection)
+        crate::commands::compliance::assess_connection(&chosen, connection, &model.remote_id)
     };
     sovereignty_allows(stufe, assessment.cloud, &assessment.countries)
         .map_err(|_| Code::NurLokal.fehler())?;
@@ -223,6 +223,12 @@ pub async fn voice_call_turn(
     let sprache = crate::assistent::sprache_der_app(&app);
     let einstufung = tor::vor_nachrichten(&messages, sprache, conversation_id.as_deref())
         .map_err(|_| Code::Einstufung.fehler())?;
+    let nachweis = if matches!(einstufung.absicht.as_str(), "uhrzeit" | "datum") {
+        nachweis.mit_freitext()
+    } else {
+        nachweis
+    };
+    let verlauf = super::freigabe::freier_verlauf(conversation_id.as_deref(), &nachweis, &pruefung);
     let messages = tor::mit_zeitkontext(
         messages,
         &einstufung,
@@ -315,8 +321,13 @@ pub async fn voice_call_turn(
             );
         }
     };
+    let selected = settings.llm_models.iter().find(|m| m.id == model_id)
+        .and_then(|m| {
+            settings.llm_connections.iter().find(|c| c.id == m.connection_id)
+                .map(|c| (c.clone(), m.clone()))
+        });
     let (result, captured) = usage::with_capture(async {
-        diagnose::versand(&provider);
+        diagnose::versand(&provider, &model);
         let call = nachweis.mit(llm_client::mit_denksenke(
             super::denksenke(&app, &request_id, pruefung.geschuetzt || nur_sprecher),
             crate::llm_versand::uebergang::send_chat_completion_stream(
@@ -328,6 +339,12 @@ pub async fn voice_call_turn(
                 &on_delta,
             ),
         ));
+        let call = async {
+            match selected {
+                Some((c, m)) => usage::with_model_selection(c, m, call).await,
+                None => call.await,
+            }
+        };
         let result = tokio::select! {
             r = call => Some(r),
             _ = cancel.notified() => None,
@@ -407,6 +424,9 @@ pub async fn voice_call_turn(
             } else {
                 tor::ausgabe_merken(conversation_id.as_deref(), &prosa);
                 super::freigabe::ausgabe_merken(conversation_id.as_deref(), &prosa);
+                if ausgabe == prosa {
+                    super::freigabe::verlauf_merken(verlauf, &prosa);
+                }
                 super::freigabe::auftraege_merken(conversation_id.as_deref(), &ausgabe);
             }
             Ok(ausgabe)
@@ -453,6 +473,16 @@ mod tests {
 
     fn c(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn souveränität_prüft_das_modell_der_verbindung() {
+        let s = crate::settings::AppSettings::test_ollama();
+        for stufe in ["nur_lokal", "eu"] {
+            assert!(resolve(&s, &s.llm_models[0].id, stufe, None).is_err());
+            assert!(resolve(&s, &s.llm_models[1].id, stufe, None).is_ok());
+        }
+        assert!(resolve(&s, &s.llm_models[0].id, "frei", None).is_ok());
     }
 
     #[test]

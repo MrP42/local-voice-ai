@@ -452,7 +452,7 @@ pub(crate) async fn ask_llm(settings: &AppSettings, prompt: String) -> Result<St
         .unwrap_or_default();
     if model.trim().is_empty() {
         return Err(format!(
-            "Für '{}' ist kein Modell eingetragen (Einstellungen → Nachbearbeitung → Modell). Ganz lokal geht es mit dem Anbieter 'Ollama (lokal)' oder 'vLLM (lokal)'.",
+            "Für '{}' ist kein Modell eingetragen (Einstellungen → Nachbearbeitung → Modell). Wähle bei Ollama oder vLLM ein lokal ausgeführtes Modell, wenn der Text auf diesem Rechner bleiben soll.",
             provider.label
         ));
     }

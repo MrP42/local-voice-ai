@@ -58,7 +58,7 @@ pub async fn run_cli(
         Ok(p) => p,
         Err(e) => return fail(format!("{}: {}", e.code, e.message)),
     };
-    let local = crate::managers::llm::is_local(&provider);
+    let local = crate::llm_versand::ziel::eingebaut_lokal(&provider, &model);
     let store = match MeetingStore::open_at(&sandbox.join("meetings.db")) {
         Ok(s) => Arc::new(s),
         Err(e) => return fail(format!("Sandbox-Store nicht anlegbar: {e}")),

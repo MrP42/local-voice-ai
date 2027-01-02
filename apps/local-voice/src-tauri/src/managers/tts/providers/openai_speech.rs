@@ -945,9 +945,14 @@ impl OpenAiSpeechProvider {
             Some(schutz).into()
         } else {
             let nachweis = crate::projekte::versandschutz::Nachweis::auftrag();
-            let ollama = self.cfg.id == super::ollama_speech::OLLAMA_ID || basis.contains(":11434");
+            let anbieter = if self.cfg.id == super::ollama_speech::OLLAMA_ID {
+                "ollama"
+            } else {
+                "custom"
+            };
+            let ziel = crate::llm_versand::Ziel::http(anbieter, basis, modell);
             nachweis
-                .ollama(basis, modell, ollama)
+                .ollama(&ziel)
                 .await
                 .map_err(|_| TtsError::netzstimme_gesperrt())?
         };

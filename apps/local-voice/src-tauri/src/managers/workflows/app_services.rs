@@ -79,7 +79,7 @@ impl AppServices for AppServicesImpl {
         let (provider, model, _key) =
             crate::managers::meetings::llm_call::resolve_provider(&settings)
                 .map_err(|e| classify_generation_error(&e))?;
-        if !crate::managers::llm::is_local(&provider) {
+        if !crate::llm_versand::ziel::eingebaut_lokal(&provider, &model) {
             return Err(ServiceError::Permanent(
                 "Der lokale Agent läuft nur mit einem lokalen Sprachmodell: unter Einstellungen → Nachbearbeitung ein lokales Modell wählen.".to_string(),
             ));

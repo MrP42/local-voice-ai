@@ -3145,7 +3145,7 @@
         "profiles": {
           "eu": {
             "label": "EU (EU-KI-VO, DSGVO)",
-            "description": "Nur Anbieter mit Verarbeitung in der EU (oder geprüfter Absicherung), Auftragsverarbeitungsvertrag und ohne Training mit deinen Daten. Alles andere ist gesperrt."
+            "description": "Anbieter müssen in der EU verarbeiten oder eine geprüfte Absicherung bieten, einen Auftragsverarbeitungsvertrag anbieten und auf Training mit deinen Daten verzichten. Bei bewusst gewählten Ollama-Cloudmodellen ohne geprüfte Anbieterangaben sind nur eigene Eingaben und freier Chatverlauf erlaubt. Automatisch ergänzte Inhalte bleiben gesperrt."
           },
           "local_only": {
             "label": "Nur lokal",
@@ -9215,8 +9215,10 @@
       "reasons": {
         "local": "Läuft auf diesem Rechner – nichts verlässt das Gerät.",
         "no_restriction": "Regelwerk „Keine Einschränkung“: Cloud-Modelle sind erlaubt.",
-        "cloud_not_allowed": "Regelwerk „Nur lokal“: Cloud-Modelle sind gesperrt.",
-        "facts_unknown": "Für diesen Anbieter liegen keine geprüften Angaben vor.",
+        "cloud_not_allowed": "Bitte ein lokal ausgeführtes Modell wählen.",
+        "cloud_processing": "Dieses Modell verarbeitet Text in der Cloud.",
+        "facts_unknown": "Geprüfte Anbieterangaben fehlen.",
+        "own_input_only": "Eigene Eingaben sind erlaubt. Automatisch ergänzte Inhalte bleiben gesperrt.",
         "trains_on_data": "Der Anbieter trainiert mit deinen Daten.",
         "training_unknown": "Unklar, ob der Anbieter mit deinen Daten trainiert.",
         "training_opt_out_missing": "Training mit deinen Daten ist an – im Konto abschalten und an der Verbindung bestätigen.",
