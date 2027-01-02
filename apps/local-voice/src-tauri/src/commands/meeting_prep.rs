@@ -110,13 +110,19 @@ fn finish(mut prep: Prep, decision: Decision, failed: bool) -> Prep {
     prep
 }
 
-/// Ein Modellaufruf mit Zeitlimit. `None` bei Fehler oder Zeitlimit; im Log steht
+#[derive(Debug, PartialEq)]
+enum ModelReply {
+    Answer(Option<String>),
+    Blocked,
+}
+
+/// Ein Modellaufruf mit Zeitlimit. `Answer(None)` bei Fehler oder Zeitlimit; im Log steht
 /// nur ein fester Code, nie der Fehlertext (er kann Teile der Anfrage enthalten).
 async fn call_model(
     trigger: Trigger,
     resolved: ResolvedProvider,
     input: &prep::PrepInput,
-) -> Option<String> {
+) -> ModelReply {
     let (provider, model, api_key) = resolved;
     let cands = prep::model_candidates(&input.ranked);
     // Genau die Besprechungen, deren Punkte im Prompt stehen.
@@ -141,19 +147,65 @@ async fn call_model(
         }
     };
     match tokio::time::timeout(MODEL_TIMEOUT, call).await {
-        Ok(Ok(reply)) => reply.content,
+        Ok(Ok(reply)) => ModelReply::Answer(reply.content),
+        Ok(Err(e)) if trigger == Trigger::Prefetch && nicht_lokal(&e) => ModelReply::Blocked,
         Ok(Err(e)) => {
             log::warn!(
                 "Terminvorbereitung: Modell fehlgeschlagen ({}), Regeln",
                 prep::error_code(&e)
             );
-            None
+            ModelReply::Answer(None)
         }
         Err(_) => {
             log::warn!("Terminvorbereitung: Zeitlimit, Regeln");
-            None
+            ModelReply::Answer(None)
         }
     }
+}
+
+/// Das Modell arbeitet nicht auf diesem Rechner: dem Namen nach, oder laut Auskunft
+/// des lokalen Ollama (Aliasname).
+fn nicht_lokal(fehler: &str) -> bool {
+    use crate::llm_versand::fehler::{grund, sperrgrund_aus_text};
+    fehler == "lokales_modell_erforderlich"
+        || sperrgrund_aus_text(fehler) == Some(grund::NUR_LOKAL)
+}
+
+fn cached(event_key: &str, input: &prep::PrepInput, decision: Decision) -> Option<Prep> {
+    let hit = prep::cache_get(event_key, &input.fingerprint, decision.mode).or_else(|| {
+        (decision.mode == PrepMode::Rules && decision.summarizable)
+            .then(|| prep::cache_get(event_key, &input.fingerprint, PrepMode::Model))
+            .flatten()
+            .filter(|h| !h.failed)
+    });
+    hit.map(|h| finish(h.prep, decision, h.failed))
+}
+
+fn model_outcome(input: &prep::PrepInput, reply: ModelReply) -> Option<prep::ModelOutcome> {
+    match reply {
+        ModelReply::Answer(content) => Some(prep::model_prep(input, content.as_deref())),
+        ModelReply::Blocked => None,
+    }
+}
+
+fn finish_and_cache(
+    event_key: &str,
+    input: &prep::PrepInput,
+    decision: Decision,
+    outcome: Option<prep::ModelOutcome>,
+) -> Prep {
+    let Some(outcome) = outcome else {
+        // Den nächsten Termin vorbereiten, ohne einen Modellfehler zu speichern.
+        return finish(prep::rules_prep(input), decision, false);
+    };
+    prep::cache_put(
+        event_key,
+        &input.fingerprint,
+        decision.mode,
+        &outcome.prep,
+        outcome.failed,
+    );
+    finish(outcome.prep, decision, outcome.failed)
 }
 
 /// Erzeugt die Vorbereitung zu einem Termin. Fehler nur bei unbekanntem Termin
@@ -202,17 +254,11 @@ async fn run(
     // Schluessel: Termin, Fingerabdruck der Quellen, ANGEFRAGTER Modus. Beim
     // Anzeigen gilt zusaetzlich ein frueheres Ergebnis
     // des Modells (nach Klick): es wird ohne neuen Versand wieder gezeigt.
-    let hit = prep::cache_get(event_key, &input.fingerprint, decision.mode).or_else(|| {
-        (decision.mode == PrepMode::Rules && decision.summarizable)
-            .then(|| prep::cache_get(event_key, &input.fingerprint, PrepMode::Model))
-            .flatten()
-            .filter(|h| !h.failed)
-    });
-    if let Some(hit) = hit {
-        return Ok(Some(finish(hit.prep, decision, hit.failed)));
+    if let Some(hit) = cached(event_key, &input, decision) {
+        return Ok(Some(hit));
     }
 
-    let (result, failed) = match (decision.mode, resolved) {
+    let outcome = match (decision.mode, resolved) {
         (PrepMode::Model, Some(resolved)) => {
             if trigger == Trigger::Prefetch && OPENINGS.waiting() {
                 return Ok(None);
@@ -226,25 +272,21 @@ async fn run(
                 return Ok(Some(finish(prep::rules_prep(&input), decision, false)));
             };
             let reply = call_model(trigger, resolved, &input).await;
-            let outcome = prep::model_prep(&input, reply.as_deref());
-            (outcome.prep, outcome.failed)
+            model_outcome(&input, reply)
         }
-        _ => (prep::rules_prep(&input), false),
+        _ => Some(prep::ModelOutcome {
+            prep: prep::rules_prep(&input),
+            failed: false,
+        }),
     };
+    let result = finish_and_cache(event_key, &input, decision, outcome);
     log::info!(
         "Terminvorbereitung: {} Punkte aus {} Besprechungen ({:?})",
         result.points.len(),
         result.meetings,
         result.mode
     );
-    prep::cache_put(
-        event_key,
-        &input.fingerprint,
-        decision.mode,
-        &result,
-        failed,
-    );
-    Ok(Some(finish(result, decision, failed)))
+    Ok(Some(result))
 }
 
 /// Die Vorbereitung zu einem Termin. `view`: die Karte wird angezeigt (nur Regeln
@@ -405,12 +447,15 @@ mod tests {
         let resolved = (testen::cloud_anbieter(), "test-model".into(), String::new());
 
         // m2 fehlt: auch bei freigegebenem m1 gilt der regelbasierte Rueckfall.
-        assert_eq!(call_model(Trigger::Click, resolved.clone(), &input).await, None);
+        assert_eq!(
+            call_model(Trigger::Click, resolved.clone(), &input).await,
+            ModelReply::Answer(None)
+        );
         assert!(cloud.lesungen() > 0);
         cloud.freigeben("m2");
         assert_eq!(
-            call_model(Trigger::Click, resolved, &input).await.as_deref(),
-            Some("synthetische Antwort")
+            call_model(Trigger::Click, resolved, &input).await,
+            ModelReply::Answer(Some("synthetische Antwort".into()))
         );
     }
 
@@ -434,20 +479,37 @@ mod tests {
         let _cloud = testen::cloud_einrichten(&basis, false, &["m1", "m2"]);
         let provider = crate::llm_versand::testhilfe::anbieter("ollama", &basis);
         let alias = (provider, "alias".into(), String::new());
-        assert!(configured_choice(&alias, true, false).local);
+        let choice = configured_choice(&alias, true, false);
+        assert!(choice.local);
 
-        assert_eq!(call_model(Trigger::Prefetch, alias.clone(), &input).await, None);
+        let reply = call_model(Trigger::Prefetch, alias.clone(), &input).await;
         assert_eq!(server.count("/api/show"), 1);
         assert_eq!(server.count("/v1/chat/completions"), 0);
 
+        let event_key = "evt:ollama-alias";
+        {
+            let _guard = prep::tests::cache_guard();
+            let prefetch = prep::decide(Trigger::Prefetch, choice);
+            assert_eq!(prefetch.mode, PrepMode::Model);
+            finish_and_cache(event_key, &input, prefetch, model_outcome(&input, reply));
+
+            let view = prep::decide(Trigger::View, choice);
+            let shown = cached(event_key, &input, view)
+                .unwrap_or_else(|| finish(prep::rules_prep(&input), view, false));
+            assert!(shown.summarizable);
+            let click = prep::decide(Trigger::Click, choice);
+            assert_eq!(click.mode, PrepMode::Model);
+            assert!(cached(event_key, &input, click).is_none());
+        }
+
         // Die Freigabe reicht beim Klick auch für das weiterleitende Modell.
         let reply = call_model(Trigger::Click, alias.clone(), &input).await;
-        assert_eq!(reply.as_deref(), Some("synthetische Antwort"));
+        assert_eq!(reply, ModelReply::Answer(Some("synthetische Antwort".into())));
         assert_eq!(server.count("/v1/chat/completions"), 1);
 
         lokal.store(true, Ordering::SeqCst);
         let reply = call_model(Trigger::Prefetch, alias, &input).await;
-        assert_eq!(reply.as_deref(), Some("synthetische Antwort"));
+        assert_eq!(reply, ModelReply::Answer(Some("synthetische Antwort".into())));
         assert_eq!(server.count("/api/show"), 3);
         assert_eq!(server.count("/v1/chat/completions"), 2);
     }
@@ -474,17 +536,17 @@ mod tests {
         // Auch bei direktem Aufruf muss die zweite Sperre greifen.
         let reply = call_model(Trigger::Prefetch, cloud_model.clone(), &input).await;
         assert_eq!(treffer.load(Ordering::SeqCst), 0);
-        assert_eq!(reply, None);
+        assert_eq!(reply, ModelReply::Blocked);
 
         assert_eq!(prep::decide(Trigger::Click, choice).mode, PrepMode::Model);
         let reply = call_model(Trigger::Click, cloud_model, &input).await;
         assert_eq!(treffer.load(Ordering::SeqCst), 1);
-        assert_eq!(reply.as_deref(), Some("synthetische Antwort"));
+        assert_eq!(reply, ModelReply::Answer(Some("synthetische Antwort".into())));
 
         let choice = configured_choice(&local, true, false);
         assert_eq!(prep::decide(Trigger::Prefetch, choice).mode, PrepMode::Model);
         let reply = call_model(Trigger::Prefetch, local, &input).await;
         assert_eq!(treffer.load(Ordering::SeqCst), 2);
-        assert_eq!(reply.as_deref(), Some("synthetische Antwort"));
+        assert_eq!(reply, ModelReply::Answer(Some("synthetische Antwort".into())));
     }
 }
