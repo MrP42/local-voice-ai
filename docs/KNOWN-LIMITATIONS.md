@@ -201,24 +201,17 @@ Neue Einträge stehen unter `%LOCALAPPDATA%\de.wolffappliedai.localvoiceai\logs\
 `local-voice-<Zeit>-<Prozess>.log` je Programmstart: höchstens 4 MB je Start und 50 MB zusammen. Danach stoppt das
 Protokoll mit einer Meldung.
 
-**Eigene Protokolle räumt die App unter Windows auf** (lva#1356), und zwar vor jedem neuen Lauf. Es bleiben je fünf:
+**Eigene Protokolle räumt die App unter Windows auf** (lva#1356), und zwar vor jedem neuen Lauf: Es bleiben die fünf
+jüngsten vollständigen, Kurzstarts eingeschlossen. Vollständig heißt: regulär beendet, ohne verlorene Einträge und seither
+unverändert. Das prüft die App an der ersten Zeile (Format, Lauf, Dateiname, Volume, Dateinummer) und der letzten (Größe und
+Prüfsumme).
 
-- **abgeschlossene Läufe:** der jüngste, der jüngste richtige (ab 4.000 Bytes), bis zu drei mit Fehlern, dann weitere
-  richtige vor Kurzstarts;
-- **unvollständige Läufe** (Absturz, hartes Ende, Grenze erreicht, Einträge verloren): der jüngste, bis zu drei mit Fehlern,
-  dann nach Alter. Ein solcher Lauf geht frühestens, wenn ihn ein zweiter Start unverändert vorfindet.
-
-Grenzen:
-
-- Gelöscht wird nur, was im versiegelten Register `logs\laeufe.jsonl` steht, seither unverändert ist und kein Prozess mehr
-  offen hält. Der Schlüssel liegt verschlüsselt im Ordner `secrets` der App-Daten.
-- Kopien, umbenannte oder geänderte Dateien, Dateien mit zweitem Namen oder Zusatzstrom und Protokolle von Versionen ohne
-  Register bleiben liegen. Die App weist je Datei einmal darauf hin, sobald es mehr als fünf Protokolle sind.
-- Fehlt das Register, ist es beschädigt oder passt der Schlüssel nicht (anderes Konto, zurückgespielte Sicherung), bleiben
-  alle bisherigen Protokolle für immer liegen. Ein beschädigtes Register heißt danach `laeufe.defekt.jsonl`.
-- Lässt sich der Schlüssel nicht lesen, räumt die App nicht mehr auf und weist bei mehr als fünf Protokollen bei jedem Start
-  darauf hin. Dann gilt nur die Grenze von 50 MB.
-- Das schützt nicht vor einem Programm, das im selben Benutzerkonto läuft und den Schlüssel selbst entschlüsselt.
+- **Unvollständige Läufe** (Absturz, hartes Ende, Grenze erreicht, Einträge verloren) löscht die App nie von selbst. Ab zehn
+  davon oder ab 40 MB für alle Protokolle zusammen fragt sie. Vorher stehen sie unter „Protokolle verwalten …“.
+- **Kopierte, umbenannte, ausgetauschte oder geänderte Dateien** und solche mit zweitem Namen oder Zusatzstrom löscht die App
+  auch auf Wunsch nicht. Sie zeigt sie an, bis jemand „Bewusst behalten“ wählt.
+- Protokolle aus Versionen ohne diese erste Zeile bleiben liegen. Sie stehen nur in der Verwaltung.
+- Schreibt ein anderes Programm im selben Benutzerkonto absichtlich eine passende Datei, erkennt die App das nicht.
 - Auf macOS und Linux löscht die App nichts. Dort gilt nur die Grenze von 50 MB.
 
 **Achtung bei einem Rückfall auf 0.31.35 oder älter:** Diese Versionen schreiben auf der Stufe Debug wieder getippte

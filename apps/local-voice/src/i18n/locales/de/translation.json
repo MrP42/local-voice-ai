@@ -4548,6 +4548,14 @@
     "anzahl_other": "{{count}} Dateien gefunden.",
     "verwalten": "Alte Protokolle verwalten …",
     "nachweis": "Deine Entscheidungen stehen ohne Inhalte in {{pfad}}",
+    "laeufe": {
+      "titel": "Protokolle früherer Starts",
+      "text": "Von selbst löscht die App weder Protokolle von Starts, die nicht regulär endeten, noch Dateien, die sich seither geändert haben. Wird der Platz knapp, stehen hier auch regulär beendete Starts. Diktierten Text hat die App in keine dieser Dateien geschrieben. Sie helfen nur bei der Fehlersuche. Löschen ist endgültig.",
+      "hinweis_one": "Über ein Protokoll eines früheren Starts solltest du entscheiden.",
+      "hinweis_other": "Über {{count}} Protokolle früherer Starts solltest du entscheiden.",
+      "ohneDiktat": "Protokoll eines früheren Starts, ohne diktierten Text.",
+      "verwalten": "Protokolle verwalten …"
+    },
     "grund": {
       "verweis": "Die Datei oder ihr Ordner ist umgeleitet.",
       "mehrere_namen": "Die Datei hat an anderer Stelle einen zweiten Namen.",
@@ -4568,7 +4576,7 @@
       "ordner": "Das Protokoll kann nicht geschrieben werden: Der Ordner ist umgeleitet oder nicht beschreibbar. Die App läuft weiter.",
       "gesamt": "Die Protokolle belegen 50 MB. Es wird nichts mehr protokolliert, bis du im Protokollordner Dateien löschst, deren Name mit „local-voice-“ beginnt. Ältere Dateien wie handy.log zählen nicht mit.",
       "lauf": "Das Protokoll dieser Sitzung hat 4 MB erreicht. Nach einem Neustart der App wird wieder protokolliert.",
-      "aufraeumen": "Einige frühere Protokolle räumt die App nicht auf, weil sie sie nicht sicher zuordnen, vollständig lesen oder löschen kann. Du findest sie im Protokollordner, ihr Name beginnt mit „local-voice-“."
+      "aufraeumen": "Einige ältere Protokolle ließen sich nicht löschen. Die App versucht es beim nächsten Start erneut. Du findest sie im Protokollordner, ihr Name beginnt mit „local-voice-“."
     },
     "loadDirectory": "Fehler beim Laden des Verzeichnisses: {{error}}",
     "micPermissionDeniedTitle": "Mikrofonzugriff verweigert",

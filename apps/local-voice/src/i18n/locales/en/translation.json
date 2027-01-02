@@ -4551,6 +4551,14 @@
     "anzahl_other": "{{count}} files found.",
     "verwalten": "Manage old logs …",
     "nachweis": "Your decisions are recorded, without any content, in {{pfad}}",
+    "laeufe": {
+      "titel": "Logs from earlier sessions",
+      "text": "The app does not delete logs on its own if a session did not end normally or if the file has changed since. When space runs low, sessions that ended normally are listed here too. The app wrote no dictated text to any of these files. They only help with troubleshooting. Deleting is permanent.",
+      "hinweis_one": "Please decide what to do with a log from an earlier session.",
+      "hinweis_other": "Please decide what to do with {{count}} logs from earlier sessions.",
+      "ohneDiktat": "Log from an earlier session, without dictated text.",
+      "verwalten": "Manage logs …"
+    },
     "grund": {
       "verweis": "The file or its folder is redirected.",
       "mehrere_namen": "The file has a second name elsewhere.",
@@ -4571,7 +4579,7 @@
       "ordner": "The log cannot be written: its folder is redirected or not writable. The app keeps running.",
       "gesamt": "The logs take up 50 MB. Nothing more is logged until you delete files in the log folder whose names start with “local-voice-”. Older files such as handy.log do not count.",
       "lauf": "This session's log has reached 4 MB. Logging resumes after you restart the app.",
-      "aufraeumen": "The app does not clean up some earlier logs because it cannot clearly attribute, fully read or delete them. You find them in the log folder, their names start with “local-voice-”."
+      "aufraeumen": "Some older logs could not be deleted. The app tries again at the next start. You find them in the log folder, their names start with “local-voice-”."
     },
     "loadDirectory": "Error loading directory: {{error}}",
     "micPermissionDeniedTitle": "Microphone Access Denied",

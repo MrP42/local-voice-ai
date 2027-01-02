@@ -9,6 +9,10 @@
 //!    Oberfläche kann das Löschen nur anstoßen, nicht bestätigen.
 //! 3. `loeschen` verbraucht die Freigabe und löscht jede Datei nur, wenn sie noch dieselbe Fassung ist.
 //!
+//! Dazu kommen eigene Protokolle im heutigen Format (lva#1356), die die App nicht von selbst löscht: unvollständige
+//! Läufe und solche, die nicht mehr zu Kopf oder Abschluss passen. Sie enthalten kein Diktat, deshalb drängen sie erst,
+//! wenn es viele sind, der Platz knapp wird oder etwas nicht stimmt.
+//!
 //! Jede andere Entscheidung dazwischen, auch in einem zweiten Fenster oder Prozess, macht Liste und Freigabe ungültig.
 mod datei;
 mod nachweis;
@@ -16,8 +20,10 @@ mod nachweis;
 pub use datei::{allein_oeffnen, entfernen, kennung, umleitung, KANN_LOESCHEN};
 
 use crate::beenden::systemdialog::{self, Frage};
+use crate::protokolldatei::{belegt, NACHFRAGE_AB};
+use crate::protokolle_aufraeumen::Inhalt;
 use chrono::Utc;
-use datei::{Fund, Quelle};
+use datei::{Art, Fund, Quelle};
 pub use nachweis::Sperre;
 use nachweis::{Eintrag, Nachweis, Stand as Nachweisstand, Vorgang};
 use serde::{Deserialize, Serialize};
@@ -33,6 +39,8 @@ use tauri_plugin_opener::OpenerExt;
 const FRIST_SEKUNDEN: i64 = 7 * 86_400;
 /// So lange darf zwischen Auswahl und zweiter Bestätigung liegen.
 const FREIGABE_GILT: Duration = Duration::from_secs(10 * 60);
+/// Ab so vielen unvollständigen Läufen fragt die App.
+const VIELE_LAEUFE: usize = 10;
 /// So viele ausgegebene Listen bleiben gültig, falls mehrere Ansichten offen sind.
 const MAX_LISTEN: usize = 4;
 /// So viele Dateien zeigt das Bestätigungsfenster vollständig an, mehr löscht ein Durchgang nicht. Der Rest bleibt in
@@ -94,6 +102,10 @@ pub struct Datei {
     pub entscheidung: Entscheidung,
     /// Ein bestätigtes Löschen wurde nicht fertig.
     pub abgebrochen: bool,
+    /// Protokoll eines Programmstarts nach heutigem Muster, ohne Diktat.
+    pub lauf: bool,
+    /// Ohne Entscheidung fragt und erinnert die App. Sonst steht die Datei nur in der Verwaltung.
+    pub draengt: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, specta::Type)]
@@ -149,11 +161,6 @@ struct Verwaltung {
     listen: Mutex<VecDeque<Liste>>,
     /// Es fragt immer nur ein Fenster.
     fragt: Mutex<()>,
-}
-
-/// Sperrt einen Ordner über Fenster und Prozesse hinweg. Scheitert auch, wenn er umgeleitet ist.
-pub fn sperren(ordner: &std::path::Path) -> Result<Sperre, Grund> {
-    Nachweis::neu(ordner.to_path_buf()).sperren()
 }
 
 fn kennwort() -> String {
@@ -248,6 +255,20 @@ impl Verwaltung {
         self.nachweis.anhaengen(&sperre, &eintraege)
     }
 
+    /// Wird es mit den eigenen Protokollen eng? Zählt mit, was laufende Programme noch schreiben dürfen.
+    fn eng(&self, funde: &[Fund]) -> bool {
+        let unvollstaendig = funde
+            .iter()
+            .filter(|f| f.inhalt == Some(Inhalt::Unvollstaendig) && f.hindernis.is_none())
+            .count();
+        unvollstaendig >= VIELE_LAEUFE
+            || self
+                .quellen
+                .iter()
+                .filter(|q| q.art == Art::Lauf)
+                .any(|q| belegt(&q.ordner).is_ok_and(|b| b >= NACHFRAGE_AB))
+    }
+
     fn erfassen(&self, jetzt: i64) -> Stand {
         // Lässt sich der Nachweis nicht lesen oder ergänzen, gilt nichts als entschieden. Entscheidungen scheitern
         // dann sichtbar.
@@ -256,7 +277,10 @@ impl Verwaltung {
             .nachweis
             .lesen()
             .unwrap_or_else(|_| Nachweisstand::default());
-        let (funde, ungeprueft) = self.suchen();
+        let (mut funde, ungeprueft) = self.suchen();
+        let eng = self.eng(&funde);
+        // Um vollständige Läufe kümmert sich das Aufräumen. Zur Wahl stehen sie erst, wenn Platz fehlt.
+        funde.retain(|f| eng || f.auffaellig || f.inhalt != Some(Inhalt::Vollstaendig));
         let mut fragen = false;
         let dateien = funde
             .iter()
@@ -270,7 +294,8 @@ impl Verwaltung {
                     }
                     _ => Entscheidung::Offen,
                 };
-                fragen |= entscheidung == Entscheidung::Offen;
+                let draengt = eng && fund.art == Art::Lauf || fund.auffaellig;
+                fragen |= draengt && entscheidung == Entscheidung::Offen;
                 Datei {
                     id,
                     name: fund.name.clone(),
@@ -280,6 +305,8 @@ impl Verwaltung {
                     hindernis: fund.hindernis,
                     entscheidung,
                     abgebrochen: zuletzt.is_some_and(|e| e.vorgang == Vorgang::Abgebrochen),
+                    lauf: fund.art == Art::Lauf,
+                    draengt,
                 }
             })
             .collect();

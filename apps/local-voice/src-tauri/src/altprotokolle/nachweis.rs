@@ -102,6 +102,30 @@ pub struct Sperre {
     _datei: File,
 }
 
+impl Sperre {
+    /// Sperrt den vorhandenen Ordner. Wer hinter Verweisen nichts tun will, prüft das vorher.
+    pub fn nehmen(ordner: &Path, frist: Duration) -> Result<Self, Grund> {
+        let pfad = ordner.join(SPERRE);
+        let datei = match OpenOptions::new().write(true).create_new(true).open(&pfad) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Nachweis::gewoehnlich(&pfad)
+                .and_then(|()| OpenOptions::new().write(true).open(&pfad)),
+            ergebnis => ergebnis,
+        }
+        .map_err(|_| Grund::Nachweis)?;
+        let seit = Instant::now();
+        loop {
+            match datei.try_lock() {
+                Ok(()) => return Ok(Self { _datei: datei }),
+                Err(TryLockError::WouldBlock) if seit.elapsed() < frist => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(TryLockError::WouldBlock) => return Err(Grund::Benutzt),
+                Err(TryLockError::Error(_)) => return Err(Grund::Nachweis),
+            }
+        }
+    }
+}
+
 impl Nachweis {
     pub fn neu(ordner: PathBuf) -> Self {
         Self { ordner }
@@ -143,8 +167,7 @@ impl Nachweis {
     }
 
     pub fn sperren(&self) -> Result<Sperre, Grund> {
-        let pfad = self.ordner.join(SPERRE);
-        let datei = (|| {
+        (|| {
             match umleitung(&self.ordner) {
                 Ok(None) => {}
                 Ok(Some(_)) => return Err(io::Error::other("Ordner ist umgeleitet")),
@@ -156,26 +179,10 @@ impl Nachweis {
                 }
                 Err(e) => return Err(e),
             }
-            match OpenOptions::new().write(true).create_new(true).open(&pfad) {
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    Self::gewoehnlich(&pfad)?;
-                    OpenOptions::new().write(true).open(&pfad)
-                }
-                ergebnis => ergebnis,
-            }
+            Ok(())
         })()
-        .map_err(|_| Grund::Nachweis)?;
-        let seit = Instant::now();
-        loop {
-            match datei.try_lock() {
-                Ok(()) => return Ok(Sperre { _datei: datei }),
-                Err(TryLockError::WouldBlock) if seit.elapsed() < MAX_WARTEN => {
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                Err(TryLockError::WouldBlock) => return Err(Grund::Benutzt),
-                Err(TryLockError::Error(_)) => return Err(Grund::Nachweis),
-            }
-        }
+        .map_err(|_: io::Error| Grund::Nachweis)?;
+        Sperre::nehmen(&self.ordner, MAX_WARTEN)
     }
 
     /// Hängt an und bringt es auf den Datenträger, bevor etwas daraus folgt.

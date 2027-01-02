@@ -2,6 +2,8 @@
 //!
 //! Gelesen wird nur, um Herkunft und Fingerabdruck zu bestimmen. Kein Inhalt verlässt dieses Modul.
 use super::Grund;
+use crate::protokolldatei::ist_eigene;
+use crate::protokolle_aufraeumen::{laeuft, Inhalt, Pruefer};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{File, Metadata, OpenOptions};
@@ -18,6 +20,8 @@ pub enum Art {
     Sprachmodell,
     /// Ausgabe von Fish-Speech.
     Stimmserver,
+    /// Protokoll eines Programmstarts nach heutigem Muster (lva#1356).
+    Lauf,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +53,13 @@ pub fn quellen(logs: &Path, daten: &Path, portabel: bool) -> Vec<Quelle> {
             .collect();
         let gab_es = !portabel && frueher != ordner;
         alle.push(Quelle { ordner, art });
+        if art == Art::App {
+            // Diese Namen vergibt erst die heutige App.
+            alle.push(Quelle {
+                ordner: logs.to_path_buf(),
+                art: Art::Lauf,
+            });
+        }
         if gab_es {
             alle.push(Quelle {
                 ordner: frueher,
@@ -103,6 +114,9 @@ pub enum Name {
 }
 
 pub fn name_einordnen(name: &str, art: Art) -> Option<Name> {
+    if art == Art::Lauf {
+        return ist_eigene(name).then_some(Name::Genau);
+    }
     let klein = name.to_lowercase();
     let genau: &[&str] = match art {
         Art::App => &NAMEN_APP,
@@ -113,6 +127,7 @@ pub fn name_einordnen(name: &str, art: Art) -> Option<Name> {
             "embed-server.crash.log",
         ],
         Art::Stimmserver => &["fish-speech-start.log"],
+        Art::Lauf => &[],
     };
     if genau.iter().any(|m| passt(&klein, m)) {
         return Some(Name::Genau);
@@ -137,7 +152,7 @@ const EIGENE_CRATES: [&[u8]; 4] = [
 /// Ausgaben zeigt die App an, löscht sie aber nie.
 fn ist_herkunft(zeile: &[u8], art: Art) -> bool {
     match art {
-        Art::Sprachmodell | Art::Stimmserver => false,
+        Art::Sprachmodell | Art::Stimmserver | Art::Lauf => false,
         Art::App => {
             const ZEIT: &[u8] = b"[0000-00-00][00:00:00][";
             if zeile.len() <= ZEIT.len()
@@ -194,6 +209,10 @@ pub struct Fund {
     pub fassung: Fassung,
     /// Warum die App diese Datei nicht löscht.
     pub hindernis: Option<Grund>,
+    /// Nur bei `Art::Lauf` und gelesener Datei.
+    pub inhalt: Option<Inhalt>,
+    /// Darüber soll jemand entscheiden. Unauffällig ist nur, was ein Lauf von selbst hinterlässt.
+    pub auffaellig: bool,
 }
 
 impl Fund {
@@ -477,12 +496,40 @@ mod system {
 
 pub use system::KANN_LOESCHEN;
 
-/// Liest die offene Datei einmal ganz: Fassung und ob die Herkunft nachgewiesen ist.
-fn lesen(datei: &mut File, merkmale: &Merkmale, art: Art) -> Result<(Fassung, bool), Grund> {
+/// Was der Inhalt über die Datei sagt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Befund {
+    Nachgewiesen,
+    Nicht,
+    /// `true`: Protokollzeilen der App stehen darin, etwa in einem früheren Format.
+    Lauf(Inhalt, bool),
+}
+
+impl Befund {
+    /// Warum die App sie dem Inhalt nach nicht löscht, auch nicht auf Wunsch.
+    fn hindernis(self) -> Option<Grund> {
+        match self {
+            Self::Nachgewiesen | Self::Lauf(Inhalt::Vollstaendig | Inhalt::Unvollstaendig, _) => {
+                None
+            }
+            Self::Lauf(Inhalt::Geaendert, _) => Some(Grund::Geaendert),
+            Self::Nicht | Self::Lauf(Inhalt::Fremd, _) => Some(Grund::Herkunft),
+        }
+    }
+}
+
+/// Liest die offene Datei einmal ganz: Fassung und was sie ist.
+fn lesen(
+    datei: &mut File,
+    merkmale: &Merkmale,
+    name: &str,
+    art: Art,
+) -> Result<(Fassung, Befund), Grund> {
     let vorher = datei.metadata().map_err(|_| Grund::Unlesbar)?;
     datei.rewind().map_err(|_| Grund::Unlesbar)?;
     let mut leser = BufReader::with_capacity(1 << 16, &mut *datei);
     let (mut summe, mut nachgewiesen, mut zeile) = (Sha256::new(), false, Vec::new());
+    let mut pruefer = Pruefer::neu(name, &merkmale.volume, &merkmale.datei);
     loop {
         zeile.clear();
         let n = leser
@@ -493,6 +540,10 @@ fn lesen(datei: &mut File, merkmale: &Merkmale, art: Art) -> Result<(Fassung, bo
         }
         summe.update(&zeile);
         nachgewiesen = nachgewiesen || ist_herkunft(&zeile, art);
+        if art == Art::Lauf {
+            pruefer.zeile(&zeile);
+            nachgewiesen = nachgewiesen || ist_herkunft(&zeile, Art::App);
+        }
     }
     drop(leser);
     let nachher = datei.metadata().map_err(|_| Grund::Unlesbar)?;
@@ -513,7 +564,12 @@ fn lesen(datei: &mut File, merkmale: &Merkmale, art: Art) -> Result<(Fassung, bo
                 .collect(),
         ),
     };
-    Ok((fassung, nachgewiesen))
+    let befund = match (art, nachgewiesen) {
+        (Art::Lauf, _) => Befund::Lauf(pruefer.ergebnis(), nachgewiesen),
+        (_, true) => Befund::Nachgewiesen,
+        (_, false) => Befund::Nicht,
+    };
+    Ok((fassung, befund))
 }
 
 /// Betrachtet einen Verzeichniseintrag. `None`: keine alte Protokolldatei oder leer.
@@ -525,13 +581,18 @@ pub fn untersuchen(ordner: &Path, name: &str, art: Art) -> Option<Fund> {
         Ok(meta) => meta,
         Err(_) => return None,
     };
-    let fund = |fassung, hindernis| {
+    if art == Art::Lauf && laeuft(&pfad) {
+        return None;
+    }
+    let fund = |fassung, hindernis, inhalt, auffaellig| {
         Some(Fund {
             name: name.to_string(),
             ordner: ordner.to_path_buf(),
             art,
             fassung,
             hindernis,
+            inhalt,
+            auffaellig,
         })
     };
     // Nicht geöffnet: Die Fassung steht nur aus dem Verzeichnis fest und reicht nie zum Löschen.
@@ -552,16 +613,34 @@ pub fn untersuchen(ordner: &Path, name: &str, art: Art) -> Option<Fund> {
             if merkmale.hindernis == Some(Grund::Verweis) {
                 return Err(Grund::Verweis);
             }
-            let (fassung, nachgewiesen) = lesen(&mut datei, &merkmale, art)?;
-            Ok((fassung, nachgewiesen, merkmale.hindernis))
+            let (fassung, befund) = lesen(&mut datei, &merkmale, name, art)?;
+            Ok((fassung, befund, merkmale.hindernis))
         })
     };
     match (gelesen, einordnung) {
-        (Ok((_, false, _)), Name::Aehnlich) => None,
-        (Ok((fassung, false, _)), Name::Genau) => fund(fassung, Some(Grund::Herkunft)),
-        (Ok((fassung, true, _)), Name::Aehnlich) => fund(fassung, Some(Grund::Name)),
-        (Ok((fassung, true, hindernis)), Name::Genau) => fund(fassung, hindernis),
-        (Err(grund), _) => fund(ungelesen, Some(grund)),
+        (Ok((_, Befund::Nicht, _)), Name::Aehnlich) => None,
+        (Ok((fassung, _, _)), Name::Aehnlich) => fund(fassung, Some(Grund::Name), None, true),
+        (Ok((fassung, befund, hindernis)), Name::Genau) => {
+            let (inhalt, auffaellig) = match befund {
+                Befund::Lauf(inhalt, von_uns) => {
+                    let gewohnt = von_uns || inhalt != Inhalt::Fremd;
+                    let veraendert = inhalt == Inhalt::Geaendert || hindernis.is_some();
+                    (Some(inhalt), veraendert || !gewohnt)
+                }
+                Befund::Nachgewiesen | Befund::Nicht => (None, true),
+            };
+            fund(
+                fassung,
+                befund.hindernis().or(hindernis),
+                inhalt,
+                auffaellig,
+            )
+        }
+        (Err(grund), _) => {
+            // Ein Protokoll, mit dem gerade jemand arbeitet, ist beim nächsten Blick wieder lesbar.
+            let auffaellig = art != Art::Lauf || grund != Grund::Benutzt;
+            fund(ungelesen, Some(grund), None, auffaellig)
+        }
     }
 }
 
@@ -612,12 +691,12 @@ pub fn loeschen(fund: &Fund) -> Result<(), Grund> {
         m.hindernis.map_or(Ok(m), Err)
     };
     let merkmale = pruefen(&datei)?;
-    let (fassung, nachgewiesen) = lesen(&mut datei, &merkmale, fund.art)?;
+    let (fassung, befund) = lesen(&mut datei, &merkmale, &fund.name, fund.art)?;
     if fassung != fund.fassung {
         return Err(Grund::Geaendert);
     }
-    if !nachgewiesen {
-        return Err(Grund::Herkunft);
+    if let Some(grund) = befund.hindernis() {
+        return Err(grund);
     }
     // Nach dem Lesen noch einmal: Zusatzströme und weitere Namen können inzwischen dazugekommen sein.
     pruefen(&datei)?;

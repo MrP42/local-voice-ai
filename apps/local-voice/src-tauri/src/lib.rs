@@ -75,7 +75,7 @@ pub fn lva_extrakt_main(args: &[String]) -> i32 {
 }
 #[cfg(windows)]
 mod sitzungsende; // lva#1356: Protokoll beim Abmelden abschließen
-mod protokolle_aufraeumen; // lva#1356: eigene Protokolle, je fünf bleiben
+mod protokolle_aufraeumen; // lva#1356: eigene Protokolle, fünf vollständige bleiben
 mod protokolldatei; // Protokoll: was darin steht, eine Datei je Lauf
 mod projekte; // ADR-0026 PR-7: Suite-Projekte und Recherche
 pub mod provision;
@@ -3190,15 +3190,9 @@ pub fn run(cli_args: CliArgs) {
         // Vor dem Log-Plugin: Plugins starten in dieser Reihenfolge, der Schreiber braucht den Ordner.
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("protokollordner")
-                .setup(move |app, _| {
+                .setup(|app, _| {
                     let fenster = app.clone();
-                    let umfeld = managers::calendar::secret::secrets_dir_for(app)
-                        .ok()
-                        .map(|geheim| protokolle_aufraeumen::Umfeld {
-                            geheim,
-                            oberflaeche: !headless_mode,
-                        });
-                    protokolldatei::einrichten(portable::app_log_dir(app).ok(), umfeld, move |stoerung| {
+                    protokolldatei::einrichten(portable::app_log_dir(app).ok(), move |stoerung| {
                         let fenster = fenster.clone();
                         // Nicht aus dem Schreiber heraus senden: Der hält gerade die Sperre des Protokolls.
                         tauri::async_runtime::spawn(async move {

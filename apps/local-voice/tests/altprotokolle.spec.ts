@@ -14,6 +14,8 @@ type Datei = {
   hindernis: string | null;
   entscheidung: "offen" | "spaeter" | "behalten";
   abgebrochen: boolean;
+  lauf: boolean;
+  draengt: boolean;
 };
 const LOKAL = "C:\\Users\\test\\AppData\\Local\\";
 const datei = (id: number, name: string, mehr: Partial<Datei> = {}): Datei => ({
@@ -25,6 +27,8 @@ const datei = (id: number, name: string, mehr: Partial<Datei> = {}): Datei => ({
   hindernis: null,
   entscheidung: "offen",
   abgebrochen: false,
+  lauf: false,
+  draengt: true,
   ...mehr,
 });
 const ZWEI = [
@@ -63,7 +67,9 @@ async function start(page: Page, lage: Lage) {
         liste: `liste-${kern.nr}`,
         dateien: kern.dateien,
         ungeprueft: lage.ungeprueft ?? [],
-        fragen: kern.dateien.some((d: any) => d.entscheidung === "offen"),
+        fragen: kern.dateien.some(
+          (d: any) => d.draengt && d.entscheidung === "offen",
+        ),
         kann_loeschen: lage.kann ?? true,
         nachweis: kern.befehle.length ? "C:\\nachweis.jsonl" : null,
       };
@@ -340,4 +346,52 @@ test("Alte Protokolle: nichts gefunden, nichts zu sehen", async ({ page }) => {
   await expect(page.getByTestId("altprotokolle")).toHaveCount(0);
   await expect(hinweis(page)).toHaveCount(0);
   await expect(frage(page)).toHaveCount(0);
+});
+
+// lva#1356: Eigene Protokolle, die die App nicht von selbst löscht.
+const lauf = (id: number, mehr: Partial<Datei> = {}) =>
+  datei(id, `local-voice-2027010200000${id}-7.log`, { lauf: true, ...mehr });
+const laeufeFrage = (page: Page) =>
+  page.getByRole("dialog", { name: "Protokolle früherer Starts" });
+
+test("Eigene Protokolle: drängen sie, fragt die App ohne Warnung vor Diktat", async ({
+  page,
+}) => {
+  await start(page, {
+    dateien: [lauf(0), lauf(1), lauf(2, { hindernis: "geaendert" })],
+  });
+  const dialog = laeufeFrage(page);
+  await expect(dialog).toContainText("Diktierten Text hat die App in keine");
+  await expect(dialog).toContainText("hat sich inzwischen geändert");
+  await expect(hinweis(page)).toContainText("3 Protokolle früherer Starts");
+  await bild(page, "laeufe");
+  await dialog.getByRole("checkbox").nth(0).check();
+  await dialog.getByRole("button", { name: "Ausgewählte löschen …" }).click();
+  await antworten(page, true);
+  await expect(dialog.getByRole("checkbox")).toHaveCount(2);
+  expect(await befehle(page)).toEqual([["loeschen", [0]]]);
+});
+
+test("Eigene Protokolle: wenige unvollständige stehen nur in der Verwaltung", async ({
+  page,
+}) => {
+  await start(page, {
+    dateien: [lauf(0, { draengt: false }), lauf(1, { draengt: false })],
+  });
+  await geheZu(page, "Einstellungen");
+  await page.getByRole("tab", { name: "Allgemein", exact: true }).click();
+  await expect(hinweis(page)).toHaveCount(0);
+  await expect(laeufeFrage(page)).toHaveCount(0);
+  await page.getByRole("button", { name: "Protokolle verwalten …" }).click();
+  await expect(laeufeFrage(page).getByRole("checkbox")).toHaveCount(2);
+});
+
+test("Eigene Protokolle: neben alten bleibt die Warnung vor Diktat", async ({
+  page,
+}) => {
+  await start(page, { dateien: [ZWEI[0], lauf(1)] });
+  await expect(frage(page)).toContainText(
+    "Protokoll eines früheren Starts, ohne diktierten Text.",
+  );
+  await expect(hinweis(page)).toContainText("können diktierten Text");
 });

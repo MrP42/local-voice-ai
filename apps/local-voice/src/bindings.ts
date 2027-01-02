@@ -10927,7 +10927,15 @@ hindernis: AltprotokollGrund | null; entscheidung: AltprotokollEntscheidung;
 /**
  * Ein bestätigtes Löschen wurde nicht fertig.
  */
-abgebrochen: boolean }
+abgebrochen: boolean; 
+/**
+ * Protokoll eines Programmstarts nach heutigem Muster, ohne Diktat.
+ */
+lauf: boolean; 
+/**
+ * Ohne Entscheidung fragt und erinnert die App. Sonst steht die Datei nur in der Verwaltung.
+ */
+draengt: boolean }
 export type AltprotokollEntscheidung = "offen" | "spaeter" | "behalten"
 export type AltprotokollErgebnis = { name: string; ordner: string; 
 /**
