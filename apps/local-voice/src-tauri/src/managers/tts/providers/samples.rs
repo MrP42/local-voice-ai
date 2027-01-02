@@ -171,8 +171,8 @@ pub async fn run_jobs<F, Fut, C, E>(
     let mut jobs = jobs.into_iter();
     while let Some(job) = jobs.next() {
         let _turn = GEN_LOCK.lock().await;
-        if let Err(e) = check() {
-            log::info!("Hörproben für '{provider_id}' angehalten: {}", e.message);
+        if check().is_err() {
+            log::info!("Hörproben angehalten");
             release(&job.path);
             for rest in jobs.by_ref() {
                 release(&rest.path);
@@ -194,9 +194,9 @@ pub async fn run_jobs<F, Fut, C, E>(
                     voice_id: job.voice_id.clone(),
                     wav_path: job.path.to_string_lossy().into_owned(),
                 }),
-                Err(e) => log::warn!("Hörprobe '{}' nicht gespeichert: {e}", job.voice_id),
+                Err(_) => log::warn!("Hörprobe nicht gespeichert"),
             },
-            Err(e) => log::warn!("Hörprobe '{}' nicht erzeugt: {}", job.voice_id, e.message),
+            Err(_) => log::warn!("Hörprobe nicht erzeugt"),
         }
         release(&job.path);
     }
@@ -266,8 +266,8 @@ pub async fn samples_for(
 pub fn refresh_in_background(app: &AppHandle, provider_id: &'static str) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = samples_for(&app, provider_id).await {
-            log::debug!("Keine Hörproben für '{provider_id}': {}", e.message);
+        if samples_for(&app, provider_id).await.is_err() {
+            log::debug!("Keine Hörproben verfügbar");
         }
     });
 }

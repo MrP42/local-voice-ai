@@ -374,8 +374,8 @@ fn keep_display_name(fish_dir: &std::path::Path, id: &str, typed: &str) {
     let mut meta = registry::read_meta(fish_dir, id);
     if meta.display_name != typed {
         meta.display_name = typed.to_string();
-        if let Err(e) = registry::write_meta(fish_dir, id, &meta) {
-            log::warn!("voice {id}: display name not stored: {e}");
+        if registry::write_meta(fish_dir, id, &meta).is_err() {
+            log::warn!("voice: display name not stored");
         }
     }
 }
@@ -419,6 +419,8 @@ pub async fn tts_translate_speak(
 
 /// Text uebersetzen, ohne ihn abzuspielen. Zwischengespeichert je Text und
 /// Sprache; laeuft der Fish-Server, rechnet die Uebersetzung auf der CPU.
+/// `leer_ersetzen`: ausdrücklicher Auftrag, auch eine geleerte Übersetzung neu zu
+/// erzeugen; sonst bleibt sie leer (Antwort: leerer Text).
 #[tauri::command]
 #[specta::specta]
 pub async fn tts_translate(
@@ -426,6 +428,7 @@ pub async fn tts_translate(
     text: String,
     target_lang: String,
     page_id: Option<String>,
+    leer_ersetzen: bool,
 ) -> Result<String, String> {
     use crate::projekte::versandschutz::Nachweis;
     let nachweis = if let Some(id) = page_id {
@@ -442,7 +445,9 @@ pub async fn tts_translate(
         Nachweis::ohne()
     };
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
-    nachweis.mit(tts.translate_text(&text, &target_lang)).await
+    nachweis
+        .mit(tts.translate_text(&text, &target_lang, leer_ersetzen))
+        .await
 }
 
 /// Stand des Uebersetzungsauftrags im Hintergrund (laufend oder zuletzt
@@ -478,9 +483,9 @@ pub fn tts_store_translation(
     text: String,
     target_lang: String,
     translation: String,
-) {
+) -> Result<(), String> {
     app.state::<Arc<TtsManager>>()
-        .save_corrected_translation(&text, &target_lang, &translation);
+        .save_corrected_translation(&text, &target_lang, &translation)
 }
 
 /// Welche Modelle das lokale Ollama gerade geladen hat.
@@ -1107,7 +1112,7 @@ pub async fn tts_download_model(app: AppHandle, id: String) -> Result<(), String
     let manager = app.state::<Arc<TtsModelManager>>().inner().clone();
     let result = manager.download(&id).await;
     if let Err(ref error) = result {
-        log::error!("Piper download failed for {}: {}", id, error);
+        log::error!("Piper download failed for {}", id);
         let _ = app.emit(
             "model-download-failed",
             serde_json::json!({ "model_id": &id, "error": error }),
@@ -1661,7 +1666,7 @@ pub fn tts_rename_voice_id(
         crate::settings::write_settings(&app, settings);
     }
     voices::update_registry(&fish_dir);
-    log::info!("Stimme '{old_id}' nach '{new_id}' umbenannt");
+    log::info!("Stimme umbenannt");
     Ok(new_id)
 }
 

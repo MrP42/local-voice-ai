@@ -312,14 +312,7 @@ impl SentenceSegmenter {
             return;
         }
 
-        // Segment text is spoken content; production builds log only its length.
-        #[cfg(debug_assertions)]
-        debug!(
-            "segmenter: {kind} {seconds:.2}s -> {:?} in {:?}",
-            text,
-            started.elapsed()
-        );
-        #[cfg(not(debug_assertions))]
+        // Segment text is spoken content; only its length is logged (lva#1356).
         debug!(
             "segmenter: {kind} {seconds:.2}s -> {} chars in {:?}",
             text.chars().count(),

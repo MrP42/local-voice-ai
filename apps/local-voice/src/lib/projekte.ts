@@ -48,7 +48,7 @@ const roherText = (e: unknown): string =>
  */
 export function fehlerText(e: unknown, t?: T): string {
   const roh = roherText(e);
-  const m = /^([a-z_]+\.[a-z_]+): ([\s\S]*)$/.exec(roh);
+  const m = /^([a-z_]+(?:\.[a-z_]+){1,2}): ([\s\S]*)$/.exec(roh);
   if (!m) return roh;
   if (!t) return m[2];
   // Die Codes des Versandtors (`projekt.*`) stehen unter `projekte.code`, die der Befehle hier.

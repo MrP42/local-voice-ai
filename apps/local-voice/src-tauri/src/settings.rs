@@ -2366,12 +2366,10 @@ impl AppSettings {
 }
 
 /// Startup entry point. Same load-or-create/salvage/migrate behavior as
-/// `get_settings`; kept as a named alias for call-site clarity, plus a
-/// one-time debug dump of the loaded settings.
+/// `get_settings`; kept as a named alias for call-site clarity. Die Einstellungen
+/// gehören nie ins Protokoll: Wörterliste und Prompts enthalten Diktiertes.
 pub fn load_or_create_app_settings(app: &AppHandle) -> AppSettings {
-    let settings = get_settings(app);
-    debug!("Loaded settings: {:?}", settings);
-    settings
+    get_settings(app)
 }
 
 /// Der Schalter `book_talk_subscription_preview` LIVE aus dem Speicher, ohne

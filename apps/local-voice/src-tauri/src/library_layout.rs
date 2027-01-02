@@ -229,7 +229,10 @@ fn ordner_sync(dir: &Path) -> Result<bool, String> {
     match ergebnis {
         Ok(()) => Ok(true),
         Err(e) if sync_nicht_unterstuetzt(&e) => {
-            log::warn!("Buch-Ordner: Ordner-Sync vom Dateisystem nicht unterstützt ({e})");
+            log::warn!(
+                "Buch-Ordner: Ordner-Sync vom Dateisystem nicht unterstützt ({})",
+                e.kind()
+            );
             Ok(false)
         }
         Err(e) => Err(format!(
@@ -731,6 +734,22 @@ fn index_laden(data: &Path) -> Result<Option<serde_json::Value>, String> {
     serde_json::from_slice(&roh)
         .map(Some)
         .map_err(|e| format!("Seitenindex unlesbar: {e}"))
+}
+
+/// Hat die Seite einen Indexeintrag, auch mit dem Buch im Papierkorb? Ein fehlender
+/// oder unlesbarer Index belegt nichts (`false`). Der Aufrufer hält die Seitensperre.
+pub fn im_index(data: &Path, seite: &str) -> bool {
+    let Ok(Some(index)) = index_laden(data) else {
+        return false;
+    };
+    index
+        .get("pages")
+        .and_then(|p| p.as_array())
+        .is_some_and(|seiten| {
+            seiten
+                .iter()
+                .any(|p| p.get("id").and_then(|i| i.as_str()) == Some(seite))
+        })
 }
 
 /// Feld `buch` des Index-Eintrags einer Seite (nur gültige Buch-Kennungen).
@@ -1431,7 +1450,8 @@ pub fn sicherung_loeschen(data: &Path, name: &str) -> Result<(), String> {
         // zurückbenannten Ordner entfernen, und nur, wenn dort die Sicherung liegt.
         if let Err(zurueck) = fs::rename(&privat, &dir) {
             log::error!(
-                "Buch-Ordner: Sicherung nach abgebrochenem Löschen nicht zurückbenannt ({zurueck})"
+                "Buch-Ordner: Sicherung nach abgebrochenem Löschen nicht zurückbenannt ({})",
+                zurueck.kind()
             );
             return Err(format!(
                 "{e} Die Sicherung ließ sich nicht an ihren Platz zurückbringen ({zurueck}); \
@@ -1459,7 +1479,7 @@ pub fn sicherung_loeschen(data: &Path, name: &str) -> Result<(), String> {
         }
         if let Err(marke) = fs::remove_file(dir.join(LOESCHMARKE)) {
             if marke.kind() != std::io::ErrorKind::NotFound {
-                log::error!("Buch-Ordner: Löschmarke nicht entfernt ({marke})");
+                log::error!("Buch-Ordner: Löschmarke nicht entfernt ({})", marke.kind());
                 return Err(format!(
                     "{e} Die Löschmarke in {} ließ sich nicht entfernen ({marke}).",
                     dir.display()
@@ -1843,7 +1863,10 @@ fn reste_loeschen(data: &Path, wurzel: Kennung, eltern: Kennung) {
             && ordner_kennung(&ort).is_ok_and(|k| k == rest);
         if am_platz {
             if let Err(e) = fs::remove_dir_all(&ort) {
-                log::warn!("Buch-Ordner: Rest eines Löschens nicht entfernt ({e})");
+                log::warn!(
+                    "Buch-Ordner: Rest eines Löschens nicht entfernt ({})",
+                    e.kind()
+                );
             }
         }
     }
@@ -2261,7 +2284,10 @@ fn datei_sync(pfad: &Path) -> Result<bool, String> {
     match optionen.open(pfad).and_then(|f| f.sync_all()) {
         Ok(()) => Ok(true),
         Err(e) if sync_nicht_unterstuetzt(&e) => {
-            log::warn!("Buch-Ordner: Datei-Sync vom Dateisystem nicht unterstützt ({e})");
+            log::warn!(
+                "Buch-Ordner: Datei-Sync vom Dateisystem nicht unterstützt ({})",
+                e.kind()
+            );
             Ok(false)
         }
         Err(e) => Err(format!(
@@ -3167,7 +3193,7 @@ pub fn sicherung_zurueckspielen(
         if ist_absturz(&e) {
             return Err(e);
         }
-        log::warn!("Buch-Ordner: Aufräumen nach dem Zurückspielen unvollständig: {e}");
+        log::warn!("Buch-Ordner: Aufräumen nach dem Zurückspielen unvollständig");
     }
     Ok(Wiederherstellung {
         dateien: manifest.dateien.len(),
@@ -4901,7 +4927,10 @@ fn ziel_ausserhalb(data: &Path, ziel_echt: &Path) -> Result<bool, String> {
         Ok(vollstaendig)
     })();
     if let Err(e) = fs::remove_file(&marke_pfad) {
-        log::warn!("Buch-Ordner: Markendatei der Zielprüfung nicht entfernbar ({e})");
+        log::warn!(
+            "Buch-Ordner: Markendatei der Zielprüfung nicht entfernbar ({})",
+            e.kind()
+        );
     }
     ergebnis
 }
@@ -5024,12 +5053,15 @@ pub fn sicherung_exportieren(data: &Path, name: &str, ziel: &Path) -> Result<Exp
         );
     }
     if let Err(e) = fs::remove_file(neu.join(&besitz)) {
-        log::warn!("Buch-Ordner: Besitznachweis im Export nicht entfernbar ({e})");
+        log::warn!(
+            "Buch-Ordner: Besitznachweis im Export nicht entfernbar ({})",
+            e.kind()
+        );
     }
     let dauerhaft = baum_sync(&neu)
         .and_then(|b| Ok(b && ordner_sync(&ziel_echt)?))
-        .unwrap_or_else(|e| {
-            log::warn!("Buch-Ordner: Export nicht dauerhaft gesichert ({e})");
+        .unwrap_or_else(|_| {
+            log::warn!("Buch-Ordner: Export nicht dauerhaft gesichert");
             false
         });
     Ok(Export {
@@ -6715,6 +6747,33 @@ mod tests {
             buch_endgueltig_loeschen(&data, &korb.join("book_1")).unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn im_index_kennt_den_papierkorb_und_raet_nicht() {
+        let data = standardlage("im_index");
+        buch_anlegen(&data, "book_77", "page_771", &["page_771"]);
+        index_schreiben(&data, &[("page_771", None), ("page_779", None)]);
+        migrieren(&data, &optionen()).unwrap();
+        let korb = data.join(BIBLIOTHEK).join(BIBLIOTHEK_PAPIERKORB);
+        fs::create_dir_all(&korb).unwrap();
+        fs::rename(data.join("library/book_77"), korb.join("book_77")).unwrap();
+        assert!(im_index(&data, "page_771"));
+        assert!(!im_index(&data, "page_778"));
+        let heil = index_roh(&data);
+        fs::remove_file(index_pfad(&data)).unwrap();
+        assert!(!im_index(&data, "page_771"));
+        for kaputt in [&b"{\"pages\": [{"[..], b"{}"] {
+            fs::write(index_pfad(&data), kaputt).unwrap();
+            assert!(!im_index(&data, "page_771"));
+        }
+        fs::write(index_pfad(&data), &heil).unwrap();
+        buch_endgueltig_loeschen(&data, &korb.join("book_77")).unwrap();
+        assert!(!im_index(&data, "page_771"));
+        assert!(im_index(&data, "page_779"));
+        // Wiederhergestellt und später erneut verschwunden: kein Rest von früher.
+        fs::write(index_pfad(&data), &heil).unwrap();
+        assert!(im_index(&data, "page_771"));
     }
 
     #[test]

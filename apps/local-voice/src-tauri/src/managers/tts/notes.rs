@@ -90,10 +90,10 @@ pub fn write(audio: &Path, note: &AudioNote) {
     match serde_json::to_vec_pretty(note) {
         Ok(bytes) => {
             if let Err(error) = std::fs::write(&path, bytes) {
-                log::warn!("Herkunft nicht abgelegt ({}): {error}", path.display());
+                log::warn!("Herkunft nicht abgelegt: {}", error.kind());
             }
         }
-        Err(error) => log::warn!("Herkunft nicht serialisierbar: {error}"),
+        Err(error) => log::warn!("Herkunft nicht serialisierbar: {:?}", error.classify()),
     }
 }
 

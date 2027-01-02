@@ -17,6 +17,7 @@ import {
   FolderTree,
   FolderPlus,
   FolderUp,
+  Lock,
   Pencil,
   RefreshCw,
   Settings2,
@@ -83,6 +84,12 @@ import {
   vorfahrenPfade,
   type UnterKnoten,
 } from "./logik";
+import {
+  ersterOrdner,
+  projektOrdnerUmbenennen,
+  projektVon,
+  zuordnungUnklar,
+} from "./projektordner";
 import "./ablage.css";
 
 const SCHMAL = "(max-width: 1023px)";
@@ -115,7 +122,7 @@ let schluessel = 0;
 const neuerSchluessel = () => `u${++schluessel}`;
 
 /**
- * Seite „Ablage“ (lva#407 D1, lva#408 D2): Ordnerbaum, Dateiliste, Details, Papierkorb, Suche in
+ * Seite „Dateien“ (intern: Ablage) (lva#407 D1, lva#408 D2): Ordnerbaum, Dateiliste, Details, Papierkorb, Suche in
  * Namen und Inhalten (ohne KI). Abgleich (D4) und KI-Zugriff (D3) folgen. Namen und Inhalte gehen
  * nie ins Log.
  */
@@ -270,10 +277,7 @@ export const AblagePage: React.FC = () => {
       sicht.ordner.some((o) => o.id === ansicht) ||
       !!wurzel;
     if (!hatOrdner) {
-      const erster =
-        sicht.ordner.find((o) => !o.eltern && !o.wiederhergestellt) ??
-        sicht.ordner[0];
-      setAnsicht(erster?.id ?? null);
+      setAnsicht(ersterOrdner(sicht.ordner)?.id ?? null);
     } else if (wurzel && ansichtUnter) {
       // Der Unterordner ist nach dem Neuladen weg (gelöscht, verschoben): zurück zur Wurzel.
       const baum = unterbaumBauen(
@@ -350,6 +354,7 @@ export const AblagePage: React.FC = () => {
   const aktVerknuepft =
     verknuepftListe.find((v) => v.ordner.id === ansichtId) ?? null;
   const nurLesen = !!aktVerknuepft;
+  const aktProjekt = aktVerknuepft ? null : projektVon(aktuellerOrdner);
   const imKorb = ansicht === KORB;
   const pfad = pfadZu(alleOrdner, aktuellerOrdner?.id ?? null);
   const datei = alleDateien.find((d) => d.id === dateiId) ?? null;
@@ -786,7 +791,7 @@ export const AblagePage: React.FC = () => {
 
   // Kopfzeile: Zurück-Ziel, übergeordneter Name und Titel. In verknüpften Ordnern ist der Pfad im
   // Unterordnerbaum maßgeblich, sonst die Ordnerkette.
-  const wurzelId = ordnerListe.find((o) => !o.eltern)?.id ?? "";
+  const wurzelId = ersterOrdner(ordnerListe)?.id ?? "";
   const kopfTitel = imKorb
     ? t("ablage.papierkorb.titel")
     : aktVerknuepft && ansichtUnter
@@ -952,21 +957,27 @@ export const AblagePage: React.FC = () => {
               />
               <IconButton
                 icon={<Pencil size={20} aria-hidden="true" />}
-                label={t("ablage.ordner.umbenennen")}
+                label={t(
+                  aktProjekt
+                    ? "ablage.projekt.umbenennen"
+                    : "ablage.ordner.umbenennen",
+                )}
                 size="md"
                 onClick={() =>
                   setDlg({ art: "ordner-umbenennen", id: aktuellerOrdner.id })
                 }
                 data-testid="ablage-ordner-umbenennen"
               />
-              <IconButton
-                icon={<Trash2 size={20} aria-hidden="true" />}
-                label={t("ablage.ordner.papierkorb")}
-                size="md"
-                disabled={busy}
-                onClick={() => void inKorb("ordner", aktuellerOrdner.id)}
-                data-testid="ablage-ordner-papierkorb"
-              />
+              {!aktProjekt && (
+                <IconButton
+                  icon={<Trash2 size={20} aria-hidden="true" />}
+                  label={t("ablage.ordner.papierkorb")}
+                  size="md"
+                  disabled={busy}
+                  onClick={() => void inKorb("ordner", aktuellerOrdner.id)}
+                  data-testid="ablage-ordner-papierkorb"
+                />
+              )}
               <IconButton
                 icon={<Settings2 size={20} aria-hidden="true" />}
                 label={t("ablage.einstellungen.knopf")}
@@ -991,6 +1002,41 @@ export const AblagePage: React.FC = () => {
 
   const meldungen = (
     <>
+      {aktProjekt && aktuellerOrdner && (
+        <div className="ablage-projektzeile" data-testid="ablage-projektzeile">
+          <span className="ablage-chip">
+            <FolderOpen size={14} aria-hidden="true" />
+            {t(
+              aktProjekt.archiviert
+                ? "ablage.projekt.chipArchiv"
+                : "ablage.projekt.chip",
+            )}
+          </span>
+          <span className="ablage-chip">
+            <Lock size={14} aria-hidden="true" />
+            {t("ablage.projekt.schutz", {
+              klasse: t(`ablage.klasse.lang.${aktuellerOrdner.klasse}`, {
+                defaultValue: t("ablage.klasse.kurz.unbekannt"),
+              }),
+            })}
+          </span>
+          {/* Der Projektraum zeigt nur aktive Projekte. */}
+          {!aktProjekt.archiviert && (
+            <Button
+              onClick={() =>
+                window.dispatchEvent(
+                  new CustomEvent("lv-navigate", {
+                    detail: { section: "projekte", projektId: aktProjekt.id },
+                  }),
+                )
+              }
+              data-testid="ablage-projekt-oeffnen"
+            >
+              {t("ablage.projekt.oeffnen")}
+            </Button>
+          )}
+        </div>
+      )}
       {aktVerknuepft && (
         <Meldung testid="ablage-verknuepft-hinweis">
           <p>{t("ablage.verknuepft.hinweis")}</p>
@@ -1048,6 +1094,11 @@ export const AblagePage: React.FC = () => {
             {aktVerknuepft.zu_viele && <p>{t("ablage.verknuepft.zuViele")}</p>}
           </Meldung>
         )}
+      {zuordnungUnklar(sicht) && (
+        <Meldung warn testid="ablage-projektordner-unklar">
+          <p>{t("ablage.projekt.unklar")}</p>
+        </Meldung>
+      )}
       {sicht.freigabe_unklar && (
         <Meldung warn testid="ablage-freigabe-unklar">
           <p>{t("ablage.ki.unklarMeldung")}</p>
@@ -1193,6 +1244,8 @@ export const AblagePage: React.FC = () => {
 
   const dlgOrdner = (id: string): AblageOrdner | null =>
     alleOrdner.find((o) => o.id === id) ?? null;
+  const umbenennenProjekt =
+    dlg?.art === "ordner-umbenennen" ? projektVon(dlgOrdner(dlg.id)) : null;
   // Beim Schließen bleibt der Dialog noch gemountet, damit der Fokus zum Auslöser zurückkehrt.
   const aktEinstellungen =
     dlg?.art === "einstellungen" ? dlgOrdner(dlg.id) : null;
@@ -1416,11 +1469,20 @@ export const AblagePage: React.FC = () => {
       />
       <NameDialog
         open={dlg?.art === "ordner-umbenennen"}
-        titel={t("ablage.ordner.umbenennen")}
-        beschriftung={t("ablage.ordner.name")}
+        titel={t(
+          umbenennenProjekt
+            ? "ablage.projekt.umbenennen"
+            : "ablage.ordner.umbenennen",
+        )}
+        beschriftung={t(
+          umbenennenProjekt ? "ablage.projekt.name" : "ablage.ordner.name",
+        )}
+        hinweis={
+          umbenennenProjekt ? t("ablage.projekt.umbenennenHinweis") : undefined
+        }
         start={
           dlg?.art === "ordner-umbenennen"
-            ? (dlgOrdner(dlg.id)?.name ?? "")
+            ? (umbenennenProjekt?.titel ?? dlgOrdner(dlg.id)?.name ?? "")
             : ""
         }
         aktion={t("ablage.speichern")}
@@ -1429,7 +1491,15 @@ export const AblagePage: React.FC = () => {
         onOk={async (name) => {
           if (dlg?.art !== "ordner-umbenennen") return;
           const id = dlg.id;
-          if (await tue(() => api.ordnerUmbenennen(id, name))) setDlg(null);
+          const p = umbenennenProjekt;
+          if (
+            await tue(() =>
+              p
+                ? projektOrdnerUmbenennen(id, name, p.revision)
+                : api.ordnerUmbenennen(id, name),
+            )
+          )
+            setDlg(null);
         }}
       />
       <NameDialog

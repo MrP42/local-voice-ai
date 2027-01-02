@@ -123,8 +123,8 @@ pub(crate) fn start_hook(app: &AppHandle) {
         match library_layout::zurueckspielen_wiederanlauf(&data) {
             Ok(true) => log::warn!("Buch-Ordner: unterbrochenes Zurückspielen zurückgenommen"),
             Ok(false) => {}
-            Err(e) => {
-                log::warn!("Buch-Ordner: {e}");
+            Err(_) => {
+                log::warn!("Buch-Ordner: Zurückspielen nicht zurückgenommen");
                 fundortkarte_neu(&data);
                 return;
             }
@@ -140,13 +140,13 @@ pub(crate) fn start_hook(app: &AppHandle) {
                 b.erledigt
             ),
             Ok(_) => {}
-            Err(e) => log::warn!("Buch-Ordner: Wiederanlauf nicht möglich: {e}"),
+            Err(_) => log::warn!("Buch-Ordner: Wiederanlauf nicht möglich"),
         }
         // Unterbrochenes endgültiges Löschen eines Buchs (Löschkaskade) abschließen.
         for r in library_layout::loeschabsichten_abschliessen(&data) {
             match r {
                 Ok(_) => log::info!("Buch-Ordner: unterbrochenes Löschen abgeschlossen"),
-                Err(e) => log::warn!("Buch-Ordner: unterbrochenes Löschen offen ({e})"),
+                Err(_) => log::warn!("Buch-Ordner: unterbrochenes Löschen offen"),
             }
         }
         fundortkarte_neu(&data);

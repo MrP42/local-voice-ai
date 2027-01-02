@@ -287,10 +287,6 @@ impl LlmRuntimeManager {
         self.base_dir.join("models")
     }
 
-    pub fn log_path(&self) -> PathBuf {
-        self.base_dir.join("server.log")
-    }
-
     /// Der Pfad einer Modelldatei -- ob sie existiert, sagt `is_file()`.
     pub fn model_path(&self, model_id: &str) -> Option<PathBuf> {
         if external::is_external_id(model_id) {
@@ -324,12 +320,6 @@ impl LlmRuntimeManager {
             .find(|e| e.id == projector_id)?;
         let file = entry.files.first()?;
         Some(self.models_dir().join(&file.filename))
-    }
-
-    /// M4-P4b: eigene Logdatei des Embedding-Servers (die des Chat-Servers
-    /// wird bei jedem Start ueberschrieben).
-    pub fn embed_log_path(&self) -> PathBuf {
-        self.base_dir.join("embed-server.log")
     }
 
     /// M4-P4b: laeuft der Download dieses Eintrags gerade?

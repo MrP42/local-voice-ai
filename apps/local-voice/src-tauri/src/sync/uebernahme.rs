@@ -112,10 +112,10 @@ fn widerruf_vormerken(app: &AppHandle, url: &str, token: &str) -> Result<(), Str
 /// ein Fehler: der Aufrufer darf die Tokenquelle dann nicht löschen.
 async fn widerrufen_alle(app: &AppHandle, ws: &[Widerruf]) -> Result<(), String> {
     if let Err(e) = widerrufe_vormerken(app, ws) {
-        log::warn!("Sync: Widerruf nicht vorgemerkt: {e}");
+        log::warn!("Sync: Widerruf nicht vorgemerkt");
         for w in ws {
-            if let Err(n) = HubClient::new(&w.url, &w.token).logout().await {
-                log::warn!("Sync: Widerruf gescheitert: {n}");
+            if HubClient::new(&w.url, &w.token).logout().await.is_err() {
+                log::warn!("Sync: Widerruf gescheitert");
                 return Err(format!(
                     "Widerruf nicht vorgemerkt ({e}) und nicht erreichbar"
                 ));
@@ -147,8 +147,8 @@ pub async fn widerruf_nachholen(app: &AppHandle) {
     };
     let offen = match offen {
         Ok(o) => o,
-        Err(e) => {
-            log::warn!("Sync: Widerrufsliste: {e}");
+        Err(_) => {
+            log::warn!("Sync: Widerrufsliste nicht lesbar");
             return;
         }
     };
@@ -164,13 +164,13 @@ pub async fn widerruf_nachholen(app: &AppHandle) {
     let _sperre = WIDERRUF_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
     let rest: Vec<Widerruf> = match widerrufe_laden(app) {
         Ok(l) => l.into_iter().filter(|w| !erledigt.contains(w)).collect(),
-        Err(e) => {
-            log::warn!("Sync: Widerrufsliste: {e}");
+        Err(_) => {
+            log::warn!("Sync: Widerrufsliste nicht lesbar");
             return;
         }
     };
-    if let Err(e) = widerrufe_speichern(app, &rest) {
-        log::warn!("Sync: Widerrufsliste nicht gespeichert: {e}");
+    if widerrufe_speichern(app, &rest).is_err() {
+        log::warn!("Sync: Widerrufsliste nicht gespeichert");
     }
 }
 
@@ -853,8 +853,8 @@ pub async fn anmelden(
             (Ok(d), Ok(wp)) => kern::anmeldung_verwerfen(|_| gesichert, &plan, &wp, &d),
             (Err(e), _) | (_, Err(e)) => gesichert.and(Err(e)),
         };
-        if let Err(e) = r {
-            log::warn!("Sync: Anmeldung nicht verworfen: {e}");
+        if r.is_err() {
+            log::warn!("Sync: Anmeldung nicht verworfen");
         }
     }
     ergebnis

@@ -1,6 +1,6 @@
 [package]
 name = "local-voice-ai"
-version = "0.31.35"
+version = "0.31.37"
 description = "Local Voice AI - lokale Sprach-KI (Diktat, Vorlesen, Stimmen, Übersetzung)"
 authors = ["Patrick Wolff"]
 edition = "2021"
@@ -287,6 +287,8 @@ windows = { version = "0.61.3", features = [
   # Sync: curl-Arbeitsverzeichnis atomar mit DACL anlegen (CreateDirectoryW).
   # Abo-Vorschau: GetDriveTypeW (nur lokale feste Laufwerke fuer die CLI).
   "Win32_Storage_FileSystem",
+  # lva#1356: Laufsperre am eigenen Protokoll (LockFileEx).
+  "Win32_System_IO",
   # Vorlesen: Bildschirm wach halten (SetThreadExecutionState).
   "Win32_System_Power",
   "Win32_System_Variant",

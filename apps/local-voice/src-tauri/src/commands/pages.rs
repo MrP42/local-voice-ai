@@ -591,18 +591,22 @@ pub fn pages_rename(app: AppHandle, id: String, title: String) -> Result<(), Str
 
 /// Seite löschen — mitsamt ihrem Ordner und allen Dateien darin. Die
 /// Rückfrage dazu stellt die Oberfläche; hier wird nur noch ausgeführt.
+/// `true`, wenn ein Ordner entfernt wurde; ohne Ordner (etwa mit dem Buch im
+/// Papierkorb) entfällt nur der Eintrag, der Text bleibt wiederherstellbar.
 #[tauri::command]
 #[specta::specta]
-pub fn pages_delete(app: AppHandle, id: String) -> Result<(), String> {
+pub fn pages_delete(app: AppHandle, id: String) -> Result<bool, String> {
     let _schutz = crate::projekte::versandschutz::bibliothek()?;
     let _guard = lock();
     // Liegt die Seite doppelt vor, wird nichts gelöscht (Fehler mit allen Pfaden).
-    if let Some(dir) = page_lookup(&app, &id)? {
-        std::fs::remove_dir_all(&dir).map_err(|e| format!("could not delete page: {e}"))?;
+    let dir = page_lookup(&app, &id)?;
+    if let Some(dir) = &dir {
+        std::fs::remove_dir_all(dir).map_err(|e| format!("could not delete page: {e}"))?;
     }
     let mut index = load_index(&app)?;
     index.pages.retain(|p| p.id != id);
-    store_index(&app, &index)
+    store_index(&app, &index)?;
+    Ok(dir.is_some())
 }
 
 /// Neue Reihenfolge, als vollständige Liste der Kennungen. Unbekannte werden
@@ -650,17 +654,26 @@ const STATE_NICHT_LESBAR: &str = "Seitenzustand nicht lesbar";
 #[specta::specta]
 pub fn page_state_save(app: AppHandle, id: String, state: String) -> Result<(), String> {
     let _guard = lock();
-    let dir = page_path_or_new(&app, &id)?;
+    write_state_merged(&ordner_anlegen(&app, &id)?, &state)
+}
+
+/// Ordner einer Seite, bei Bedarf neu angelegt. Ein verspäteter Aufruf legt eine
+/// Seite ohne Ordner und Indexeintrag nicht neu an (lva#1449). Nur unter der
+/// Seitensperre aufrufen.
+fn ordner_anlegen(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
+    if page_lookup(app, id)?.is_none() && !library_layout::im_index(&data_root(app)?, id) {
+        return Err(library_layout::meldung_fehlt(id));
+    }
+    let dir = page_path_or_new(app, id)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("could not create page dir: {e}"))?;
-    write_state_merged(&dir, &state)
+    Ok(dir)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn page_dir(app: AppHandle, id: String) -> Result<String, String> {
-    let dir = page_path_or_new(&app, &id)?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("could not create page dir: {e}"))?;
-    Ok(dir.to_string_lossy().into_owned())
+    let _guard = lock_lesend()?;
+    Ok(ordner_anlegen(&app, &id)?.to_string_lossy().into_owned())
 }
 
 /// Die Dateien einer Seite, jüngste zuerst. `state.json` gehört der App und

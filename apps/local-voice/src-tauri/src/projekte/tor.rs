@@ -33,7 +33,7 @@
 use super::dienst::{ki_freigegeben, klasse_aus_text, proj_aus, ProjektDienst, SuiteProjekt};
 use super::herkunft::suite_id_gueltig;
 use super::kontext::{self, Kontext};
-use super::tor_herkunft::{Bestand, Eintrag, Lage, Neu, Register};
+use super::tor_herkunft::{Bestand, Eintrag, Generation, Lage, Neu, Register};
 use super::tor_ziel::{CODE_FENSTER, CODE_ZIEL_LOKAL};
 use super::{Fehler, Res};
 use crate::ablage::ki::{self, AuszugAntwort, HerkunftPruefung, KiBereich, Urteil, ZielAnbieter};
@@ -343,12 +343,45 @@ pub(crate) struct Stimmbeleg {
 pub(super) struct Projektbindung {
     pub(super) projekt: String,
     pub(super) stand: String,
+    ablage_marken: Vec<String>,
+    anbieter: ZielAnbieter,
     laeufe: Arc<Laeufe>,
     anfrage: String,
     nr: u64,
 }
 
 impl Projektbindung {
+    pub(super) async fn dateien_frei(
+        &self,
+        dienst: &ProjektDienst,
+        klassen: &super::versandschutz::Klassen,
+    ) -> bool {
+        let Some(verweise) = dienst.stand_frei(&self.projekt, &self.stand, klassen).await else {
+            return false;
+        };
+        if !self.hat_dateien() {
+            return true;
+        }
+        let Some(dir) = dienst.dokumentenablage.clone() else {
+            return false;
+        };
+        let (marken, ziel) = (self.ablage_marken.clone(), self.anbieter.clone());
+        let Ok(urteile) = blockierend(move || {
+            DateiAblage::neu(dir).herkunft_pruefen(&marken, &verweise, &ziel)
+        })
+        .await else {
+            return false;
+        };
+        let urteile = urteile_map(&urteile);
+        self.ablage_marken
+            .iter()
+            .all(|m| urteile.get(m.as_str()) == Some(&Urteil::Berechtigt))
+    }
+
+    pub(super) fn hat_dateien(&self) -> bool {
+        !self.ablage_marken.is_empty()
+    }
+
     pub(super) fn gueltig(&self) -> bool {
         self.laeufe
             .sperren()
@@ -376,6 +409,8 @@ impl Versandschein {
         Nachweis::projekt(Projektbindung {
             projekt: self.projekt.clone(),
             stand: self.stand.clone(),
+            ablage_marken: self.ablage_marken.clone(),
+            anbieter: self.anbieter.clone(),
             laeufe: self.wache.laeufe.clone(),
             anfrage: self.wache.request_id.clone(),
             nr: self.wache.nr,
@@ -1446,7 +1481,7 @@ impl ProjektTor {
         })
     }
 
-    /// Erst nach dem Abschluss das Merkmal der registrierten Antwort übernehmen.
+    /// Erst nach dem Abschluss die vereinigte Herkunft der registrierten Antwort übernehmen.
     pub(crate) async fn stimme_binden(
         &self,
         mut beleg: Stimmbeleg,
@@ -1455,11 +1490,35 @@ impl ProjektTor {
     ) -> Option<Stimmbeleg> {
         let bestand = self.register_laden().await.ok()?;
         let e = bestand.finden(gespraech, antwort)?;
-        if !e.antwort || e.projekt != beleg.projekt || e.stand != beleg.stand {
+        if !e.antwort || e.projekt != beleg.projekt || e.stand != beleg.stand
+            || !beleg.ablage_marken.iter().all(|m| e.ablage.contains(m))
+        {
             return None;
         }
         beleg.merkmal = e.merkmal.clone();
+        beleg.ablage_marken = e.ablage.clone();
         Some(beleg)
+    }
+
+    async fn stimme_eintrag(&self, gespraech: &str, beleg: &Stimmbeleg) -> Option<(Eintrag, Generation)> {
+        let bestand = self.register_laden().await.ok()?;
+        if bestand.lage == Lage::Defekt {
+            return None;
+        }
+        let eintrag = bestand
+            .eintraege_von(gespraech, &beleg.projekt)
+            .find(|e| e.antwort && e.merkmal == beleg.merkmal && e.stand == beleg.stand)
+            .cloned();
+        Some((eintrag?, bestand.generation))
+    }
+
+    /// Gleichlautende Fragen und Antworten können nach der Bindung Marken hinzufügen.
+    pub(crate) async fn stimme_dateilos(&self, gespraech: &str, beleg: &Stimmbeleg) -> Option<Generation> {
+        if !beleg.ablage_marken.is_empty() || beleg.ablage.is_some() {
+            return None;
+        }
+        let (e, generation) = self.stimme_eintrag(gespraech, beleg).await?;
+        (e.ablage.is_empty() && e.klasse_ablage.is_none()).then_some(generation)
     }
 
     /// Für feste Ansagen und geprüfte Seitenantworten gilt die aktuelle Raumklasse.
@@ -1482,6 +1541,7 @@ impl ProjektTor {
         gespraech: &str,
         beleg: &Stimmbeleg,
         gesperrt: Option<&ProjektDienst>,
+        mit_ablage: bool,
     ) -> bool {
         if !self.kontext.freigegeben()
             || beleg.klasse > Klasse::Internal
@@ -1505,18 +1565,12 @@ impl ProjektTor {
         let Ok(k) = kontext else {
             return false;
         };
-        let Ok(bestand) = self.register_laden().await else {
+        let Some((e, _)) = self.stimme_eintrag(gespraech, beleg).await else {
             return false;
         };
-        let Some(e) = bestand
-            .eintraege_von(gespraech, &beleg.projekt)
-            .find(|e| e.antwort && e.merkmal == beleg.merkmal)
-        else {
-            return false;
-        };
-        if bestand.lage == Lage::Defekt
-            || e.stand != beleg.stand
-            || e.stand != k.uebersicht.stand
+        if e.stand != k.uebersicht.stand
+            // Nach der Vorprüfung hinzugekommene Marken brauchen einen neuen Versuch.
+            || (!mit_ablage && (!e.ablage.is_empty() || e.klasse_ablage.is_some()))
             || e.klasse_projekt > Klasse::Internal
             || e.klasse_ablage > Some(AblageKlasse::Internal)
             || k.texte.iter().any(|t| t.klasse > Klasse::Internal)
@@ -1929,7 +1983,7 @@ impl ProjektTor {
     /// Aufrufer; jede Abweichung ist ein Fehler, und der Aufrufer sendet dann nichts.
     pub async fn fortsetzen(
         &self,
-        s: &Versandschein,
+        s: &mut Versandschein,
         funktion: &str,
         modell: Option<&str>,
     ) -> Result<Fortsetzung, Abbruch> {
@@ -1958,6 +2012,8 @@ impl ProjektTor {
             .filter(|l| l.nr == s.wache.nr)
             .map(|l| l.notify.clone())
             .ok_or(Abbruch::Widerrufen)?;
+        // Auch Webübergaben und der Abschluss prüfen den weitergereichten Schein.
+        s.anbieter = ziel.anbieter.clone();
         Ok(Fortsetzung {
             nachweis: s.nachweis(),
             ziel,

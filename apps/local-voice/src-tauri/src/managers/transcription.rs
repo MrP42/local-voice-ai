@@ -463,16 +463,8 @@ fn log_refinement_rejection(
     original: &str,
     candidate: &str,
 ) {
-    // Transcript content only ever reaches logs in debug builds; a production
-    // build logs the gate name alone, regardless of debug_mode.
-    #[cfg(debug_assertions)]
-    if debug_mode {
-        debug!(
-            "Text refinement rejected: stage={stage} gate={failure:?} original={original:?} candidate={candidate:?}"
-        );
-        return;
-    }
-    #[cfg(not(debug_assertions))]
+    // Transcript content never reaches a log: only the gate name is recorded,
+    // in every build and regardless of debug_mode (lva#1356).
     let _ = (debug_mode, original, candidate);
     debug!("Text refinement rejected: stage={stage} gate={failure:?}");
 }
@@ -2023,19 +2015,8 @@ impl TranscriptionManager {
 
         // Boundary evidence for diagnosing the injection path. Lengths and
         // offsets are always safe to record; the transcript itself is the
-        // user's spoken content and must never reach a log file in a
-        // production build — not even with debug_mode switched on. Content
-        // logging therefore exists only in debug builds.
-        #[cfg(debug_assertions)]
-        if settings.debug_mode {
-            log::info!(
-                "STREAMDIAG committed(len={})={:?} | already={} | append_only={}",
-                committed.len(),
-                committed,
-                already,
-                already <= committed.len(),
-            );
-        }
+        // user's spoken content and must never reach a log, in no build and
+        // not even with debug_mode switched on (lva#1356).
         log::debug!(
             "STREAMDIAG committed_len={} already={} append_only={}",
             committed.len(),
@@ -2053,10 +2034,6 @@ impl TranscriptionManager {
             return;
         }
         let delta = committed[already..].to_string();
-        #[cfg(debug_assertions)]
-        if settings.debug_mode {
-            log::info!("STREAMDIAG delta(len={})={:?}", delta.len(), delta);
-        }
         log::debug!("STREAMDIAG delta_len={}", delta.len());
         if delta.trim().is_empty() {
             self.stream_injected_len
@@ -2587,11 +2564,8 @@ impl TranscriptionManager {
         if final_result.is_empty() {
             info!("Transcription result is empty");
         } else {
-            // The result IS the user's spoken content. Release builds record
-            // its size only; the text itself appears in debug builds alone.
-            #[cfg(debug_assertions)]
-            info!("Transcription result: {}", final_result);
-            #[cfg(not(debug_assertions))]
+            // The result IS the user's spoken content: only its size is recorded,
+            // in debug builds as well (lva#1356).
             info!(
                 "Transcription result: {} chars",
                 final_result.chars().count()

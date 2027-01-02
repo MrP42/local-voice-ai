@@ -1,6 +1,12 @@
 import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { commands } from "@/bindings";
+import {
+  altprotokolleVerwalten,
+  nurLaeufe,
+  useAltprotokolle,
+} from "@/lib/altprotokolle";
+import { Button } from "../../ui/Button";
 import { SettingContainer } from "../../ui/SettingContainer";
 import { PathDisplay } from "../../ui/PathDisplay";
 
@@ -17,6 +23,9 @@ export const LogDirectory: React.FC<LogDirectoryProps> = ({
   const [logDir, setLogDir] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const { stand, fehler } = useAltprotokolle();
+  const ungeprueft = stand?.ungeprueft ?? [];
+  const laeufe = nurLaeufe(stand?.dateien ?? []);
 
   useEffect(() => {
     const loadLogDirectory = async () => {
@@ -68,6 +77,53 @@ export const LogDirectory: React.FC<LogDirectoryProps> = ({
         </div>
       ) : (
         <PathDisplay path={logDir} onOpen={handleOpen} disabled={!logDir} />
+      )}
+      {(fehler ||
+        ungeprueft.length > 0 ||
+        !!stand?.dateien.length ||
+        stand?.nachweis) && (
+        <div
+          data-testid="altprotokolle"
+          className="mt-2 rounded-lg bg-yellow-500/10 p-3 text-sm"
+        >
+          <p className="font-medium">
+            {t(laeufe ? "altprotokolle.laeufe.titel" : "altprotokolle.titel")}
+          </p>
+          <p>
+            {t("altprotokolle.anzahl", { count: stand?.dateien.length ?? 0 })}
+          </p>
+          {(fehler || ungeprueft.length > 0) && (
+            <p className="mt-2">{t("altprotokolle.ungeprueftText")}</p>
+          )}
+          {ungeprueft.length > 0 && (
+            <ul className="list-disc ps-5">
+              {ungeprueft.map((o) => (
+                <li key={o.pfad + o.grund} className="break-all">
+                  {o.pfad}
+                </li>
+              ))}
+            </ul>
+          )}
+          {stand?.nachweis && (
+            <p className="mt-2 break-all">
+              {t("altprotokolle.nachweis", { pfad: stand.nachweis })}
+            </p>
+          )}
+          {!!stand?.dateien.length && (
+            <Button
+              className="mt-2"
+              variant="secondary"
+              size="sm"
+              onClick={() => altprotokolleVerwalten(true)}
+            >
+              {t(
+                laeufe
+                  ? "altprotokolle.laeufe.verwalten"
+                  : "altprotokolle.verwalten",
+              )}
+            </Button>
+          )}
+        </div>
       )}
     </SettingContainer>
   );

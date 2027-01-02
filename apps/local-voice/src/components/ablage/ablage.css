@@ -138,6 +138,45 @@
   font-size: 12px;
   font-weight: 600;
 }
+.ablage-klapp > summary {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  gap: 4px;
+  padding-bottom: 12px;
+  cursor: pointer;
+  list-style: none;
+}
+.ablage-klapp > summary::-webkit-details-marker {
+  display: none;
+}
+.ablage-klapp > summary::before {
+  width: 6px;
+  height: 6px;
+  margin: 0 5px 0 2px;
+  border-right: 1.5px solid currentcolor;
+  border-bottom: 1.5px solid currentcolor;
+  content: "";
+  transform: rotate(-45deg);
+}
+.ablage-klapp[open] > summary::before {
+  transform: rotate(45deg);
+}
+.ablage-klapp > summary:focus-visible {
+  outline: 2px solid var(--color-logo-primary);
+  outline-offset: -2px;
+}
+.ablage-projektzeile {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--abl-line);
+}
+.ablage-projektzeile > :last-child {
+  margin-left: auto;
+}
 .ablage-row {
   display: flex;
   width: calc(100% - 12px);
