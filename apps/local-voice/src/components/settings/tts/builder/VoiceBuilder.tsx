@@ -9,7 +9,7 @@ import { Button } from "../../../ui/Button";
 import { Input } from "../../../ui/Input";
 import { Textarea } from "../../../ui/Textarea";
 import { CandidateCard } from "./CandidateCard";
-import { useBuilderDraft } from "./useBuilderDraft";
+import { useBuilderDraft, wirdUebernommen } from "./useBuilderDraft";
 
 /** So viele Kandidaten je Lauf: genug zum Aussuchen, wenig genug, dass der
  *  Lauf in einer Kaffeepause fertig ist. */
@@ -38,6 +38,7 @@ export const VoiceBuilder: React.FC<{ onSaved: (voiceId: string) => void }> = ({
     setError,
     patch,
     imKern,
+    uebernehmen,
     vergessen,
   } = useBuilderDraft();
   const [busy, setBusy] = useState(false);
@@ -203,7 +204,9 @@ export const VoiceBuilder: React.FC<{ onSaved: (voiceId: string) => void }> = ({
     setError(null);
     setServerHint(false);
     try {
-      const res = await imKern(draft.id, () =>
+      // `meta` steht fest, und der Kern loescht danach den Entwurf: Bis dahin
+      // sind die Felder gesperrt, sonst ginge Getipptes verloren.
+      const res = await uebernehmen(draft.id, () =>
         commands.ttsBuilderCommit(draft.id, meta),
       );
       if (res === null) {
@@ -307,8 +310,9 @@ export const VoiceBuilder: React.FC<{ onSaved: (voiceId: string) => void }> = ({
                 key={d.id}
                 type="button"
                 onClick={() => setDraft(d)}
+                disabled={wirdUebernommen(d.id)}
                 title={t("tts.builder.resume")}
-                className="flex min-h-[44px] w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 text-start text-sm text-text/80 hover:bg-mid-gray/15 hover:text-text focus-visible:ring-2 focus-visible:ring-logo-primary focus-visible:outline-none"
+                className="flex min-h-[44px] w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 text-start text-sm text-text/80 hover:bg-mid-gray/15 hover:text-text focus-visible:ring-2 focus-visible:ring-logo-primary focus-visible:outline-none disabled:cursor-default disabled:opacity-50"
               >
                 <span className="truncate">
                   {d.display_name || t("tts.builder.title")}
@@ -327,7 +331,10 @@ export const VoiceBuilder: React.FC<{ onSaved: (voiceId: string) => void }> = ({
   }
 
   return (
-    <div className="space-y-4 rounded-lg border border-mid-gray/40 p-3">
+    <fieldset
+      disabled={wirdUebernommen(draft.id)}
+      className="min-w-0 space-y-4 rounded-lg border border-mid-gray/40 p-3"
+    >
       <p className="text-[11px] leading-4 text-text/45">
         {t("tts.builder.seedNote")}
       </p>
@@ -500,6 +507,6 @@ export const VoiceBuilder: React.FC<{ onSaved: (voiceId: string) => void }> = ({
           {t("tts.builder.discard")}
         </Button>
       </div>
-    </div>
+    </fieldset>
   );
 };

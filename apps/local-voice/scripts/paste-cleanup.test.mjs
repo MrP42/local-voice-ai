@@ -3660,10 +3660,37 @@ test("pageState: vor dem Beenden wird ein gescheiterter Stand erneut gesichert; 
     await assert.rejects(h.store.save(page, stateWith({ text: "neu" })));
   }
   assert.equal(h.store.hasUnsavedText(), true);
-  await h.store.retryFailed((page) => page === "A");
+  await h.store.retryFailed(async (page) => page === "A");
   assert.equal(h.store.hasUnsavedText(), false);
   assert.equal(h.fileState("A").text, "neu");
   assert.equal(h.fileState("B").text, "alt", "nicht neu angelegt");
+});
+
+test("pageState: scheitert das erste Sichern erst beim Beenden, bleibt eine gelöschte Seite gelöscht (lva#1449)", async () => {
+  const h = harness({ B: stateWith({ text: "alt" }) });
+  h.failNextSave = true;
+  const laufend = h.store.save("B", stateWith({ text: "neu" }));
+  const gescheitert = assert.rejects(laufend);
+  assert.equal(h.store.hasUnsavedText(), false, "noch kein Fehler bekannt");
+  await h.store.retryFailed(async () => false);
+  await gescheitert;
+  assert.equal(h.store.hasUnsavedText(), false);
+  assert.equal(h.fileState("B").text, "alt", "nicht neu angelegt");
+});
+
+test("pageState: ist unbekannt, ob es die Seite gibt, wird nicht geschrieben und der Stand bleibt ausstehend (lva#1449)", async () => {
+  const h = harness({ A: stateWith({ text: "alt" }) });
+  h.failNextSave = true;
+  await assert.rejects(h.store.save("A", stateWith({ text: "neu" })));
+  await h.store.retryFailed(async () => null);
+  await h.store.retryFailed(async () => {
+    throw new Error("Liste nicht lesbar");
+  });
+  assert.equal(h.fileState("A").text, "alt");
+  assert.equal(h.store.hasUnsavedText(), true);
+  await h.store.retryFailed(async () => true);
+  assert.equal(h.fileState("A").text, "neu");
+  assert.equal(h.store.hasUnsavedText(), false);
 });
 
 test("pageState: ein gescheitertes Sichern ohne geänderten Text hält das Beenden nicht auf (lva#1449)", async () => {

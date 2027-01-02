@@ -1563,7 +1563,7 @@ test.describe("Beenden sichert Vorlesen und Stimmen-Baukasten (lva#1449)", () =>
   };
 
   /** Der Kern: hält den Versuch 1 oder 2 offen und führt die Entwürfe; je Befehl störbar. */
-  const kernAnschliessen = (page: Page) =>
+  const kernAnschliessen = (page: Page, mehr: Record<string, unknown> = {}) =>
     page.evaluate((e) => {
       const w = window as unknown as Fenster;
       w.__stoerung = {};
@@ -1572,6 +1572,12 @@ test.describe("Beenden sichert Vorlesen und Stimmen-Baukasten (lva#1449)", () =>
       w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
         if (w.__stoerung[cmd] === "haengt") await new Promise<void>((r) => (w.__loesen = r));
         if (w.__stoerung[cmd] === "scheitert") throw "store_failed";
+        // Der Kern hat gelesen, seine Antwort bleibt unterwegs.
+        if (w.__stoerung[cmd] === "verspätet") {
+          const damals = structuredClone(w.__entwuerfe);
+          await new Promise<void>((r) => (w.__loesen = r));
+          return damals;
+        }
         const antwort = await echt(cmd, args);
         if (cmd === "quit_attempt") return 1;
         if (cmd === "tts_builder_list_drafts") return structuredClone(w.__entwuerfe);
@@ -1589,7 +1595,7 @@ test.describe("Beenden sichert Vorlesen und Stimmen-Baukasten (lva#1449)", () =>
         }
         return antwort;
       };
-    }, entwurf);
+    }, { ...entwurf, ...mehr });
   const stoeren = (page: Page, cmd: string, art: string | null) =>
     page.evaluate(([c, a]) => void ((window as unknown as Fenster).__stoerung[c!] = a), [cmd, art] as const);
   const loesen = async (page: Page) => {
@@ -1603,11 +1609,11 @@ test.describe("Beenden sichert Vorlesen und Stimmen-Baukasten (lva#1449)", () =>
   const geschrieben = async (page: Page, cmd: string) =>
     JSON.stringify((await calls(page)).filter(([c]) => c === cmd).at(-1)?.[1] ?? null);
 
-  const baukasten = async (page: Page) => {
+  const baukasten = async (page: Page, mehr: Record<string, unknown> = {}) => {
     await page.goto("/");
     await geheZu(page, "Einstellungen");
     await page.getByRole("tab", { name: "Ausgabe", exact: true }).click();
-    await kernAnschliessen(page);
+    await kernAnschliessen(page, mehr);
     await page.getByRole("button", { name: "Neue Stimme erschaffen" }).click();
     await page.getByRole("button", { name: /Drache/ }).last().click();
     return page.locator("#builder-desc");
@@ -1743,5 +1749,94 @@ test.describe("Beenden sichert Vorlesen und Stimmen-Baukasten (lva#1449)", () =>
       .poll(() => page.evaluate(() => (window as unknown as Fenster).__entwuerfe[0]))
       .toMatchObject({ description: "Während des Erzeugens", candidates: [{ seed: 7 }] });
     await expect(f).toHaveValue("Während des Erzeugens");
+  });
+
+  test("Stimmen-Baukasten: während eine Stimme übernommen wird, sind die Felder gesperrt", async ({ page }) => {
+    const f = await baukasten(page, {
+      selected: 7,
+      candidates: [{ seed: 7, file: "cand_7.wav", created_at: 1, source: "Seed" }],
+    });
+    await f.fill("Kommt in die Stimme");
+    await stoeren(page, "tts_builder_commit", "haengt");
+    await page.getByLabel("Stimme erschaffen").getByRole("button", { name: "Stimme speichern" }).click();
+    await expect.poll(() => geschrieben(page, "tts_builder_update_draft")).toContain("Kommt in die Stimme");
+    await expect(f).toBeDisabled();
+    await expect(page.locator("#builder-name")).toBeDisabled();
+    await expect(page.locator("#builder-probe")).toBeDisabled();
+    // Auch ein zweites Fenster des Baukastens kann den Entwurf solange nicht öffnen.
+    await page.keyboard.press("Escape");
+    await expect(f).toHaveCount(0);
+    await page.getByRole("button", { name: "Neue Stimme erschaffen" }).click();
+    await expect(page.getByRole("button", { name: /Drache/ }).last()).toBeDisabled();
+    // Scheitert die Übernahme, geht es mit dem Entwurf weiter.
+    await stoeren(page, "tts_builder_commit", "scheitert");
+    await loesen(page);
+    await expect(page.getByRole("button", { name: /Drache/ }).last()).toBeEnabled();
+  });
+
+  test("Stimmen-Baukasten: eine verspätete Fortschrittsabfrage überschreibt Neueres nicht", async ({ page }) => {
+    const f = await baukasten(page);
+    await stoeren(page, "tts_builder_list_drafts", "verspätet");
+    await emit(page, "tts-builder-progress", { done: 1, total: 4 });
+    await expect.poll(() => page.evaluate(() => !!(window as unknown as Fenster).__loesen)).toBe(true);
+    await stoeren(page, "tts_builder_list_drafts", null);
+    await f.fill("Neuer Text");
+    await expect.poll(() => geschrieben(page, "tts_builder_update_draft")).toContain("Neuer Text");
+    await page.waitForTimeout(200);
+    await loesen(page);
+    await page.waitForTimeout(300);
+    await expect(f).toHaveValue("Neuer Text");
+  });
+
+  test("Übersetzung: Texte, die sich nur im Leerraum unterscheiden, schreiben nacheinander", async ({ page }) => {
+    await open(page);
+    await page.getByRole("tab", { name: "Übersetzung" }).click();
+    await page.getByTestId("tts-action-translate").click();
+    await finish(page, "tts_translate", "Good day.");
+    const f = page.locator("textarea").first();
+    await expect(f).toHaveValue("Good day.");
+    await page.waitForTimeout(800);
+    await kernAnschliessen(page);
+    const anzahl = async () => (await calls(page)).filter(([c]) => c === "tts_store_translation").length;
+    const vorher = await anzahl();
+    await page.evaluate(() => {
+      const w = window as unknown as Fenster & { __offen: number; __zugleich: number };
+      w.__offen = 0;
+      w.__zugleich = 0;
+      const davor = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+        if (cmd !== "tts_store_translation") return davor(cmd, args);
+        w.__offen += 1;
+        w.__zugleich = Math.max(w.__zugleich, w.__offen);
+        try {
+          return await davor(cmd, args);
+        } finally {
+          w.__offen -= 1;
+        }
+      };
+    });
+    await stoeren(page, "tts_store_translation", "haengt");
+    await f.fill("Ältere Korrektur");
+    await expect.poll(() => page.evaluate(() => !!(window as unknown as Fenster).__loesen)).toBe(true);
+    await page.getByRole("tab", { name: "Original" }).click();
+    await page.locator("textarea").first().fill(`${ORIGINAL} `);
+    await page.getByRole("tab", { name: "Übersetzung" }).click();
+    await expect(f).toHaveValue("Ältere Korrektur");
+    await f.fill("Neuere Korrektur");
+    await page.waitForTimeout(900);
+    expect(await page.evaluate(() => (window as unknown as { __zugleich: number }).__zugleich)).toBe(1);
+    await stoeren(page, "tts_store_translation", null);
+    await loesen(page);
+    await expect.poll(() => geschrieben(page, "tts_store_translation")).toContain("Neuere Korrektur");
+    expect(await anzahl()).toBe(vorher + 2);
+  });
+
+  test("Ein Teilergebnis der Übersetzung ist nicht bearbeitbar", async ({ page }) => {
+    await open(page);
+    await page.getByRole("tab", { name: "Übersetzung" }).click();
+    await page.getByTestId("tts-action-translate").click();
+    await emit(page, "tts-translate-chunk", { index: 0, total: 2, text: "Good " });
+    await finish(page, "tts_translate", null, "Modell weg");
+    await expect(page.locator("textarea").first()).toHaveJSProperty("readOnly", true);
   });
 });

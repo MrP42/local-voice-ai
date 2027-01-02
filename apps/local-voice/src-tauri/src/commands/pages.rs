@@ -635,9 +635,21 @@ const STATE_NICHT_LESBAR: &str = "Seitenzustand nicht lesbar";
 #[specta::specta]
 pub fn page_state_save(app: AppHandle, id: String, state: String) -> Result<(), String> {
     let _guard = lock();
-    let dir = page_path_or_new(&app, &id)?;
+    let dir = match page_lookup(&app, &id)? {
+        Some(dir) => dir,
+        // Ein verspätetes Sichern darf eine gelöschte Seite nicht neu anlegen (lva#1449).
+        None if geloescht(&load_index(&app)?, &id) => {
+            return Err(library_layout::meldung_fehlt(&id))
+        }
+        None => page_path_or_new(&app, &id)?,
+    };
     std::fs::create_dir_all(&dir).map_err(|e| format!("could not create page dir: {e}"))?;
     write_state_merged(&dir, &state)
+}
+
+/// Eine Seite ohne Ordner gibt es noch, solange der Index sie nennt.
+fn geloescht(index: &PagesIndex, id: &str) -> bool {
+    !index.pages.iter().any(|p| p.id == id)
 }
 
 #[tauri::command]
@@ -777,6 +789,18 @@ pub fn page_file_open(app: AppHandle, id: String, name: String) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nur_eine_seite_im_index_wird_beim_sichern_neu_angelegt() {
+        let index = PagesIndex {
+            pages: vec![PageInfo {
+                id: "a".into(),
+                ..Default::default()
+            }],
+        };
+        assert!(!geloescht(&index, "a"));
+        assert!(geloescht(&index, "b"));
+    }
 
     #[test]
     fn nur_eine_fehlende_datei_ist_eine_leere_seite() {

@@ -369,6 +369,11 @@ const fetchTranslateJob = async (
   }
 };
 
+/** Der Kern legt Übersetzungen unter dem gekürzten Text ab: gleicher Leerraum-Begriff
+ *  wie `str::trim` in Rust, sonst schreiben zwei Aufträge dieselbe Datei. */
+const wieImKern = (text: string) =>
+  text.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+
 /** Verlauf der Uebersetzung: je Seite UND Sprache (Englisch und Franzoesisch
  *  haben jeweils ihre eigenen Schritte). */
 const translationHistoryKey = (page: string | null | undefined, lang: string) =>
@@ -836,7 +841,7 @@ export const TtsSettings = () => {
   const translationKey = (t: string, lang: string) => `${t}\u0000${lang}`;
   /** Schlüssel einer noch nicht abgelegten Korrektur (lib/ausstand.ts). */
   const uebersetzungAusstand = (t: string, lang: string) =>
-    `uebersetzung:${translationKey(t, lang)}`;
+    `uebersetzung:${translationKey(wieImKern(t), lang)}`;
   const [translating, setTranslating] = useState(false);
   const [dictating, setDictating] = useState(false);
   const [startingSeconds, setStartingSeconds] = useState(0);
@@ -1663,7 +1668,7 @@ export const TtsSettings = () => {
   /** Bestätigt gesicherter Text der geladenen Seite; `null`: keiner. */
   const textGesichert = useRef<{ seite: string; text: string } | null>(null);
   /** Je Seite der Text, dessen Sichern noch nicht bestätigt ist (lva#1449). */
-  const textOffen = useRef(new Map<string, string>());
+  const textOffen = useRef(new Map<string, { text: string }>());
   useEffect(() => {
     // Seitenwechsel innerhalb der Wartezeit: der Stand der verlassenen Seite
     // (mit dem Text, der gerade eingefügt wurde) wird sofort gesichert, mit dem
@@ -1677,20 +1682,21 @@ export const TtsSettings = () => {
     savePending.current = true;
     const stand = textGesichert.current;
     if (
-      textOffen.current.get(activePage) !== text &&
+      textOffen.current.get(activePage)?.text !== text &&
       (textOffen.current.has(activePage) ||
         stand?.seite !== activePage ||
         stand.text !== text)
     ) {
-      textOffen.current.set(activePage, text);
+      textOffen.current.set(activePage, { text });
       eingabeMelden();
     }
+    const eigener = textOffen.current.get(activePage);
     const run = () => {
       pendingSave.current = null;
       return savePageState(activePage, pageStateJson())
         .then(
           () => {
-            if (textOffen.current.get(activePage) === text)
+            if (textOffen.current.get(activePage)?.text === text)
               textOffen.current.delete(activePage);
             if (geladenRef.current === activePage)
               textGesichert.current = { seite: activePage, text };
@@ -1700,7 +1706,8 @@ export const TtsSettings = () => {
             // Beenden wieder an. Eine verlassene hält der Store (`kept`).
             if (activePage === activePageRef.current)
               pendingSave.current ??= { page: activePage, run };
-            else textOffen.current.delete(activePage);
+            else if (textOffen.current.get(activePage) === eigener)
+              textOffen.current.delete(activePage);
             throw error;
           },
         )
@@ -1766,13 +1773,12 @@ export const TtsSettings = () => {
         offen: () => textOffen.current.size > 0 || store.hasUnsavedText(),
         sichern: async () => {
           await pendingSave.current?.run();
-          const seiten = store.hasUnsavedText()
-            ? await commands.pagesList()
-            : null;
-          await store.retryFailed(
-            (page) =>
-              seiten?.status !== "ok" || seiten.data.some((p) => p.id === page),
-          );
+          await store.retryFailed(async (page) => {
+            const seiten = await commands.pagesList();
+            return seiten.status === "ok"
+              ? seiten.data.some((p) => p.id === page)
+              : null;
+          });
         },
       }),
     [],
@@ -4189,7 +4195,7 @@ export const TtsSettings = () => {
     translationFor.current = key;
     savedTranslation.current = fertig;
     // Die neue Übersetzung ersetzt eine noch ausstehende Korrektur der alten.
-    void ausstandVerwerfen(`uebersetzung:${key}`);
+    void ausstandVerwerfen(uebersetzungAusstand(forText, forLang));
     addTranslatedLang(forLang);
     setTranslation(fertig);
     setTab("translation");
@@ -5917,7 +5923,9 @@ export const TtsSettings = () => {
                     engineLabel={engineCaps.providerLabel ?? undefined}
                     spellCheck={spellStored === "1"}
                     placeholder={t("tts.translationPlaceholder")}
-                    readOnly={seiteGesperrt}
+                    // Ein Teilergebnis wird nie abgelegt und beim Fortsetzen
+                    // ersetzt: eine Korrektur daran ginge verloren.
+                    readOnly={seiteGesperrt || translatePartial !== null}
                     className="w-full"
                     lang={targetLangCode(targetLang)}
                     findings={editorFindings}

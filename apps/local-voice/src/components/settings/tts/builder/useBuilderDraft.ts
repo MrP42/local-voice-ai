@@ -23,11 +23,36 @@ const schluessel = (id: string) => ANFANG + id;
  *  eigenen Stand, Eingaben warten deshalb bis danach. */
 const inArbeit = new Set<string>();
 
+/** Entwürfe, aus denen der Kern gerade eine Stimme macht; danach sind sie weg.
+ *  Eingaben kaemen nirgends mehr an und sind solange gesperrt. */
+const uebernahmen = new Set<string>();
+export const wirdUebernommen = (id: string): boolean => uebernahmen.has(id);
+
 /** Der Stand des Kerns mit dem, was hier noch nicht gespeichert ist. */
 const mitOffenem = (d: BuilderDraft): BuilderDraft => ({
   ...d,
   ...ausstandWert<Aenderungen>(schluessel(d.id)),
 });
+
+/** Zählt bestätigte Speicherungen: Eine Liste, die vorher angefragt wurde, kann
+ *  den alten Stand tragen, obwohl hier nichts mehr aussteht. */
+let speicherungen = 0;
+const nachSpeichern = new Set<() => void>();
+
+const kernGeaendert = (): void => {
+  speicherungen += 1;
+  nachSpeichern.forEach((h) => h());
+};
+
+/** Die Entwürfe des Kerns, nie älter als die letzte Speicherung; sonst `null`. */
+async function entwuerfeLesen(): Promise<BuilderDraft[] | null> {
+  for (let versuch = 0; versuch < 5; versuch += 1) {
+    const vorher = speicherungen;
+    const alle = await commands.ttsBuilderListDrafts();
+    if (vorher === speicherungen) return alle;
+  }
+  return null;
+}
 
 /** Schreibt nur die Änderungen auf den aktuellen Stand, nie alte Kandidaten. */
 async function speichern(id: string, changes: Aenderungen): Promise<boolean> {
@@ -36,7 +61,9 @@ async function speichern(id: string, changes: Aenderungen): Promise<boolean> {
   );
   if (!stand) return false;
   const res = await commands.ttsBuilderUpdateDraft({ ...stand, ...changes });
-  return res.status === "ok";
+  if (res.status !== "ok") return false;
+  kernGeaendert();
+  return true;
 }
 
 const offeneEntwuerfeSichern = (): Promise<void> =>
@@ -67,17 +94,26 @@ export function useBuilderDraft() {
     setDraftState(aktuell.current);
   }, []);
 
+  const listeLesen = useCallback(async () => {
+    const alle = await entwuerfeLesen();
+    if (alle) setDrafts(alle);
+    return alle;
+  }, []);
+
   const reloadDrafts = useCallback(() => {
     // Erst das Offene schreiben, sonst zeigt die Liste einen alten Stand.
     void offeneEntwuerfeSichern()
-      .then(() => commands.ttsBuilderListDrafts())
-      .then(setDrafts)
+      .then(listeLesen)
       .catch(() => undefined);
-  }, []);
+  }, [listeLesen]);
 
   useEffect(() => {
     reloadDrafts();
-  }, [reloadDrafts]);
+    // Eine Speicherung kann nach dem Oeffnen enden, etwa nach dem Erzeugen.
+    const h = () => void listeLesen().catch(() => undefined);
+    nachSpeichern.add(h);
+    return () => void nachSpeichern.delete(h);
+  }, [reloadDrafts, listeLesen]);
 
   // Der Fortschritt kommt als Ereignis, weil das Erzeugen Minuten dauert und
   // die Kandidaten einzeln erscheinen sollen.
@@ -86,11 +122,9 @@ export function useBuilderDraft() {
       "tts-builder-progress",
       (event) => {
         setProgress({ done: event.payload.done, total: event.payload.total });
-        void commands
-          .ttsBuilderListDrafts()
+        void listeLesen()
           .then((all) => {
-            setDrafts(all);
-            const neu = all.find((d) => d.id === aktuell.current?.id);
+            const neu = all?.find((d) => d.id === aktuell.current?.id);
             if (neu) setDraft(neu);
           })
           .catch(() => undefined);
@@ -99,7 +133,7 @@ export function useBuilderDraft() {
     return () => {
       void un.then((f) => f());
     };
-  }, [setDraft]);
+  }, [listeLesen, setDraft]);
 
   // Beim Schliessen sofort schreiben, statt die Wartezeit abzuwarten.
   useEffect(
@@ -132,7 +166,7 @@ export function useBuilderDraft() {
    * das Speichern davor ist gescheitert, der Kern wurde nicht gefragt.
    */
   const imKern = useCallback(
-    async <T,>(id: string, auftrag: () => Promise<T>): Promise<T | null> => {
+    async <T>(id: string, auftrag: () => Promise<T>): Promise<T | null> => {
       if (!(await ausstandSichern(schluessel(id)))) return null;
       inArbeit.add(id);
       try {
@@ -143,6 +177,20 @@ export function useBuilderDraft() {
       }
     },
     [],
+  );
+
+  /** Wie `imKern`, und die Felder des Entwurfs sind bis zum Ende gesperrt. */
+  const uebernehmen = useCallback(
+    async <T>(id: string, auftrag: () => Promise<T>): Promise<T | null> => {
+      uebernahmen.add(id);
+      try {
+        return await imKern(id, auftrag);
+      } finally {
+        uebernahmen.delete(id);
+        kernGeaendert();
+      }
+    },
+    [imKern],
   );
 
   /** Der Entwurf ist weg oder wird geloescht: Offenes nicht mehr schreiben. */
@@ -162,6 +210,7 @@ export function useBuilderDraft() {
     setError,
     patch,
     imKern,
+    uebernehmen,
     vergessen,
   };
 }
