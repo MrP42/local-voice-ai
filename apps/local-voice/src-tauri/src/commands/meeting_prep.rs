@@ -51,6 +51,12 @@ static PREFETCH_RUN: OneAtATime = OneAtATime::new();
 /// Der Tag, fuer den die Erzeugung vorab vollstaendig durchlief.
 static PREFETCH_DAY: PrefetchDay = PrefetchDay::new();
 
+fn vorab_erlaubt(settings: &AppSettings) -> bool {
+    settings.meeting_prep_enabled
+        && settings.meeting_prep_prefetch
+        && settings.meeting_prep_prefetch_bestaetigt
+}
+
 fn is_recording(app: &AppHandle) -> bool {
     app.try_state::<Arc<MeetingRecorderManager>>()
         .is_some_and(|r| r.is_recording())
@@ -116,13 +122,15 @@ enum ModelReply {
     Blocked,
 }
 
-/// Ein Modellaufruf mit Zeitlimit. `Answer(None)` bei Fehler oder Zeitlimit; im Log steht
+/// Ein Modellaufruf mit Zeitlimit. `Err(())` beendet den Vorab-Lauf bei fehlender Freigabe.
+/// `Answer(None)` bei Fehler oder Zeitlimit; im Log steht
 /// nur ein fester Code, nie der Fehlertext (er kann Teile der Anfrage enthalten).
 async fn call_model(
     trigger: Trigger,
     resolved: ResolvedProvider,
     input: &prep::PrepInput,
-) -> ModelReply {
+    lesen: impl FnOnce() -> AppSettings,
+) -> Result<ModelReply, ()> {
     let (provider, model, api_key) = resolved;
     let cands = prep::model_candidates(&input.ranked);
     // Genau die Besprechungen, deren Punkte im Prompt stehen.
@@ -146,7 +154,10 @@ async fn call_model(
             chat_geprueft(Purpose::Extract, &provider, api_key, &model, inhalt, &quellen).await
         }
     };
-    match tokio::time::timeout(MODEL_TIMEOUT, call).await {
+    if trigger == Trigger::Prefetch && !vorab_erlaubt(&lesen()) {
+        return Err(());
+    }
+    Ok(match tokio::time::timeout(MODEL_TIMEOUT, call).await {
         Ok(Ok(reply)) => ModelReply::Answer(reply.content),
         Ok(Err(e)) if trigger == Trigger::Prefetch && nicht_lokal(&e) => ModelReply::Blocked,
         Ok(Err(e)) => {
@@ -160,7 +171,7 @@ async fn call_model(
             log::warn!("Terminvorbereitung: Zeitlimit, Regeln");
             ModelReply::Answer(None)
         }
-    }
+    })
 }
 
 /// Das Modell arbeitet nicht auf diesem Rechner: dem Namen nach, oder laut Auskunft
@@ -211,7 +222,7 @@ fn finish_and_cache(
 /// Erzeugt die Vorbereitung zu einem Termin. Fehler nur bei unbekanntem Termin
 /// oder Speicherfehler; jede Schwierigkeit mit dem Modell endet im Rueckfall.
 /// `Ok(None)` nur bei [`Trigger::Prefetch`]: der Lauf gibt auf, weil das Modell
-/// besetzt ist oder der Nutzer gerade etwas oeffnet.
+/// besetzt ist, der Nutzer gerade etwas öffnet oder die Freigabe fehlt.
 async fn run(
     app: &AppHandle,
     store: Arc<MeetingStore>,
@@ -219,6 +230,9 @@ async fn run(
     trigger: Trigger,
 ) -> Result<Option<Prep>, String> {
     let settings = settings::get_settings(app);
+    if trigger == Trigger::Prefetch && !vorab_erlaubt(&settings) {
+        return Ok(None);
+    }
     if !settings.meeting_prep_enabled {
         return Ok(Some(Prep::empty()));
     }
@@ -271,7 +285,11 @@ async fn run(
                 }
                 return Ok(Some(finish(prep::rules_prep(&input), decision, false)));
             };
-            let reply = call_model(trigger, resolved, &input).await;
+            let Ok(reply) =
+                call_model(trigger, resolved, &input, || settings::get_settings(app)).await
+            else {
+                return Ok(None);
+            };
             model_outcome(&input, reply)
         }
         _ => Some(prep::ModelOutcome {
@@ -321,10 +339,7 @@ pub fn change_meeting_prep_enabled_setting(app: AppHandle, enabled: bool) -> Res
 #[tauri::command]
 #[specta::specta]
 pub fn change_meeting_prep_prefetch_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
-    let mut settings = settings::get_settings(&app);
-    settings.meeting_prep_prefetch = enabled;
-    settings::write_settings(&app, settings);
-    Ok(())
+    settings::vorab_wahl_speichern(&app, enabled)
 }
 
 /// Ende des heutigen Kalendertags (lokal) in Millisekunden; im Zweifel jetzt + 24 h.
@@ -339,15 +354,15 @@ fn end_of_today_ms(now_ms: i64) -> i64 {
 
 /// Erzeugt die Vorbereitung fuer die restlichen Termine des Tages, einmal je
 /// Kalendertag (nach dem ersten Kalenderabruf, den der Takt des Kalenders
-/// ausloest). Nur mit eingeschalteter Funktion UND eingeschaltetem Vorab-Schalter;
+/// ausloest). Nur mit eingeschalteter Funktion und bestätigtem Vorab-Schalter;
 /// vorab geht nie etwas an einen Cloud-Anbieter (`prep::decide`). Der Tag gilt erst
 /// nach vollstaendigem Durchlauf als erledigt: bei Abbruch (Aufnahme laeuft, Modell
-/// besetzt, der Nutzer oeffnet gerade etwas, Kalender nicht lesbar) bleibt er offen
+/// besetzt, Freigabe fehlt, Nutzer öffnet etwas, Kalender nicht lesbar) bleibt er offen
 /// und der naechste Kalenderabruf versucht es erneut; ein leerer Kalender zaehlt als
 /// vollstaendig. Schon Erzeugtes steht im Zwischenspeicher und kostet nichts.
 pub async fn prefetch_today(app: AppHandle, store: Arc<MeetingStore>) {
     let settings = settings::get_settings(&app);
-    if !settings.meeting_prep_enabled || !settings.meeting_prep_prefetch || is_recording(&app) {
+    if !vorab_erlaubt(&settings) || is_recording(&app) {
         return;
     }
     let day = {
@@ -409,6 +424,32 @@ mod tests {
     };
     use crate::managers::tts::providers::test_http::{FakeServer, Reply};
 
+    fn vorab_bestaetigt() -> AppSettings {
+        let mut settings = settings::get_default_settings();
+        settings.meeting_prep_enabled = true;
+        settings.meeting_prep_prefetch = true;
+        settings.meeting_prep_prefetch_bestaetigt = true;
+        settings
+    }
+
+    #[test]
+    fn vorab_folgt_der_vertragstabelle() {
+        let mut settings = settings::get_default_settings();
+        for enabled in [false, true] {
+            for prefetch in [false, true] {
+                for bestaetigt in [false, true] {
+                    settings.meeting_prep_enabled = enabled;
+                    settings.meeting_prep_prefetch = prefetch;
+                    settings.meeting_prep_prefetch_bestaetigt = bestaetigt;
+                    assert_eq!(
+                        vorab_erlaubt(&settings),
+                        (enabled, prefetch, bestaetigt) == (true, true, true)
+                    );
+                }
+            }
+        }
+    }
+
     fn input_mit_zwei_besprechungen() -> prep::PrepInput {
         let material: Vec<_> = ["m1", "m2"]
             .into_iter()
@@ -439,6 +480,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn altbestand_und_nein_stoppen_den_modellaufruf() {
+        let mut settings: AppSettings = serde_json::from_value(serde_json::json!({
+            "meeting_prep_enabled": true,
+            "meeting_prep_prefetch": true,
+        }))
+        .unwrap();
+        let input = input_mit_zwei_besprechungen();
+        let aufrufe = Arc::new(AtomicUsize::new(0));
+        let zaehler = Arc::clone(&aufrufe);
+        let port = spawn_llm_mock_with(move |_| {
+            zaehler.fetch_add(1, Ordering::SeqCst);
+            MockReply::Body(chat_body("synthetische Antwort"))
+        })
+        .await;
+        let adresse = format!("http://127.0.0.1:{port}/v1");
+        let _cloud = testen::cloud_einrichten(&adresse, false, &["m1", "m2"]);
+        let provider = crate::llm_versand::testhilfe::anbieter("custom", &adresse);
+        let resolved = (provider, "test-model".into(), String::new());
+        assert!(!settings.meeting_prep_prefetch_bestaetigt);
+        assert!(!vorab_erlaubt(&settings));
+        assert_eq!(
+            call_model(Trigger::Prefetch, resolved.clone(), &input, || settings
+                .clone())
+            .await,
+            Err(())
+        );
+        assert_eq!(aufrufe.load(Ordering::SeqCst), 0);
+
+        // Erster Termin nach „Ja“, dann „Nein“ vor dem nächsten Termin.
+        settings.meeting_prep_prefetch_bestaetigt = true;
+        assert!(vorab_erlaubt(&settings));
+        let reply = call_model(Trigger::Prefetch, resolved.clone(), &input, || {
+            settings.clone()
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            reply,
+            ModelReply::Answer(Some("synthetische Antwort".into()))
+        );
+        assert_eq!(aufrufe.load(Ordering::SeqCst), 1);
+        settings.meeting_prep_prefetch = false;
+        assert!(!vorab_erlaubt(&settings));
+        assert_eq!(
+            call_model(Trigger::Prefetch, resolved, &input, || settings).await,
+            Err(())
+        );
+        assert_eq!(aufrufe.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
     async fn modellaufruf_prueft_alle_promptquellen_und_liefert_den_inhalt() {
         let input = input_mit_zwei_besprechungen();
         let port = spawn_llm_mock(chat_body("synthetische Antwort")).await;
@@ -448,13 +540,17 @@ mod tests {
 
         // m2 fehlt: auch bei freigegebenem m1 gilt der regelbasierte Rueckfall.
         assert_eq!(
-            call_model(Trigger::Click, resolved.clone(), &input).await,
+            call_model(Trigger::Click, resolved.clone(), &input, || unreachable!())
+                .await
+                .unwrap(),
             ModelReply::Answer(None)
         );
         assert!(cloud.lesungen() > 0);
         cloud.freigeben("m2");
         assert_eq!(
-            call_model(Trigger::Click, resolved, &input).await,
+            call_model(Trigger::Click, resolved, &input, || unreachable!())
+                .await
+                .unwrap(),
             ModelReply::Answer(Some("synthetische Antwort".into()))
         );
     }
@@ -482,7 +578,9 @@ mod tests {
         let choice = configured_choice(&alias, true, false);
         assert!(choice.local);
 
-        let reply = call_model(Trigger::Prefetch, alias.clone(), &input).await;
+        let reply = call_model(Trigger::Prefetch, alias.clone(), &input, vorab_bestaetigt)
+            .await
+            .unwrap();
         assert_eq!(server.count("/api/show"), 1);
         assert_eq!(server.count("/v1/chat/completions"), 0);
 
@@ -503,12 +601,16 @@ mod tests {
         }
 
         // Die Freigabe reicht beim Klick auch für das weiterleitende Modell.
-        let reply = call_model(Trigger::Click, alias.clone(), &input).await;
+        let reply = call_model(Trigger::Click, alias.clone(), &input, || unreachable!())
+            .await
+            .unwrap();
         assert_eq!(reply, ModelReply::Answer(Some("synthetische Antwort".into())));
         assert_eq!(server.count("/v1/chat/completions"), 1);
 
         lokal.store(true, Ordering::SeqCst);
-        let reply = call_model(Trigger::Prefetch, alias, &input).await;
+        let reply = call_model(Trigger::Prefetch, alias, &input, vorab_bestaetigt)
+            .await
+            .unwrap();
         assert_eq!(reply, ModelReply::Answer(Some("synthetische Antwort".into())));
         assert_eq!(server.count("/api/show"), 3);
         assert_eq!(server.count("/v1/chat/completions"), 2);
@@ -534,18 +636,29 @@ mod tests {
         assert_eq!(decision.mode, PrepMode::Rules);
         assert!(finish(prep::rules_prep(&input), decision, false).summarizable);
         // Auch bei direktem Aufruf muss die zweite Sperre greifen.
-        let reply = call_model(Trigger::Prefetch, cloud_model.clone(), &input).await;
+        let reply = call_model(
+            Trigger::Prefetch,
+            cloud_model.clone(),
+            &input,
+            vorab_bestaetigt,
+        )
+        .await
+        .unwrap();
         assert_eq!(treffer.load(Ordering::SeqCst), 0);
         assert_eq!(reply, ModelReply::Blocked);
 
         assert_eq!(prep::decide(Trigger::Click, choice).mode, PrepMode::Model);
-        let reply = call_model(Trigger::Click, cloud_model, &input).await;
+        let reply = call_model(Trigger::Click, cloud_model, &input, || unreachable!())
+            .await
+            .unwrap();
         assert_eq!(treffer.load(Ordering::SeqCst), 1);
         assert_eq!(reply, ModelReply::Answer(Some("synthetische Antwort".into())));
 
         let choice = configured_choice(&local, true, false);
         assert_eq!(prep::decide(Trigger::Prefetch, choice).mode, PrepMode::Model);
-        let reply = call_model(Trigger::Prefetch, local, &input).await;
+        let reply = call_model(Trigger::Prefetch, local, &input, vorab_bestaetigt)
+            .await
+            .unwrap();
         assert_eq!(treffer.load(Ordering::SeqCst), 2);
         assert_eq!(reply, ModelReply::Answer(Some("synthetische Antwort".into())));
     }
