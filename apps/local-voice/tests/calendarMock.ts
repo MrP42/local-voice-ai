@@ -145,6 +145,8 @@ export const installTauriMock = async (
           w.__calls.push({ cmd, args });
           switch (cmd) {
             case "get_app_settings":
+              if (w.__settingsError) throw w.__settingsError;
+              return settings;
             case "get_default_settings":
               return settings;
             case "plugin:os|locale":

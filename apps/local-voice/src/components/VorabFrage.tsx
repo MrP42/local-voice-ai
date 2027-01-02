@@ -38,7 +38,9 @@ export const VorabFrage: React.FC = () => {
     try {
       const r = await commands.changeMeetingPrepPrefetchSetting(erlaubt);
       if (r.status === "error") throw new Error(r.error);
-      await refreshSettings();
+      // Gespeichert ist es auch, wenn das Neulesen scheitert: dann hier schließen, statt die
+      // beantwortete Frage stehen zu lassen.
+      if (!(await refreshSettings())) setGeschlossen(true);
     } catch (error) {
       console.error("Antwort zur Vorab-Erzeugung nicht gespeichert:", error);
       toast.error(t("meetings.prep.ask.failed"));
@@ -78,6 +80,7 @@ export const VorabFrage: React.FC = () => {
         <Button
           type="button"
           size="sm"
+          variant="secondary"
           disabled={laeuft}
           onClick={() => void antworten(true)}
         >

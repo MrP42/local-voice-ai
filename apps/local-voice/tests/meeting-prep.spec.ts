@@ -469,6 +469,46 @@ test.describe("Terminvorbereitung: einmalige Frage zur Vorab-Erzeugung", () => {
     ).toBeEnabled();
   });
 
+  test("Gespeichert, aber das Neulesen scheitert: Frage weg, keine Fehlermeldung", async ({
+    page,
+  }) => {
+    await setup(page, { settings: ALT });
+    await expect(band(page)).toBeVisible();
+    await page.evaluate(() => {
+      (window as any).__settingsError = "voll";
+    });
+    await band(page).getByRole("button", { name: "Ja, erlauben" }).click();
+    await expect(band(page)).toHaveCount(0);
+    await expect(
+      page.getByText("Deine Antwort wurde nicht gespeichert."),
+    ).toHaveCount(0);
+    expect(await stand(page)).toEqual([true, true]);
+  });
+
+  test("Doppelklick antwortet nur einmal", async ({ page }) => {
+    await setup(page, { settings: ALT });
+    await band(page).getByRole("button", { name: "Ja, erlauben" }).dblclick();
+    await expect(band(page)).toHaveCount(0);
+    expect(await calls(page, CMD)).toHaveLength(1);
+  });
+
+  test("Nach „Nein“ wieder eingeschaltet: keine zweite Frage", async ({
+    page,
+  }) => {
+    await setup(page, { settings: ALT });
+    await band(page).getByRole("button", { name: "Nein, ausschalten" }).click();
+    await expect(band(page)).toHaveCount(0);
+    await geheZu(page, "Einstellungen");
+    await page
+      .getByText("Termine des Tages vorab vorbereiten", { exact: true })
+      .locator("xpath=ancestor::div[.//input[@type='checkbox']][1]")
+      .locator("input[type=checkbox]")
+      .evaluate((el) => (el as HTMLInputElement).click());
+    await expect.poll(() => stand(page)).toEqual([true, true]);
+    await page.waitForTimeout(200);
+    await expect(band(page)).toHaveCount(0);
+  });
+
   test("Einschalten in den Einstellungen ist schon die Antwort", async ({
     page,
   }) => {
