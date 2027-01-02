@@ -2917,22 +2917,11 @@ async altprotokolleSpaeter(liste: string, ids: number[]) : Promise<Result<null, 
 }
 },
 /**
- * Erster Schritt zum Löschen: Auswahl im Kern festhalten. Löscht nichts.
+ * Fragt in einem Fenster des Systems nach und löscht erst nach dem Ja. `None`: nicht bestätigt.
  */
-async altprotokolleFreigeben(liste: string, ids: number[]) : Promise<Result<string, AltprotokollGrund>> {
+async altprotokolleLoeschen(liste: string, ids: number[]) : Promise<Result<AltprotokollErgebnis[] | null, AltprotokollGrund>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("altprotokolle_freigeben", { liste, ids }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-/**
- * Zweiter Schritt, nach der ausdrücklichen Bestätigung. Endgültig.
- */
-async altprotokolleLoeschen(freigabe: string) : Promise<Result<AltprotokollErgebnis[], AltprotokollGrund>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("altprotokolle_loeschen", { freigabe }) };
+    return { status: "ok", data: await TAURI_INVOKE("altprotokolle_loeschen", { liste, ids }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };

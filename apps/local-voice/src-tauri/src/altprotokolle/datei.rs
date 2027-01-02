@@ -132,13 +132,12 @@ const EIGENE_CRATES: [&[u8]; 4] = [
     b"sprechstift",
 ];
 
-/// Weist die Zeile die Herkunft nach? Beim App-Protokoll ein vollständiger Kopf
-/// `[2026-08-17][12:03:04][<unser Modul>][INFO] `, bei den Servern ihre eigene Kennung.
+/// Weist die Zeile die Herkunft nach? Dafür braucht es einen vollständigen Kopf
+/// `[2026-08-17][12:03:04][<unser Modul>][INFO] `. Die Server schreiben nichts, was nur von uns stammen kann: Ihre
+/// Ausgaben zeigt die App an, löscht sie aber nie.
 fn ist_herkunft(zeile: &[u8], art: Art) -> bool {
-    let enthaelt = |was: &[u8]| zeile.windows(was.len()).any(|f| f == was);
     match art {
-        Art::Sprachmodell => enthaelt(b"llama_") || enthaelt(b"llama-server"),
-        Art::Stimmserver => enthaelt(b"api_server") || enthaelt(b"fish_speech"),
+        Art::Sprachmodell | Art::Stimmserver => false,
         Art::App => {
             const ZEIT: &[u8] = b"[0000-00-00][00:00:00][";
             if zeile.len() <= ZEIT.len()

@@ -178,16 +178,19 @@ Aufbewahrungseinstellung, nicht dem Logging.
 **Alte Logdateien: Die App fragt und erinnert** (lva#1356, lva#1412). `handy.log` früherer Versionen und Kopien davon
 können getippte Diktate im Klartext enthalten, auch im Ordner der früheren Kennung „Sprechstift“. Ausgaben der KI- und
 Stimmserver (`llm\server.log`, `llm\embed-server.log`, jeweils mit `.crash.log`, und `fish-speech-start.log`) erfasst die App
-ebenfalls. Beim Start zeigt sie die Dateien mit drei Antworten: ausgewählte löschen (mit zweiter Bestätigung), bewusst
+ebenfalls. Beim Start zeigt sie die Dateien mit drei Antworten: ausgewählte löschen (der Kern fragt in einem eigenen Systemfenster nach), bewusst
 behalten, später entscheiden. Schließen zählt als „Später“, nach sieben Tagen fragt sie erneut, bis dahin bleibt ein
 Hinweis über dem Inhalt stehen. Verwalten lässt es sich unter „Einstellungen ▸ Allgemein“ beim Log-Verzeichnis. Grenzen:
 
 - Ohne Bestätigung löscht, verschiebt oder ändert die App keine dieser Dateien. Wer nicht entscheidet, behält den Klartext.
 - Nur anzeigen kann sie Dateien, die sie nicht sicher zuordnen kann: Verweise, Hardlinks, Zusatzströme (auch die Markierung
-  „aus dem Internet“), reine Cloud-Dateien, unbekannte Namen, Inhalt ohne Kopfzeile der App, Dateien auf Netzlaufwerken.
+  „aus dem Internet“), reine Cloud-Dateien, unbekannte Namen, Inhalt ohne Kopfzeile der App, Dateien auf Netzlaufwerken und alle
+  Ausgaben der KI- und Stimmserver, weil deren Inhalt auch ein anderes Programm geschrieben haben kann.
 - Auf macOS und Linux löscht die App gar nicht selbst, weil sich dort der Pfad bis zum Löschen austauschen ließe.
-- In umgeleitete Ordner (Verweis, Junction) sieht sie nicht hinein und meldet das. Auch der Umzug der Daten von
-  „Sprechstift“ entfällt dann.
+- In umgeleitete Ordner (Verweis, Junction) sieht sie nicht hinein und meldet das.
+- Der einmalige Umzug der Daten von „Sprechstift“ benennt den ganzen alten Datenordner um, samt alter Protokolle. Ihr
+  Inhalt bleibt gleich, danach fragt die App auch zu ihnen. Ist ein alter Ordner umgeleitet, nicht prüfbar oder in
+  Benutzung und fehlt der neue, startet die App nicht, verschiebt keinen weiteren Ordner und sagt, was zu tun ist.
 - Jedes Benutzerkonto und jede portable Installation wird beim eigenen Start geprüft, nicht von einem anderen Konto aus.
 - Löschen ist ein normales Löschen. Auf SSDs, in Schattenkopien und Datensicherungen kann der Text weiter vorhanden sein.
 - Entscheidungen, Dateifassung, Zeitpunkt, Fehler und Ergebnis stehen ohne Inhalte in

@@ -64,7 +64,7 @@ fn einzige(stand: &Stand) -> &Datei {
 /// Auswählen und bestätigen.
 fn weg(v: &Verwaltung, stand: &Stand, ids: &[u32]) -> Result<Vec<Option<Grund>>, Grund> {
     let freigabe = v.freigeben(&stand.liste, ids)?;
-    Ok(v.loeschen(&freigabe, JETZT)?
+    Ok(v.loeschen(freigabe, JETZT)?
         .into_iter()
         .map(|e| e.grund)
         .collect())
@@ -149,7 +149,7 @@ fn nur_exakte_namen_und_nachgewiesene_herkunft_sind_loeschbar() {
 }
 
 #[test]
-fn erfasst_werden_beide_kennungen_und_die_serverausgaben() {
+fn erfasst_werden_beide_kennungen_serverausgaben_nur_zur_anzeige() {
     let ort = Ort::neu();
     let alt = ort.wurzel.join(OLD_IDENTIFIER).join("logs");
     fs::create_dir_all(&alt).unwrap();
@@ -161,28 +161,29 @@ fn erfasst_werden_beide_kennungen_und_die_serverausgaben() {
         "llama_model_loader: x\n",
     )
     .unwrap();
-    fs::write(ort.daten().join("llm/server.log"), "fremd\n").unwrap();
     fs::write(
         ort.daten().join("fish-speech-start.log"),
         "  File \"tools/api_server.py\"\n",
     )
     .unwrap();
-    let loeschbar = |portabel| {
+    let gefunden = |portabel| {
         let quellen = quellen(&ort.logs(), &ort.daten(), portabel);
-        let mut funde = Verwaltung::neu(quellen, ort.daten().join("x")).suchen().0;
-        funde.retain(|f| f.hindernis.is_none());
-        funde.iter().map(Fund::pfad).collect::<Vec<_>>()
+        let funde = Verwaltung::neu(quellen, ort.daten().join("x")).suchen().0;
+        let paar = |f: &Fund| (f.pfad(), f.hindernis);
+        funde.iter().map(paar).collect::<Vec<_>>()
     };
+    // Auch mit typischer Serverzeile: Die kann jedes Programm schreiben.
+    let fremd = Some(Grund::Herkunft);
     let eigene = vec![
-        ort.daten().join("fish-speech-start.log"),
-        ort.daten().join("llm").join("server.crash.log"),
-        ort.logs().join("handy.log"),
+        (ort.daten().join("fish-speech-start.log"), fremd),
+        (ort.daten().join("llm").join("server.crash.log"), fremd),
+        (ort.logs().join("handy.log"), None),
     ];
     // Portabel gibt es nur den Ordner neben dem Programm.
-    assert_eq!(loeschbar(true), eigene);
+    assert_eq!(gefunden(true), eigene);
     assert_eq!(
-        loeschbar(false),
-        [eigene, vec![alt.join("handy.log")]].concat()
+        gefunden(false),
+        [eigene, vec![(alt.join("handy.log"), None)]].concat()
     );
 }
 
@@ -269,21 +270,15 @@ fn geloescht_wird_nur_das_ausgewaehlte_und_nur_mit_freigabe() {
     let geht = ort.protokoll("handy.log.alt");
     let v = ort.verwaltung();
     let stand = v.erfassen(JETZT);
-    // Erfundene Kennwörter, Listen und Nummern.
-    assert_eq!(v.loeschen("", JETZT), Err(Grund::Veraltet));
-    assert_eq!(v.loeschen(&stand.liste, JETZT), Err(Grund::Veraltet));
-    assert_eq!(v.freigeben("erfunden", &[0]), Err(Grund::Veraltet));
-    assert_eq!(v.freigeben(&stand.liste, &[7]), Err(Grund::Veraltet));
-    assert_eq!(v.freigeben(&stand.liste, &[]), Err(Grund::Veraltet));
+    // Erfundene Listen und Nummern.
+    let abgelehnt = |liste: &str, ids: &[u32]| v.freigeben(liste, ids).err();
+    assert_eq!(abgelehnt("erfunden", &[0]), Some(Grund::Veraltet));
+    assert_eq!(abgelehnt(&stand.liste, &[7]), Some(Grund::Veraltet));
+    assert_eq!(abgelehnt(&stand.liste, &[]), Some(Grund::Veraltet));
 
     let freigabe = v.freigeben(&stand.liste, &[1, 1]).unwrap();
     assert!(geht.exists(), "die Auswahl allein löscht nichts");
-    // Die Freigabe eines Prozesses gilt in keinem anderen.
-    assert_eq!(
-        ort.verwaltung().loeschen(&freigabe, JETZT),
-        Err(Grund::Veraltet)
-    );
-    let ergebnis = v.loeschen(&freigabe, JETZT).unwrap();
+    let ergebnis = v.loeschen(freigabe, JETZT).unwrap();
     assert_eq!(ergebnis.len(), 1);
     assert_eq!(
         (ergebnis[0].name.as_str(), ergebnis[0].grund),
@@ -291,24 +286,45 @@ fn geloescht_wird_nur_das_ausgewaehlte_und_nur_mit_freigabe() {
     );
     assert!(bleibt.exists() && !geht.exists());
     assert_eq!(vorgaenge(&v), [Vorgang::Bestaetigt, Vorgang::Geloescht]);
-    // Einmal gültig.
-    assert_eq!(v.loeschen(&freigabe, JETZT), Err(Grund::Veraltet));
+    // Die Liste ist verbraucht.
+    assert_eq!(abgelehnt(&stand.liste, &[0]), Some(Grund::Veraltet));
 }
 
 #[test]
-fn eine_abgelaufene_oder_ersetzte_freigabe_gilt_nicht() {
+fn das_fenster_nennt_jede_datei_die_der_durchgang_loescht() {
+    let ort = Ort::neu();
+    for nr in 0..MAX_JE_FRAGE + 2 {
+        ort.protokoll(&format!("handy_2026-08-17_12-03-{nr:02}.log"));
+    }
+    let v = ort.verwaltung();
+    let stand = v.erfassen(JETZT);
+    let alle: Vec<u32> = stand.dateien.iter().map(|d| d.id).collect();
+    let freigabe = v.freigeben(&stand.liste, &alle).unwrap();
+    let (kopf, text) = bestaetigungstext(&freigabe.funde, true);
+    assert_eq!(kopf, "Diese 40 Dateien endgültig löschen?");
+    assert_eq!(text.matches(&*ort.logs().to_string_lossy()).count(), 1);
+    assert!(freigabe.funde.iter().all(|f| text.contains(&f.name)));
+    assert!(!text.contains(MERKWORT));
+    assert_eq!(v.loeschen(freigabe, JETZT).unwrap().len(), MAX_JE_FRAGE);
+    assert_eq!(v.erfassen(JETZT).dateien.len(), 2);
+}
+
+#[test]
+fn eine_abgelaufene_oder_ueberholte_freigabe_gilt_nicht() {
     let ort = Ort::neu();
     let pfad = ort.protokoll("handy.log");
     let v = ort.verwaltung();
     let stand = v.erfassen(JETZT);
-    let erste = v.freigeben(&stand.liste, &[0]).unwrap();
-    let zweite = v.freigeben(&stand.liste, &[0]).unwrap();
-    assert_eq!(v.loeschen(&erste, JETZT), Err(Grund::Veraltet));
-    let Some(frueher) = Instant::now().checked_sub(FREIGABE_GILT) else {
-        return;
-    };
-    v.freigabe.lock().unwrap().as_mut().unwrap().seit = frueher;
-    assert_eq!(v.loeschen(&zweite, JETZT), Err(Grund::Veraltet));
+    if let Some(frueher) = Instant::now().checked_sub(FREIGABE_GILT) {
+        let mut alt = v.freigeben(&stand.liste, &[0]).unwrap();
+        alt.seit = frueher;
+        assert_eq!(v.loeschen(alt, JETZT), Err(Grund::Veraltet));
+    }
+    // „Später“, während das Bestätigungsfenster noch offen ist.
+    let offen = v.freigeben(&stand.liste, &[0]).unwrap();
+    v.entscheiden(&stand.liste, &[0], Vorgang::Spaeter, JETZT)
+        .unwrap();
+    assert_eq!(v.loeschen(offen, JETZT), Err(Grund::Veraltet));
     assert!(pfad.exists());
 }
 
@@ -360,7 +376,7 @@ fn jede_aenderung_nach_der_bestaetigung_rettet_die_datei() {
         let freigabe = v.freigeben(&stand.liste, &[0]).unwrap();
         eingriff(&pfad);
         let bild = fs::read(&pfad).ok();
-        let ergebnis = v.loeschen(&freigabe, JETZT).unwrap();
+        let ergebnis = v.loeschen(freigabe, JETZT).unwrap();
         assert_eq!(ergebnis[0].grund, Some(grund), "Eingriff {nr}");
         assert_eq!(fs::read(&pfad).ok(), bild, "Eingriff {nr}");
         assert_eq!(
@@ -378,7 +394,10 @@ fn hardlinks_sind_nicht_waehlbar_aber_entscheidbar() {
     let v = ort.verwaltung();
     let stand = v.erfassen(JETZT);
     assert_eq!(einzige(&stand).hindernis, Some(Grund::MehrereNamen));
-    assert_eq!(v.freigeben(&stand.liste, &[0]), Err(Grund::MehrereNamen));
+    assert_eq!(
+        v.freigeben(&stand.liste, &[0]).err(),
+        Some(Grund::MehrereNamen)
+    );
     v.entscheiden(&stand.liste, &[0], Vorgang::Behalten, JETZT)
         .unwrap();
     assert!(!v.erfassen(JETZT).fragen);
@@ -395,7 +414,7 @@ fn verweisen_folgt_die_app_nirgends() {
     let v = ort.verwaltung();
     let stand = v.erfassen(JETZT);
     assert_eq!(einzige(&stand).hindernis, Some(Grund::Verweis));
-    assert_eq!(v.freigeben(&stand.liste, &[0]), Err(Grund::Verweis));
+    assert_eq!(v.freigeben(&stand.liste, &[0]).err(), Some(Grund::Verweis));
 
     // Umgeleitet irgendwo darüber: Die App sieht nicht hinein und sagt es einmal.
     let ort = Ort::neu();
@@ -422,7 +441,7 @@ fn verweisen_folgt_die_app_nirgends() {
     fs::rename(ort.logs(), &beiseite).unwrap();
     symlink(&beiseite, ort.logs()).unwrap();
     assert_eq!(
-        v.loeschen(&freigabe, JETZT).unwrap()[0].grund,
+        v.loeschen(freigabe, JETZT).unwrap()[0].grund,
         Some(Grund::Verweis)
     );
     assert!(beiseite.join("handy.log").exists());
@@ -439,7 +458,7 @@ fn eine_entscheidung_anderswo_macht_liste_und_freigabe_ungueltig() {
     let freigabe = a.freigeben(&stand_a.liste, &[0]).unwrap();
     b.entscheiden(&stand_b.liste, &[0], Vorgang::Behalten, JETZT)
         .unwrap();
-    assert_eq!(a.loeschen(&freigabe, JETZT), Err(Grund::Veraltet));
+    assert_eq!(a.loeschen(freigabe, JETZT), Err(Grund::Veraltet));
     assert_eq!(
         a.freigeben(&stand_a.liste, &[0]).err(),
         Some(Grund::Veraltet)
@@ -460,7 +479,7 @@ fn arbeitet_ein_anderes_fenster_gerade_entscheidet_keines_daneben() {
     let stand = a.erfassen(JETZT);
     let freigabe = a.freigeben(&stand.liste, &[0]).unwrap();
     let sperre = b.nachweis.sperren().unwrap();
-    assert_eq!(a.loeschen(&freigabe, JETZT), Err(Grund::Benutzt));
+    assert_eq!(a.loeschen(freigabe, JETZT), Err(Grund::Benutzt));
     assert!(pfad.exists() && vorgaenge(&a).is_empty());
     drop(sperre);
     // Gleichzeitig: Genau eine von beiden Bestätigungen gilt.
@@ -468,8 +487,8 @@ fn arbeitet_ein_anderes_fenster_gerade_entscheidet_keines_daneben() {
     let freigabe_a = a.freigeben(&stand.liste, &[0]).unwrap();
     let freigabe_b = b.freigeben(&stand_b.liste, &[0]).unwrap();
     let ergebnisse = std::thread::scope(|s| {
-        let a = s.spawn(|| a.loeschen(&freigabe_a, JETZT));
-        let b = s.spawn(|| b.loeschen(&freigabe_b, JETZT));
+        let a = s.spawn(|| a.loeschen(freigabe_a, JETZT));
+        let b = s.spawn(|| b.loeschen(freigabe_b, JETZT));
         [a.join().unwrap(), b.join().unwrap()]
     });
     assert_eq!(ergebnisse.iter().filter(|e| e.is_ok()).count(), 1);
@@ -574,7 +593,7 @@ fn windows_zusatzstroeme_und_geoeffnete_dateien_bleiben() {
     let freigabe = v.freigeben(&stand.liste, &[0]).unwrap();
     let offen = fs::File::open(&pfad).unwrap();
     assert_eq!(
-        v.loeschen(&freigabe, JETZT).unwrap()[0].grund,
+        v.loeschen(freigabe, JETZT).unwrap()[0].grund,
         Some(Grund::Benutzt)
     );
     drop(offen);
@@ -585,7 +604,7 @@ fn windows_zusatzstroeme_und_geoeffnete_dateien_bleiben() {
     let strom = format!("{}:notiz", pfad.display());
     fs::write(&strom, "wichtig").unwrap();
     assert_eq!(
-        v.loeschen(&freigabe, JETZT).unwrap()[0].grund,
+        v.loeschen(freigabe, JETZT).unwrap()[0].grund,
         Some(Grund::Zusatz)
     );
     assert_eq!(fs::read_to_string(&strom).unwrap(), "wichtig");
@@ -614,7 +633,7 @@ fn windows_junctions_werden_nicht_verfolgt() {
     fs::rename(ort.logs(), &beiseite).unwrap();
     junction(&ort.logs(), &beiseite);
     assert_eq!(
-        v.loeschen(&freigabe, JETZT).unwrap()[0].grund,
+        v.loeschen(freigabe, JETZT).unwrap()[0].grund,
         Some(Grund::Verweis)
     );
     let stand = v.erfassen(JETZT);

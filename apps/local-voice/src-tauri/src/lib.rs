@@ -2315,7 +2315,6 @@ fn specta_builder() -> Builder<tauri::Wry> {
             altprotokolle::altprotokolle_stand,
             altprotokolle::altprotokolle_behalten,
             altprotokolle::altprotokolle_spaeter,
-            altprotokolle::altprotokolle_freigeben,
             altprotokolle::altprotokolle_loeschen,
             altprotokolle::altprotokolle_ordner,
             commands::set_log_level,
@@ -3120,10 +3119,6 @@ pub fn run(cli_args: CliArgs) {
         portable_parts::assemble_all(dir);
     }
 
-    // Rebranding-Umzug der App-Daten (Settings, Verlauf, Modelle) — muss vor
-    // dem ersten Store-Zugriff laufen und ist idempotent.
-    appdata_migration::migrate_legacy_app_data();
-
     // Parse console logging directives from RUST_LOG, falling back to info-level logging
     // when the variable is unset
     let console_filter = build_console_filter();
@@ -3174,6 +3169,11 @@ pub fn run(cli_args: CliArgs) {
         || cli_args.workflow_run.is_some() // B1
         || cli_args.agent_bridge_serve // A7
         || cli_args.detect_mic; // M5-P5c
+
+    // Rebranding-Umzug der App-Daten (Settings, Verlauf, Modelle) — muss vor
+    // dem ersten Store-Zugriff laufen und ist idempotent. Lässt sich ein alter
+    // Ordner nicht übernehmen, endet der Start hier (lva#1412).
+    appdata_migration::migrate_legacy_app_data(headless_mode);
 
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default()

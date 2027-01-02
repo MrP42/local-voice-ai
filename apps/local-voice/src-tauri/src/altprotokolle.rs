@@ -5,8 +5,9 @@
 //! zweites Mal bestätigt. Von selbst löscht, verschiebt und ändert es nichts.
 //!
 //! 1. `erfassen` liest die bekannten Ordner und gibt eine Liste aus. Entschieden wird nur über Dateien dieser Liste.
-//! 2. `freigeben` merkt sich die Auswahl im Kern und gibt dafür ein einmaliges Kennwort aus.
-//! 3. `loeschen` verbraucht das Kennwort und löscht jede Datei nur, wenn sie noch dieselbe Fassung ist.
+//! 2. `freigeben` hält die Auswahl im Kern fest. Der Kern fragt selbst nach, in einem Fenster des Systems: Die
+//!    Oberfläche kann das Löschen nur anstoßen, nicht bestätigen.
+//! 3. `loeschen` verbraucht die Freigabe und löscht jede Datei nur, wenn sie noch dieselbe Fassung ist.
 //!
 //! Jede andere Entscheidung dazwischen, auch in einem zweiten Fenster oder Prozess, macht Liste und Freigabe ungültig.
 mod datei;
@@ -14,6 +15,7 @@ mod nachweis;
 
 pub use datei::umleitung;
 
+use crate::beenden::systemdialog::{self, Frage};
 use chrono::Utc;
 use datei::{Fund, Quelle, KANN_LOESCHEN};
 use nachweis::{Eintrag, Nachweis, Stand as Nachweisstand, Vorgang};
@@ -21,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::io;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
@@ -32,6 +34,9 @@ const FRIST_SEKUNDEN: i64 = 7 * 86_400;
 const FREIGABE_GILT: Duration = Duration::from_secs(10 * 60);
 /// So viele ausgegebene Listen bleiben gültig, falls mehrere Ansichten offen sind.
 const MAX_LISTEN: usize = 4;
+/// So viele Dateien zeigt das Bestätigungsfenster vollständig an, mehr löscht ein Durchgang nicht. Der Rest bleibt in
+/// der Liste.
+const MAX_JE_FRAGE: usize = 40;
 
 /// Warum etwas nicht geht. Die Oberfläche übersetzt das Kürzel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -129,8 +134,9 @@ struct Liste {
     funde: Vec<Fund>,
 }
 
+/// Verlässt den Kern nie und gilt einmal.
+#[derive(Debug)]
 struct Freigabe {
-    kennwort: String,
     laenge: u64,
     funde: Vec<Fund>,
     seit: Instant,
@@ -140,7 +146,8 @@ struct Verwaltung {
     quellen: Vec<Quelle>,
     nachweis: Nachweis,
     listen: Mutex<VecDeque<Liste>>,
-    freigabe: Mutex<Option<Freigabe>>,
+    /// Es fragt immer nur ein Fenster.
+    fragt: Mutex<()>,
 }
 
 fn kennwort() -> String {
@@ -158,7 +165,7 @@ impl Verwaltung {
             quellen,
             nachweis: Nachweis::neu(nachweisordner),
             listen: Mutex::default(),
-            freigabe: Mutex::default(),
+            fragt: Mutex::default(),
         }
     }
 
@@ -332,35 +339,30 @@ impl Verwaltung {
         self.nachweis.anhaengen(&sperre, &eintraege)
     }
 
-    /// Merkt sich die Auswahl für die zweite Bestätigung. Eine neue Freigabe ersetzt die vorige.
-    fn freigeben(&self, liste: &str, ids: &[u32]) -> Result<String, Grund> {
-        let (funde, laenge) = self.auswahl(liste, ids)?;
+    /// Hält die Auswahl für die zweite Bestätigung fest.
+    fn freigeben(&self, liste: &str, ids: &[u32]) -> Result<Freigabe, Grund> {
+        if !KANN_LOESCHEN {
+            return Err(Grund::Datei);
+        }
+        let (mut funde, laenge) = self.auswahl(liste, ids)?;
         if let Some(grund) = funde.iter().find_map(|f| f.hindernis) {
             return Err(grund);
         }
         if self.nachweis.lesen()?.laenge != laenge {
             return Err(Grund::Veraltet);
         }
-        let freigabe = Freigabe {
-            kennwort: kennwort(),
+        funde.truncate(MAX_JE_FRAGE);
+        Ok(Freigabe {
             laenge,
             funde,
             seit: Instant::now(),
-        };
-        let kennwort = freigabe.kennwort.clone();
-        *self.freigabe.lock().unwrap_or_else(|e| e.into_inner()) = Some(freigabe);
-        Ok(kennwort)
+        })
     }
 
-    fn loeschen(&self, kennwort: &str, jetzt: i64) -> Result<Vec<Ergebnis>, Grund> {
-        // Verbraucht die Freigabe, egal wie es ausgeht.
-        let freigabe = self
-            .freigabe
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take_if(|f| f.kennwort == kennwort)
-            .filter(|f| f.seit.elapsed() < FREIGABE_GILT)
-            .ok_or(Grund::Veraltet)?;
+    fn loeschen(&self, freigabe: Freigabe, jetzt: i64) -> Result<Vec<Ergebnis>, Grund> {
+        if freigabe.seit.elapsed() >= FREIGABE_GILT {
+            return Err(Grund::Veraltet);
+        }
         let sperre = self.nachweis.sperren()?;
         if self.nachweis.lesen()?.laenge != freigabe.laenge {
             return Err(Grund::Veraltet);
@@ -399,6 +401,33 @@ impl Verwaltung {
             })
             .collect())
     }
+}
+
+/// Was das Bestätigungsfenster zeigt: jede festgehaltene Datei, nach Ordnern.
+fn bestaetigungstext(funde: &[Fund], deutsch: bool) -> (String, String) {
+    let kopf = match (funde.len(), deutsch) {
+        (1, true) => "Diese Datei endgültig löschen?".to_string(),
+        (n, true) => format!("Diese {n} Dateien endgültig löschen?"),
+        (1, false) => "Delete this file permanently?".to_string(),
+        (n, false) => format!("Delete these {n} files permanently?"),
+    };
+    let mut text = if deutsch {
+        "Das lässt sich nicht rückgängig machen."
+    } else {
+        "This cannot be undone."
+    }
+    .to_string();
+    let mut ordner = None;
+    for fund in funde {
+        if ordner == Some(&fund.ordner) {
+            text.push_str(", ");
+        } else {
+            text.push_str(&format!("\n\n{}\n", fund.ordner.display()));
+            ordner = Some(&fund.ordner);
+        }
+        text.push_str(&fund.name);
+    }
+    (kopf, text)
 }
 
 // ---------------------------------------------------------------- App
@@ -474,25 +503,45 @@ pub async fn altprotokolle_spaeter(
     .await
 }
 
-/// Erster Schritt zum Löschen: Auswahl im Kern festhalten. Löscht nichts.
-#[specta::specta]
-#[tauri::command]
-pub async fn altprotokolle_freigeben(
-    app: AppHandle,
-    liste: String,
-    ids: Vec<u32>,
-) -> Result<String, Grund> {
-    im_hintergrund(app, move |v| v.freigeben(&liste, &ids)).await
-}
-
-/// Zweiter Schritt, nach der ausdrücklichen Bestätigung. Endgültig.
+/// Fragt in einem Fenster des Systems nach und löscht erst nach dem Ja. `None`: nicht bestätigt.
 #[specta::specta]
 #[tauri::command]
 pub async fn altprotokolle_loeschen(
     app: AppHandle,
-    freigabe: String,
-) -> Result<Vec<Ergebnis>, Grund> {
-    im_hintergrund(app, move |v| v.loeschen(&freigabe, jetzt())).await
+    liste: String,
+    ids: Vec<u32>,
+) -> Result<Option<Vec<Ergebnis>>, Grund> {
+    let fenster = app.clone();
+    im_hintergrund(app, move |v| {
+        let _allein = match v.fragt.try_lock() {
+            Ok(sperre) => sperre,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return Err(Grund::Benutzt),
+        };
+        let freigabe = v.freigeben(&liste, &ids)?;
+        let deutsch = crate::settings::get_settings(&fenster)
+            .app_language
+            .to_lowercase()
+            .starts_with("de");
+        let (kopf, text) = bestaetigungstext(&freigabe.funde, deutsch);
+        let (weiter, tun, abbrechen) = if deutsch {
+            ("Zurück", "Endgültig löschen", "Abbrechen")
+        } else {
+            ("Back", "Delete permanently", "Cancel")
+        };
+        let frage = Frage {
+            kopf: &kopf,
+            text: &text,
+            weiter,
+            tun,
+            abbrechen,
+        };
+        if !systemdialog::zeigen(&fenster, &frage) {
+            return Ok(None);
+        }
+        v.loeschen(freigabe, jetzt()).map(Some)
+    })
+    .await
 }
 
 /// Öffnet den Ordner einer gezeigten Datei.

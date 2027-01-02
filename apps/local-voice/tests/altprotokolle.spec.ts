@@ -54,7 +54,6 @@ async function start(page: Page, lage: Lage) {
       dateien: lage.dateien,
       befehle: [],
       nr: 0,
-      freigabe: null,
     };
     const merken = () => sessionStorage.setItem(KEY, JSON.stringify(kern));
     const stand = () => {
@@ -69,28 +68,23 @@ async function start(page: Page, lage: Lage) {
         nachweis: kern.befehle.length ? "C:\\nachweis.jsonl" : null,
       };
     };
-    const befehl = (cmd: string, args: any) => {
+    const befehl = async (cmd: string, args: any) => {
       if (cmd === "altprotokolle_stand") return stand();
       kern.befehle.push([cmd, args]);
       merken();
       if (lage.fehler?.[cmd]) throw lage.fehler[cmd];
-      if (cmd !== "altprotokolle_loeschen" && args.liste !== `liste-${kern.nr}`)
-        throw "veraltet";
+      if (args.liste !== `liste-${kern.nr}`) throw "veraltet";
       const setzen = (e: string) =>
         kern.dateien.forEach((d: any) => {
           if (args.ids.includes(d.id)) d.entscheidung = e;
         });
       if (cmd === "altprotokolle_behalten") setzen("behalten");
       if (cmd === "altprotokolle_spaeter") setzen("spaeter");
-      if (cmd === "altprotokolle_freigeben") {
-        kern.freigabe = args.ids;
-        merken();
-        return "kennwort";
-      }
       if (cmd === "altprotokolle_loeschen") {
-        if (args.freigabe !== "kennwort" || !kern.freigabe) throw "veraltet";
-        const ids = kern.freigabe;
-        kern.freigabe = null;
+        // Hier fragt der Kern in einem Fenster des Systems nach.
+        const ja = await new Promise<boolean>((r) => (w.__antwort = r));
+        if (!ja) return null;
+        const ids = args.ids;
         const gewaehlt = kern.dateien.filter((d: any) => ids.includes(d.id));
         const grund = (d: any) => lage.bleibt?.[d.name] ?? null;
         kern.dateien = kern.dateien.filter(
@@ -133,17 +127,20 @@ const befehle = (page: Page) =>
         string,
         any,
       ][]
-    ).map(([c, a]) => [
-      c.replace("altprotokolle_", ""),
-      a.ids ?? a.freigabe ?? a.id,
-    ]),
+    ).map(([c, a]) => [c.replace("altprotokolle_", ""), a.ids ?? a.id]),
   );
 const frage = (page: Page) =>
   page.getByRole("dialog", {
     name: "Alte Protokolle können diktierten Text enthalten",
   });
-const bestaetigung = (page: Page) =>
-  page.getByRole("alertdialog", { name: "Wirklich endgültig löschen?" });
+/** Das Systemfenster des Kerns beantworten. */
+async function antworten(page: Page, ja: boolean) {
+  await page.waitForFunction(() => (window as any).__antwort);
+  await page.evaluate((ja) => {
+    (window as any).__antwort(ja);
+    (window as any).__antwort = null;
+  }, ja);
+}
 const hinweis = (page: Page) => page.getByTestId("altprotokolle-hinweis");
 const knopf = (page: Page, name: string) =>
   frage(page).getByRole("button", { name, exact: true });
@@ -173,15 +170,18 @@ test("Alte Protokolle: gelöscht wird nur Ausgewähltes nach zweiter Bestätigun
     .check();
   await bild(page, "altprotokolle-frage");
   await knopf(page, "Ausgewählte löschen …").click();
-  await expect(bestaetigung(page)).toContainText(ZWEI[1].name);
-  await bild(page, "altprotokolle-bestaetigen");
-  await bestaetigung(page).getByRole("button", { name: "Zurück" }).click();
-  expect(await befehle(page)).toEqual([["freigeben", [1]]]);
+  // Solange das Fenster des Kerns offen ist, entscheidet hier nichts.
+  await expect(knopf(page, "Bewusst behalten")).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await antworten(page, false);
+  await expect(frage(page)).toContainText(ZWEI[1].name);
+  expect(await befehle(page)).toEqual([["loeschen", [1]]]);
 
+  await frage(page)
+    .getByRole("checkbox", { name: /vor-m3/ })
+    .check();
   await knopf(page, "Ausgewählte löschen …").click();
-  await bestaetigung(page)
-    .getByRole("button", { name: "Endgültig löschen" })
-    .click();
+  await antworten(page, true);
   await expect(
     page.getByText("Ein altes Protokoll ist gelöscht."),
   ).toBeVisible();
@@ -189,9 +189,8 @@ test("Alte Protokolle: gelöscht wird nur Ausgewähltes nach zweiter Bestätigun
   await expect(frage(page)).toContainText(ZWEI[0].ordner);
   await expect(frage(page)).not.toContainText(ZWEI[1].name);
   expect(await befehle(page)).toEqual([
-    ["freigeben", [1]],
-    ["freigeben", [1]],
-    ["loeschen", "kennwort"],
+    ["loeschen", [1]],
+    ["loeschen", [1]],
   ]);
 });
 
@@ -289,9 +288,7 @@ test("Alte Protokolle: bleibt eine Datei, sagt die App warum und fragt weiter", 
   for (const box of await frage(page).getByRole("checkbox").all())
     await box.check();
   await knopf(page, "Ausgewählte löschen …").click();
-  await bestaetigung(page)
-    .getByRole("button", { name: "Endgültig löschen" })
-    .click();
+  await antworten(page, true);
   await expect(page.getByText("Eine Datei ist geblieben.")).toBeVisible();
   await expect(
     page.getByText("handy.log: Ein anderes Programm oder Fenster", {
@@ -306,14 +303,13 @@ test("Alte Protokolle: scheitert das Festhalten, wird nichts bestätigt", async 
 }) => {
   await start(page, {
     dateien: ZWEI,
-    fehler: { altprotokolle_freigeben: "nachweis" },
+    fehler: { altprotokolle_loeschen: "nachweis" },
   });
   await frage(page).getByRole("checkbox").first().check();
   await knopf(page, "Ausgewählte löschen …").click();
   await expect(
     page.getByText("Ohne Nachweis löscht die App nichts.", { exact: false }),
   ).toBeVisible();
-  await expect(bestaetigung(page)).toHaveCount(0);
   await expect(frage(page)).toBeVisible();
 });
 
