@@ -654,6 +654,138 @@ test("Notizblock: Flush bei Blur schreibt sofort, ohne die Entprellzeit abzuwart
   expect(saved.blocks[0].text).toBe("Kurz");
 });
 
+test.describe("Notizblock beim Beenden über den Infobereich (lva#1447)", () => {
+  /** `antwort` entscheidet je Befehl: "haengt", "scheitert" oder wie immer. */
+  const stoeren = (page: Page, cmd: string, art: string | null) =>
+    page.evaluate(
+      ([c, a]) => {
+        const w = window as any;
+        w.__stoerung = { ...w.__stoerung, [c!]: a };
+        if (w.__gestoert) return;
+        w.__gestoert = true;
+        const t = w.__TAURI_INTERNALS__;
+        const echt = t.invoke;
+        t.invoke = async (befehl: string, ...rest: unknown[]) => {
+          if (w.__stoerung[befehl] === "haengt")
+            await new Promise<void>((r) => (w.__loesen = r));
+          if (w.__stoerung[befehl] === "scheitert") throw "store_failed";
+          // Der Kern wartet noch auf Versuch 1, sonst nähme die Oberfläche ihn zurück.
+          if (befehl === "quit_attempt") return 1;
+          return echt(befehl, ...rest);
+        };
+      },
+      [cmd, art] as const,
+    );
+  const kern = (page: Page, event: string, nummer: number) =>
+    page.evaluate(([e, n]) => (window as any).__emit(e, n), [
+      event,
+      nummer,
+    ] as const);
+  const gesendet = async (page: Page, event: string) =>
+    (await calls(page, "plugin:event|emit"))
+      .map((c) => c.args as any)
+      .filter((a) => a.event === event)
+      .map((a) => a.payload);
+  const tippen = async (page: Page, text: string) => {
+    const pad = page.getByTestId("live-notes-pad");
+    await pad.getByTestId("note-starter").click();
+    await page.keyboard.type(text);
+    await expect(pad.locator("textarea").first()).toHaveValue(text);
+  };
+
+  test("Eben Getipptes ist gespeichert, bevor die App antwortet", async ({
+    page,
+  }) => {
+    await startRecording(page);
+    await openRecordings(page);
+    await stoeren(page, "meeting_notes_save", "haengt");
+    await tippen(page, "Letzter Satz");
+    await kern(page, "app-quit-requested", 1);
+    await expect
+      .poll(() => page.evaluate(() => !!(window as any).__loesen))
+      .toBe(true);
+    await page.waitForTimeout(200);
+    expect(await gesendet(page, "app-quit-ready")).toEqual([]);
+    await page.evaluate(() => (window as any).__loesen());
+    await expect
+      .poll(() => gesendet(page, "app-quit-ready"))
+      .toEqual([{ nummer: 1, gesichert: true }]);
+    const gespeichert = await page.evaluate(
+      () => (window as any).__notes.blocks[0].text,
+    );
+    expect(gespeichert).toBe("Letzter Satz");
+  });
+
+  test("Scheitert das Speichern, bleibt die App offen; neues Tippen entwertet den Verzicht", async ({
+    page,
+  }) => {
+    await startRecording(page);
+    await openRecordings(page);
+    await stoeren(page, "meeting_notes_save", "scheitert");
+    await tippen(page, "Bleibt hier");
+    await kern(page, "app-quit-requested", 1);
+    await expect
+      .poll(() => gesendet(page, "app-quit-ready"))
+      .toEqual([{ nummer: 1, gesichert: false }]);
+    await kern(page, "app-quit-held", 1);
+    await expect(
+      page.getByText("Deine Notizen ließen sich nicht sichern", {
+        exact: false,
+      }),
+    ).toBeVisible();
+    const knopf = page.getByRole("button", { name: "Ohne Sichern beenden" });
+    await expect(knopf).toBeVisible();
+    const feld = page.getByTestId("live-notes-pad").locator("textarea").first();
+    await feld.fill("Bleibt hier, und mehr");
+    await expect(knopf).toHaveCount(0);
+    expect(await gesendet(page, "app-quit-invalidated")).toEqual([
+      { nummer: 1 },
+    ]);
+    // Das Speichern geht wieder: der nächste Versuch beendet.
+    await stoeren(page, "meeting_notes_save", null);
+    await kern(page, "app-quit-requested", 2);
+    await expect
+      .poll(() => gesendet(page, "app-quit-ready"))
+      .toContainEqual({ nummer: 2, gesichert: true });
+  });
+
+  test("Hängt das Speichern, antwortet die App trotzdem vor der Frist des Kerns", async ({
+    page,
+  }) => {
+    await startRecording(page);
+    await openRecordings(page);
+    await stoeren(page, "meeting_notes_save", "haengt");
+    await tippen(page, "Hängt");
+    await kern(page, "app-quit-requested", 1);
+    await expect
+      .poll(() => gesendet(page, "app-quit-ready"), { timeout: 6000 })
+      .toEqual([{ nummer: 1, gesichert: false }]);
+  });
+
+  test("Hängt nur das Laden unveränderter Notizen, hält das nicht auf", async ({
+    page,
+  }) => {
+    await startRecording(page);
+    await page.addInitScript(() => {
+      const w = window as any;
+      const t = w.__TAURI_INTERNALS__;
+      const echt = t.invoke;
+      t.invoke = (befehl: string, ...rest: unknown[]) =>
+        befehl === "meeting_notes_get"
+          ? new Promise((r) => (w.__loesen = r))
+          : echt(befehl, ...rest);
+    });
+    await openRecordings(page);
+    await expect
+      .poll(() => page.evaluate(() => !!(window as any).__loesen))
+      .toBe(true);
+    await kern(page, "app-quit-requested", 1);
+    await expect
+      .poll(() => gesendet(page, "app-quit-ready"), { timeout: 2000 })
+      .toEqual([{ nummer: 1, gesichert: true }]);
+  });
+});
+
 test("Notizblock: Flush bei verdecktem Fenster (visibilitychange)", async ({
   page,
 }) => {

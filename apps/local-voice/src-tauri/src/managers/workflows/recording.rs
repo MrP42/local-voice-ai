@@ -229,10 +229,10 @@ pub fn run_due_stops(
         }
         match control.stop() {
             Ok(id) => {
-                log::info!("workflows: Aufnahme {id} zum geplanten Ende beendet");
+                log::info!("workflows: Aufnahme zum geplanten Ende beendet");
                 stopped.push(id);
             }
-            Err(e) => log::warn!("workflows: Aufnahme {meeting_id} liess sich nicht beenden: {e}"),
+            Err(_) => log::warn!("workflows: Aufnahme liess sich nicht beenden"),
         }
     }
     stopped

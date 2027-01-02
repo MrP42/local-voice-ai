@@ -300,8 +300,13 @@ pub(crate) fn file_url(path: &Path) -> String {
 }
 
 /// Die fertige Datei prüfen und aufs Ziel umbenennen.
-#[cfg(windows)]
-fn finalize(part: &Path, target: &Path, abandoned: &AtomicBool) -> Result<(), PdfError> {
+#[cfg(any(windows, test))]
+fn finalize(
+    part: &Path,
+    target: &Path,
+    abandoned: &AtomicBool,
+    started: Instant,
+) -> Result<(), PdfError> {
     use std::io::Read;
     if abandoned.load(Ordering::SeqCst) {
         return Err(PdfError::Timeout);
@@ -328,7 +333,9 @@ fn finalize(part: &Path, target: &Path, abandoned: &AtomicBool) -> Result<(), Pd
             "Die Datei {} kann nicht geschrieben werden (in einem Programm geöffnet?): {e}",
             target.display()
         ))
-    })
+    })?;
+    log::info!("pdf: written in {} ms", started.elapsed().as_millis());
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -900,13 +907,7 @@ mod win {
             ));
         }
 
-        finalize(&job.part, &job.target, &job.abandoned)?;
-        log::info!(
-            "pdf: {} written in {} ms",
-            job.target.display(),
-            started.elapsed().as_millis()
-        );
-        Ok(())
+        finalize(&job.part, &job.target, &job.abandoned, started)
     }
 }
 
@@ -1029,6 +1030,25 @@ mod tests {
             "file:///C:/x/page.html",
             "Verbatim-Präfix wird entfernt"
         );
+    }
+
+    #[test]
+    fn pdf_export_logs_duration_without_the_target_name() {
+        crate::testlog::installieren();
+        let dir = tempfile::tempdir().unwrap();
+        let marker = format!("Kranichspur_{}", ulid::Ulid::new());
+        let target = dir.path().join(format!("{marker}.pdf"));
+        let part = dir.path().join("part");
+        std::fs::write(&part, b"%PDF-1.7").unwrap();
+        let before = crate::testlog::zeilen_dieses_threads().len();
+        finalize(&part, &target, &AtomicBool::new(false), Instant::now()).unwrap();
+        assert!(target.is_file());
+        assert!(crate::testlog::zeilen_dieses_threads()[before..]
+            .iter()
+            .any(|line| line.contains("pdf: written in ") && line.ends_with(" ms")));
+        assert!(!crate::testlog::zeilen()
+            .iter()
+            .any(|line| line.contains(&marker)));
     }
 
     #[cfg(windows)]

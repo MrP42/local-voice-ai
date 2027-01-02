@@ -41,6 +41,7 @@ pub mod stretch;
 pub mod timing;
 pub mod voices;
 
+use crate::kindausgabe::Kindausgabe;
 use crate::projekte::versandschutz::Nachweis;
 use crate::voice_call::projekt::StimmPruefung;
 use aussprache::Schutz;
@@ -532,8 +533,8 @@ impl TtsCore {
         };
         let mut slot = self.engine.lock().unwrap();
         if slot.availability() != chosen.availability() {
-            if let (TtsEngineKind::Piper, Some(reason)) = chosen.availability() {
-                log::warn!("Piper-Engine gewählt, aber nicht einsatzbereit: {reason}");
+            if let (TtsEngineKind::Piper, Some(_)) = chosen.availability() {
+                log::warn!("Piper-Engine gewählt, aber nicht einsatzbereit");
             }
         }
         *slot = chosen;
@@ -1298,7 +1299,7 @@ impl TtsCore {
             .insert(cache_key, bytes.clone());
         if let Some(path) = self.disk_cache_path(cache_key) {
             if let Err(e) = std::fs::write(&path, &bytes) {
-                log::warn!("could not persist tts cache file: {e}");
+                log::warn!("could not persist tts cache file: {}", e.kind());
             }
         }
         Ok(bytes)
@@ -2032,6 +2033,8 @@ pub struct TtsManager {
     /// Job-Objekt des Kindprozesses (RAM-/CPU-Deckel); lebt genau so lange
     /// wie `child` und nimmt beim Drop den ganzen Prozessbaum mit.
     child_guard: Mutex<Option<crate::process_guard::ProcessGuard>>,
+    /// Ausgabe des letzten Startversuchs, nur im Arbeitsspeicher.
+    startausgabe: Mutex<Kindausgabe>,
     /// Letzte Referenzaufnahme (16 kHz mono), wartet zwischen Stopp und
     /// Speichern auf Namen + bestätigtes Transkript.
     pending_reference: Mutex<Option<Vec<f32>>>,
@@ -2068,6 +2071,8 @@ pub struct TtsManager {
 struct TranslateJobHandle {
     tracker: Arc<crate::translator::JobTracker>,
     done: tokio::sync::watch::Receiver<Option<Result<String, String>>>,
+    /// Abgelegter Stand, den der Auftrag ersetzen darf.
+    vorher: Arc<Mutex<Option<String>>>,
 }
 
 struct TimelineGap {
@@ -2125,7 +2130,7 @@ const DISK_CACHE_LIMIT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Gesucht wird die letzte Zeile, die wie eine Fehlerursache aussieht
 /// (Exception-Zeilen tragen sie in Python am Ende), sonst die letzte nicht
 /// leere Zeile. Bewusst wenige Zeichen: das gehoert in eine Fehlermeldung,
-/// nicht in ein Protokollfenster — der vollstaendige Text steht in der Datei.
+/// nicht in ein Protokollfenster.
 pub fn startup_error_summary(log: &str) -> Option<String> {
     const MARKERS: [&str; 6] = [
         "Error",
@@ -2970,7 +2975,7 @@ fn discard_stale_demos(dir: &std::path::Path) {
         }
     }
     if let Err(e) = std::fs::write(dir.join(DEMOS_NORMALIZED_MARKER), b"") {
-        log::warn!("could not mark demo dir: {e}");
+        log::warn!("could not mark demo dir: {}", e.kind());
         return;
     }
     if removed > 0 {
@@ -3108,13 +3113,44 @@ fn translation_key(text: &str, target_lang: &str) -> String {
 
 /// Ganztext-Übersetzung ablegen (am Buch hinterlegt; `tts_cached_translation`
 /// findet sie).
-fn write_translation(app: &tauri::AppHandle, key: &str, translation: &str) {
-    let Some(base) = translation_base(app) else {
-        return;
-    };
-    if let Err(e) = translation_ablegen(&base.join("translations"), key, translation) {
-        log::warn!("could not cache translation: {e}");
+fn write_translation(app: &tauri::AppHandle, key: &str, translation: &str) -> Result<(), String> {
+    let base = translation_base(app).ok_or("translation cache unavailable")?;
+    write_translation_in(&base.join("translations"), key, translation)
+}
+
+fn write_translation_in(
+    dir: &std::path::Path,
+    key: &str,
+    translation: &str,
+) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("translation cache unavailable: {e}"))?;
+    translation_ablegen(dir, key, translation)
+}
+
+/// Lesen, Vergleichen und Schreiben einer Ablage als ein Schritt (lva#1449).
+static UEBERSETZUNGEN: Mutex<()> = Mutex::new(());
+
+fn ablage_sperren() -> std::sync::MutexGuard<'static, ()> {
+    UEBERSETZUNGEN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Ergebnis eines Auftrags ablegen. Hat die Nutzerin die Übersetzung seit `vorher`
+/// geleert oder korrigiert, gilt ihr Stand und wird zurückgegeben.
+fn ergebnis_ablegen(
+    dir: &std::path::Path,
+    key: &str,
+    vorher: &Mutex<Option<String>>,
+    ergebnis: &str,
+) -> String {
+    let _sperre = ablage_sperren();
+    let jetzt = std::fs::read_to_string(dir.join(format!("{key}.txt"))).ok();
+    if jetzt.is_some() && jetzt != *vorher.lock().unwrap() {
+        return jetzt.unwrap_or_default();
     }
+    if write_translation_in(dir, key, ergebnis).is_err() {
+        log::warn!("Übersetzung nicht gespeichert");
+    }
+    ergebnis.to_string()
 }
 
 /// Eine Übersetzung unter `dir/<key>.txt` ablegen. Liegt dort schon eine Datei, die sich
@@ -3146,6 +3182,7 @@ async fn run_translate_job(
     gpu_busy: bool,
     key: String,
     tracker: Arc<crate::translator::JobTracker>,
+    vorher: Arc<Mutex<Option<String>>>,
     done_tx: tokio::sync::watch::Sender<Option<Result<String, String>>>,
 ) {
     use tauri::Emitter;
@@ -3158,7 +3195,7 @@ async fn run_translate_job(
     // setzt der nächste Aufruf dort fort.
     let dir = translation_base(&app).map(|b| b.join("translations").join("chunks"));
     let cache = crate::translator::DiskSectionCache::new(dir, &target_lang);
-    let outcome = crate::translator::translate_blocks(
+    let mut outcome = crate::translator::translate_blocks(
         &settings,
         &text,
         &target_lang,
@@ -3168,8 +3205,8 @@ async fn run_translate_job(
     )
     .await;
     tracker.finish(&outcome);
-    if let Ok(done) = &outcome {
-        write_translation(&app, &key, &done.text);
+    if let (Ok(done), Some(base)) = (&mut outcome, translation_base(&app)) {
+        done.text = ergebnis_ablegen(&base.join("translations"), &key, &vorher, &done.text);
     }
     let _ = app.emit(
         "llm-activity",
@@ -3241,8 +3278,8 @@ impl TtsManager {
         let emitter = app.clone();
         *core.on_phase_change.lock().unwrap() = Some(Box::new(move |status: TtsStatus| {
             crate::update_gate::geaendert(&emitter);
-            if let Err(e) = emitter.emit("tts-state-changed", status) {
-                log::warn!("Could not emit tts-state-changed: {e}");
+            if emitter.emit("tts-state-changed", status).is_err() {
+                log::warn!("Could not emit tts-state-changed");
             }
         }));
 
@@ -3266,6 +3303,7 @@ impl TtsManager {
                 app: app.clone(),
                 child: Mutex::new(None),
                 child_guard: Mutex::new(None),
+                startausgabe: Mutex::default(),
                 pending_reference: Mutex::new(None),
                 reading: Mutex::new(None),
                 speak_session: Mutex::new(None),
@@ -3290,7 +3328,7 @@ impl TtsManager {
                 .or_else(|| app.path().app_local_data_dir().ok());
             if let Some(dir) = base.map(|b| b.join("tts_cache")) {
                 if let Err(e) = std::fs::create_dir_all(&dir) {
-                    log::warn!("tts cache dir unavailable: {e}");
+                    log::warn!("tts cache dir unavailable: {}", e.kind());
                 } else {
                     *manager.core.cache_dir.lock().unwrap() = Some(dir.clone());
                     std::thread::spawn(move || prune_disk_cache(&dir));
@@ -3334,8 +3372,8 @@ impl TtsManager {
                 // Durch die Engine-Naht, nicht Fish-hart: bei aktiver
                 // Piper-Engine ist das nur ein Pfad-Check — der Fish-Server
                 // (17 GB VRAM) darf dann nicht anlaufen.
-                if let Err(e) = warming.ensure_engine_ready().await {
-                    log::warn!("Vorwaermen fehlgeschlagen: {e}");
+                if warming.ensure_engine_ready().await.is_err() {
+                    log::warn!("Vorwaermen fehlgeschlagen");
                 }
             });
         }
@@ -4085,10 +4123,7 @@ impl TtsManager {
         let Err(error) = first else {
             return Ok(());
         };
-        let log = self
-            .startup_log_path()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .unwrap_or_default();
+        let log = self.startausgabe.lock().unwrap().text();
         if self.core.stop_requested.load(Ordering::Acquire) {
             // Der Nutzer hat den Start abgebrochen. Kein zweiter Anlauf.
             return Err(error);
@@ -4101,8 +4136,8 @@ impl TtsManager {
         };
         let removed = match compile_cache::repair(&dir) {
             Ok(removed) => removed,
-            Err(e) => {
-                log::warn!("compile cache repair refused: {e}");
+            Err(_) => {
+                log::warn!("compile cache repair refused");
                 return Err(error);
             }
         };
@@ -4177,15 +4212,7 @@ impl TtsManager {
         // Liegengebliebenen (abgestürzten) eigenen Prozess aufräumen.
         self.kill_owned_child();
 
-        // Ausgabe des Kindprozesses in eine Datei statt ins Nichts. Ohne das
-        // ist ein Startfehler nicht diagnostizierbar: der Nutzer sieht eine
-        // Nummer, die Erklaerung steht in einem Traceback, den niemand liest.
-        let startup_log = self.startup_log_path();
-        let log_handles = startup_log.as_ref().and_then(|path| {
-            let file = std::fs::File::create(path).ok()?;
-            let clone = file.try_clone().ok()?;
-            Some((file, clone))
-        });
+        *self.startausgabe.lock().unwrap() = Kindausgabe::default();
 
         // Start-Gate: ohne genug freien RAM kein Start. Fish Speech s2-pro
         // braucht zum Laden rund 6 GB, mit --compile kurzzeitig mehr.
@@ -4215,16 +4242,8 @@ impl TtsManager {
                 cmd.env("TORCHINDUCTOR_CACHE_DIR", &cache);
             }
         }
-        match log_handles {
-            Some((out, err)) => {
-                cmd.stdout(std::process::Stdio::from(out))
-                    .stderr(std::process::Stdio::from(err));
-            }
-            None => {
-                cmd.stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null());
-            }
-        }
+        // Ohne die Ausgabe waere ein Startfehler nicht diagnostizierbar. Nie in eine Datei, siehe `kindausgabe`.
+        Kindausgabe::umleiten(&mut cmd);
         if settings.tts_compile {
             // 9x schnellere Synthese (RTF ~0,65 statt ~6), kostet ~60 s beim Start.
             cmd.arg("--compile");
@@ -4237,6 +4256,8 @@ impl TtsManager {
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("could not start fish-speech: {e}"))?;
+        let ausgabe = Kindausgabe::mitlesen(&mut child);
+        *self.startausgabe.lock().unwrap() = ausgabe.clone();
         // CPU-Deckel und Prioritaet fuer den ganzen Prozessbaum (Server +
         // Compile-Kinder). KEIN Speicherdeckel: der Job-Deckel zaehlt Commit,
         // und CUDA reserviert beim Laden von s2-pro 48 GB davon — mit Deckel
@@ -4274,23 +4295,20 @@ impl TtsManager {
             // Früher Kindprozess-Tod (falscher Pfad, kaputtes venv) → klarer Fehler.
             if let Some(child) = self.child.lock().unwrap().as_mut() {
                 if let Ok(Some(status)) = child.try_wait() {
-                    // Die Ursache steht im Protokoll des Kindprozesses; ohne
-                    // sie ist "exit code 3" fuer niemanden verwertbar.
-                    let detail = startup_log
-                        .as_ref()
-                        .and_then(|path| std::fs::read_to_string(path).ok())
-                        .as_deref()
-                        .and_then(startup_error_summary)
-                        .map(|line| format!(" — {line}"))
-                        .unwrap_or_default();
-                    let where_ = startup_log
-                        .as_ref()
-                        .map(|p| format!(" (Protokoll: {})", p.display()))
-                        .unwrap_or_default();
-                    let msg =
-                        format!("fish-speech exited during startup ({status}){detail}{where_}");
+                    // Die Ursache steht in der Ausgabe des Kindprozesses; ohne
+                    // sie ist "exit code 3" fuer niemanden verwertbar. Die Zeile
+                    // selbst steht nur in der Anzeige: Fehler landen auch im Protokoll.
+                    let text = ausgabe.text_nach_ende();
+                    let msg = format!(
+                        "fish-speech exited during startup ({status}) [{}]",
+                        crate::kindausgabe::diagnose(&text)
+                    );
+                    let anzeige = match startup_error_summary(&text) {
+                        Some(zeile) => format!("{msg} — {zeile}"),
+                        None => msg.clone(),
+                    };
                     self.core.owns_server.store(false, Ordering::Release);
-                    self.core.set_phase(TtsPhase::Error, Some(msg.clone()));
+                    self.core.set_phase(TtsPhase::Error, Some(anzeige));
                     return Err(msg);
                 }
             }
@@ -4380,8 +4398,8 @@ impl TtsManager {
                 .state::<Arc<crate::managers::transcription::TranscriptionManager>>();
             match tm.transcribe(samples.clone()) {
                 Ok(text) => text,
-                Err(e) => {
-                    log::warn!("reference transcription failed, keeping audio: {e}");
+                Err(_) => {
+                    log::warn!("reference transcription failed, keeping audio");
                     String::new()
                 }
             }
@@ -4523,12 +4541,28 @@ impl TtsManager {
     /// Läuft der Fish-Server, weicht die Übersetzung auf die CPU aus: er hält
     /// rund 17 GB Grafikspeicher, und ein zweites Modell daneben bringt beide
     /// zum Straucheln.
-    pub async fn translate_text(&self, text: &str, target_lang: &str) -> Result<String, String> {
+    ///
+    /// Eine geleerte Übersetzung bleibt leer (lva#1449). Nur mit `leer_ersetzen`, dem
+    /// ausdrücklichen Auftrag, entsteht eine frische.
+    pub async fn translate_text(
+        &self,
+        text: &str,
+        target_lang: &str,
+        leer_ersetzen: bool,
+    ) -> Result<String, String> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return Err("kein Text zum Übersetzen".to_string());
         }
-        if let Some(hit) = self.cached_translation(trimmed, target_lang) {
+        let abgelegt = {
+            let _sperre = ablage_sperren();
+            self.cached_translation(trimmed, target_lang)
+        };
+        let leer = abgelegt.as_deref() == Some("");
+        if leer && !leer_ersetzen {
+            return Ok(String::new());
+        }
+        if let Some(hit) = abgelegt.clone().filter(|_| !leer) {
             // Der Ganztext-Cache trifft: die Oberfläche bekommt trotzdem den
             // Ablauf start + ein Abschnitt mit dem ganzen Text.
             use crate::translator::TranslateObserver;
@@ -4563,7 +4597,11 @@ impl TtsManager {
                     if job.text_key != key || job.lang != target_lang {
                         return Err("Es läuft bereits eine Übersetzung für einen anderen Text oder eine andere Sprache.".to_string());
                     }
-                    guard.as_ref().unwrap().done.clone()
+                    let laufend = guard.as_ref().unwrap();
+                    if leer {
+                        *laufend.vorher.lock().unwrap() = abgelegt;
+                    }
+                    laufend.done.clone()
                 }
                 _ => {
                     // Modell der Funktion „Vorlesen“ (Fusszeile), sonst das aktive.
@@ -4572,9 +4610,11 @@ impl TtsManager {
                     let gpu_busy = self.gpu_busy();
                     let tracker = Arc::new(crate::translator::JobTracker::new(target_lang, &key));
                     let (tx, rx) = tokio::sync::watch::channel(None);
+                    let vorher = Arc::new(Mutex::new(abgelegt));
                     *guard = Some(TranslateJobHandle {
                         tracker: tracker.clone(),
                         done: rx.clone(),
+                        vorher: vorher.clone(),
                     });
                     let nachweis = crate::projekte::versandschutz::Nachweis::aktuell(
                         &crate::llm_versand::Quellen::unbestimmt(),
@@ -4587,6 +4627,7 @@ impl TtsManager {
                         gpu_busy,
                         key,
                         tracker.clone(),
+                        vorher,
                         tx,
                     )));
                     // Stirbt der Auftrag durch eine Panik, bliebe er sonst für
@@ -4629,26 +4670,35 @@ impl TtsManager {
             .filter(|job| job.text_key == key && job.lang == target_lang)
     }
 
-    /// Liegt für diesen Text in dieser Sprache schon eine Übersetzung?
+    /// Liegt für diesen Text in dieser Sprache schon eine Übersetzung? Eine leere ist
+    /// ein Treffer: Die Nutzerin hat sie geleert (lva#1449).
     pub fn cached_translation(&self, text: &str, target_lang: &str) -> Option<String> {
         let path = self.translation_path(text, target_lang)?;
-        std::fs::read_to_string(path).ok().filter(|s| !s.is_empty())
+        std::fs::read_to_string(path).ok()
     }
 
     /// Eine vom Nutzer korrigierte Uebersetzung ablegen -- an derselben Stelle wie
     /// die maschinelle. Sonst holt die Oberflaeche beim naechsten Sprach- oder
     /// Seitenwechsel die urspruengliche Fassung zurueck und ueberschreibt die
     /// Korrektur (gemeldet 13.10.2026).
-    pub fn save_corrected_translation(&self, text: &str, target_lang: &str, translation: &str) {
+    ///
+    /// Scheitert das Schreiben, erfährt es die Oberfläche und behält die Korrektur (lva#1449).
+    pub fn save_corrected_translation(
+        &self,
+        text: &str,
+        target_lang: &str,
+        translation: &str,
+    ) -> Result<(), String> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
-            return;
+            return Ok(());
         }
-        self.store_translation(trimmed, target_lang, translation);
-    }
-
-    fn store_translation(&self, text: &str, target_lang: &str, translation: &str) {
-        write_translation(&self.app, &translation_key(text, target_lang), translation);
+        let _sperre = ablage_sperren();
+        write_translation(
+            &self.app,
+            &translation_key(trimmed, target_lang),
+            translation,
+        )
     }
 
     /// Ablageort einer Übersetzung (Dateiname = [`translation_key`]).
@@ -5064,26 +5114,11 @@ impl TtsManager {
             }
         }
         match std::fs::rename(&old, &target) {
-            Ok(()) => log::info!(
-                "Compile-Cache aus {} nach {} verschoben",
-                old.display(),
-                target.display()
-            ),
+            Ok(()) => log::info!("Compile-Cache verschoben"),
             // Kein Fehler, der jemanden interessieren muss: dann wird eben
             // neu kompiliert, einmalig.
-            Err(e) => log::warn!("Compile-Cache liess sich nicht verschieben: {e}"),
+            Err(e) => log::warn!("Compile-Cache liess sich nicht verschieben: {}", e.kind()),
         }
-    }
-
-    /// Wohin der Serverprozess seine Ausgabe schreibt. Eine Datei, bei jedem
-    /// Start ueberschrieben: interessant ist immer der letzte Versuch.
-    fn startup_log_path(&self) -> Option<std::path::PathBuf> {
-        use tauri::Manager;
-        let base = crate::portable::data_dir()
-            .cloned()
-            .or_else(|| self.app.path().app_local_data_dir().ok())?;
-        std::fs::create_dir_all(&base).ok()?;
-        Some(base.join("fish-speech-start.log"))
     }
 
     /// Wo die Hörproben liegen. Eigenes Verzeichnis neben `tts_cache`, damit
@@ -5148,18 +5183,18 @@ impl TtsManager {
         let audio = normalize_wav_bytes(&audio).unwrap_or(audio);
         let dir = voices::voice_dir(&fish_dir, &id);
         if let Err(e) = std::fs::create_dir_all(&dir) {
-            log::warn!("seed reference: could not create {}: {e}", dir.display());
+            log::warn!("seed reference: could not create directory: {}", e.kind());
             return None;
         }
         if let Err(e) = std::fs::write(dir.join("sample.wav"), &audio) {
-            log::warn!("seed reference: could not write sample: {e}");
+            log::warn!("seed reference: could not write sample: {}", e.kind());
             return None;
         }
         if let Err(e) = std::fs::write(dir.join("sample.lab"), Self::DEMO_TEXT.as_bytes()) {
-            log::warn!("seed reference: could not write transcript: {e}");
+            log::warn!("seed reference: could not write transcript: {}", e.kind());
             return None;
         }
-        log::info!("Standardstimme fuer Seed {seed} als Referenz {id} festgehalten");
+        log::info!("Standardstimme fuer Seed {seed} als Referenz festgehalten");
         Some(id)
     }
 
@@ -5200,7 +5235,7 @@ impl TtsManager {
         }
         voices::write_seed_marker(&fish_dir, &id, seed);
         voices::update_registry(&fish_dir);
-        log::info!("Seed {seed} als Stimme '{id}' gespeichert");
+        log::info!("Seed {seed} als Stimme gespeichert");
         Ok(id)
     }
 
@@ -5637,7 +5672,7 @@ impl TtsManager {
         use tauri_plugin_store::StoreExt;
         self.app
             .store(crate::portable::store_path(READING_STORE))
-            .map_err(|e| log::warn!("reading store unavailable: {e}"))
+            .map_err(|_| log::warn!("reading store unavailable"))
             .ok()
     }
 
@@ -5670,8 +5705,8 @@ impl TtsManager {
 
     fn emit_reading(&self, info: &ReadingInfo) {
         use tauri::Emitter;
-        if let Err(e) = self.app.emit("tts-reading-progress", info.clone()) {
-            log::warn!("Could not emit tts-reading-progress: {e}");
+        if self.app.emit("tts-reading-progress", info.clone()).is_err() {
+            log::warn!("Could not emit tts-reading-progress");
         }
     }
 
@@ -5744,11 +5779,11 @@ impl TtsManager {
             manager.refresh_from_settings();
             // Bereits synthetisierte Passagen spielen offline — der Server
             // startet nur, wenn noch Sätze fehlen.
-            if let Err(e) = manager
+            if let Err(_) = manager
                 .ensure_server_for(&sentences[(start as usize).min(sentences.len())..])
                 .await
             {
-                log::error!("reading: server start failed: {e}");
+                log::error!("reading: server start failed");
                 return;
             }
             // Live-Anzeige des gelesenen Satzes.
@@ -6041,8 +6076,8 @@ impl TtsManager {
         if !crate::process_guard::session_ending() {
             let port = *self.core.port.lock().unwrap();
             if let Some(pid) = listening_pid(port) {
-                if let Err(e) = kill_pid(self, pid, port) {
-                    log::warn!("Could not stop server on port {port}: {e}");
+                if kill_pid(self, pid, port).is_err() {
+                    log::warn!("Could not stop server on port {port}");
                 }
             }
         }
@@ -6398,7 +6433,7 @@ impl TtsManager {
         voices::write_seed_marker(&fish_dir, &id, seed);
         registry::write_meta(&fish_dir, &id, &meta)?;
         voices::update_registry(&fish_dir);
-        log::info!("Seed {seed} als Stimme '{id}' (mit Metadaten) gespeichert");
+        log::info!("Seed {seed} als Stimme (mit Metadaten) gespeichert");
         Ok(id)
     }
 
@@ -6619,7 +6654,7 @@ impl TtsManager {
         registry::write_meta(&fish_dir, &id, &meta)?;
         voices::update_registry(&fish_dir);
         builder::delete_draft(&fish_dir, draft_id)?;
-        log::info!("Baukasten: Entwurf {draft_id} als Stimme '{id}' gespeichert");
+        log::info!("Baukasten: Entwurf als Stimme gespeichert");
         Ok(id)
     }
 }
@@ -6694,8 +6729,8 @@ fn without_speakers_unless_switching(
 fn listening_pid(port: u16) -> Option<u32> {
     match crate::process_guard::listening_pid(port) {
         Ok(pid) => pid,
-        Err(e) => {
-            log::warn!("TTS-Port nicht abfragbar: {e}");
+        Err(_) => {
+            log::warn!("TTS-Port nicht abfragbar");
             None
         }
     }
@@ -7026,6 +7061,41 @@ pub(crate) mod attrappe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ein_laufender_auftrag_ueberschreibt_geleertes_und_korrigiertes_nicht() {
+        let dir = tempfile::tempdir().unwrap();
+        let ablage = dir.path().join("translations");
+        let stand = || std::fs::read_to_string(ablage.join("a.txt")).unwrap();
+        let nichts = Mutex::new(None);
+        assert_eq!(ergebnis_ablegen(&ablage, "a", &nichts, "Neu"), "Neu");
+        assert_eq!(stand(), "Neu");
+        for eigener in ["", "Korrektur"] {
+            write_translation_in(&ablage, "a", eigener).unwrap();
+            assert_eq!(ergebnis_ablegen(&ablage, "a", &nichts, "Spät"), eigener);
+            assert_eq!(stand(), eigener);
+        }
+        // Ausdrücklich nach dem Leeren beauftragt: das Leere wird ersetzt.
+        write_translation_in(&ablage, "a", "").unwrap();
+        let leer = Mutex::new(Some(String::new()));
+        assert_eq!(ergebnis_ablegen(&ablage, "a", &leer, "Frisch"), "Frisch");
+        assert_eq!(stand(), "Frisch");
+    }
+
+    #[test]
+    fn eine_nicht_ablegbare_uebersetzung_meldet_den_fehler() {
+        let dir = tempfile::tempdir().unwrap();
+        let ablage = dir.path().join("translations");
+        write_translation_in(&ablage, "a", "Guten Tag").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(ablage.join("a.txt")).unwrap(),
+            "Guten Tag"
+        );
+        // Statt der Datei steht dort ein Ordner; statt der Ablage eine Datei.
+        std::fs::create_dir(ablage.join("b.txt")).unwrap();
+        assert!(write_translation_in(&ablage, "b", "x").is_err());
+        assert!(write_translation_in(&ablage.join("a.txt"), "c", "x").is_err());
+    }
 
     fn absatzenden(text: &str) -> Vec<bool> {
         let sentences = protocol::split_sentences(text);

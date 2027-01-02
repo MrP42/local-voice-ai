@@ -42,6 +42,8 @@ import { ProjektLeiste } from "./ProjektLeiste";
 import { ProjektRaeume } from "./ProjektRaeume";
 import { ProjektRaum } from "./ProjektRaum";
 import { useProjektRaum } from "@/lib/projektRaum";
+import { useLeistenDarstellung } from "@/hooks/useLeistenDarstellung";
+import { DarstellungsMenue } from "../leiste/DarstellungsMenue";
 import { SettingsPanel } from "./SettingsPanel";
 import { Transcript } from "./Transcript";
 import { SprachRecherche } from "../projekte/SprachRecherche";
@@ -297,6 +299,10 @@ export const VoiceCallPage: React.FC = () => {
     }),
     [t, keySearch],
   );
+  const [darstellung, setDarstellung] = useLeistenDarstellung(
+    "start",
+    "kompakt",
+  );
   const historyList = (
     <ConversationList
       items={historyItems}
@@ -320,7 +326,12 @@ export const VoiceCallPage: React.FC = () => {
             void store.getState().openConversation(id);
           }}
           onGewaehlt={afterPick}
+          darstellung={darstellung}
         />
+      }
+      darstellung={darstellung}
+      kopfAktionen={
+        <DarstellungsMenue wert={darstellung} onChange={setDarstellung} />
       }
       controlsId={historyId}
       onCollapse={toggleHistory}
@@ -606,7 +617,9 @@ export const VoiceCallPage: React.FC = () => {
             <aside
               id={historyId}
               onKeyDown={(e) => {
-                if (e.key === "Escape") setOverlayOpen(false);
+                // Ein offenes Menü in der Schublade nimmt Escape für sich.
+                if (e.key === "Escape" && !e.defaultPrevented)
+                  setOverlayOpen(false);
               }}
               className="absolute inset-y-0 start-0 z-30 flex w-[min(300px,85%)] flex-col border-e border-mid-gray/20 bg-background shadow-2xl"
             >

@@ -1,8 +1,10 @@
 import React, { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowUp, FolderOpen, MessageSquare, Settings, X } from "lucide-react";
+import { ArrowUp, MessageSquare, Settings, X } from "lucide-react";
 import { commands } from "@/bindings";
 import { auspacken, fehlerText } from "@/lib/projekte";
+import { aussehenVon, bearbeiteAussehen } from "@/lib/projektAussehen";
+import { ProjektSymbol } from "../projekte/ProjektSymbol";
 import { useProjektRaum } from "@/lib/projektRaum";
 import { useVoiceCallStore } from "@/stores/voiceCallStore";
 import { ProjektePage } from "../projekte/ProjektePage";
@@ -125,9 +127,22 @@ export const ProjektRaum: React.FC<{ projektId: string }> = ({ projektId }) => {
     >
       <div className="pr-raum__innen">
         <header className="pr-kopf">
-          <span className="pr-kopf__symbol" aria-hidden="true">
-            <FolderOpen width={22} height={22} />
-          </span>
+          <button
+            type="button"
+            className="pr-kopf__symbol"
+            aria-label={t("projektAussehen.menue")}
+            title={t("projektAussehen.menue")}
+            data-testid="projekt-raum-aussehen"
+            disabled={!projekt}
+            onClick={() => projekt && bearbeiteAussehen(projekt)}
+          >
+            <ProjektSymbol
+              id={projektId}
+              aussehen={aussehenVon(projekt)}
+              offen
+              size={22}
+            />
+          </button>
           <h2 className="pr-kopf__titel" data-testid="projekt-raum-titel">
             {projekt?.title ?? ""}
           </h2>

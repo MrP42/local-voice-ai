@@ -363,13 +363,13 @@ pub fn renormalize_existing(fish_dir: &Path) -> usize {
         for wav in &wavs {
             match renormalize_file(wav) {
                 Ok(()) => done += 1,
-                Err(e) => log::warn!("could not renormalize {}: {e}", wav.display()),
+                Err(_) => log::warn!("could not renormalize voice sample"),
             }
         }
         // Marker auch dann setzen, wenn nichts zu tun war: sonst versucht es
         // die App bei jedem Start erneut.
         if let Err(e) = std::fs::write(dir.join(NORMALIZED_MARKER), b"") {
-            log::warn!("could not mark {} as normalized: {e}", dir.display());
+            log::warn!("could not mark voice as normalized: {}", e.kind());
         }
     }
     done
@@ -449,7 +449,7 @@ fn write_lab(dir: &Path, transcript: &str) -> Result<(), String> {
     // Frisch geschriebene Referenzen sind bereits gepegelt: Marker setzen,
     // damit `renormalize_existing` sie nicht noch einmal anfasst.
     if let Err(e) = std::fs::write(dir.join(NORMALIZED_MARKER), b"") {
-        log::warn!("could not mark {} as normalized: {e}", dir.display());
+        log::warn!("could not mark voice as normalized: {}", e.kind());
     }
     let lab_path = dir.join("sample.lab");
     std::fs::write(&lab_path, transcript.trim().as_bytes())
@@ -520,7 +520,7 @@ const SEED_FILE: &str = "seed.txt";
 pub fn write_seed_marker(fish_dir: &Path, id: &str, seed: i64) {
     let path = voice_dir(fish_dir, id).join(SEED_FILE);
     if let Err(e) = std::fs::write(&path, seed.to_string()) {
-        log::warn!("could not record seed for {id}: {e}");
+        log::warn!("could not record seed: {}", e.kind());
     }
 }
 
@@ -560,7 +560,7 @@ pub fn update_registry(fish_dir: &Path) {
     }
     let path = references_dir(fish_dir).join(REGISTRY_MD);
     if let Err(e) = std::fs::write(&path, lines.join("\n") + "\n") {
-        log::warn!("could not write {}: {e}", path.display());
+        log::warn!("could not write voice registry: {}", e.kind());
     }
 }
 
@@ -593,7 +593,7 @@ fn delete_style_dirs(fish_dir: &Path, id: &str) {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with(&prefix) && entry.path().is_dir() {
             if let Err(e) = std::fs::remove_dir_all(entry.path()) {
-                log::warn!("could not delete style dir {name}: {e}");
+                log::warn!("could not delete style dir: {}", e.kind());
             }
         }
     }

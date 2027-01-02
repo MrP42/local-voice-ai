@@ -778,6 +778,203 @@ for (const theme of ["light", "dark"] as const) {
   }
 }
 
+test("Übersetzen aus der Bibliothek: eine beim Warten entstandene Korrektur wird vor dem nächsten Versuch abgelegt", async ({
+  page,
+}) => {
+  type Auftrag = { text: string; targetLang: string };
+  type Fenster = Window & {
+    __folge: string[];
+    __auftrag?: Auftrag;
+    __TAURI_INTERNALS__: {
+      invoke: (cmd: string, args?: unknown) => Promise<unknown>;
+    };
+  };
+  await page.clock.install();
+  await page.goto("/");
+  await page.evaluate(() => {
+    const w = window as unknown as Fenster;
+    w.__folge = [];
+    const echt = w.__TAURI_INTERNALS__.invoke;
+    w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      if (cmd !== "tts_translate") return echt(cmd, args);
+      w.__folge.push("übersetzen");
+      w.__auftrag = args as Auftrag;
+      if (w.__folge.length === 1)
+        throw "Es läuft bereits eine Übersetzung für einen anderen Text oder eine andere Sprache.";
+      return "übersetzt";
+    };
+  });
+  const folge = () =>
+    page.evaluate(() => (window as unknown as Fenster).__folge);
+  await page.getByTestId("library-more-book_1").click();
+  await page.getByTestId("library-ki-translate-book_1").click();
+  await page.getByTestId("ki-create-start").click();
+  await expect.poll(folge).toEqual(["übersetzen"]);
+  // Der Kern ist belegt, der Auftrag wartet. Jetzt entsteht eine Korrektur.
+  await page.evaluate(async () => {
+    const laden = (datei: string) => import(`/src/lib/${datei}.ts`);
+    const { vormerken } = await laden("ausstand");
+    const { uebersetzungAusstand } = await laden("uebersetzungAusstand");
+    const w = window as unknown as Fenster;
+    vormerken({
+      schluessel: uebersetzungAusstand(
+        w.__auftrag!.text,
+        w.__auftrag!.targetLang,
+      ),
+      wert: "Korrektur",
+      schreiben: async () => {
+        w.__folge.push("ablegen");
+        return true;
+      },
+      warten: null,
+      grund: "tts.quitBlocked",
+    });
+  });
+  await page.clock.runFor(4500);
+  await expect.poll(folge).toEqual(["übersetzen", "ablegen", "übersetzen"]);
+});
+
+test("Übersetzen aus der Bibliothek: nach dem Anfordern Geleertes bleibt leer", async ({
+  page,
+}) => {
+  type Fenster = Window & {
+    __auftraege: { leerErsetzen: boolean }[];
+    __TAURI_INTERNALS__: {
+      invoke: (cmd: string, args?: unknown) => Promise<unknown>;
+    };
+  };
+  await page.clock.install();
+  await page.goto("/");
+  await page.evaluate(() => {
+    const w = window as unknown as Fenster;
+    w.__auftraege = [];
+    let geleert = false;
+    const echt = w.__TAURI_INTERNALS__.invoke;
+    w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      if (cmd === "tts_cached_translation") return geleert ? "" : null;
+      if (cmd !== "tts_translate") return echt(cmd, args);
+      const auftrag = args as { leerErsetzen: boolean };
+      w.__auftraege.push(auftrag);
+      if (!geleert) {
+        // Der Kern ist belegt; bis zum nächsten Versuch wird geleert.
+        geleert = true;
+        throw "Es läuft bereits eine Übersetzung für einen anderen Text oder eine andere Sprache.";
+      }
+      return auftrag.leerErsetzen ? "übersetzt" : "";
+    };
+  });
+  const auftraege = () =>
+    page.evaluate(() =>
+      (window as unknown as Fenster).__auftraege.map((a) => a.leerErsetzen),
+    );
+  const starten = async () => {
+    await page.getByTestId("library-more-book_1").click();
+    await page.getByTestId("library-ki-translate-book_1").click();
+    await page.getByTestId("ki-create-start").click();
+  };
+  await starten();
+  await expect.poll(auftraege).toEqual([false]);
+  await page.clock.runFor(4500);
+  await expect.poll(auftraege).toEqual([false, false]);
+  await expect(
+    page.getByText("wurde inzwischen geleert", { exact: false }).first(),
+  ).toBeVisible();
+  // Ein neuer Auftrag nach dem Leeren ersetzt das Leere.
+  await starten();
+  await expect.poll(auftraege).toEqual([false, false, true]);
+});
+
+for (const [fall, erlaubt] of [
+  ["unverändert", true],
+  ["anderer Text", false],
+  ["korrigiert und wieder geleert", false],
+] as const)
+  test(`Übersetzen aus der Bibliothek: wartender Auftrag, ${fall}: Geleertes wird ${erlaubt ? "ersetzt" : "nicht überschrieben"}`, async ({
+    page,
+  }) => {
+    type Fenster = Window & {
+      __text: string;
+      __gelesen: number;
+      __auftraege: [string, string, boolean][];
+      __frei?: () => void;
+      __TAURI_INTERNALS__: {
+        invoke: (cmd: string, args?: unknown) => Promise<unknown>;
+      };
+    };
+    await page.goto("/");
+    await page.evaluate(async () => {
+      const w = window as unknown as Fenster;
+      w.__text = "Text A";
+      w.__gelesen = 0;
+      w.__auftraege = [];
+      const echt = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+        if (cmd === "page_state_load")
+          return JSON.stringify({ text: w.__text });
+        if (cmd === "tts_cached_translation") {
+          w.__gelesen += 1;
+          return "";
+        }
+        if (cmd !== "tts_translate") return echt(cmd, args);
+        const a = args as {
+          text: string;
+          targetLang: string;
+          leerErsetzen: boolean;
+        };
+        w.__auftraege.push([a.text, a.targetLang, a.leerErsetzen]);
+        // Der erste Auftrag läuft, der zweite wartet dahinter.
+        if (w.__auftraege.length === 1)
+          await new Promise<void>((r) => (w.__frei = r));
+        return "übersetzt";
+      };
+      const pfad = "/src/lib/library/bookJobs.ts";
+      const { startBookJob } = await import(pfad);
+      for (const target of ["French", "English"])
+        startBookJob({
+          pageId: "page_1",
+          bookTitle: "Buch",
+          kind: "translation",
+          target,
+        });
+    });
+    const lesen = <T>(name: string) =>
+      page.evaluate(
+        (n) => (window as unknown as Record<string, unknown>)[n] as T,
+        name,
+      );
+    await expect.poll(() => lesen<number>("__gelesen")).toBe(2);
+    await expect
+      .poll(async () => (await lesen<[]>("__auftraege")).length)
+      .toBe(1);
+    await page.evaluate(async (was) => {
+      const w = window as unknown as Fenster;
+      if (was === "anderer Text") w.__text = "Text B";
+      if (was === "korrigiert und wieder geleert") {
+        const laden = (datei: string) => import(`/src/lib/${datei}.ts`);
+        const { vormerken, ausstandSichern } = await laden("ausstand");
+        const { uebersetzungAusstand } = await laden("uebersetzungAusstand");
+        const schluessel = uebersetzungAusstand("Text A", "English");
+        for (const wert of ["Korrektur", ""]) {
+          vormerken({
+            schluessel,
+            wert,
+            schreiben: async () => true,
+            warten: null,
+            grund: "tts.quitBlocked",
+          });
+          await ausstandSichern(schluessel);
+        }
+      }
+      w.__frei!();
+    }, fall);
+    await expect
+      .poll(() => lesen("__auftraege"))
+      .toEqual([
+        ["Text A", "French", true],
+        [fall === "anderer Text" ? "Text B" : "Text A", "English", erlaubt],
+      ]);
+  });
+
 test("Übersetzen aus der Bibliothek: läuft im Hintergrund und trägt die Sprache in die Seite ein", async ({
   page,
 }) => {

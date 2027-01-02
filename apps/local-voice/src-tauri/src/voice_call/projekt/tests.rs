@@ -1850,6 +1850,158 @@ fn projekt_id_bleibt_nach_aenderungen_am_gespraech_unveraendert() {
 
 // ---------------------------------------------------------------- Netzstimme
 
+#[test]
+fn entzug_zwischen_netzstimmenpruefung_und_body() {
+    use crate::projekte::tests_p4c::{entzug_bei_body, env_mit_stimme, probe_zuordnen};
+    lauf(async {
+        let store = Arc::new(ConversationStore::open_in_memory().unwrap());
+        let e = env_mit_stimme(store.clone()).await;
+        let p = projekt(&e, Klasse::Internal).await;
+        let g = store.create_in_project(None, &p).unwrap().id;
+        let ordner = probe_zuordnen(&e, &p, false, BELEG).await;
+        let id = "pt-stimme-entzug";
+        let bote = FakeBote::default();
+        let weg = FakeWeg::mit(&[ANTWORT]);
+        durch(&e, &weg, &bote, anfrage(&p, &g, Art::Chat, id, verlauf(FRAGE)))
+            .await
+            .unwrap();
+        assert!(weg.prompt(0).contains(BELEG));
+        let text = bote.ausgabe();
+        assert_eq!(text, FREIGEGEBEN);
+        let stimme = stimmpruefung(&store, &e.tor, Some(&g), Some(id), &text, false);
+        entzug_bei_body(&e, ordner, stimme.nachweis(), text).await;
+    });
+}
+
+#[test]
+fn ablageaenderung_blockiert_nur_projektstimme_mit_dateien() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use crate::projekte::tests_p4c::{env_mit_stimme, probe_zuordnen};
+    use crate::projekte::versandschutz::{ablage_schreiben, schreiben, senden, ONLINE_TESTS, TESTBESTAND};
+
+    lauf(async {
+        let _test = ONLINE_TESTS.lock().await;
+        let store = Arc::new(ConversationStore::open_in_memory().unwrap());
+        let e = env_mit_stimme(store.clone()).await;
+        let seitenprojekt = projekt_mit(&e, Klasse::Internal, &[("s1", BELEG)]).await;
+        let dateiprojekt = projekt(&e, Klasse::Internal).await;
+        probe_zuordnen(&e, &dateiprojekt, false, BELEG).await;
+        let mut stimmen = Vec::new();
+        for (p, id) in [(&seitenprojekt, "pt-stimme-seite"), (&dateiprojekt, "pt-stimme-datei")] {
+            let g = store.create_in_project(None, p).unwrap().id;
+            // Wie `conversation_create`: Ein neues Gespräch erneuert den Bestand des Versands.
+            drop(schreiben().await);
+            let bote = FakeBote::default();
+            let weg = FakeWeg::mit(&[ANTWORT]);
+            durch(&e, &weg, &bote, anfrage(p, &g, Art::Chat, id, verlauf(FRAGE)))
+                .await
+                .unwrap();
+            assert!(weg.prompt(0).contains(BELEG));
+            let text = bote.ausgabe();
+            assert_eq!(text, FREIGEGEBEN);
+            stimmen.push(stimmpruefung(&store, &e.tor, Some(&g), Some(id), &text, false));
+        }
+        let server = FakeServer::start(|_| Reply::text(200, "ok")).await;
+        let daten = e.ordner.parent().unwrap().to_owned();
+        TESTBESTAND.scope((e.dienst.clone(), daten), async {
+            let anfrage = || crate::llm_client::lokaler_client().build().unwrap()
+                .post(format!("{}/stimme", server.root)).body(FREIGEGEBEN);
+            let schreiber = ablage_schreiben().await;
+            let datei = stimmen[1].nachweis().pruefen();
+            tokio::pin!(datei);
+            assert!(futures_util::poll!(&mut datei).is_pending());
+            let schutz = stimmen[0].nachweis().pruefen().await.unwrap();
+            assert!(!schutz.hat_ablageschutz());
+            senden(anfrage(), Some(schutz), |_| "transport", "frist", "gesperrt").await.unwrap();
+            assert_eq!(server.requests()[0].body, FREIGEGEBEN.as_bytes());
+            assert!(futures_util::poll!(&mut datei).is_pending());
+            drop(schreiber);
+            assert!(datei.await.unwrap().hat_ablageschutz());
+
+            // Eine gleichlautende Frage kann der bereits geprüften Antwort Marken hinzufügen.
+            let schutz = stimmen[0].nachweis().pruefen().await.unwrap();
+            let register = Register::neu(&e.ordner);
+            let bestand = register.laden().unwrap();
+            let g = stimmen[0].gespraech.as_ref().unwrap();
+            let eintrag = bestand.finden(g, FREIGEGEBEN).unwrap();
+            register.frage_eintragen(tor_herkunft::Neu {
+                gespraech: g.clone(),
+                antwort: FREIGEGEBEN.into(),
+                projekt: seitenprojekt.clone(),
+                stand: eintrag.stand.clone(),
+                inhalte: Vec::new(),
+                ablage: vec!["dokument:dat_probe@fas_probe#textrev".into()],
+                klasse_projekt: Klasse::Internal,
+                klasse_ablage: Some(crate::ablage::zusammenfuehren::Klasse::Internal),
+            }).unwrap();
+            assert!(stimmen[0].dateilose_generation().await.is_none());
+            let ergebnis = senden(anfrage(), Some(schutz), |_| "transport", "frist", "gesperrt").await;
+            assert_eq!(ergebnis.unwrap_err(), "gesperrt");
+            assert_eq!(server.count("/stimme"), 1);
+        }).await;
+    });
+}
+
+#[test]
+fn registermarken_nach_der_letzten_pruefung_sperren_den_stimmenbody() {
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    use crate::projekte::tests_p4c::env_mit_stimme;
+    use crate::projekte::versandschutz::{senden, ONLINE_TESTS, TESTBESTAND, TESTUEBERGABE};
+    use tokio::sync::Notify;
+
+    lauf(async {
+        let _test = ONLINE_TESTS.lock().await;
+        let store = Arc::new(ConversationStore::open_in_memory().unwrap());
+        let e = env_mit_stimme(store.clone()).await;
+        let p = projekt_mit(&e, Klasse::Internal, &[("s1", BELEG)]).await;
+        let g = store.create_in_project(None, &p).unwrap().id;
+        let id = "pt-stimme-register";
+        let bote = FakeBote::default();
+        let weg = FakeWeg::mit(&[ANTWORT]);
+        durch(&e, &weg, &bote, anfrage(&p, &g, Art::Chat, id, verlauf(FRAGE)))
+            .await
+            .unwrap();
+        assert_eq!(bote.ausgabe(), FREIGEGEBEN);
+        let stimme = stimmpruefung(&store, &e.tor, Some(&g), Some(id), FREIGEGEBEN, false);
+        let server = FakeServer::start(|_| Reply::text(200, "ok")).await;
+        let daten = e.ordner.parent().unwrap().to_owned();
+        TESTBESTAND.scope((e.dienst.clone(), daten), async {
+            let schutz = stimme.nachweis().pruefen().await.unwrap();
+            assert!(!schutz.hat_ablageschutz());
+            let req = crate::llm_client::lokaler_client().build().unwrap()
+                .post(format!("{}/stimme", server.root)).body(FREIGEGEBEN);
+            let geprueft = Arc::new(Notify::new());
+            let weiter = Arc::new(Notify::new());
+            let versand = TESTUEBERGABE.scope(
+                (geprueft.clone(), weiter.clone()),
+                senden(req, Some(schutz), |_| "transport", "frist", "gesperrt"),
+            );
+            tokio::pin!(versand);
+            tokio::select! {
+                _ = &mut versand => panic!("Body vor der Prüfmarke beendet"),
+                _ = geprueft.notified() => {}
+            }
+            let register = Register::neu(&e.ordner);
+            let bestand = register.laden().unwrap();
+            let eintrag = bestand.finden(&g, FREIGEGEBEN).unwrap();
+            assert!(eintrag.ablage.is_empty());
+            register.eintragen(tor_herkunft::Neu {
+                gespraech: g.clone(),
+                antwort: FREIGEGEBEN.into(),
+                projekt: p.clone(),
+                stand: eintrag.stand.clone(),
+                inhalte: Vec::new(),
+                ablage: vec!["dokument:dat_probe@fas_probe#textrev".into()],
+                klasse_projekt: Klasse::Internal,
+                klasse_ablage: Some(crate::ablage::zusammenfuehren::Klasse::Internal),
+            }).unwrap();
+            weiter.notify_one();
+            assert_eq!(versand.await.unwrap_err(), "gesperrt");
+            assert!(server.requests().is_empty());
+        }).await;
+    });
+}
+
 fn stimmpruefung(
     store: &Arc<ConversationStore>,
     tor: &Arc<ProjektTor>,

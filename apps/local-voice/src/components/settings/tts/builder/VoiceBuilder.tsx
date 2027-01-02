@@ -9,7 +9,7 @@ import { Button } from "../../../ui/Button";
 import { Input } from "../../../ui/Input";
 import { Textarea } from "../../../ui/Textarea";
 import { CandidateCard } from "./CandidateCard";
-import { useBuilderDraft } from "./useBuilderDraft";
+import { useBuilderDraft, wirdUebernommen } from "./useBuilderDraft";
 
 /** So viele Kandidaten je Lauf: genug zum Aussuchen, wenig genug, dass der
  *  Lauf in einer Kaffeepause fertig ist. */
@@ -37,6 +37,10 @@ export const VoiceBuilder: React.FC<{ onSaved: (voiceId: string) => void }> = ({
     error,
     setError,
     patch,
+    imKern,
+    uebernehmen,
+    vergessen,
+    entfernt,
   } = useBuilderDraft();
   const [busy, setBusy] = useState(false);
   // Der Assistent muss auch ohne laufenden Sprachserver bedienbar bleiben:
@@ -111,8 +115,12 @@ export const VoiceBuilder: React.FC<{ onSaved: (voiceId: string) => void }> = ({
     setServerHint(false);
     setProgress({ done: 0, total: CANDIDATE_COUNT });
     try {
-      const res = await commands.ttsBuilderGenerate(draft.id, CANDIDATE_COUNT);
-      if (res.status === "ok") {
+      const res = await imKern(draft.id, () =>
+        commands.ttsBuilderGenerate(draft.id, CANDIDATE_COUNT),
+      );
+      if (res === null) {
+        setError(t("tts.builder.errorNotSaved"));
+      } else if (res.status === "ok") {
         setDraft(res.data);
       } else {
         setError(res.error);
@@ -147,13 +155,18 @@ export const VoiceBuilder: React.FC<{ onSaved: (voiceId: string) => void }> = ({
     setError(null);
     setServerHint(false);
     try {
-      const res = await commands.ttsBuilderAddWav(
-        draft.id,
-        picked,
-        seconds(trimStart),
-        seconds(trimEnd),
+      const pfad = picked;
+      const res = await imKern(draft.id, () =>
+        commands.ttsBuilderAddWav(
+          draft.id,
+          pfad,
+          seconds(trimStart),
+          seconds(trimEnd),
+        ),
       );
-      if (res.status === "ok") {
+      if (res === null) {
+        setError(t("tts.builder.errorNotSaved"));
+      } else if (res.status === "ok") {
         setDraft(res.data);
       } else {
         setError(res.error);
@@ -192,8 +205,16 @@ export const VoiceBuilder: React.FC<{ onSaved: (voiceId: string) => void }> = ({
     setError(null);
     setServerHint(false);
     try {
-      const res = await commands.ttsBuilderCommit(draft.id, meta);
-      if (res.status === "ok") {
+      // `meta` steht fest, und der Kern loescht danach den Entwurf: Bis dahin
+      // sind die Felder gesperrt, sonst ginge Getipptes verloren.
+      const res = await uebernehmen(draft.id, () =>
+        commands.ttsBuilderCommit(draft.id, meta),
+      );
+      if (res === null) {
+        setError(t("tts.builder.errorNotSaved"));
+      } else if (res.status === "ok") {
+        void vergessen(draft.id);
+        entfernt(draft.id);
         setDraft(null);
         reloadDrafts();
         onSaved(res.data);
@@ -209,8 +230,10 @@ export const VoiceBuilder: React.FC<{ onSaved: (voiceId: string) => void }> = ({
 
   const discard = async () => {
     if (!draft) return;
+    await vergessen(draft.id);
     try {
-      await commands.ttsBuilderDeleteDraft(draft.id);
+      const res = await commands.ttsBuilderDeleteDraft(draft.id);
+      if (res.status === "ok") entfernt(draft.id);
     } catch (e) {
       setError(asMessage(e));
     }
@@ -290,8 +313,9 @@ export const VoiceBuilder: React.FC<{ onSaved: (voiceId: string) => void }> = ({
                 key={d.id}
                 type="button"
                 onClick={() => setDraft(d)}
+                disabled={wirdUebernommen(d.id)}
                 title={t("tts.builder.resume")}
-                className="flex min-h-[44px] w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 text-start text-sm text-text/80 hover:bg-mid-gray/15 hover:text-text focus-visible:ring-2 focus-visible:ring-logo-primary focus-visible:outline-none"
+                className="flex min-h-[44px] w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 text-start text-sm text-text/80 hover:bg-mid-gray/15 hover:text-text focus-visible:ring-2 focus-visible:ring-logo-primary focus-visible:outline-none disabled:cursor-default disabled:opacity-50"
               >
                 <span className="truncate">
                   {d.display_name || t("tts.builder.title")}
@@ -310,7 +334,10 @@ export const VoiceBuilder: React.FC<{ onSaved: (voiceId: string) => void }> = ({
   }
 
   return (
-    <div className="space-y-4 rounded-lg border border-mid-gray/40 p-3">
+    <fieldset
+      disabled={wirdUebernommen(draft.id)}
+      className="min-w-0 space-y-4 rounded-lg border border-mid-gray/40 p-3"
+    >
       <p className="text-[11px] leading-4 text-text/45">
         {t("tts.builder.seedNote")}
       </p>
@@ -483,6 +510,6 @@ export const VoiceBuilder: React.FC<{ onSaved: (voiceId: string) => void }> = ({
           {t("tts.builder.discard")}
         </Button>
       </div>
-    </div>
+    </fieldset>
   );
 };

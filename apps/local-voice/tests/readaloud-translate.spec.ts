@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { titleId } from "../src/lib/kurzbuch/kurzbuch";
+import { geheZu } from "./profilmenue";
 
 // Vorlesen: Übersetzung und Zusammenfassung zeigen Fortschritt und lassen sich
 // abbrechen, haben ein Menü (Skript prüfen …), und die Sprecher der Übersetzung
@@ -1535,4 +1536,563 @@ for (const width of [1440, 390]) test(`KI-Dokument zeigt vorher die Token-Progno
   await card.scrollIntoViewIfNeeded();
   if (wide) await page.screenshot({ path: `${shots}/04-liste-verbrauch-${suffix}.png` });
   else await card.screenshot({ path: `${shots}/04-liste-verbrauch-${suffix}.png` });
+});
+
+// ---------------------------------------------------------------------------
+// Beenden über den Infobereich (lva#1449): was im Vorlesen und im
+// Stimmen-Baukasten eben getippt wurde, ist gespeichert, bevor die App endet.
+// ---------------------------------------------------------------------------
+test.describe("Beenden sichert Vorlesen und Stimmen-Baukasten (lva#1449)", () => {
+  type Fenster = Window & {
+    __bestaetigt: Record<string, unknown>;
+    __stoerung: Record<string, string | null>;
+    __loesen?: () => void;
+    __entwuerfe: Record<string, unknown>[];
+    __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
+  };
+  const entwurf = {
+    id: "01E",
+    display_name: "Drache",
+    description: "Tief und rau",
+    probe_text: "Hallo.",
+    tags: [],
+    depth: 1,
+    candidates: [] as unknown[],
+    selected: null,
+    created_at: 1,
+    updated_at: 1,
+  };
+
+  /** Der Kern: hält den Versuch 1 oder 2 offen und führt die Entwürfe; je Befehl störbar. */
+  const kernAnschliessen = (page: Page, mehr: Record<string, unknown> = {}) =>
+    page.evaluate((e) => {
+      const w = window as unknown as Fenster;
+      w.__stoerung = {};
+      w.__bestaetigt = {};
+      w.__entwuerfe = [e];
+      const echt = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+        if (w.__stoerung[cmd] === "haengt") await new Promise<void>((r) => (w.__loesen = r));
+        if (w.__stoerung[cmd] === "scheitert") throw "store_failed";
+        // Der Kern hat gelesen, seine Antwort bleibt unterwegs.
+        if (w.__stoerung[cmd] === "verspätet") {
+          const damals = structuredClone(w.__entwuerfe);
+          await new Promise<void>((r) => (w.__loesen = r));
+          return damals;
+        }
+        const antwort = await echt(cmd, args);
+        w.__bestaetigt[cmd] = args;
+        if (cmd === "quit_attempt") return 1;
+        if (cmd === "tts_builder_list_drafts") return structuredClone(w.__entwuerfe);
+        if (cmd === "tts_builder_update_draft") {
+          w.__entwuerfe = [structuredClone(args!.draft) as Record<string, unknown>];
+          return null;
+        }
+        if (cmd === "tts_builder_generate") {
+          // Wie der Kern: er arbeitet auf seinem Stand vom Anfang und schreibt ihn am Ende.
+          const stand = structuredClone(w.__entwuerfe[0]);
+          await new Promise<void>((r) => (w.__loesen = r));
+          stand.candidates = [{ seed: 7, file: "cand_7.wav", created_at: 1, source: "Seed" }];
+          w.__entwuerfe = [stand];
+          return structuredClone(stand);
+        }
+        return antwort;
+      };
+    }, { ...entwurf, ...mehr });
+  const stoeren = (page: Page, cmd: string, art: string | null) =>
+    page.evaluate(([c, a]) => void ((window as unknown as Fenster).__stoerung[c!] = a), [cmd, art] as const);
+  const loesen = async (page: Page) => {
+    await expect.poll(() => page.evaluate(() => !!(window as unknown as Fenster).__loesen)).toBe(true);
+    await page.evaluate(() => (window as unknown as Fenster).__loesen!());
+  };
+  const antworten = async (page: Page, event = "app-quit-ready") =>
+    (await calls(page))
+      .filter(([c, a]) => c === "plugin:event|emit" && (a as { event: string }).event === event)
+      .map(([, a]) => (a as { payload: unknown }).payload);
+  const geschrieben = async (page: Page, cmd: string) =>
+    JSON.stringify((await calls(page)).filter(([c]) => c === cmd).at(-1)?.[1] ?? null);
+
+  /** Der Stand aus `open` ist gesichert; danach läuft kein Speichern aus der Vorbereitung mehr. */
+  const vorbereitet = (page: Page) =>
+    expect.poll(() => geschrieben(page, "page_state_save")).toContain("Hallo zusammen");
+  /** Der Kern hat den Befehl ausgeführt und geantwortet, nicht nur erhalten. */
+  const bestaetigt = async (page: Page, cmd: string) =>
+    JSON.stringify(await page.evaluate((c) => (window as unknown as Fenster).__bestaetigt[c] ?? null, cmd));
+
+  const baukasten = async (page: Page, mehr: Record<string, unknown> = {}) => {
+    await page.goto("/");
+    await geheZu(page, "Einstellungen");
+    await page.getByRole("tab", { name: "Ausgabe", exact: true }).click();
+    await kernAnschliessen(page, mehr);
+    await page.getByRole("button", { name: "Neue Stimme erschaffen" }).click();
+    await page.getByRole("button", { name: /Drache/ }).last().click();
+    return page.locator("#builder-desc");
+  };
+  const dokument = async (page: Page) => {
+    await page.addInitScript((docs) => {
+      (window as unknown as { __kidocs: unknown[] }).__kidocs = docs;
+    }, manyKiDocs.slice(0, 2));
+    await open(page);
+    await page.getByRole("tab", { name: "KI-Dokumente" }).click();
+    await page.getByTestId(`kidocs-card-${manyKiDocs[0].id}`).locator("button").first().click();
+    await expect(page.getByText("Kurz gesagt: alles gut.").first()).toBeVisible();
+    const bearbeiten = page.getByTestId("reader-mode-edit");
+    if (await bearbeiten.count()) await bearbeiten.click();
+    await kernAnschliessen(page);
+    return page.locator("textarea").first();
+  };
+  const faelle = [
+    {
+      name: "Seitentext",
+      cmd: "page_state_save",
+      meldung: "Deine Änderungen in „Vorlesen“ ließen sich nicht sichern",
+      feld: async (page: Page) => {
+        await open(page);
+        await vorbereitet(page);
+        await kernAnschliessen(page);
+        return page.locator("textarea").first();
+      },
+    },
+    {
+      name: "KI-Dokument",
+      cmd: "book_ai_document_update",
+      meldung: "Deine Änderungen in „Vorlesen“ ließen sich nicht sichern",
+      feld: dokument,
+    },
+    {
+      name: "korrigierte Übersetzung",
+      cmd: "tts_store_translation",
+      meldung: "Deine Änderungen in „Vorlesen“ ließen sich nicht sichern",
+      feld: async (page: Page) => {
+        await open(page);
+        await page.getByRole("tab", { name: "Übersetzung" }).click();
+        await page.getByTestId("tts-action-translate").click();
+        await finish(page, "tts_translate", "Good day.");
+        await expect(page.locator("textarea").first()).toHaveValue("Good day.");
+        await vorbereitet(page);
+        await kernAnschliessen(page);
+        return page.locator("textarea").first();
+      },
+    },
+    {
+      name: "Stimmen-Baukasten",
+      cmd: "tts_builder_update_draft",
+      meldung: "Der Entwurf im Stimmen-Baukasten ließ sich nicht sichern",
+      feld: baukasten,
+    },
+  ];
+
+  for (const { name, cmd, meldung, feld } of faelle) {
+    test(`${name}: eben Getipptes ist gespeichert, bevor die App antwortet`, async ({ page }) => {
+      const f = await feld(page);
+      await stoeren(page, cmd, "haengt");
+      await f.fill("Letzter Satz vor dem Ende");
+      await emit(page, "app-quit-requested", 1);
+      await page.waitForTimeout(200);
+      expect(await antworten(page)).toEqual([]);
+      await loesen(page);
+      await expect.poll(() => antworten(page)).toEqual([{ nummer: 1, gesichert: true }]);
+      expect(await geschrieben(page, cmd)).toContain("Letzter Satz vor dem Ende");
+    });
+
+    test(`${name}: scheitert das Speichern, bleibt die App offen und der Text erhalten`, async ({ page }) => {
+      const f = await feld(page);
+      await stoeren(page, cmd, "scheitert");
+      await f.fill("Bleibt hier");
+      // Der erste Versuch ist schon gescheitert, bevor beendet wird.
+      await page.waitForTimeout(900);
+      await emit(page, "app-quit-requested", 1);
+      await expect.poll(() => antworten(page)).toEqual([{ nummer: 1, gesichert: false }]);
+      await emit(page, "app-quit-held", 1);
+      await expect(page.getByText(meldung, { exact: false })).toBeVisible();
+      await f.fill("Bleibt hier, und mehr");
+      await expect.poll(() => antworten(page, "app-quit-invalidated")).toEqual([{ nummer: 1 }]);
+      await stoeren(page, cmd, null);
+      await emit(page, "app-quit-requested", 2);
+      await expect.poll(() => antworten(page)).toContainEqual({ nummer: 2, gesichert: true });
+      expect(await geschrieben(page, cmd)).toContain("Bleibt hier, und mehr");
+    });
+  }
+
+  test("Hängt das Speichern, antwortet die App trotzdem vor der Frist des Kerns", async ({ page }) => {
+    const f = await faelle[0].feld(page);
+    await stoeren(page, "page_state_save", "haengt");
+    await f.fill("Hängt");
+    await emit(page, "app-quit-requested", 1);
+    await expect.poll(() => antworten(page), { timeout: 6000 }).toEqual([{ nummer: 1, gesichert: false }]);
+  });
+
+  test("Ohne neue Eingabe hält ein hängender Kern das Beenden nicht auf", async ({ page }) => {
+    await faelle[0].feld(page);
+    await stoeren(page, "page_state_save", "haengt");
+    await emit(page, "app-quit-requested", 1);
+    await expect.poll(() => antworten(page), { timeout: 1500 }).toEqual([{ nummer: 1, gesichert: true }]);
+  });
+
+  test("Ein nicht gesichertes KI-Dokument zeigt beim erneuten Öffnen die eigene Fassung", async ({ page }) => {
+    const f = await dokument(page);
+    await stoeren(page, "book_ai_document_update", "scheitert");
+    await f.fill("Meine Fassung");
+    await page.waitForTimeout(900);
+    await page.getByTestId("kidoc-back").click();
+    await page.getByTestId(`kidocs-card-${manyKiDocs[0].id}`).locator("button").first().click();
+    await expect(page.getByText("Meine Fassung").first()).toBeVisible();
+  });
+
+  test("Stimmen-Baukasten: Schließen sofort nach dem Tippen speichert", async ({ page }) => {
+    const f = await baukasten(page);
+    await f.fill("Gerade noch getippt");
+    await page.keyboard.press("Escape");
+    await expect(f).toHaveCount(0);
+    await expect.poll(() => geschrieben(page, "tts_builder_update_draft")).toContain("Gerade noch getippt");
+  });
+
+  test("Stimmen-Baukasten: Eingaben während des Erzeugens bleiben, die Kandidaten auch", async ({ page }) => {
+    const f = await baukasten(page);
+    await f.fill("Vor dem Erzeugen");
+    await page.getByRole("button", { name: "Kandidaten erzeugen" }).click();
+    await expect.poll(() => page.evaluate(() => !!(window as unknown as Fenster).__loesen)).toBe(true);
+    await f.fill("Während des Erzeugens");
+    await page.waitForTimeout(800);
+    await loesen(page);
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as Fenster).__entwuerfe[0]))
+      .toMatchObject({ description: "Während des Erzeugens", candidates: [{ seed: 7 }] });
+    await expect(f).toHaveValue("Während des Erzeugens");
+  });
+
+  test("Stimmen-Baukasten: während eine Stimme übernommen wird, sind die Felder gesperrt", async ({ page }) => {
+    const f = await baukasten(page, {
+      selected: 7,
+      candidates: [{ seed: 7, file: "cand_7.wav", created_at: 1, source: "Seed" }],
+    });
+    await f.fill("Kommt in die Stimme");
+    await stoeren(page, "tts_builder_commit", "haengt");
+    await page.getByLabel("Stimme erschaffen").getByRole("button", { name: "Stimme speichern" }).click();
+    await expect.poll(() => geschrieben(page, "tts_builder_update_draft")).toContain("Kommt in die Stimme");
+    await expect(f).toBeDisabled();
+    await expect(page.locator("#builder-name")).toBeDisabled();
+    await expect(page.locator("#builder-probe")).toBeDisabled();
+    // Auch ein zweites Fenster des Baukastens kann den Entwurf solange nicht öffnen.
+    await page.keyboard.press("Escape");
+    await expect(f).toHaveCount(0);
+    await page.getByRole("button", { name: "Neue Stimme erschaffen" }).click();
+    await expect(page.getByRole("button", { name: /Drache/ }).last()).toBeDisabled();
+    // Scheitert die Übernahme, geht es mit dem Entwurf weiter.
+    await stoeren(page, "tts_builder_commit", "scheitert");
+    await loesen(page);
+    await expect(page.getByRole("button", { name: /Drache/ }).last()).toBeEnabled();
+  });
+
+  test("Stimmen-Baukasten: eine verspätete Fortschrittsabfrage überschreibt Neueres nicht", async ({ page }) => {
+    const f = await baukasten(page);
+    await stoeren(page, "tts_builder_list_drafts", "verspätet");
+    await emit(page, "tts-builder-progress", { done: 1, total: 4 });
+    await expect.poll(() => page.evaluate(() => !!(window as unknown as Fenster).__loesen)).toBe(true);
+    await stoeren(page, "tts_builder_list_drafts", null);
+    await f.fill("Neuer Text");
+    await expect.poll(() => geschrieben(page, "tts_builder_update_draft")).toContain("Neuer Text");
+    const gelesen = async () => (await calls(page)).filter(([c]) => c === "tts_builder_list_drafts").length;
+    const vorher = await gelesen();
+    await loesen(page);
+    // Die verspätete Antwort ist verworfen, sobald neu gelesen wird.
+    await expect.poll(gelesen).toBeGreaterThan(vorher);
+    await expect(f).toHaveValue("Neuer Text");
+  });
+
+  test("Übersetzung: Texte, die sich nur im Leerraum unterscheiden, schreiben nacheinander", async ({ page }) => {
+    await open(page);
+    await page.getByRole("tab", { name: "Übersetzung" }).click();
+    await page.getByTestId("tts-action-translate").click();
+    await finish(page, "tts_translate", "Good day.");
+    const f = page.locator("textarea").first();
+    await expect(f).toHaveValue("Good day.");
+    await vorbereitet(page);
+    await kernAnschliessen(page);
+    const anzahl = async () => (await calls(page)).filter(([c]) => c === "tts_store_translation").length;
+    const vorher = await anzahl();
+    await page.evaluate(() => {
+      const w = window as unknown as Fenster & { __offen: number; __zugleich: number };
+      w.__offen = 0;
+      w.__zugleich = 0;
+      const davor = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+        if (cmd !== "tts_store_translation") return davor(cmd, args);
+        w.__offen += 1;
+        w.__zugleich = Math.max(w.__zugleich, w.__offen);
+        try {
+          return await davor(cmd, args);
+        } finally {
+          w.__offen -= 1;
+        }
+      };
+    });
+    await stoeren(page, "tts_store_translation", "haengt");
+    await f.fill("Ältere Korrektur");
+    await expect.poll(() => page.evaluate(() => !!(window as unknown as Fenster).__loesen)).toBe(true);
+    await page.getByRole("tab", { name: "Original" }).click();
+    await page.locator("textarea").first().fill(`${ORIGINAL} `);
+    await page.getByRole("tab", { name: "Übersetzung" }).click();
+    await expect(f).toHaveValue("Ältere Korrektur");
+    await page.clock.install();
+    await f.fill("Neuere Korrektur");
+    await page.clock.runFor(900);
+    expect(await page.evaluate(() => (window as unknown as { __zugleich: number }).__zugleich)).toBe(1);
+    await stoeren(page, "tts_store_translation", null);
+    await loesen(page);
+    await expect.poll(() => geschrieben(page, "tts_store_translation")).toContain("Neuere Korrektur");
+    expect(await anzahl()).toBe(vorher + 2);
+  });
+
+  test("Stimmen-Baukasten: nach bestätigtem Speichern öffnet der Listeneintrag sofort den neuen Stand", async ({
+    page,
+  }) => {
+    const f = await baukasten(page);
+    await stoeren(page, "tts_builder_update_draft", "haengt");
+    await f.fill("Neue Beschreibung");
+    await page.keyboard.press("Escape");
+    await expect(f).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => !!(window as unknown as Fenster).__loesen)).toBe(true);
+    const speichernFertig = await page.evaluateHandle(() => (window as unknown as Fenster).__loesen!);
+    await page.evaluate((e) => {
+      const w = window as unknown as Fenster & { __frei?: boolean };
+      // Neu geöffnet zeigt die Liste den alten Stand; danach antwortet sie nicht mehr.
+      const davor = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = (cmd, args) =>
+        cmd === "tts_builder_list_drafts"
+          ? w.__frei
+            ? new Promise(() => undefined)
+            : Promise.resolve([structuredClone(e)])
+          : davor(cmd, args);
+    }, entwurf);
+    // Das Öffnen wartet auf das Offene; der Fortschritt liest die Liste sofort.
+    await page.getByRole("button", { name: "Neue Stimme erschaffen" }).click();
+    await emit(page, "tts-builder-progress", { done: 1, total: 4 });
+    const eintrag = page.getByRole("button", { name: /Drache/ }).last();
+    await expect(page.getByText("Entwürfe", { exact: false }).first()).toBeVisible();
+    await page.evaluate(() => void ((window as unknown as { __frei: boolean }).__frei = true));
+    await speichernFertig.evaluate((frei) => frei());
+    await expect.poll(() => bestaetigt(page, "tts_builder_update_draft")).toContain("Neue Beschreibung");
+    await eintrag.click();
+    await expect(f).toHaveValue("Neue Beschreibung");
+  });
+
+  test("Stimmen-Baukasten: ein verworfener Entwurf ist sofort aus der Liste", async ({ page }) => {
+    await baukasten(page);
+    await page.evaluate(() => {
+      const w = window as unknown as Fenster;
+      const davor = w.__TAURI_INTERNALS__.invoke;
+      let weg = false;
+      w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+        if (weg && cmd === "tts_builder_list_drafts") return new Promise(() => undefined);
+        if (cmd === "tts_builder_delete_draft") weg = true;
+        return davor(cmd, args);
+      };
+    });
+    await page.getByLabel("Stimme erschaffen").getByRole("button", { name: "Verwerfen" }).click();
+    await expect(page.locator("#builder-desc")).toHaveCount(0);
+    await expect(page.getByTitle("Entwurf fortsetzen")).toHaveCount(0);
+  });
+
+  /** Übersetzung „Good day.“ liegt ab; der Kern antwortet danach aus seinem Speicher. */
+  const uebersetzt = async (page: Page) => {
+    await open(page);
+    await page.getByRole("tab", { name: "Übersetzung" }).click();
+    await page.getByTestId("tts-action-translate").click();
+    await finish(page, "tts_translate", "Good day.");
+    const f = page.locator("textarea").first();
+    await expect(f).toHaveValue("Good day.");
+    await vorbereitet(page);
+    await kernAnschliessen(page);
+    await page.evaluate(() => {
+      const w = window as unknown as Fenster;
+      let abgelegt = "Good day.";
+      const davor = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+        if (cmd === "tts_translate") {
+          void davor("gezaehlt_translate", args).catch(() => undefined);
+          // Wie der Kern: Geleertes ersetzt nur der ausdrückliche Auftrag.
+          if (abgelegt === "" && args!.leerErsetzen) abgelegt = "Frisch übersetzt";
+          return abgelegt;
+        }
+        const antwort = await davor(cmd, args);
+        if (cmd === "tts_store_translation") abgelegt = args!.translation as string;
+        return antwort;
+      };
+    });
+    return f;
+  };
+  const uebersetzungen = async (page: Page) =>
+    (await calls(page)).filter(([c]) => c === "gezaehlt_translate").length;
+
+  test("Übersetzung: sofort nach einer Korrektur erneut übersetzen behält sie", async ({ page }) => {
+    const f = await uebersetzt(page);
+    await page.clock.install();
+    await f.fill("Meine Korrektur");
+    await page.getByTestId("tts-action-translate").click();
+    await expect.poll(() => uebersetzungen(page)).toBe(1);
+    await page.clock.runFor(900);
+    await expect(f).toHaveValue("Meine Korrektur");
+    expect(await geschrieben(page, "tts_store_translation")).toContain("Meine Korrektur");
+  });
+
+  test("Übersetzung: lässt sich die Korrektur nicht sichern, wird nicht neu übersetzt", async ({ page }) => {
+    const f = await uebersetzt(page);
+    await stoeren(page, "tts_store_translation", "scheitert");
+    await f.fill("Meine Korrektur");
+    await page.getByTestId("tts-action-translate").click();
+    await expect(page.getByText("Es wurde nicht neu übersetzt", { exact: false }).first()).toBeVisible();
+    await expect(f).toHaveValue("Meine Korrektur");
+    expect(await uebersetzungen(page)).toBe(0);
+    // Wiederholung beim Beenden, ohne neue Eingabe.
+    await stoeren(page, "tts_store_translation", null);
+    await emit(page, "app-quit-requested", 1);
+    await expect.poll(() => antworten(page)).toEqual([{ nummer: 1, gesichert: true }]);
+    expect(await geschrieben(page, "tts_store_translation")).toContain("Meine Korrektur");
+  });
+
+  test("Übersetzung: geleert bleibt sie leer, bis ausdrücklich neu übersetzt wird", async ({ page }) => {
+    // Ohne Seitenmarken liegt eine ältere Übersetzung ab, mit Marken die aktuelle.
+    await page.addInitScript(() => {
+      const w = window as unknown as Record<string, unknown>;
+      const text = "Guten Tag.\n\n{{S. 2}}\n\nHallo zusammen.";
+      w.__pages = [{ id: "a", title: "Blatt A" }, { id: "b", title: "Blatt B" }];
+      w.__pageStates = { a: JSON.stringify({ text }), b: JSON.stringify({ text: "Text B" }) };
+      w.__keepSaves = true;
+      const ablage: Record<string, string> = JSON.parse(sessionStorage.getItem("ablage") ?? "null") ?? {
+        [`${text}|English`]: "Good day.",
+        "ohne|English": "Alt, ohne Marken",
+      };
+      const t = (w.__TAURI_INTERNALS__ as Fenster["__TAURI_INTERNALS__"]);
+      const davor = t.invoke;
+      t.invoke = async (cmd, args) => {
+        if (!["tts_cached_translation", "tts_store_translation", "tts_translate"].includes(cmd)) return davor(cmd, args);
+        void davor(`gezaehlt_${cmd}`, args).catch(() => undefined);
+        const roh = args!.text as string;
+        const key = `${!roh.includes("Hallo zusammen") || roh === text ? roh : "ohne"}|${args!.targetLang as string}`;
+        if (cmd === "tts_store_translation") ablage[key] = args!.translation as string;
+        if (cmd === "tts_translate" && !(ablage[key] || (ablage[key] === "" && !args!.leerErsetzen)))
+          ablage[key] = "Frisch übersetzt";
+        sessionStorage.setItem("ablage", JSON.stringify(ablage));
+        return cmd === "tts_store_translation" ? null : (ablage[key] ?? null);
+      };
+    });
+    const bearbeiten = async () => {
+      await page.getByRole("tab", { name: "Übersetzung" }).click();
+      const knopf = page.getByTestId("reader-mode-edit");
+      if (await knopf.count()) await knopf.click();
+    };
+    const oeffnen = async () => {
+      await page.goto("/");
+      await page.getByRole("navigation").getByRole("button", { name: "Vorlesen", exact: true }).click();
+      await expect(page.getByText("Hallo zusammen").first()).toBeVisible();
+      await bearbeiten();
+    };
+    const abgelegt = () =>
+      page.evaluate(() => Object.values(JSON.parse(sessionStorage.getItem("ablage")!) as Record<string, string>));
+    /** Der Stand zur gezeigten Sprache ist gelesen, nicht nur angefragt. */
+    const gelesen = async (lang: string, tun: () => Promise<unknown>) => {
+      const n = async () =>
+        (await calls(page)).filter(
+          ([c, a]) => c === "gezaehlt_tts_cached_translation" && (a as { targetLang: string }).targetLang === lang,
+        ).length;
+      const vorher = await n();
+      await tun();
+      await expect.poll(n).toBeGreaterThan(vorher);
+    };
+    await oeffnen();
+    const f = page.locator("textarea").first();
+    await expect(f).toHaveValue("Good day.");
+    await f.fill("");
+    await expect.poll(abgelegt).toEqual(["", "Alt, ohne Marken"]);
+    const sprache = async (name: string) => {
+      await page.getByRole("group", { name: "Zielsprache" }).getByRole("combobox").click();
+      await page.getByRole("option", { name, exact: true }).click();
+    };
+    await gelesen("French", () => sprache("Français"));
+    await gelesen("English", () => sprache("English"));
+    await expect(f).toHaveValue("");
+    await page.getByText("Blatt B").first().click();
+    await gelesen("English", () => page.getByText("Blatt A").first().click());
+    await bearbeiten();
+    await expect(f).toHaveValue("");
+    await oeffnen();
+    await expect(f).toHaveValue("");
+    expect(await abgelegt()).toEqual(["", "Alt, ohne Marken"]);
+    await page.getByTestId("tts-action-translate").click();
+    await expect(f).toHaveValue("Frisch übersetzt");
+    expect(await abgelegt()).toEqual(["Frisch übersetzt", "Alt, ohne Marken"]);
+  });
+
+  for (const entfernt of [true, false])
+    test(`Seite löschen: ${entfernt ? "endgültig gelöscht entfällt ihr ungesicherter Text" : "ohne entfernten Ordner (Papierkorb) bleibt er und wird nachgeholt"}`, async ({ page }) => {
+      const f = await zweiSeiten(page, "Text B");
+      await f.fill("Text A");
+      await expect.poll(() => geschrieben(page, "page_state_save")).toContain("Text A");
+      await kernAnschliessen(page);
+      await page.evaluate((weg) => {
+        const w = window as unknown as Fenster;
+        const davor = w.__TAURI_INTERNALS__.invoke;
+        w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+          const antwort = await davor(cmd, args);
+          return cmd === "pages_delete" ? weg : antwort;
+        };
+      }, entfernt);
+      await stoeren(page, "page_state_save", "scheitert");
+      await f.fill("Nur im Speicher");
+      await page.locator("[data-page-row='pa']").hover();
+      await page.getByRole("button", { name: "Seite löschen", exact: true }).first().click();
+      await page.getByRole("dialog").getByRole("button", { name: "Seite löschen", exact: true }).click();
+      await expect.poll(() => bestaetigt(page, "pages_delete")).toBe(JSON.stringify({ id: "pa" }));
+      await expect(page.getByText("Text B").first()).toBeVisible();
+      await emit(page, "app-quit-requested", 1);
+      await expect.poll(() => antworten(page)).toEqual([{ nummer: 1, gesichert: entfernt }]);
+      if (entfernt) return;
+      // Das Buch ist wiederhergestellt: der nächste Versuch sichert den Text.
+      await emit(page, "app-quit-held", 1);
+      await stoeren(page, "page_state_save", null);
+      await emit(page, "app-quit-requested", 2);
+      await expect.poll(() => antworten(page)).toContainEqual({ nummer: 2, gesichert: true });
+      expect(
+        (await calls(page)).some(
+          ([c, a]) =>
+            c === "page_state_save" &&
+            (a as { id: string }).id === "pa" &&
+            JSON.stringify(a).includes("Nur im Speicher"),
+        ),
+      ).toBe(true);
+    });
+
+  test("Seitentext: ohne neue Eingabe gilt der Verzicht, der nächste Versuch sichert", async ({ page }) => {
+    const f = await faelle[0].feld(page);
+    await stoeren(page, "page_state_save", "scheitert");
+    await f.fill("Bleibt hier");
+    await emit(page, "app-quit-requested", 1);
+    await expect.poll(() => antworten(page)).toEqual([{ nummer: 1, gesichert: false }]);
+    await emit(page, "app-quit-held", 1);
+    await page.getByRole("button", { name: "Ohne Sichern beenden" }).click();
+    await expect.poll(() => antworten(page, "app-quit-discard")).toEqual([{ nummer: 1 }]);
+    await stoeren(page, "page_state_save", null);
+    await emit(page, "app-quit-requested", 2);
+    await expect.poll(() => antworten(page)).toContainEqual({ nummer: 2, gesichert: true });
+    expect(await geschrieben(page, "page_state_save")).toContain("Bleibt hier");
+  });
+
+  test("Ein Teilergebnis der Übersetzung ist nicht bearbeitbar", async ({ page }) => {
+    await open(page);
+    await page.getByRole("tab", { name: "Übersetzung" }).click();
+    await page.getByTestId("tts-action-translate").click();
+    await emit(page, "tts-translate-chunk", { index: 0, total: 2, text: "Good " });
+    await finish(page, "tts_translate", null, "Modell weg");
+    const f = page.locator("textarea").first();
+    await expect(f).toHaveJSProperty("readOnly", true);
+    await expect(f).toHaveValue("Good ");
+    // Auch nicht über Rückgängig, weder Knopf noch Taste.
+    await expect(page.getByRole("button", { name: "Rückgängig" })).toHaveCount(0);
+    await f.focus();
+    await page.keyboard.press("Control+z");
+    await page.getByRole("tab", { name: "Original" }).click();
+    await page.getByRole("tab", { name: "Übersetzung" }).click();
+    await expect(f).toHaveValue("Good ");
+  });
 });

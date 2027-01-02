@@ -299,7 +299,13 @@ pub fn send_paste_shift_insert(enigo: &mut Enigo) -> Result<(), String> {
 pub fn paste_text_direct(enigo: &mut Enigo, text: &str) -> Result<(), String> {
     enigo
         .text(text)
-        .map_err(|e| format!("Failed to send text directly: {}", e))?;
+        .map_err(|e| match e {
+            // Diese beiden nennen das betroffene Zeichen, also Inhalt.
+            enigo::InputError::Mapping(_) | enigo::InputError::Unmapping(_) => {
+                "Failed to send text directly: key mapping failed".to_string()
+            }
+            e => format!("Failed to send text directly: {e}"),
+        })?;
 
     Ok(())
 }

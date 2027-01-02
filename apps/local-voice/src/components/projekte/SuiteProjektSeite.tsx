@@ -14,6 +14,7 @@ import {
   type EintragSicht,
   type LibraryBook,
   type RechercheStatus,
+  type LoeschErgebnis,
   type SuiteProjekt,
 } from "@/bindings";
 import {
@@ -38,7 +39,6 @@ import {
   type RechercheErgebnis,
 } from "../../vendor/wai-ui/projekt";
 import { Button } from "../ui/Button";
-import { Dialog } from "../ui/Dialog";
 import { Input } from "../ui/Input";
 import { Select } from "../ui/Select";
 import { ToggleSwitch } from "../ui/ToggleSwitch";
@@ -46,6 +46,9 @@ import { ReadAloudButton } from "../settings/meetings/ReadAloudButton";
 import { useOrdnerLabels, useRechercheLabels } from "./labels";
 import { useRechercheStart } from "./useRechercheStart";
 import { useVorlesenGesperrt } from "./vorlesen";
+import { ProjektLoeschenDialog } from "./ProjektLoeschenDialog";
+import { ProjektSymbol } from "./ProjektSymbol";
+import { aussehenVon, bearbeiteAussehen } from "@/lib/projektAussehen";
 
 export interface OrdnerRef {
   id: string;
@@ -128,6 +131,9 @@ export const SuiteProjektSeite: React.FC<Props> = ({
     void laden();
   }, [laden]);
   useProjekteMeldung("projekte", () => void laden());
+
+  // Eine offene Löschfrage gilt nur für das Projekt, zu dem sie gestellt wurde.
+  useEffect(() => setLoeschen(false), [ordner.projektId]);
 
   useEffect(() => {
     commands
@@ -232,21 +238,28 @@ export const SuiteProjektSeite: React.FC<Props> = ({
       meldeProjekte("projekte");
     });
 
-  const projektLoeschen = () =>
-    tun(async () => {
-      if (!suite) return;
-      const r = auspacken(await commands.projektLoeschen(suite.id));
-      setLoeschen(false);
-      toast.success(
-        t("projekte.seite.geloescht", { count: r.recherchenGeloescht }),
-      );
-      setErgebnis(undefined);
-      setRechercheId(null);
-      setVorlese("");
-      setErgebnisKlasse(null);
-      erwartung.leeren();
-      await aenderung();
+  const geloescht = async (
+    r: LoeschErgebnis,
+    titel: string,
+    aktuell: boolean,
+  ) => {
+    const text = t("projekte.seite.geloescht", {
+      count: r.recherchenGeloescht,
     });
+    if (!aktuell) {
+      // Inzwischen ist ein anderes Projekt offen: Titel nennen, dessen Ansicht nicht anfassen.
+      toast.success(titel, { description: text });
+      return aenderung();
+    }
+    toast.success(text);
+    setErgebnis(undefined);
+    setRechercheId(null);
+    setVorlese("");
+    setErgebnisKlasse(null);
+    erwartung.leeren();
+    await aenderung();
+    setFehler(null);
+  };
 
   const rechercheLoeschen = () =>
     tun(async () => {
@@ -332,6 +345,21 @@ export const SuiteProjektSeite: React.FC<Props> = ({
         </div>
         {suite && (
           <>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => bearbeiteAussehen(suite)}
+              icon={
+                <ProjektSymbol
+                  id={suite.id}
+                  aussehen={aussehenVon(suite)}
+                  size={14}
+                />
+              }
+              data-testid="suite-aussehen"
+            >
+              {t("projektAussehen.menue")}
+            </Button>
             <Button
               size="sm"
               variant="secondary"
@@ -574,26 +602,23 @@ export const SuiteProjektSeite: React.FC<Props> = ({
         </>
       )}
 
-      <Dialog
+      <ProjektLoeschenDialog
+        suite={suite}
         open={loeschen}
-        onOpenChange={setLoeschen}
-        title={t("projekte.seite.loeschenTitel")}
-        closeLabel={t("projekte.seite.abbrechen")}
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setLoeschen(false)}>
-              {t("projekte.seite.abbrechen")}
-            </Button>
-            <Button variant="danger" onClick={() => void projektLoeschen()}>
-              {t("projekte.seite.loeschen")}
-            </Button>
-          </>
+        onClose={() => setLoeschen(false)}
+        onGeloescht={geloescht}
+        onFehler={(e, titel, aktuell) =>
+          aktuell
+            ? setFehler(fehlerText(e, t))
+            : toast.error(titel, {
+                description: String(e).includes(
+                  "ablage.projektordner_geaendert",
+                )
+                  ? t("ablage.fehler.projektordner_geaendert")
+                  : fehlerText(e, t),
+              })
         }
-      >
-        <p className="text-sm text-text/80">
-          {t("projekte.seite.loeschenText", { name: suite?.title ?? "" })}
-        </p>
-      </Dialog>
+      />
     </section>
   );
 };

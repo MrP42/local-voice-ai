@@ -3649,3 +3649,71 @@ test("pageState R6: scheitert das Sichern der Fassung für den Dateitext beim Re
   assert.deepEqual(h.store.held("A"), ["v2"]);
   assert.deepEqual(h.rescues, [["A", "held"]]);
 });
+
+/** Ein Sichern scheitern lassen; `store.save` lehnt dabei ab. */
+async function scheitern(h, page, text) {
+  h.failNextSave = true;
+  await assert.rejects(h.store.save(page, stateWith({ text })));
+}
+
+test("pageState: vor dem Beenden wird ein gescheiterter Stand erneut gesichert (lva#1449)", async () => {
+  const h = harness({ A: stateWith({ text: "alt" }) });
+  await scheitern(h, "A", "neu");
+  assert.equal(h.store.hasUnsavedText(), true);
+  await h.store.retryFailed();
+  assert.equal(h.store.hasUnsavedText(), false);
+  assert.equal(h.fileState("A").text, "neu");
+});
+
+test("pageState: fehlt die Seite, etwa im Papierkorb, bleibt der Text ausstehend und kommt nach der Wiederherstellung an (lva#1449)", async () => {
+  const h = harness({ A: stateWith({ text: "alt" }) });
+  await scheitern(h, "A", "neu");
+  // Der Kern legt eine fehlende Seite nicht neu an: jedes Schreiben scheitert.
+  for (let i = 0; i < 2; i += 1) {
+    h.failNextSave = true;
+    await h.store.retryFailed();
+    assert.equal(h.store.hasUnsavedText(), true);
+    assert.equal(h.fileState("A").text, "alt");
+  }
+  const read = await h.store.read("A");
+  assert.equal(textOf(read.text), "neu");
+  assert.equal(h.fileState("A").text, "neu");
+  assert.equal(h.store.hasUnsavedText(), false);
+});
+
+test("pageState: eine endgültig gelöschte Seite gibt ihren Text frei, auch ein noch laufendes Sichern (lva#1449)", async () => {
+  const h = harness({ A: stateWith({ text: "alt" }) });
+  await scheitern(h, "A", "neu");
+  h.failNextSave = true;
+  const laufend = assert.rejects(
+    h.store.save("A", stateWith({ text: "noch neuer" })),
+  );
+  h.store.discard("A");
+  await laufend;
+  assert.equal(h.store.hasUnsavedText(), false);
+  assert.equal(h.store.hasFailedSave("A"), false);
+});
+
+test("pageState: nach Wiederanlage derselben Kennung zählt die frühere Löschung nicht mehr (lva#1449)", async () => {
+  for (const wieder of ["lesen", "schreiben"]) {
+    const h = harness({ A: stateWith({ text: "alt" }) });
+    h.store.discard("A");
+    if (wieder === "lesen") await h.store.read("A");
+    else await h.store.save("A", stateWith({ text: "wieder da" }));
+    // Später verschwindet die Seite erneut, etwa durch den Abgleich.
+    await scheitern(h, "A", "neue Eingabe");
+    h.failNextSave = true;
+    await h.store.retryFailed();
+    assert.equal(h.store.hasUnsavedText(), true, wieder);
+  }
+});
+
+test("pageState: ein gescheitertes Sichern ohne geänderten Text hält das Beenden nicht auf (lva#1449)", async () => {
+  const h = harness({ A: stateWith({ text: "gleich" }) });
+  h.failNextSave = true;
+  await assert.rejects(
+    h.store.save("A", stateWith({ text: "gleich", tab: "translation" })),
+  );
+  assert.equal(h.store.hasFailedSave("A"), true);
+  assert.equal(h.store.hasUnsavedText(), false);
+});

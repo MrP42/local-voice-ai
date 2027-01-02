@@ -8,6 +8,28 @@ use once_cell::sync::Lazy;
 
 mod protokoll;
 
+/// Warum eine Äußerung im Gespräch keinen Beitrag ergeben hat (Stufe vor dem Turn).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum Verwerfgrund {
+    /// Laut genug für Sprache, aber Silero hat keinen Sprechbeginn erkannt.
+    KeinBeginn,
+    /// Weniger Sprache als die Mindestdauer.
+    ZuKurz,
+    /// Während die KI sprach, ohne sie zu unterbrechen.
+    KiSpricht,
+    /// Kein Ton mehr im Puffer.
+    KeinTon,
+    /// Ohne Pause bis zur Höchstdauer.
+    Hoechstdauer,
+    /// Die Spracherkennung lieferte keinen verwertbaren Text.
+    OhneText,
+}
+
+pub(super) fn verworfen(grund: Verwerfgrund, dauer_ms: u32) {
+    protokoll::verworfen_schreiben(grund, dauer_ms);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Code {
     CliMissing,

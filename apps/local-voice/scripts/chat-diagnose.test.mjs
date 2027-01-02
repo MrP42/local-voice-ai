@@ -17,17 +17,21 @@ test("Rust-Diagnose übergibt dem Logger nur geschlossene Codes und Zahlen", () 
   assert.doesNotMatch(diagnose, /log::(?:info|warn)!/);
   assert.match(diagnose, /protokoll::schreiben\(weg, code, l\.start\.elapsed\(\)\.as_millis\(\)\)/);
   // Jede spätere Erweiterung um einen Inhaltsträger muss diese Grenze erneut prüfen.
-  for (const name of ["Code", "Weg"]) {
-    const varianten = diagnose.match(new RegExp(`enum ${name} \\{([^}]+)\\}`))[1];
+  for (const name of ["Code", "Weg", "Verwerfgrund"]) {
+    const varianten = diagnose
+      .match(new RegExp(`enum ${name} \\{([^}]+)\\}`))[1]
+      .replace(/\/\/\/.*/g, "");
     assert.match(varianten, /^\s*(?:[A-Za-z]+(?:\(u16\))?\s*,?\s*)+$/);
   }
   const protokoll = readFileSync(new URL("../src-tauri/src/voice_call/diagnose/protokoll.rs", import.meta.url), "utf8")
     .split("#[cfg(test)]")[0];
   const funktionen = [...protokoll.matchAll(/fn \w+\(([^)]*)\)/g)];
-  assert.equal(funktionen.length, 2);
-  for (const [, parameter] of funktionen) {
-    assert.equal(parameter, "weg: Weg, code: Code, dauer_ms: u128");
-  }
+  assert.deepEqual(funktionen.map(([, parameter]) => parameter), [
+    "weg: Weg, code: Code, dauer_ms: u128",
+    "weg: Weg, code: Code, dauer_ms: u128",
+    "grund: Verwerfgrund, dauer_ms: u32",
+    "grund: Verwerfgrund, dauer_ms: u32",
+  ]);
 });
 
 function deferred() {

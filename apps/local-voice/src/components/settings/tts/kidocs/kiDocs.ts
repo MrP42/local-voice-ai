@@ -28,6 +28,11 @@ export function categoryOf(
   return "import";
 }
 
+/** Anfang der Schlüssel noch nicht gesicherter Dokumente (lib/ausstand.ts). */
+export const DOK_AUSSTAND = "ki-dokument:";
+export const dokAusstand = (pageId: string, docId: string): string =>
+  `${DOK_AUSSTAND}${pageId}:${docId}`;
+
 /** Hörfortschritt eines Dokuments (0–1) aus dem Bibliotheksfortschritt. */
 export const listenedFraction = (pageId: string, docId: string): number =>
   progressFraction(loadProgress(docProgressKey(pageId, docId)));

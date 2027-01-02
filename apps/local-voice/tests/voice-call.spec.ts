@@ -1483,6 +1483,42 @@ test.describe("Sprachgespraech", () => {
     await expect(page.getByRole("menu")).toHaveCount(0);
   });
 
+  test("Verlauf: Kompakt zeigt Titel und Datum, Standard und Detailliert den Text (lva#1419)", async ({
+    page,
+  }) => {
+    await openPage(page);
+    await exchange(page, "Hallo KI", "Hallo zurück.");
+    const zeile = historyItem(page, "Hallo KI");
+    await expect(zeile.locator("time")).toBeVisible();
+    await expect(page.getByTestId("history-text")).toHaveCount(0);
+    for (const name of ["Standard", "Detailliert"]) {
+      await page.getByTestId("darstellung-menue").click();
+      await page
+        .getByRole("menuitemcheckbox", { name: new RegExp(`^${name}`) })
+        .click();
+      await expect(zeile.getByTestId("history-text")).toHaveText(
+        "Hallo zurück.",
+      );
+      await expect(zeile.locator("time")).toBeVisible();
+    }
+  });
+
+  test("Schmal: Escape schließt nur das Darstellungsmenü, dann die Schublade (lva#1419)", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openPage(page);
+    await historyToggle(page).click();
+    const knopf = page.getByTestId("darstellung-menue");
+    await knopf.click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(knopf).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(knopf).toHaveCount(0);
+  });
+
   test("Verlaufsspalte lässt sich einklappen, die Wahl bleibt", async ({
     page,
   }) => {
@@ -7598,13 +7634,22 @@ test.describe("Kopfzeile: eine Zeile in jeder Breite", () => {
               timeout: 3000,
             })
             .toBe("sichtbar");
-          const { kopf, chip: c, modell, mehr } = await lage(page);
-          // 15 px ist die Grundschrift der App (App.css).
+          // 15 px ist die Grundschrift der App (App.css). Warten: Nach dem Wechsel der
+          // Breite ist die Kopfzeile kurz schmal, bis die Seitenleiste eingeklappt ist.
           if (schrift === 15)
-            expect(
-              Math.abs(c.mitte - modell.mitte),
-              `${width}: normale Schrift einzeilig`,
-            ).toBeLessThan(2);
+            await expect
+              .poll(
+                async () => {
+                  const { chip, modell } = await lage(page);
+                  return Math.abs(chip.mitte - modell.mitte);
+                },
+                {
+                  message: `${width}: normale Schrift einzeilig`,
+                  timeout: 3000,
+                },
+              )
+              .toBeLessThan(2);
+          const { kopf, chip: c, mehr } = await lage(page);
           expect(c.r, `${width}/${schrift}: Schild`).toBeLessThanOrEqual(mehr.l);
           expect(mehr.r, `${width}/${schrift}: „Mehr“`).toBeLessThanOrEqual(
             kopf.r,

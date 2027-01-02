@@ -1,7 +1,8 @@
-//! Eine Sperre für Projektbestand, Bibliotheksfassung und Transportübergabe.
+//! Leseschutz für Projektbestand, Bibliotheksfassung und Transportübergabe.
 use super::dienst::{klasse_aus_text, ProjektDienst};
 use super::herkunft::{besprechung_link, buch_id, buch_link, recherche_link, seite_link};
-use super::tor::klasse_wirksam;
+use super::tor::{klasse_wirksam, Projektbindung};
+use super::tor_herkunft::Generation;
 use super::zustand::{ProjekteZustand, Seitenbindung};
 use crate::library_layout::Fingerabdruck;
 use crate::llm_versand::{fehler::grund, VersandFehler};
@@ -14,6 +15,8 @@ use tauri::{AppHandle, Manager};
 use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use wai_projekte::Klasse;
 
+// Reihenfolge: Ablageänderung, Versandsperre, Ablagesperre, Lauftabelle.
+pub(super) static ABLAGE_AENDERUNG: RwLock<()> = RwLock::const_new(());
 static SPERRE: RwLock<()> = RwLock::const_new(());
 static FASSUNG: AtomicU64 = AtomicU64::new(0);
 static APP: OnceLock<Option<AppHandle>> = OnceLock::new();
@@ -168,6 +171,10 @@ pub(crate) fn headless() {
 
 pub(super) async fn lesen() -> RwLockReadGuard<'static, ()> {
     SPERRE.read().await
+}
+
+pub(crate) async fn ablage_schreiben() -> RwLockWriteGuard<'static, ()> {
+    ABLAGE_AENDERUNG.write().await
 }
 
 pub(crate) async fn schreiben() -> RwLockWriteGuard<'static, ()> {
@@ -768,6 +775,9 @@ struct Dateistand {
     index: Option<Arc<Buchindex>>,
     einzelbuch: Option<(String, [u8; 32])>,
     ablage: Option<(PathBuf, BTreeSet<String>)>,
+    projekt: Option<Projektbindung>,
+    stimme: Option<Arc<crate::voice_call::projekt::StimmPruefung>>,
+    generation: Option<Generation>,
 }
 
 impl Dateistand {
@@ -785,20 +795,30 @@ impl Dateistand {
         if let Some(index) = &self.index {
             let data = self.data.clone();
             let stand = tokio::task::spawn_blocking(move || buchstand(&data)).await;
-            return matches!(stand, Ok(Some(aktuell)) if aktuell == index.stand);
+            if !matches!(stand, Ok(Some(aktuell)) if aktuell == index.stand) {
+                return false;
+            }
         }
-        true
+        self.stimme.as_ref().is_none_or(|p| p.bindung_gueltig())
+            && self.projekt.as_ref().is_none_or(Projektbindung::gueltig)
+            && self.generation.as_ref().is_none_or(|g| g.sperren().is_some())
     }
 }
 
 pub(crate) struct Versandschutz {
-    guard: RwLockReadGuard<'static, ()>,
+    _guard: RwLockReadGuard<'static, ()>,
+    _ablage: Option<RwLockReadGuard<'static, ()>>,
     stand: Option<Dateistand>,
 }
 
 pub(crate) const UEBERGABEFRIST: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl Versandschutz {
+    #[cfg(test)]
+    pub(crate) fn hat_ablageschutz(&self) -> bool {
+        self._ablage.is_some()
+    }
+
     pub(super) async fn aktuell(&self, dauer: std::time::Duration) -> bool {
         let Some(stand) = &self.stand else {
             return true;
@@ -873,9 +893,10 @@ pub(crate) async fn senden<E>(
         }
         anfrage.headers_mut().insert(reqwest::header::HOST, host);
     }
-    let Some(Versandschutz { guard, stand }) = netzschutz else {
+    let Some(mut guard) = netzschutz else {
         return client.execute(anfrage).await.map_err(fehler);
     };
+    let stand = guard.stand.take();
     let dauer = UEBERGABEFRIST;
     #[cfg(test)]
     let dauer = TESTFRIST.try_with(|d| *d).unwrap_or(dauer);
@@ -901,16 +922,19 @@ pub(crate) async fn senden<E>(
     if tokio::time::Instant::now() >= frist {
         return Err(fristfehler);
     }
+    // Beim Abbruch fällt der Empfänger vor dem Leseschutz.
     let (mut sender, mut empfang) = tokio::sync::oneshot::channel();
     #[cfg(test)]
     let testbody = TESTBODY.try_with(Clone::clone).ok();
+    #[cfg(test)]
+    let testuebergabe = TESTUEBERGABE.try_with(Clone::clone).ok();
     let body = futures_util::stream::once(async move {
         #[cfg(test)]
         if let Some((abgerufen, weiter)) = testbody {
             abgerufen.notify_one();
             weiter.notified().await;
         }
-        if let Some(stand) = stand {
+        if let Some(stand) = &stand {
             let gleich = tokio::select! {
                 _ = sender.closed() => false,
                 gleich = tokio::time::timeout_at(frist, stand.gleich()) => {
@@ -924,6 +948,17 @@ pub(crate) async fn senden<E>(
                 let _ = sender.send(false);
                 return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
             }
+        }
+        #[cfg(test)]
+        if let Some((geprueft, weiter)) = testuebergabe {
+            geprueft.notify_one();
+            weiter.notified().await;
+        }
+        // Die Registersperre bis zur Bestätigung halten.
+        let register = stand.as_ref().and_then(|s| s.generation.as_ref()).map(Generation::sperren);
+        if matches!(&register, Some(None)) {
+            let _ = sender.send(false);
+            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
         }
         if tokio::time::Instant::now() >= frist || sender.send(true).is_err() {
             return Err(std::io::Error::from(std::io::ErrorKind::TimedOut));
@@ -1179,7 +1214,11 @@ impl Nachweis {
     }
 
     pub(super) async fn web(self, projekt: &str) -> Result<Versandschutz, VersandFehler> {
-        self.pruefen_fuer(Some(projekt)).await
+        let schutz = self.pruefen_fuer(Some(projekt)).await?;
+        if !schutz.aktuell(UEBERGABEFRIST).await {
+            return Err(gesperrt());
+        }
+        Ok(schutz)
     }
 
     async fn pruefen_fuer(self, web: Option<&str>) -> Result<Versandschutz, VersandFehler> {
@@ -1193,10 +1232,7 @@ impl Nachweis {
         let Some(Some(app)) = APP.get() else {
             #[cfg(test)]
             if APP.get().is_none() {
-                return Ok(Versandschutz {
-                    guard: lesen().await,
-                    stand: None,
-                });
+                return self.leseschutz().await.map(|(schutz, _)| schutz);
             }
             return Err(gesperrt());
         };
@@ -1206,25 +1242,52 @@ impl Nachweis {
         self.pruefen_mit(&d.projekte, &data, web).await
     }
 
+    async fn leseschutz(&self) -> Result<(Versandschutz, Option<Generation>), VersandFehler> {
+        let herkunft = match &self.0 {
+            Herkunft::Gemischt(teil) => teil.as_ref(),
+            teil => teil,
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            let mut generation = None;
+            let mit_ablage = match herkunft {
+                Herkunft::Projekt(b) => b.hat_dateien(),
+                Herkunft::Stimme(p) if p.hat_projektantwort() => {
+                    generation = p.dateilose_generation().await;
+                    generation.is_none()
+                }
+                _ => false,
+            };
+            let ablage = if mit_ablage {
+                Some(ABLAGE_AENDERUNG.read().await)
+            } else {
+                None
+            };
+            let schutz = Versandschutz {
+                _guard: lesen().await,
+                _ablage: ablage,
+                stand: None,
+            };
+            (schutz, generation)
+        })
+        .await
+        .map_err(|_| VersandFehler::gesperrt(grund::PRUEFZEIT))
+    }
+
     async fn pruefen_mit(
         self,
         dienst: &ProjektDienst,
         data: &Path,
         web: Option<&str>,
     ) -> Result<Versandschutz, VersandFehler> {
-        let guard = tokio::time::timeout(std::time::Duration::from_secs(3), lesen())
-            .await
-            .map_err(|_| VersandFehler::gesperrt(grund::PRUEFZEIT))?;
+        let (mut schutz, generation) = self.leseschutz().await?;
         let stand = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            self.freigabe(dienst, data, web),
+            self.freigabe(dienst, data, web, schutz._ablage.is_some(), generation),
         )
         .await
         .map_err(|_| VersandFehler::gesperrt(grund::PRUEFZEIT))??;
-        Ok(Versandschutz {
-            guard,
-            stand: Some(stand),
-        })
+        schutz.stand = Some(stand);
+        Ok(schutz)
     }
 
     async fn freigabe(
@@ -1232,6 +1295,8 @@ impl Nachweis {
         dienst: &ProjektDienst,
         data: &Path,
         web: Option<&str>,
+        mit_ablage: bool,
+        generation: Option<Generation>,
     ) -> Result<Dateistand, VersandFehler> {
         let (herkunft, freitext) = match self.0 {
             Herkunft::Gemischt(teil) => (*teil, true),
@@ -1277,6 +1342,8 @@ impl Nachweis {
             Herkunft::Gespraech(..) => gespraechssperre.unwrap_or(grund::NUR_LOKAL),
             _ => grund::NUR_LOKAL,
         };
+        let mut projekt = None;
+        let mut stimme = None;
         let frei = match herkunft {
             Herkunft::Geschuetzt(_) | Herkunft::Gemischt(_) => false,
             Herkunft::Ohne(_) => freitext_frei(),
@@ -1292,14 +1359,23 @@ impl Nachweis {
                     && (!k.geschuetzt() || text.is_some_and(|m| s.text_passt(m)))
             }
             Herkunft::Recherche(id, text) => k.recherche_frei(dienst, &id, text).await,
-            Herkunft::Stimme(p) => p.unter_sperre(dienst, &k).await,
+            Herkunft::Stimme(p) => {
+                let frei = p.unter_sperre(dienst, &k, mit_ablage).await;
+                if p.hat_projektantwort() {
+                    stimme = Some(p);
+                }
+                frei
+            }
             Herkunft::Gespraech(..) => gespraechssperre.is_none(),
             Herkunft::Projekt(b) => {
-                k.projekt(&b.projekt)
+                let frei = k
+                    .projekt(&b.projekt)
                     .is_some_and(|klasse| klasse <= Klasse::Internal)
                     && dienst.projekt(&b.projekt).await.is_ok_and(|p| !p.archived)
-                    && dienst.stand_frei(&b.projekt, &b.stand).await
                     && b.gueltig()
+                    && b.dateien_frei(dienst, &k).await;
+                projekt = Some(b);
+                frei
             }
             Herkunft::Besprechungen(ids) => {
                 let alle = dienst.quellen.besprechungen().map_err(|_| gesperrt())?;
@@ -1319,6 +1395,9 @@ impl Nachweis {
             data: data.to_owned(),
             index: k.index,
             einzelbuch: k.einzelbuch,
+            projekt,
+            stimme,
+            generation,
             ablage: match k.ablage {
                 Some(alt) => Some((dienst.ablage.clone().ok_or_else(gesperrt)?, alt)),
                 None => None,
@@ -1336,11 +1415,12 @@ tokio::task_local! {
     pub(crate) static TESTBESTAND: (Arc<ProjektDienst>, PathBuf);
     pub(crate) static TESTFRIST: std::time::Duration;
     pub(crate) static TESTBODY: (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+    pub(crate) static TESTUEBERGABE: (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 }
 
 /// Der Zähler gilt für den ganzen Testprozess, auch andere Tests erhöhen ihn.
 #[cfg(test)]
-pub(super) fn testfassung() -> u64 {
+pub(crate) fn testfassung() -> u64 {
     FASSUNG.load(Ordering::SeqCst)
 }
 

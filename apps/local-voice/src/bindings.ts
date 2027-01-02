@@ -1568,6 +1568,25 @@ async projekteListe() : Promise<Result<SuiteProjekt[], string>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Alle gespeicherten Symbole und Farben auf einmal, für den Abgleich nach Anmeldung und Fokus (lva#1418).
+ */
+async projekteAussehenLesen() : Promise<Result<Partial<{ [key in string]: Aussehen }>, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("projekte_aussehen_lesen") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async projektAussehenSetzen(id: string, symbol: string | null, farbe: string | null) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("projekt_aussehen_setzen", { id, symbol, farbe }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async projektAnlegen(titel: string, dataClass: string, specialCategory: boolean) : Promise<Result<SuiteProjekt, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("projekt_anlegen", { titel, dataClass, specialCategory }) };
@@ -2861,6 +2880,68 @@ async getDefaultSettings() : Promise<Result<AppSettings, string>> {
 async getLogDirPath() : Promise<Result<string, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_log_dir_path") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Warum dieser Lauf nicht (weiter) protokolliert: `ordner`, `gesperrt`, `gesamt`, `lauf` oder nichts.
+ * `aufraeumen`: Es läuft, aber frühere Protokolle blieben liegen.
+ */
+async protokollStoerung() : Promise<string | null> {
+    return await TAURI_INVOKE("protokoll_stoerung");
+},
+/**
+ * Alte Protokolle und was über sie entschieden ist. Ändert keine von ihnen.
+ */
+async altprotokolleStand() : Promise<Result<AltprotokollStand, AltprotokollGrund>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("altprotokolle_stand") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Keine weitere Nachfrage für genau diese Dateifassungen.
+ */
+async altprotokolleBehalten(liste: string, ids: number[]) : Promise<Result<null, AltprotokollGrund>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("altprotokolle_behalten", { liste, ids }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Nach sieben Tagen erneut fragen.
+ */
+async altprotokolleSpaeter(liste: string, ids: number[]) : Promise<Result<null, AltprotokollGrund>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("altprotokolle_spaeter", { liste, ids }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Fragt in einem Fenster des Systems nach und löscht erst nach dem Ja. `None`: nicht bestätigt.
+ */
+async altprotokolleLoeschen(liste: string, ids: number[]) : Promise<Result<AltprotokollErgebnis[] | null, AltprotokollGrund>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("altprotokolle_loeschen", { liste, ids }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Öffnet den Ordner einer gezeigten Datei.
+ */
+async altprotokolleOrdner(liste: string, id: number) : Promise<Result<null, AltprotokollGrund>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("altprotokolle_ordner", { liste, id }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -4999,6 +5080,12 @@ async voiceCallFrist(requestId: string) : Promise<void> {
  */
 async voiceCallDiagnoseEnde(requestId: string) : Promise<void> {
     await TAURI_INVOKE("voice_call_diagnose_ende", { requestId });
+},
+/**
+ * Eine Äußerung im Gespräch hat keinen Beitrag ergeben: nur Grund und Dauer, kein Inhalt.
+ */
+async voiceCallAeusserungVerworfen(grund: Verwerfgrund, dauerMs: number) : Promise<void> {
+    await TAURI_INVOKE("voice_call_aeusserung_verworfen", { grund, dauerMs });
 },
 /**
  * Ein Durchgang eines Modells als roher Textstrom (Ereignisse `delta`, am Ende `usage`).
@@ -7330,10 +7417,12 @@ async ttsServerKill() : Promise<Result<string, string>> {
 /**
  * Text uebersetzen, ohne ihn abzuspielen. Zwischengespeichert je Text und
  * Sprache; laeuft der Fish-Server, rechnet die Uebersetzung auf der CPU.
+ * `leer_ersetzen`: ausdrücklicher Auftrag, auch eine geleerte Übersetzung neu zu
+ * erzeugen; sonst bleibt sie leer (Antwort: leerer Text).
  */
-async ttsTranslate(text: string, targetLang: string, pageId: string | null) : Promise<Result<string, string>> {
+async ttsTranslate(text: string, targetLang: string, pageId: string | null, leerErsetzen: boolean) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_translate", { text, targetLang, pageId }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_translate", { text, targetLang, pageId, leerErsetzen }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -8064,8 +8153,10 @@ async pagesRename(id: string, title: string) : Promise<Result<null, string>> {
 /**
  * Seite löschen — mitsamt ihrem Ordner und allen Dateien darin. Die
  * Rückfrage dazu stellt die Oberfläche; hier wird nur noch ausgeführt.
+ * `true`, wenn ein Ordner entfernt wurde; ohne Ordner (etwa mit dem Buch im
+ * Papierkorb) entfällt nur der Eintrag, der Text bleibt wiederherstellbar.
  */
-async pagesDelete(id: string) : Promise<Result<null, string>> {
+async pagesDelete(id: string) : Promise<Result<boolean, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("pages_delete", { id }) };
 } catch (e) {
@@ -8493,8 +8584,13 @@ async ttsVoiceChanged() : Promise<void> {
  * Die vom Nutzer korrigierte Uebersetzung zu diesem Text und dieser Sprache
  * ablegen; `tts_cached_translation` liefert danach SIE statt der maschinellen.
  */
-async ttsStoreTranslation(text: string, targetLang: string, translation: string) : Promise<void> {
-    await TAURI_INVOKE("tts_store_translation", { text, targetLang, translation });
+async ttsStoreTranslation(text: string, targetLang: string, translation: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("tts_store_translation", { text, targetLang, translation }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 },
 /**
  * Die Piper-Stimme, die diesen Text tatsaechlich liest, wenn die automatische
@@ -10919,7 +11015,104 @@ export type AlignGroup = { a: number[]; b: number[]; confirmed: boolean }
  * Kapitelzuordnung zweier Fassungen, lückenlos in Gruppen.
  */
 export type Alignment = { a: string; b: string; updated: number; device?: string; groups: AlignGroup[] }
-export type AnmeldeErgebnis = { status: SyncStatus;
+export type AltprotokollDatei = { id: number; name: string; ordner: string; groesse: number; 
+/**
+ * Millisekunden seit 1970.
+ */
+geaendert: number; 
+/**
+ * Warum die App sie nicht löschen kann.
+ */
+hindernis: AltprotokollGrund | null; entscheidung: AltprotokollEntscheidung; 
+/**
+ * Ein bestätigtes Löschen wurde nicht fertig.
+ */
+abgebrochen: boolean; 
+/**
+ * Protokoll eines Programmstarts nach heutigem Muster, ohne Diktat.
+ */
+lauf: boolean; 
+/**
+ * Ohne Entscheidung fragt und erinnert die App. Sonst steht die Datei nur in der Verwaltung.
+ */
+draengt: boolean }
+export type AltprotokollEntscheidung = "offen" | "spaeter" | "behalten"
+export type AltprotokollErgebnis = { name: string; ordner: string; 
+/**
+ * `None`: gelöscht.
+ */
+grund: AltprotokollGrund | null }
+/**
+ * Warum etwas nicht geht. Die Oberfläche übersetzt das Kürzel.
+ */
+export type AltprotokollGrund = 
+/**
+ * Die Datei oder ein Ordner darüber ist ein Verweis.
+ */
+"verweis" | 
+/**
+ * Hardlink: Die Datei hat einen weiteren Namen.
+ */
+"mehrere_namen" | 
+/**
+ * Es hängen weitere Datenströme an der Datei.
+ */
+"zusatz" | 
+/**
+ * Liegt nur in der Cloud.
+ */
+"cloud" | 
+/**
+ * Der Inhalt weist die Datei nicht als Protokoll der App aus.
+ */
+"herkunft" | 
+/**
+ * Inhalt von uns, aber kein Name, den wir vergeben.
+ */
+"name" | 
+/**
+ * Ein anderes Programm oder Fenster arbeitet damit.
+ */
+"benutzt" | "unlesbar" | 
+/**
+ * Seit der Bestätigung geändert, ersetzt oder verschwunden.
+ */
+"geaendert" | 
+/**
+ * Das Löschen ist gescheitert.
+ */
+"datei" | 
+/**
+ * Inzwischen wurde anderswo entschieden, oder die Bestätigung ist abgelaufen.
+ */
+"veraltet" | 
+/**
+ * Die Entscheidung ließ sich nicht festhalten. Ohne Nachweis wird nichts gelöscht.
+ */
+"nachweis"
+export type AltprotokollOrdner = { pfad: string; grund: AltprotokollGrund }
+export type AltprotokollStand = { 
+/**
+ * Weist diese Liste aus; jede Entscheidung nennt sie.
+ */
+liste: string; dateien: AltprotokollDatei[]; 
+/**
+ * Hier konnte die App nicht nachsehen.
+ */
+ungeprueft: AltprotokollOrdner[]; 
+/**
+ * Jetzt fragen: etwas ist neu oder die Frist ist um.
+ */
+fragen: boolean; 
+/**
+ * Löscht die App auf diesem System selbst?
+ */
+kann_loeschen: boolean; 
+/**
+ * Wo die Entscheidungen festgehalten sind, sobald es welche gibt.
+ */
+nachweis: string | null }
+export type AnmeldeErgebnis = { status: SyncStatus; 
 /**
  * `Some`: das Modal zeigen; `None`: ohne Rückfrage freigegeben.
  */
@@ -11878,6 +12071,7 @@ export type Aufbereitung = { id: string; dokument: Dokument; basis: Basis; vorga
 export type AufbereitungEntscheidung = "angenommen" | "abgelehnt" | "offen"
 export type AufbereitungQuelle = "buch" | "seite" | "transkript"
 export type AufbereitungStatus = "laeuft" | "entwurf" | "aktiv" | "abgeloest" | "verworfen" | "veraltet" | "abgebrochen"
+export type Aussehen = { symbol: string | null; farbe: string | null }
 /**
  * Ein Stück des Sprechtexts: unveränderter Text oder die Aussprache eines Treffers. Dieselbe Form
  * liefert `zerlegeAussprache` im Frontend.
@@ -13409,7 +13603,7 @@ export type FlaggedSentence = { segment_index: number;
  * `numbers`, `names`, `sentences`, `empty`, `length`, `not_translated`.
  */
 reasons: string[] }
-export type Folder = { id: string; name: string; color: string | null; sort: number; meeting_count: number; created_at: number; updated_at: number;
+export type Folder = { symbol: string | null; farbe: string | null; id: string; name: string; color: string | null; sort: number; meeting_count: number; created_at: number; updated_at: number; 
 /**
  * ADR-0026 PR-7: Suite-Projekt, auf das dieser Ordner zeigt (`None` = nicht verknuepft).
  */
@@ -16815,7 +17009,7 @@ recommended: boolean }
 /**
  * Suite-Projekt in der Sicht der Oberflaeche.
  */
-export type SuiteProjekt = { id: string; title: string; goal: string | null;
+export type SuiteProjekt = { symbol: string | null; farbe: string | null; id: string; title: string; goal: string | null; 
 /**
  * Anweisungen der Person für den Raum (lva#1242 X1); das Versandtor setzt sie als eigene Nutzernachricht direkt vor die letzte Frage.
  */
@@ -16823,7 +17017,7 @@ instructions: string | null;
 /**
  * Die Anweisungen sind auf diesem Gerät bestätigt und wirken im Versand (lva#1242 X1).
  */
-instructionsConfirmed: boolean; dataClass: string; specialCategory: boolean; archived: boolean;
+instructionsConfirmed: boolean; dataClass: string; specialCategory: boolean; archived: boolean; 
 /**
  * Web ist fuer dieses Projekt freigegeben (Opt-in, protokolliert).
  */
@@ -17517,7 +17711,35 @@ export type Verdict = "allowed" |
  */
 "conditional" | "blocked"
 export type Verfuegbarkeit = "frei" | "vorlaeufig" | "belegt" | "abwesend" | "anderswo" | "unbekannt"
-export type VoiceCallMessage = {
+/**
+ * Warum eine Äußerung im Gespräch keinen Beitrag ergeben hat (Stufe vor dem Turn).
+ */
+export type Verwerfgrund = 
+/**
+ * Laut genug für Sprache, aber Silero hat keinen Sprechbeginn erkannt.
+ */
+"kein_beginn" | 
+/**
+ * Weniger Sprache als die Mindestdauer.
+ */
+"zu_kurz" | 
+/**
+ * Während die KI sprach, ohne sie zu unterbrechen.
+ */
+"ki_spricht" | 
+/**
+ * Kein Ton mehr im Puffer.
+ */
+"kein_ton" | 
+/**
+ * Ohne Pause bis zur Höchstdauer.
+ */
+"hoechstdauer" | 
+/**
+ * Die Spracherkennung lieferte keinen verwertbaren Text.
+ */
+"ohne_text"
+export type VoiceCallMessage = { 
 /**
  * `system` | `user` | `assistant`
  */

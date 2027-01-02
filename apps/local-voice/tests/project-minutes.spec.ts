@@ -237,6 +237,33 @@ test("Auswahlmodus: Haekchen, Alle/Keine, Zaehler; nur Aufnahmen mit Transkript 
   await expect(rowOf(page, "m5").getByTestId("row-reason")).toHaveCount(0);
 });
 
+test("Auswahl: der Pfeil eines anderen Ordners verwirft sie nicht, der eigene klappt nur zu", async ({
+  page,
+}) => {
+  await setup(page);
+  await startSelecting(page);
+  await pickThree(page);
+  const fremd = page
+    .locator('[data-testid="project-row"][data-project-id="none"]')
+    .locator("xpath=..")
+    .getByTestId("project-toggle");
+  await expect(fremd).toHaveAttribute("aria-disabled", "true");
+  await expect(fremd).toHaveAttribute(
+    "title",
+    "Beende zuerst die Auswahl für das gemeinsame Protokoll.",
+  );
+  await fremd.click({ force: true });
+  await projectRow(page, "none").press("ArrowRight");
+  await expect(count(page)).toHaveText("3 Aufnahmen gewählt");
+
+  const eigen = projectRow(page, PM_FOLDER)
+    .locator("xpath=..")
+    .getByTestId("project-toggle");
+  await eigen.click();
+  await expect(eigen).toHaveAttribute("aria-expanded", "false");
+  await expect(count(page)).toHaveText("3 Aufnahmen gewählt");
+});
+
 test("ohne Projekt ist die Aktion gesperrt (mit Grund), im Projekt ueber Menue und Kontextmenue erreichbar", async ({
   page,
 }) => {

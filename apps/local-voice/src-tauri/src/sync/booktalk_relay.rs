@@ -1554,8 +1554,8 @@ async fn tick(app: &AppHandle, st: &mut LoopState) -> Duration {
     match run_tick(&ctx, st, &settings).await {
         Ok(delay) => delay,
         Err(HubError::Unauthorized) => IDLE_TICK,
-        Err(e) => {
-            log::warn!("Buch-Relay: Hub-Fehler ({e})");
+        Err(_) => {
+            log::warn!("Buch-Relay: Hub-Fehler");
             ERROR_TICK
         }
     }
@@ -1676,8 +1676,8 @@ async fn run_tick(
 /// Faellige Loeschungen ausfuehren; was scheitert, kommt wieder auf die Liste.
 async fn run_cleanup(ctx: &Arc<Ctx>, due: Vec<PendingCleanup>) {
     for item in due {
-        if let Err(e) = ctx.put(&item.object_id, None).await {
-            log::warn!("Buch-Relay: Aufraeumen fehlgeschlagen ({e})");
+        if ctx.put(&item.object_id, None).await.is_err() {
+            log::warn!("Buch-Relay: Aufraeumen fehlgeschlagen");
             let _ = update_store(&ctx.store_path, |s| s.cleanup.push(item));
         }
     }
@@ -2130,8 +2130,8 @@ async fn finish(
 ) {
     let resp_id = object_id(Kind::Resp, &progress.request_id);
     let last = progress.finish(text, model_tuple, error, usage);
-    if let Err(e) = ctx.put_json(&resp_id, &last).await {
-        log::warn!("Buch-Relay: Antwort nicht geschrieben ({e})");
+    if ctx.put_json(&resp_id, &last).await.is_err() {
+        log::warn!("Buch-Relay: Antwort nicht geschrieben");
     }
     ctx.schedule_cleanup(resp_id, RESP_KEEP_MS);
 }

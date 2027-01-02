@@ -18,6 +18,9 @@ import { useContextMenu, type ContextMenuItem } from "../../ui/ContextMenu";
 import { createPortal } from "react-dom";
 import { useHelpDockSlot } from "../../shell/PageHeaderSlot";
 import { splitFileNameTail } from "@/lib/utils/exportName";
+import { gueltigeZeit, kurzDatum } from "@/lib/kurzDatum";
+import { useLeistenDarstellung } from "@/hooks/useLeistenDarstellung";
+import { DarstellungsMenue } from "../../leiste/DarstellungsMenue";
 import { HelpPanel } from "../../help/HelpPanel";
 import { PageExportDialog, PageImportDialog } from "./pages/PagePackageDialogs";
 import { GROUP_HEAD } from "./BookFolder";
@@ -132,6 +135,8 @@ export const PagesSidebar: React.FC<{
   onToggle: () => void;
   onSelect: (id: string) => void;
   onChanged: () => void;
+  /** Die Seite ist samt Ordner gelöscht. */
+  onDeleted: (id: string) => void;
   /** Eintrag "Sprecher auf allen Seiten ersetzen" im Rechtsklick-Menue. */
   onReplaceSpeaker?: () => void;
   /** Breite in Pixeln (Ziehgriff); ohne Angabe gilt die Standardbreite. */
@@ -172,6 +177,7 @@ export const PagesSidebar: React.FC<{
   onToggle,
   onSelect,
   onChanged,
+  onDeleted,
   onReplaceSpeaker,
   width,
   folders,
@@ -209,6 +215,10 @@ export const PagesSidebar: React.FC<{
     return () => mq.removeEventListener("change", on);
   }, []);
   const nestList = typeof folders === "function" && wide;
+  const [darstellung, setDarstellung] = useLeistenDarstellung(
+    "vorlesen",
+    "kompakt",
+  );
 
   const create = async () => {
     const result = await commands.pagesCreate("");
@@ -243,7 +253,9 @@ export const PagesSidebar: React.FC<{
 
   const remove = async (page: PageInfo) => {
     setDeleteTarget(null);
-    await commands.pagesDelete(page.id);
+    const geloescht = await commands.pagesDelete(page.id);
+    // `false`: kein Ordner entfernt, etwa weil das Buch im Papierkorb liegt.
+    if (geloescht.status === "ok" && geloescht.data) onDeleted(page.id);
     onChanged();
     if (page.id === activeId) {
       // Nachfolger aus der sichtbaren Liste (Nachbar), damit der Ordner bleibt.
@@ -280,7 +292,7 @@ export const PagesSidebar: React.FC<{
         <div
           key={page.id}
           data-page-row={page.id}
-          className={`tts-pages__list group relative flex items-center gap-1 rounded-md px-2 py-1.5 cursor-pointer transition-colors ${
+          className={`tts-pages__list group relative flex items-center gap-1 rounded-md px-2 py-1.5 cursor-pointer transition-colors ${nestList ? "" : "min-h-[44px]"} ${
             page.id === activeId
               ? "bg-logo-primary/15 text-text"
               : "text-text/70 hover:bg-mid-gray/15 hover:text-text"
@@ -370,7 +382,7 @@ export const PagesSidebar: React.FC<{
               <span className="flex-1 min-w-0">
                 <span className="flex items-center gap-1.5">
                   <span className="min-w-0 truncate text-sm">{page.title}</span>
-                  {page.source && (
+                  {darstellung !== "kompakt" && page.source && (
                     <span className="shrink-0 text-[11px] text-text/60">
                       {page.source}
                     </span>
@@ -380,18 +392,40 @@ export const PagesSidebar: React.FC<{
                       {langOf.get(page.id)}
                     </span>
                   )}
+                  {darstellung === "kompakt" && gueltigeZeit(page.modified_ms) && (
+                    <time
+                      dateTime={new Date(page.modified_ms ?? 0).toISOString()}
+                      title={relativeTime(page.modified_ms ?? 0, i18n.language)}
+                      className="ms-auto shrink-0 text-xs text-text/60"
+                    >
+                      {kurzDatum(
+                        page.modified_ms ?? 0,
+                        Date.now(),
+                        i18n.language,
+                      )}
+                    </time>
+                  )}
                 </span>
                 {editionNote?.get(page.id) && (
                   <span className="block text-xs text-text/60">
                     {editionNote.get(page.id)}
                   </span>
                 )}
-                {/* Verlauf statt blosser Titel: was drinsteht und wann es
-                      zuletzt angefasst wurde, ohne die Seite zu oeffnen. */}
-                <span className="block truncate text-xs text-text/60">
-                  {page.preview || t("tts.pages.emptyPreview")}
-                </span>
-                {(page.modified_ms ?? 0) > 0 && (
+                {/* Kompakt nur Titel und Datum; Standard eine zweite Zeile mit
+                    Datum und Textanfang; Detailliert mehr davon und wann die Seite zuletzt
+                    angefasst wurde. */}
+                {darstellung !== "kompakt" && (
+                  <span
+                    data-testid="page-preview"
+                    className={`text-xs text-text/60 ${darstellung === "standard" ? "block truncate" : "line-clamp-3"}`}
+                  >
+                    {darstellung === "standard" &&
+                      gueltigeZeit(page.modified_ms) &&
+                      `${relativeTime(page.modified_ms ?? 0, i18n.language)} · `}
+                    {page.preview || t("tts.pages.emptyPreview")}
+                  </span>
+                )}
+                {darstellung === "detailliert" && gueltigeZeit(page.modified_ms) && (
                   <span className="block text-xs text-text/60">
                     {relativeTime(page.modified_ms ?? 0, i18n.language)}
                   </span>
@@ -514,6 +548,7 @@ export const PagesSidebar: React.FC<{
           {t("tts.pages.title")}
         </span>
         <div className="lv-touch-icons flex items-center">
+          <DarstellungsMenue wert={darstellung} onChange={setDarstellung} />
           <IconButton
             onClick={create}
             label={t("tts.pages.create")}

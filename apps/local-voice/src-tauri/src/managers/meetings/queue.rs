@@ -478,12 +478,20 @@ pub fn source_problem(source: Option<&str>) -> Option<&'static str> {
     }
 }
 
-fn database_error_class(error: &anyhow::Error) -> String {
-    match error.downcast_ref::<rusqlite::Error>() {
-        Some(rusqlite::Error::SqliteFailure(code, _)) => format!("SQLite {}", code.extended_code),
-        Some(_) => "SQLite".into(),
-        None => "Datenbankfehler".into(),
+/// Feste Klasse fürs Protokoll, auch aus der Ursachenkette: nie Text oder Pfad.
+pub(crate) fn database_error_class(error: &anyhow::Error) -> String {
+    for cause in error.chain() {
+        if let Some(e) = cause.downcast_ref::<rusqlite::Error>() {
+            return match e {
+                rusqlite::Error::SqliteFailure(code, _) => format!("SQLite {}", code.extended_code),
+                _ => "SQLite".into(),
+            };
+        }
+        if let Some(e) = cause.downcast_ref::<std::io::Error>() {
+            return format!("Datei {:?}", e.kind());
+        }
     }
+    "Datenbankfehler".into()
 }
 
 // ---------------------------------------------------------------------------
@@ -3576,7 +3584,9 @@ mod tests {
             error
         };
         let before = crate::testlog::zeilen().len();
+        let original = error.clone();
         let returned = super::super::import::fail_import(&r.store, &id, error);
+        assert_eq!(returned, original);
         assert!(returned.contains(&marker));
         r.finish(&id, Release::Fail(returned));
         assert!(r.queue.wait_idle(IDLE));
@@ -3587,10 +3597,10 @@ mod tests {
             .any(|line| line.contains(&marker) || line.contains(&id)));
         assert!(lines[before..]
             .iter()
-            .any(|line| { line.ends_with("meetings: imports failed: 1 (sonstiger Fehler)") }));
+            .any(|line| { line.ends_with("meetings: imports failed: 1 (decode_failed)") }));
         assert!(lines[before..]
             .iter()
-            .any(|line| { line.ends_with("meetings: queued import failed: sonstiger Fehler") }));
+            .any(|line| { line.ends_with("meetings: queued import failed: decode_failed") }));
     }
 
     #[test]

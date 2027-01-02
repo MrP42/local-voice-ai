@@ -21,6 +21,7 @@ import {
   vertraulicheImUnterbaum,
   wirksameKlasseNeu,
 } from "./logik";
+import { projektVon } from "./projektordner";
 
 /** Eingabe eines Namens (neuer Ordner, Umbenennen). Enter speichert, Escape schließt. */
 export const NameDialog: React.FC<{
@@ -29,10 +30,21 @@ export const NameDialog: React.FC<{
   beschriftung: string;
   start: string;
   aktion: string;
+  hinweis?: string;
   busy: boolean;
   onOk(name: string): void;
   onClose(): void;
-}> = ({ open, titel, beschriftung, start, aktion, busy, onOk, onClose }) => {
+}> = ({
+  open,
+  titel,
+  beschriftung,
+  start,
+  aktion,
+  hinweis,
+  busy,
+  onOk,
+  onClose,
+}) => {
   const { t } = useTranslation();
   const [name, setName] = useState(start);
   const feld = useRef<HTMLInputElement>(null);
@@ -48,6 +60,8 @@ export const NameDialog: React.FC<{
       title={titel}
       closeLabel={t("ablage.schliessen")}
       initialFocusRef={feld}
+      // Kurzer Inhalt ohne Scrollen: der Hinweis unten soll nicht ausblenden.
+      contentFades={!hinweis}
       footer={
         <>
           <Button
@@ -72,7 +86,11 @@ export const NameDialog: React.FC<{
           if (gueltig && !busy) onOk(name.trim());
         }}
       >
-        <label className="ablage-mut" htmlFor="ablage-name-feld">
+        <label
+          className="ablage-mut"
+          style={{ marginRight: 8 }}
+          htmlFor="ablage-name-feld"
+        >
           {beschriftung}
         </label>
         <Input
@@ -82,8 +100,18 @@ export const NameDialog: React.FC<{
           maxLength={120}
           autoComplete="off"
           onChange={(e) => setName(e.target.value)}
+          aria-describedby={hinweis ? "ablage-name-hinweis" : undefined}
           data-testid="ablage-name-feld"
         />
+        {hinweis && (
+          <p
+            id="ablage-name-hinweis"
+            className="ablage-mut"
+            style={{ marginTop: 8 }}
+          >
+            {hinweis}
+          </p>
+        )}
       </form>
     </Dialog>
   );
@@ -412,6 +440,8 @@ export const OrdnerEinstellungen: React.FC<{
   const wechselZuRegelwerk = () =>
     geaendert ? setSchritt("verlassen") : onRegelwerk();
   const nurGeerbt = ordner.nur_geraet_wirksam && !ordner.nur_geraet;
+  // Projektordner bleiben bis zum Abgleich der Projekte (#1243) auf diesem Gerät.
+  const nurFest = !!projektVon(ordner);
 
   const titel =
     schritt === "nur"
@@ -817,14 +847,18 @@ export const OrdnerEinstellungen: React.FC<{
                   {t("ablage.nurGeraet.titel")}
                   <br />
                   <span className="ablage-mut">
-                    {nurGeerbt
-                      ? t("ablage.nurGeraet.geerbt")
-                      : t("ablage.nurGeraet.hinweis")}
+                    {t(
+                      nurFest
+                        ? "ablage.projekt.nurGeraet"
+                        : nurGeerbt
+                          ? "ablage.nurGeraet.geerbt"
+                          : "ablage.nurGeraet.hinweis",
+                    )}
                   </span>
                 </span>
                 <Schalter
                   an={nur || nurGeerbt}
-                  disabled={nurGeerbt}
+                  disabled={nurGeerbt || nurFest}
                   label={t("ablage.nurGeraet.titel")}
                   onChange={setNur}
                 />

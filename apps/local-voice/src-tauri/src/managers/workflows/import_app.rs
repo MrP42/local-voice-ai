@@ -95,12 +95,9 @@ impl ImportControl for AppImport {
                 folder_ids: Some(vec![project.clone()]),
                 ..MetadataEdit::default()
             };
-            if let Err(e) = store.update_metadata(&imported.meeting_id, &edit) {
+            if store.update_metadata(&imported.meeting_id, &edit).is_err() {
                 // Die Besprechung steht; nur die Zuordnung fehlt (das Projekt verschwand eben).
-                log::warn!(
-                    "workflows: Besprechung {} nicht dem Projekt zugeordnet: {e}",
-                    imported.meeting_id
-                );
+                log::warn!("workflows: Besprechung nicht dem Projekt zugeordnet");
             }
         }
         Ok(imported)

@@ -213,7 +213,7 @@ test("Liste: aktive Planungen mit Status, Archiv getrennt, genau eine Überschri
   await installMock(page);
   await offne(page);
   await expect(
-    page.getByRole("heading", { level: 1, name: "Planung" }),
+    page.getByRole("heading", { level: 1, name: "Planner" }),
   ).toHaveCount(1);
   // Aktiv: Entwurf, übergeben, verknüpft, verschoben, Konflikt; nicht abgesagt und durchgeführt.
   await expect(page.getByTestId("planung-zeile")).toHaveCount(5);

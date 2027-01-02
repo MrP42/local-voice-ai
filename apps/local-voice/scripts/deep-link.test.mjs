@@ -37,8 +37,34 @@ test("Windows: HKCU, portable bleibt frei, Deinstallation prueft Eigentum", () =
   assert.match(uninstall, /ClearErrors\s+ReadRegStr \$R7 HKCU "Software\\Classes\\localvoice" "URL Protocol"\s+\$\{IfNot\} \$\{Errors\}/);
 });
 
+/** Rust ohne Kommentare; Zeichenketten bleiben, damit "https://" kein Kommentar ist. */
+const ohneKommentare = (rust) =>
+  rust.replace(
+    /\br(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\.|[^'\\\n])'|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
+    (treffer) => (/^\/[/*]/.test(treffer) ? " " : treffer),
+  );
+/** Genau ein on_page_load, dessen Rumpf nur aus den beiden unbedingten Aufrufen besteht. */
+const sperrtBeimNeuladen = (rust) => {
+  const code = ohneKommentare(rust);
+  return (
+    code.split(".on_page_load(").length === 2 &&
+    /\.on_page_load\(\|webview, payload\| \{\s*beenden::seite_laedt\(webview\.label\(\), payload\.event\(\)\);\s*deep_link::page_started\(webview, payload\);\s*\}\)/.test(code)
+  );
+};
+
 test("Neuladen sperrt die Zustellung bis zum neuen Frontend-Handshake", () => {
-  assert.match(read("src-tauri/src/lib.rs"), /\.on_page_load\(\|webview, payload\| \{[^}]*deep_link::page_started\(webview, payload\);\s*\}\)/);
+  const lib = read("src-tauri/src/lib.rs");
+  assert.ok(sperrtBeimNeuladen(lib));
+  const aufruf = "deep_link::page_started(webview, payload);";
+  for (const ersatz of [
+    "",
+    `// ${aufruf}`,
+    `/* ${aufruf} */`,
+    `if false { ${aufruf} }`,
+    `#[cfg(test)] ${aufruf}`,
+    `return; ${aufruf}`,
+  ])
+    assert.ok(!sperrtBeimNeuladen(lib.replace(aufruf, ersatz)), ersatz);
   assert.match(read("src-tauri/src/deep_link.rs"), /PageLoadEvent::Started/);
   assert.match(read("src-tauri/src/deep_link.rs"), /inbox.ready = false/);
 });

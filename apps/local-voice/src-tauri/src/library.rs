@@ -936,8 +936,8 @@ fn import_tracks_with(
         Err(_) => {}
     }
     let (book, warnings) = outcome.map_err(|e| e.msg)?;
-    for w in warnings {
-        log::warn!("{w}");
+    if !warnings.is_empty() {
+        log::warn!("Bibliothek: {} Warnungen beim Import", warnings.len());
     }
     Ok(book)
 }
@@ -1715,7 +1715,10 @@ fn load_progress(root: &Path) -> Result<BTreeMap<String, String>, String> {
             std::fs::rename(&path, &aside).map_err(|r| {
                 format!("Fortschritt beschädigt ({e}), Sichern fehlgeschlagen: {r}")
             })?;
-            log::warn!("fortschritt.json beschädigt ({e}), beiseitegelegt");
+            log::warn!(
+                "fortschritt.json beschädigt ({:?}), beiseitegelegt",
+                e.classify()
+            );
             Ok(BTreeMap::new())
         }
     }
@@ -1854,9 +1857,9 @@ pub(crate) fn seiten_einlagern(root: &Path, id: &str) {
             crate::commands::library_layout::fundortkarte_neu(data);
         }
         Ok(_) => {}
-        Err(e) => {
+        Err(_) => {
             crate::commands::library_layout::fundortkarte_neu(data);
-            log::warn!("Buch-Ordner: neue Seiten nicht eingelagert ({e})");
+            log::warn!("Buch-Ordner: neue Seiten nicht eingelagert");
         }
     }
 }
@@ -2156,8 +2159,8 @@ fn purge_in(root: &Path, ids: Option<&[String]>) -> Result<(), String> {
                 // Verschieben setzt sie), nie „uralt“.
                 let stamp = removed_ms(&entry.path()).unwrap_or(now);
                 if now - stamp > TRASH_KEEP_MS {
-                    if let Err(e) = endgueltig(&entry.path()) {
-                        log::warn!("Papierkorb: alter Eintrag nicht gelöscht ({e})");
+                    if endgueltig(&entry.path()).is_err() {
+                        log::warn!("Papierkorb: alter Eintrag nicht gelöscht");
                     }
                 }
             }
@@ -3149,8 +3152,8 @@ fn merge_audio_in(
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
     let rollback = |moved: &[(PathBuf, PathBuf)]| {
         for (from, to) in moved.iter().rev() {
-            if let Err(e) = move_file(to, from) {
-                log::warn!("Zurückrollen von {} fehlgeschlagen: {e}", from.display());
+            if move_file(to, from).is_err() {
+                log::warn!("Zurückrollen der Audiodatei fehlgeschlagen");
             }
         }
         let _ = std::fs::remove_dir_all(&stage);
@@ -3232,8 +3235,11 @@ fn merge_audio_in(
         }
     };
     let _ = std::fs::remove_dir_all(&stage);
-    for w in &warnings {
-        log::warn!("{w}");
+    if !warnings.is_empty() {
+        log::warn!(
+            "Bibliothek: {} Warnungen beim Zusammenführen",
+            warnings.len()
+        );
     }
     let mut leftovers = Vec::new();
     for (dir, book) in &sources {

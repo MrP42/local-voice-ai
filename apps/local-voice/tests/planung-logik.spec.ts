@@ -378,8 +378,8 @@ test("Texte: alle Schlüssel der Seite in Deutsch und Englisch, gleiche Struktur
   };
   expect(form("de").length).toBeGreaterThan(150);
   expect(form("en")).toEqual(form("de"));
-  expect(blatt("de", "sidebar", "planung")).toBe("Planung");
-  expect(blatt("en", "sidebar", "planung")).toBe("Planning");
+  expect(blatt("de", "sidebar", "planung")).toBe("Planner");
+  expect(blatt("en", "sidebar", "planung")).toBe("Planner");
   const status = [
     "entwurf",
     "uebergeben",

@@ -1,14 +1,5 @@
 type Dated = { started_at: number | null; created_at: number };
 
-const PROJECT_COLORS = ["#0078d4", "#986f0b", "#498205", "#8764b8"];
-
-/** Farbe folgt der ID, nicht der veraenderlichen Reihenfolge der Projekte. */
-export function projectColor(id: string, stored?: string | null): string {
-  if (stored) return stored;
-  const hash = Array.from(id).reduce((sum, char) => (sum * 31 + char.charCodeAt(0)) >>> 0, 0);
-  return PROJECT_COLORS[hash % PROJECT_COLORS.length];
-}
-
 const timestamp = (item: Dated) => item.started_at ?? item.created_at;
 const day = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
 

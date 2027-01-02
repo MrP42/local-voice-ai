@@ -204,7 +204,6 @@ async fn ensure_local_with(model_id: &str, vision: bool) -> Result<String, Strin
                 embedding: None,
                 mmproj,
             },
-            Some(runtime.log_path()),
         )
         .await?;
     // Nur ein Start durch diesen Aufruf setzt den Kontext neu; ein Server, der
@@ -578,7 +577,6 @@ pub async fn ensure_embedding(model_id: &str) -> Result<String, String> {
                 }),
                 mmproj: None,
             },
-            Some(runtime.embed_log_path()),
         )
         .await
         .map_err(|e| {
