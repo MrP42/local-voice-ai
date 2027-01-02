@@ -1,32 +1,31 @@
 //! Rückfrage ohne Oberfläche, wenn diese nicht antwortet (lva#1375).
 
-struct Texte {
-    kopf: &'static str,
-    text: &'static str,
-    weiter: &'static str,
-    ohne_sichern: &'static str,
+/// Zwei Antworten; Standard, Esc, Schließen und Fehler bedeuten `weiter`.
+pub struct Frage<'a> {
+    pub kopf: &'a str,
+    pub text: &'a str,
+    pub weiter: &'a str,
+    pub tun: &'a str,
     /// Nur außerhalb von Windows, wirkt wie `weiter`.
-    #[cfg(not(windows))]
-    abbrechen: &'static str,
+    #[cfg_attr(windows, allow(dead_code))]
+    pub abbrechen: &'a str,
 }
 
-fn texte(sprache: &str) -> Texte {
+fn nicht_gesichert(sprache: &str) -> Frage<'static> {
     if sprache.to_lowercase().starts_with("de") {
-        Texte {
+        Frage {
             kopf: "Local Voice konnte nicht prüfen, ob alles gesichert ist",
             text: "Das Fenster antwortet nicht. Beendest du jetzt, können ungesicherte Eingaben verloren gehen.",
             weiter: "Weiter warten",
-            ohne_sichern: "Ohne Sichern beenden",
-            #[cfg(not(windows))]
+            tun: "Ohne Sichern beenden",
             abbrechen: "Abbrechen",
         }
     } else {
-        Texte {
+        Frage {
             kopf: "Local Voice could not check whether everything is saved",
             text: "The window is not responding. If you quit now, unsaved input may be lost.",
             weiter: "Keep waiting",
-            ohne_sichern: "Quit without saving",
-            #[cfg(not(windows))]
+            tun: "Quit without saving",
             abbrechen: "Cancel",
         }
     }
@@ -45,22 +44,27 @@ pub fn sitzung_endet() -> bool {
     false
 }
 
+/// `true` nur bei „Ohne Sichern beenden“. Wartet auf die Wahl.
+pub fn fragen(app: &tauri::AppHandle, sprache: &str) -> bool {
+    zeigen(app, &nicht_gesichert(sprache))
+}
+
 /// Öffnet den Dialog und wartet auf die Wahl, also nur aus einem eigenen Thread. `true`
-/// nur bei „Ohne Sichern beenden“; Esc, Schließen, Sitzungsende und Fehler: `false`.
+/// nur bei `tun`; Esc, Schließen, Sitzungsende und Fehler: `false`.
 #[cfg(windows)]
-pub fn fragen(_app: &tauri::AppHandle, sprache: &str) -> bool {
-    windows_dialog::zeigen(&texte(sprache)).unwrap_or_else(|e| {
-        log::error!("Quit dialog failed, staying open: {}", e);
+pub fn zeigen(_app: &tauri::AppHandle, frage: &Frage) -> bool {
+    windows_dialog::zeigen(frage).unwrap_or_else(|e| {
+        log::error!("System dialog failed, changing nothing: {}", e);
         false
     })
 }
 
 #[cfg(not(windows))]
-pub fn fragen(app: &tauri::AppHandle, sprache: &str) -> bool {
+pub fn zeigen(app: &tauri::AppHandle, t: &Frage) -> bool {
     use tauri_plugin_dialog::{
         DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
     };
-    let t = texte(sprache);
+    let tun = t.tun.to_string();
     let (tx, rx) = std::sync::mpsc::channel();
     app.dialog()
         .message(t.text)
@@ -70,13 +74,11 @@ pub fn fragen(app: &tauri::AppHandle, sprache: &str) -> bool {
         // Verzicht braucht deshalb einen eigenen, und der erste ist Standard.
         .buttons(MessageDialogButtons::YesNoCancelCustom(
             t.weiter.into(),
-            t.ohne_sichern.into(),
+            t.tun.into(),
             t.abbrechen.into(),
         ))
         .show_with_result(move |ergebnis| {
-            let _ = tx.send(
-                matches!(ergebnis, MessageDialogResult::Custom(knopf) if knopf == t.ohne_sichern),
-            );
+            let _ = tx.send(matches!(ergebnis, MessageDialogResult::Custom(knopf) if knopf == tun));
         });
     // Kam der Dialog nicht zustande, ist der Sender fort.
     rx.recv().unwrap_or(false)
@@ -99,7 +101,7 @@ mod windows_dialog {
     };
 
     const WEITER: i32 = 1001;
-    const OHNE_SICHERN: i32 = 1002;
+    const TUN: i32 = 1002;
 
     type TaskDialogIndirect = unsafe extern "system" fn(
         *const TASKDIALOGCONFIG,
@@ -123,20 +125,20 @@ mod windows_dialog {
             .ok_or_else(|| E_NOINTERFACE.into())
     }
 
-    /// `true` nur bei „Ohne Sichern beenden“.
-    pub fn zeigen(texte: &super::Texte) -> windows::core::Result<bool> {
-        let kopf = HSTRING::from(texte.kopf);
-        let text = HSTRING::from(texte.text);
-        let weiter = HSTRING::from(texte.weiter);
-        let ohne_sichern = HSTRING::from(texte.ohne_sichern);
+    /// `true` nur bei `tun`.
+    pub fn zeigen(frage: &super::Frage) -> windows::core::Result<bool> {
+        let kopf = HSTRING::from(frage.kopf);
+        let text = HSTRING::from(frage.text);
+        let weiter = HSTRING::from(frage.weiter);
+        let tun = HSTRING::from(frage.tun);
         let knoepfe = [
             TASKDIALOG_BUTTON {
                 nButtonID: WEITER,
                 pszButtonText: PCWSTR(weiter.as_ptr()),
             },
             TASKDIALOG_BUTTON {
-                nButtonID: OHNE_SICHERN,
-                pszButtonText: PCWSTR(ohne_sichern.as_ptr()),
+                nButtonID: TUN,
+                pszButtonText: PCWSTR(tun.as_ptr()),
             },
         ];
         let config = TASKDIALOGCONFIG {
@@ -167,7 +169,7 @@ mod windows_dialog {
             )
             .ok()?;
         }
-        Ok(gewaehlt == OHNE_SICHERN)
+        Ok(gewaehlt == TUN)
     }
 
     /// Holt den Dialog nach vorn (das Hauptfenster kann verborgen sein) und

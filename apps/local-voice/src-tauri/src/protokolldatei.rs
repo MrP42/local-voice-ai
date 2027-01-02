@@ -7,7 +7,7 @@
 //! Jeder Programmlauf legt eine eigene, neue Datei `local-voice-<Zeit>-<Prozess>.log` an. Zwei Läufe
 //! teilen sich nie eine Datei, also braucht es weder Sperre noch Rotation, und ein vorhandener
 //! Verweis oder Hardlink wird nie beschrieben. Dieses Modul löscht, leert und benennt nichts um;
-//! alte Protokolle (`handy.log`) nennt `altbestand` nur beim Namen, entschieden wird über sie in lva#1412.
+//! über alte Protokolle (`handy.log`) entscheidet `altprotokolle`.
 use log::{LevelFilter, Metadata};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -132,73 +132,6 @@ fn ordner_pruefen(ordner: &Path) -> io::Result<()> {
         return Err(io::Error::other("Protokollordner ist umgeleitet"));
     }
     Ok(())
-}
-
-/// `handy.log`, beim Drehen entstandene `handy_<Datum>.log[.bak]` und Kopien davon (`handy.log.vor-m3-2026-08-17`).
-fn ist_altname(name: &str) -> bool {
-    let klein = name.to_lowercase();
-    klein
-        .strip_prefix("handy")
-        .is_some_and(|rest| rest.starts_with(['.', '_', ' ', '-', '(']) && rest.contains(".log"))
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, specta::Type)]
-pub struct Altbestand {
-    /// Ganze Pfade, sortiert.
-    pub dateien: Vec<String>,
-    /// `false`: Ein Ordner war nicht ganz lesbar, dort können weitere liegen.
-    pub vollstaendig: bool,
-}
-
-/// Alte Protokolle, die getippten Text enthalten können: im eigenen Ordner und in dem der früheren App-Kennung
-/// „Sprechstift“. Liest nur Verzeichnisse, öffnet keine Datei und ändert nichts.
-pub fn altbestand(eigener: &Path, portabel: bool) -> Altbestand {
-    use crate::appdata_migration::{NEW_IDENTIFIER, OLD_IDENTIFIER};
-    let mut ordner = vec![eigener.to_path_buf()];
-    if !portabel {
-        // Windows: `<Local>\<Kennung>\logs`, Mac: `~/Library/Logs/<Kennung>`.
-        let frueher: PathBuf = eigener
-            .iter()
-            .map(|teil| {
-                if teil == NEW_IDENTIFIER {
-                    OLD_IDENTIFIER.as_ref()
-                } else {
-                    teil
-                }
-            })
-            .collect();
-        if frueher != eigener {
-            ordner.push(frueher);
-        }
-    }
-    let mut dateien = Vec::new();
-    let mut vollstaendig = true;
-    for ordner in ordner {
-        let eintraege = match std::fs::read_dir(ordner) {
-            Ok(eintraege) => eintraege,
-            Err(e) => {
-                vollstaendig &= e.kind() == io::ErrorKind::NotFound;
-                continue;
-            }
-        };
-        for eintrag in eintraege {
-            let Ok(eintrag) = eintrag else {
-                vollstaendig = false;
-                continue;
-            };
-            // Lässt sich die Art nicht bestimmen, zählt der Eintrag mit.
-            if ist_altname(&eintrag.file_name().to_string_lossy())
-                && !eintrag.file_type().is_ok_and(|t| t.is_dir())
-            {
-                dateien.push(eintrag.path().to_string_lossy().into_owned());
-            }
-        }
-    }
-    dateien.sort();
-    Altbestand {
-        dateien,
-        vollstaendig,
-    }
 }
 
 /// `local-voice-<14 Ziffern>-<Prozess>[-<Nr>].log`, nichts anderes.
@@ -594,43 +527,6 @@ mod tests {
             assert_eq!(std::fs::read_to_string(datei).unwrap(), text);
         }
         assert_eq!(namen(&ordner).len(), alt.len() + 3);
-    }
-
-    #[test]
-    fn altbestand_nennt_alte_protokolle_und_laesst_sie_unveraendert() {
-        use crate::appdata_migration::{NEW_IDENTIFIER, OLD_IDENTIFIER};
-        let temp = tempfile::tempdir().unwrap();
-        let neu = temp.path().join(NEW_IDENTIFIER).join("logs");
-        let alt = temp.path().join(OLD_IDENTIFIER).join("logs");
-        for ordner in [&neu, &alt] {
-            std::fs::create_dir_all(ordner.join("handy.log.d")).unwrap();
-            for name in [
-                "handy.log",
-                "handy_2026-08-17.log.bak",
-                "handynotizen.log",
-                "local-voice-20261230120000-7.log",
-            ] {
-                std::fs::write(ordner.join(name), "Merkwort-Zimtstern").unwrap();
-            }
-        }
-        let erwartet = |o: &Path| {
-            ["handy.log", "handy_2026-08-17.log.bak"]
-                .map(|n| o.join(n).to_string_lossy().into_owned())
-        };
-        let mut beide = [erwartet(&neu), erwartet(&alt)].concat();
-        beide.sort();
-        let alle = altbestand(&neu, false);
-        assert!(alle.vollstaendig);
-        assert_eq!(alle.dateien, beide);
-        assert_eq!(altbestand(&neu, true).dateien, erwartet(&neu));
-        // Ein fehlender Ordner enthält nichts, ein unlesbarer (hier: eine Datei) vielleicht doch.
-        let fehlt = altbestand(&temp.path().join("fehlt"), false);
-        assert_eq!((fehlt.dateien.len(), fehlt.vollstaendig), (0, true));
-        let unlesbar = altbestand(&neu.join("handynotizen.log"), false);
-        assert_eq!((unlesbar.dateien.len(), unlesbar.vollstaendig), (0, false));
-        for pfad in beide {
-            assert_eq!(std::fs::read_to_string(pfad).unwrap(), "Merkwort-Zimtstern");
-        }
     }
 
     #[test]
