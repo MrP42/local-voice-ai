@@ -47,6 +47,8 @@ import { useOrdnerLabels, useRechercheLabels } from "./labels";
 import { useRechercheStart } from "./useRechercheStart";
 import { useVorlesenGesperrt } from "./vorlesen";
 import { ProjektLoeschenDialog } from "./ProjektLoeschenDialog";
+import { ProjektSymbol } from "./ProjektSymbol";
+import { aussehenVon, bearbeiteAussehen } from "@/lib/projektAussehen";
 
 export interface OrdnerRef {
   id: string;
@@ -343,6 +345,21 @@ export const SuiteProjektSeite: React.FC<Props> = ({
         </div>
         {suite && (
           <>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => bearbeiteAussehen(suite)}
+              icon={
+                <ProjektSymbol
+                  id={suite.id}
+                  aussehen={aussehenVon(suite)}
+                  size={14}
+                />
+              }
+              data-testid="suite-aussehen"
+            >
+              {t("projektAussehen.menue")}
+            </Button>
             <Button
               size="sm"
               variant="secondary"

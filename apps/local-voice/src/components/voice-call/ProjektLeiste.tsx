@@ -7,7 +7,7 @@ import {
   MessageBarBody,
   MessageBarTitle,
 } from "@fluentui/react-components";
-import { FolderOpen, X } from "lucide-react";
+import { X } from "lucide-react";
 import {
   commands,
   type LlmConnection,
@@ -15,6 +15,8 @@ import {
 import { useSettings } from "@/hooks/useSettings";
 import { auspacken } from "@/lib/projekte";
 import { oeffneProjekt } from "@/lib/projekteBus";
+import { aussehenVon, type Aussehen } from "@/lib/projektAussehen";
+import { ProjektSymbol } from "../projekte/ProjektSymbol";
 import { useVoiceCallStore } from "@/stores/voiceCallStore";
 import { fehlerAktion, istInfo, wiederholungsFrage, type ProjektHinweis } from "./projekt";
 import { openSettingsTab } from "@/lib/openSettingsTab";
@@ -22,6 +24,7 @@ import { AboNutzungAnzeige } from "../llm/AboNutzungAnzeige";
 
 /** Namen der Projekte, einmal je Kennung geholt (der Name ändert die Bindung nicht). */
 const NAMEN = new Map<string, string>();
+const AUSSEHEN = new Map<string, Aussehen>();
 
 function useProjektName(id: string | null): string | null {
   const [name, setName] = useState<string | null>(
@@ -41,7 +44,10 @@ function useProjektName(id: string | null): string | null {
     commands
       .projekteListe()
       .then((r) => {
-        for (const p of auspacken(r)) NAMEN.set(p.id, p.title);
+        for (const p of auspacken(r)) {
+          NAMEN.set(p.id, p.title);
+          AUSSEHEN.set(p.id, aussehenVon(p));
+        }
         if (aktuell) setName(NAMEN.get(id) ?? null);
       })
       .catch(() => undefined);
@@ -250,7 +256,12 @@ export const ProjektLeiste: React.FC = () => {
           title={t("voiceCall.projekt.chipTitel")}
           className="inline-flex items-center gap-1.5 min-w-0 max-w-full rounded-full border border-mid-gray/30 px-2.5 min-h-6 max-sm:min-h-[44px] cursor-pointer text-text/85 hover:bg-mid-gray/15 hover:text-text"
         >
-          <FolderOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <ProjektSymbol
+            id={projektId}
+            aussehen={AUSSEHEN.get(projektId) ?? aussehenVon(null)}
+            offen
+            size={14}
+          />
           <span className="truncate">
             {name
               ? t("voiceCall.projekt.chip", { name })

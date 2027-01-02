@@ -5,9 +5,10 @@ import {
   ChevronRight,
   Folder as FolderIcon,
   FolderMinus,
-  FolderOpen,
   Folders,
 } from "lucide-react";
+import type { Aussehen } from "@/lib/projektAussehen";
+import { ProjektSymbol } from "../../../projekte/ProjektSymbol";
 import { DROP_ATTR } from "./useMeetingDrag";
 
 export type ProjectKind = "all" | "project" | "none";
@@ -18,6 +19,10 @@ interface ProjectRowProps {
   kind: ProjectKind;
   name: string;
   count: number | null;
+  /** Projekt hinter der Zeile; ohne Angabe die Zeilenkennung `id`. */
+  projektId?: string | null;
+  aussehen?: Aussehen;
+  /** Alte Ordnerfarbe, gilt nur ohne gewählte Projektfarbe. */
   color?: string | null;
   selected: boolean;
   /** Aufgeklappt (nur sinnvoll, wenn gewaehlt): die Besprechungen stehen darunter. */
@@ -51,6 +56,8 @@ interface ProjectRowProps {
   onCancel?: () => void;
 }
 
+const OHNE_AUSSEHEN: Aussehen = { symbol: null, farbe: null };
+
 const ICONS = {
   all: Folders,
   none: FolderMinus,
@@ -69,6 +76,8 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
   kind,
   name,
   count,
+  projektId,
+  aussehen = OHNE_AUSSEHEN,
   color,
   selected,
   open,
@@ -130,12 +139,7 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
     onCancel?.();
   };
 
-  const Icon =
-    kind === "project"
-      ? open && selected
-        ? FolderOpen
-        : FolderIcon
-      : ICONS[kind];
+  const Icon = kind === "project" ? null : ICONS[kind];
   const aufgeklappt = open && selected;
   const Chevron = aufgeklappt ? ChevronDown : ChevronRight;
   const klappbar = expandable && onToggle !== undefined;
@@ -251,16 +255,22 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
       >
         {/* Platz des Pfeils (eigener Knopf, siehe unten). */}
         <span className="w-4 shrink-0" aria-hidden="true" />
-        {icon ?? (
-          <Icon
-            width={16}
-            height={16}
-            aria-hidden="true"
-            className="shrink-0 text-text/60"
-            data-testid={kind === "project" ? "project-color" : undefined}
-            style={color ? { color } : undefined}
-          />
-        )}
+        {icon ??
+          (Icon ? (
+            <Icon
+              width={16}
+              height={16}
+              aria-hidden="true"
+              className="shrink-0 text-text/60"
+            />
+          ) : (
+            <ProjektSymbol
+              id={projektId || id}
+              aussehen={aussehen}
+              farbeRueckfall={color}
+              offen={aufgeklappt}
+            />
+          ))}
         <span className="min-w-0 flex-1 truncate">{name}</span>
         {count !== null && (
           <span

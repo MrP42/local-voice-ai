@@ -8,6 +8,7 @@ import {
   type SuiteProjekt,
 } from "@/bindings";
 import { auspacken, fehlerText } from "@/lib/projekte";
+import { aussehenVon, bearbeiteAussehen } from "@/lib/projektAussehen";
 import { meldeProjekte, oeffneProjekt } from "@/lib/projekteBus";
 import { BookCover } from "../../library/BookCover";
 import { Select } from "../../ui/Select";
@@ -103,6 +104,7 @@ export const ReaderFolders: React.FC<{
     extra?: {
       icon?: React.ReactNode;
       onContextMenu?: (x: number, y: number) => void;
+      projekt?: SuiteProjekt;
     },
   ) => (
     <React.Fragment key={key}>
@@ -116,6 +118,8 @@ export const ReaderFolders: React.FC<{
         open={listOpen && list != null}
         tall
         icon={extra?.icon}
+        projektId={extra?.projekt?.id}
+        aussehen={aussehenVon(extra?.projekt)}
         dropTarget={false}
         dropActive={false}
         onActivate={() => {
@@ -296,6 +300,7 @@ export const ReaderFolders: React.FC<{
         </h3>
         {projekte.map((p) =>
           row(projectFolderKey(p.id), "project", p.title, {
+            projekt: p,
             onContextMenu: (x, y) => setProjectMenu({ x, y, project: p }),
           }),
         )}
@@ -389,6 +394,13 @@ export const ReaderFolders: React.FC<{
               onSelect: () => {
                 setProjectMenu(null);
                 oeffneProjekt(projectMenu.project.id);
+              },
+            },
+            {
+              label: t("projektAussehen.menue"),
+              onSelect: () => {
+                setProjectMenu(null);
+                bearbeiteAussehen(projectMenu.project);
               },
             },
           ]}

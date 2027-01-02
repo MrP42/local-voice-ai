@@ -11,14 +11,14 @@ use crate::managers::meetings::store::MeetingStore;
 use std::sync::Arc;
 use wai_projekte::Klasse;
 
-struct Env {
-    dir: tempfile::TempDir,
+pub(super) struct Env {
+    pub(super) dir: tempfile::TempDir,
     _meetings_dir: tempfile::TempDir,
-    store: Arc<MeetingStore>,
-    projekte: ProjektDienst,
+    pub(super) store: Arc<MeetingStore>,
+    pub(super) projekte: ProjektDienst,
 }
 
-async fn env() -> Env {
+pub(super) async fn env() -> Env {
     super::tls_anbieter();
     let dir = tempfile::tempdir().unwrap();
     let (meetings_dir, store) = tmp_store();

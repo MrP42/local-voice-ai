@@ -159,6 +159,8 @@ pub struct FolderCounts {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct Folder {
+    pub symbol: Option<String>,
+    pub farbe: Option<String>,
     pub id: String,
     pub name: String,
     pub color: Option<String>,
@@ -1180,6 +1182,8 @@ impl MeetingStore {
         let folders = stmt
             .query_map([], |row| {
                 Ok(Folder {
+                    symbol: None,
+                    farbe: None,
                     id: row.get(0)?,
                     name: row.get(1)?,
                     color: row.get(2)?,

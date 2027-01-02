@@ -1067,9 +1067,10 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   useEffect(() => {
     void loadFolders();
   }, [loadFolders]);
-  const projectNames = allFolders
-    .filter((folder) => meetingFolderIds.includes(folder.id))
-    .map((folder) => folder.name);
+  const meetingFolders = allFolders.filter((folder) =>
+    meetingFolderIds.includes(folder.id),
+  );
+  const projectNames = meetingFolders.map((folder) => folder.name);
 
   const confirmDelete = async () => {
     setDeleteOpen(false);
@@ -1790,6 +1791,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
           />
         }
         projectNames={projectNames}
+        projectFolder={meetingFolders[0]}
         onRename={renameTo}
         renameNonce={renameNonce}
         onOpenDetails={() => setDetailsOpen(true)}

@@ -1,13 +1,16 @@
 import React, { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronRight, FolderOpen, MessageSquare, Plus } from "lucide-react";
+import { ChevronRight, MessageSquare, Palette, Plus } from "lucide-react";
 import { commands, type ConversationSummary } from "@/bindings";
 import { auspacken, fehlerText } from "@/lib/projekte";
 import { meldeProjekte, oeffneProjekt } from "@/lib/projekteBus";
 import { gueltigeZeit, kurzDatum } from "@/lib/kurzDatum";
 import type { Darstellung } from "@/hooks/useLeistenDarstellung";
+import { aussehenVon, bearbeiteAussehen } from "@/lib/projektAussehen";
 import { useProjektRaum } from "@/lib/projektRaum";
 import { anzahlVon, useProjekteStand } from "../projekte/useProjekte";
+import { ProjektSymbol } from "../projekte/ProjektSymbol";
+import { useContextMenu } from "../ui/ContextMenu";
 import { Dialog } from "../ui/Dialog";
 import { Input } from "../ui/Input";
 import { Select } from "../ui/Select";
@@ -48,6 +51,8 @@ export const ProjektRaeume: React.FC<{
   const [titel, setTitel] = useState("");
   const [klasse, setKlasse] = useState("PERSONAL");
   const [fehler, setFehler] = useState<string | null>(null);
+
+  const menue = useContextMenu(t("projektRaum.titel"));
 
   const umschalten = (id: string) =>
     setOffen((alt) => {
@@ -117,6 +122,16 @@ export const ProjektRaeume: React.FC<{
           return (
             <li key={p.id}>
               <div
+                onContextMenu={(e) =>
+                  menue.open(e, [
+                    {
+                      id: "aussehen",
+                      label: t("projektAussehen.menue"),
+                      icon: Palette,
+                      onSelect: () => bearbeiteAussehen(p),
+                    },
+                  ])
+                }
                 className={`flex items-center rounded-md ${aktiv ? "bg-logo-primary/15" : "hover:bg-mid-gray/10"}`}
               >
                 <button
@@ -151,9 +166,10 @@ export const ProjektRaeume: React.FC<{
                   }}
                   className={`${ZEILE} flex-1 min-w-0 pe-2 ${aktiv ? "font-semibold" : ""}`}
                 >
-                  <FolderOpen
-                    className="w-4 h-4 shrink-0 text-text/80"
-                    aria-hidden="true"
+                  <ProjektSymbol
+                    id={p.id}
+                    aussehen={aussehenVon(p)}
+                    offen={auf}
                   />
                   <span className="truncate flex-1">{p.title}</span>
                   <span
@@ -299,6 +315,7 @@ export const ProjektRaeume: React.FC<{
           )}
         </div>
       </Dialog>
+      {menue.menu}
     </div>
   );
 };
