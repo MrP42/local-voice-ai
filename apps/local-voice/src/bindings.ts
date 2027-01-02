@@ -11524,6 +11524,10 @@ meeting_prep_enabled?: boolean;
  */
 meeting_prep_prefetch?: boolean;
 /**
+ * lva#1476: die Person hat die Frage zur Vorab-Erzeugung beantwortet.
+ */
+meeting_prep_prefetch_bestaetigt?: boolean;
+/**
  * M6-P6e (F21, E13): der lokale MCP-Server (`local-voice-ai.exe --mcp`)
  * gibt Besprechungsinhalte an einen KI-Client weiter. Standard AUS; der
  * Server liest diese Datei bei jedem Aufruf frisch (`mcp::read_settings`),

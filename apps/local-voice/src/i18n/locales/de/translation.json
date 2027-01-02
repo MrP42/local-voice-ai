@@ -6429,6 +6429,14 @@
       "summarizing": "Wird zusammengefasst …",
       "summarizeHint": "Sendet diese Punkte aus deinen Notizen an dein gewähltes Cloud-Modell.",
       "summarizeUnavailable": "Die Zusammenfassung ist gerade nicht verfügbar. Die Punkte stehen so da, wie sie in deinen Notizen stehen.",
+      "ask": {
+        "title": "Darf das lokale Modell offene Notizen automatisch vorab verarbeiten?",
+        "body": "Damit bereitet die App die Termine des Tages vor. Bis du antwortest, pausiert das. In den Einstellungen heißt der Schalter „Termine des Tages vorab vorbereiten“.",
+        "yes": "Ja, erlauben",
+        "no": "Nein, ausschalten",
+        "later": "Später entscheiden",
+        "failed": "Deine Antwort wurde nicht gespeichert. Bitte versuche es noch einmal."
+      },
       "settings": {
         "enabled": "Vorbereitung vor dem Termin",
         "enabledDescription": "Zeigt zwei bis drei offene Punkte aus deinen früheren Notizen mit denselben Teilnehmenden oder aus derselben Terminserie, jeweils mit Quelle. Ohne passende Notizen erscheint nichts.",

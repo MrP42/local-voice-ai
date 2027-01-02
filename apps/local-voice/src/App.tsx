@@ -38,6 +38,7 @@ import { ShellProfil, useShellKuerzel } from "./components/shell/ShellProfil";
 import { ModelUpdateGate } from "./components/llm/ModelUpdateGate";
 import { IntroTour } from "./components/intro-tour/IntroTour";
 import { LanguageNotice } from "./components/LanguageNotice";
+import { VorabFrage } from "./components/VorabFrage";
 import { showStoredLanguage } from "@/i18n/chooseLanguage";
 import {
   startFirstRunDictation,
@@ -651,6 +652,7 @@ function App() {
           <WindowControls />
         </header>
         <LanguageNotice />
+        <VorabFrage />
         <div className="workspace-shell flex-1 flex overflow-hidden">
           <Sidebar
             activeSection={

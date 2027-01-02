@@ -328,7 +328,8 @@ test.describe("Terminvorbereitung: Karte", () => {
       await setup(page, {
         event: true,
         prep: PREP,
-        settings: enabled === undefined ? {} : { meeting_prep_enabled: enabled },
+        settings:
+          enabled === undefined ? {} : { meeting_prep_enabled: enabled },
       });
       await openRecordings(page);
       await expect(
@@ -390,5 +391,107 @@ test.describe("Terminvorbereitung: Einstellungen", () => {
     ).toEqual({ enabled: false });
     // Ohne Funktion gibt es nichts vorab zu erzeugen.
     await expect(prefetch).toBeDisabled();
+  });
+});
+
+// lva#1476: Steht „vorab“ aus dem Altbestand auf an, pausiert der Kern, bis die Person antwortet.
+test.describe("Terminvorbereitung: einmalige Frage zur Vorab-Erzeugung", () => {
+  const CMD = "change_meeting_prep_prefetch_setting";
+  const ALT = { meeting_prep_enabled: true, meeting_prep_prefetch: true };
+  const band = (page: Page) => page.getByTestId("prefetch-ask");
+  const stand = (page: Page) =>
+    page.evaluate(() => {
+      const s = (window as any).__settings;
+      return [s.meeting_prep_prefetch, s.meeting_prep_prefetch_bestaetigt];
+    });
+
+  for (const [knopf, enabled] of [
+    ["Ja, erlauben", true],
+    ["Nein, ausschalten", false],
+  ] as const) {
+    test(`„${knopf}“ geht einmal an den Kern, danach ist die Frage weg`, async ({
+      page,
+    }) => {
+      await setup(page, { settings: ALT });
+      await expect(band(page)).toContainText(
+        "Darf das lokale Modell offene Notizen automatisch vorab verarbeiten?",
+      );
+      expect(await calls(page, CMD)).toHaveLength(0);
+      await band(page).getByRole("button", { name: knopf }).click();
+      await expect(band(page)).toHaveCount(0);
+      expect((await calls(page, CMD)).map((c) => c.args)).toEqual([
+        { enabled },
+      ]);
+      expect(await stand(page)).toEqual([enabled, true]);
+    });
+  }
+
+  for (const [fall, settings] of [
+    ["bestätigt", { ...ALT, meeting_prep_prefetch_bestaetigt: true }],
+    ["Vorab aus", { ...ALT, meeting_prep_prefetch: false }],
+    ["Vorbereitung aus", { ...ALT, meeting_prep_enabled: false }],
+  ] as const) {
+    test(`keine Frage: ${fall}`, async ({ page }) => {
+      await setup(page, { settings });
+      await expect(
+        page.getByRole("button", { name: "Gespräche", exact: true }),
+      ).toBeVisible();
+      await expect(band(page)).toHaveCount(0);
+    });
+  }
+
+  test("Schließen ruft nichts auf; der nächste Start fragt wieder", async ({
+    page,
+  }) => {
+    await setup(page, { settings: ALT });
+    await band(page)
+      .getByRole("button", { name: "Später entscheiden" })
+      .click();
+    await expect(band(page)).toHaveCount(0);
+    expect(await calls(page, CMD)).toHaveLength(0);
+    await page.reload();
+    await expect(band(page)).toBeVisible();
+  });
+
+  test("Scheitert das Speichern, bleibt die Frage stehen und es gibt eine Meldung", async ({
+    page,
+  }) => {
+    await setup(page, { settings: ALT });
+    await page.evaluate(() => {
+      (window as any).__prefetchError = "voll";
+    });
+    await band(page).getByRole("button", { name: "Ja, erlauben" }).click();
+    await expect(
+      page.getByText("Deine Antwort wurde nicht gespeichert."),
+    ).toBeVisible();
+    await expect(
+      band(page).getByRole("button", { name: "Ja, erlauben" }),
+    ).toBeEnabled();
+  });
+
+  test("Einschalten in den Einstellungen ist schon die Antwort", async ({
+    page,
+  }) => {
+    await setup(page, {
+      settings: { ...ALT, meeting_prep_prefetch: false },
+    });
+    // Merkt sich auch ein kurzes Aufblitzen der Frage.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__gefragt = false;
+      new MutationObserver(() => {
+        if (document.querySelector("[data-testid=prefetch-ask]"))
+          w.__gefragt = true;
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    await geheZu(page, "Einstellungen");
+    await page
+      .getByText("Termine des Tages vorab vorbereiten", { exact: true })
+      .locator("xpath=ancestor::div[.//input[@type='checkbox']][1]")
+      .locator("input[type=checkbox]")
+      .evaluate((el) => (el as HTMLInputElement).click());
+    await expect.poll(() => stand(page)).toEqual([true, true]);
+    await page.waitForTimeout(200);
+    expect(await page.evaluate(() => (window as any).__gefragt)).toBe(false);
   });
 });
