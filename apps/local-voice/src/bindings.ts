@@ -8078,6 +8078,17 @@ async pageStateSave(id: string, state: string) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Ist die Seite endgültig gelöscht? Ein Buch im Papierkorb zählt nicht dazu.
+ */
+async pageGeloescht(id: string) : Promise<Result<boolean, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("page_geloescht", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async pageDir(id: string) : Promise<Result<string, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("page_dir", { id }) };
@@ -8469,8 +8480,13 @@ async ttsVoiceChanged() : Promise<void> {
  * Die vom Nutzer korrigierte Uebersetzung zu diesem Text und dieser Sprache
  * ablegen; `tts_cached_translation` liefert danach SIE statt der maschinellen.
  */
-async ttsStoreTranslation(text: string, targetLang: string, translation: string) : Promise<void> {
-    await TAURI_INVOKE("tts_store_translation", { text, targetLang, translation });
+async ttsStoreTranslation(text: string, targetLang: string, translation: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("tts_store_translation", { text, targetLang, translation }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 },
 /**
  * Die Piper-Stimme, die diesen Text tatsaechlich liest, wenn die automatische

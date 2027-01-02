@@ -3693,6 +3693,20 @@ test("pageState: ist unbekannt, ob es die Seite gibt, wird nicht geschrieben und
   assert.equal(h.store.hasUnsavedText(), false);
 });
 
+test("pageState: lehnt der Kern ab, etwa im Papierkorb, bleibt der Text ausstehend; erst bestätigt gelöscht entfällt er (lva#1449)", async () => {
+  const h = harness({ A: stateWith({ text: "alt" }) });
+  h.failNextSave = true;
+  await assert.rejects(h.store.save("A", stateWith({ text: "neu" })));
+  await h.store.retryFailed(async () => {
+    h.failNextSave = true;
+    return true;
+  });
+  assert.equal(h.store.hasUnsavedText(), true);
+  await h.store.retryFailed(async () => false);
+  assert.equal(h.store.hasUnsavedText(), false);
+  assert.equal(h.fileState("A").text, "alt");
+});
+
 test("pageState: ein gescheitertes Sichern ohne geänderten Text hält das Beenden nicht auf (lva#1449)", async () => {
   const h = harness({ A: stateWith({ text: "gleich" }) });
   h.failNextSave = true;

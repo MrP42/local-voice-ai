@@ -37,12 +37,19 @@ const mitOffenem = (d: BuilderDraft): BuilderDraft => ({
 /** Zählt bestätigte Speicherungen: Eine Liste, die vorher angefragt wurde, kann
  *  den alten Stand tragen, obwohl hier nichts mehr aussteht. */
 let speicherungen = 0;
-const nachSpeichern = new Set<() => void>();
+type ListeAendern = (liste: BuilderDraft[]) => BuilderDraft[];
+const nachSpeichern = new Set<(sofort: ListeAendern) => void>();
 
-const kernGeaendert = (): void => {
+/** `sofort` berichtigt gezeigte Listen schon, bevor sie neu gelesen sind: Ein
+ *  Klick auf einen alten Eintrag nähme sonst veraltete Angaben auf. */
+const kernGeaendert = (sofort: ListeAendern = (l) => l): void => {
   speicherungen += 1;
-  nachSpeichern.forEach((h) => h());
+  nachSpeichern.forEach((h) => h(sofort));
 };
+
+/** Der Kern hat den Entwurf gelöscht, auch als Folge einer Übernahme. */
+const entfernt = (id: string): void =>
+  kernGeaendert((l) => l.filter((d) => d.id !== id));
 
 /** Die Entwürfe des Kerns, nie älter als die letzte Speicherung; sonst `null`. */
 async function entwuerfeLesen(): Promise<BuilderDraft[] | null> {
@@ -60,9 +67,10 @@ async function speichern(id: string, changes: Aenderungen): Promise<boolean> {
     (d) => d.id === id,
   );
   if (!stand) return false;
-  const res = await commands.ttsBuilderUpdateDraft({ ...stand, ...changes });
+  const neu = { ...stand, ...changes };
+  const res = await commands.ttsBuilderUpdateDraft(neu);
   if (res.status !== "ok") return false;
-  kernGeaendert();
+  kernGeaendert((l) => l.map((d) => (d.id === id ? neu : d)));
   return true;
 }
 
@@ -110,7 +118,10 @@ export function useBuilderDraft() {
   useEffect(() => {
     reloadDrafts();
     // Eine Speicherung kann nach dem Oeffnen enden, etwa nach dem Erzeugen.
-    const h = () => void listeLesen().catch(() => undefined);
+    const h = (sofort: ListeAendern) => {
+      setDrafts(sofort);
+      void listeLesen().catch(() => undefined);
+    };
     nachSpeichern.add(h);
     return () => void nachSpeichern.delete(h);
   }, [reloadDrafts, listeLesen]);
@@ -212,5 +223,6 @@ export function useBuilderDraft() {
     imKern,
     uebernehmen,
     vergessen,
+    entfernt,
   };
 }

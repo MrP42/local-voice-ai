@@ -253,6 +253,10 @@ import {
   hatAusstand,
   vormerken,
 } from "@/lib/ausstand";
+import {
+  korrekturAblegen,
+  uebersetzungAusstand,
+} from "@/lib/uebersetzungAusstand";
 import { DOK_AUSSTAND, dokAusstand } from "./kidocs/kiDocs";
 import {
   READER_FONTS,
@@ -368,11 +372,6 @@ const fetchTranslateJob = async (
     return null;
   }
 };
-
-/** Der Kern legt Übersetzungen unter dem gekürzten Text ab: gleicher Leerraum-Begriff
- *  wie `str::trim` in Rust, sonst schreiben zwei Aufträge dieselbe Datei. */
-const wieImKern = (text: string) =>
-  text.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
 
 /** Verlauf der Uebersetzung: je Seite UND Sprache (Englisch und Franzoesisch
  *  haben jeweils ihre eigenen Schritte). */
@@ -839,9 +838,6 @@ export const TtsSettings = () => {
   const translationFor = useRef("");
   const savedTranslation = useRef<string | null>(null);
   const translationKey = (t: string, lang: string) => `${t}\u0000${lang}`;
-  /** Schlüssel einer noch nicht abgelegten Korrektur (lib/ausstand.ts). */
-  const uebersetzungAusstand = (t: string, lang: string) =>
-    `uebersetzung:${translationKey(wieImKern(t), lang)}`;
   const [translating, setTranslating] = useState(false);
   const [dictating, setDictating] = useState(false);
   const [startingSeconds, setStartingSeconds] = useState(0);
@@ -1774,9 +1770,10 @@ export const TtsSettings = () => {
         sichern: async () => {
           await pendingSave.current?.run();
           await store.retryFailed(async (page) => {
-            const seiten = await commands.pagesList();
-            return seiten.status === "ok"
-              ? seiten.data.some((p) => p.id === page)
+            // Nicht die Seitenliste fragen: dort fehlen auch Bücher im Papierkorb.
+            const weg = await commands.pageGeloescht(page);
+            return weg.status === "ok" && typeof weg.data === "boolean"
+              ? !weg.data
               : null;
           });
         },
@@ -4147,6 +4144,12 @@ export const TtsSettings = () => {
     const forLang = targetLang;
     const key = translationKey(forText, forLang);
     const stand = ladestand();
+    if (!(await korrekturAblegen(forText, forLang))) {
+      setTranslating(false);
+      translatingRef.current = false;
+      setLastError(t("tts.translationNotSaved"));
+      return;
+    }
     streamKey.current = key;
     streamStand.current = stand;
     streamRef.current = emptyStream();
@@ -4255,7 +4258,8 @@ export const TtsSettings = () => {
       schluessel,
       wert: translation,
       schreiben: async (value) => {
-        await commands.ttsStoreTranslation(forText, forLang, value);
+        const r = await commands.ttsStoreTranslation(forText, forLang, value);
+        if (r.status !== "ok") return false;
         if (
           giltNoch(stand) &&
           translationFor.current === translationKey(forText, forLang)
@@ -5844,11 +5848,13 @@ export const TtsSettings = () => {
                 onChange={(v) => {
                   if (tab === "original") setText(v);
                   else if (tab === "translation") {
-                    if (!streaming) setTranslation(v);
+                    if (!streaming && !translatePartial) setTranslation(v);
                   } else setSummary(v);
                 }}
                 readOnly={
-                  (tab === "translation" && streaming) || seiteGesperrt
+                  (tab === "translation" &&
+                    (streaming || translatePartial !== null)) ||
+                  seiteGesperrt
                 }
                 apiRef={editorApiRef}
                 auftrag={editorAuftrag}
@@ -5915,7 +5921,7 @@ export const TtsSettings = () => {
                   <TtsChipEditor
                     value={translation ?? ""}
                     onChange={(v) => {
-                      if (!streaming) setTranslation(v);
+                      if (!streaming && !translatePartial) setTranslation(v);
                     }}
                     providers={chipProviders}
                     insertApiRef={editorApiRef}

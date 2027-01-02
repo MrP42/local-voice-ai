@@ -694,6 +694,7 @@
       }
     },
     "quitBlocked": "Your changes in Read aloud could not be saved. Local Voice stays open, and your text is still there.",
+    "translationNotSaved": "Your last correction to the translation could not be saved. Nothing was translated again; your text is still in the field.",
     "pageSaveFailed": "The page could not be saved. The action was not carried out.",
     "pageSaveFailedLeft": "The page “{{title}}” could not be saved. Its text only exists in memory for now; saving will be tried again the next time the page is opened.",
     "pageSaveFailedLost": "The page “{{title}}” could not be saved. Its latest text is not secured.",

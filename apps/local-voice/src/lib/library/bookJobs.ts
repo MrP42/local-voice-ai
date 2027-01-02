@@ -12,6 +12,8 @@
 import { listen } from "@tauri-apps/api/event";
 import { useSyncExternalStore } from "react";
 import { commands, type KiDocument } from "@/bindings";
+import i18n from "@/i18n";
+import { korrekturAblegen } from "@/lib/uebersetzungAusstand";
 import { markTranslated } from "./versions";
 
 export type BookJobKind = "translation" | "kurzbuch" | "kidoc";
@@ -132,6 +134,8 @@ async function run(job: BookJob): Promise<BookJobResult> {
       const text = state.status === "ok" ? pageText(state.data) : "";
       if (!text.trim())
         return { job, ok: false, error: "book_ai:page_without_text" };
+      if (!(await korrekturAblegen(text, job.target!)))
+        return { job, ok: false, error: i18n.t("tts.translationNotSaved") };
       const r = await whenFree(job, async () => {
         ownTranslation = job.id;
         try {

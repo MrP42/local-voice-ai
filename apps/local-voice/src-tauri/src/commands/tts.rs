@@ -478,9 +478,9 @@ pub fn tts_store_translation(
     text: String,
     target_lang: String,
     translation: String,
-) {
+) -> Result<(), String> {
     app.state::<Arc<TtsManager>>()
-        .save_corrected_translation(&text, &target_lang, &translation);
+        .save_corrected_translation(&text, &target_lang, &translation)
 }
 
 /// Welche Modelle das lokale Ollama gerade geladen hat.

@@ -40,6 +40,7 @@ export const VoiceBuilder: React.FC<{ onSaved: (voiceId: string) => void }> = ({
     imKern,
     uebernehmen,
     vergessen,
+    entfernt,
   } = useBuilderDraft();
   const [busy, setBusy] = useState(false);
   // Der Assistent muss auch ohne laufenden Sprachserver bedienbar bleiben:
@@ -213,6 +214,7 @@ export const VoiceBuilder: React.FC<{ onSaved: (voiceId: string) => void }> = ({
         setError(t("tts.builder.errorNotSaved"));
       } else if (res.status === "ok") {
         void vergessen(draft.id);
+        entfernt(draft.id);
         setDraft(null);
         reloadDrafts();
         onSaved(res.data);
@@ -230,7 +232,8 @@ export const VoiceBuilder: React.FC<{ onSaved: (voiceId: string) => void }> = ({
     if (!draft) return;
     await vergessen(draft.id);
     try {
-      await commands.ttsBuilderDeleteDraft(draft.id);
+      const res = await commands.ttsBuilderDeleteDraft(draft.id);
+      if (res.status === "ok") entfernt(draft.id);
     } catch (e) {
       setError(asMessage(e));
     }

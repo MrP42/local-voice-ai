@@ -3108,18 +3108,19 @@ fn translation_key(text: &str, target_lang: &str) -> String {
 
 /// Ganztext-Übersetzung ablegen (am Buch hinterlegt; `tts_cached_translation`
 /// findet sie).
-fn write_translation(app: &tauri::AppHandle, key: &str, translation: &str) {
-    let Some(base) = translation_base(app) else {
-        return;
-    };
-    let dir = base.join("translations");
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        log::warn!("translation cache unavailable: {e}");
-        return;
-    }
-    if let Err(e) = std::fs::write(dir.join(format!("{key}.txt")), translation) {
-        log::warn!("could not cache translation: {e}");
-    }
+fn write_translation(app: &tauri::AppHandle, key: &str, translation: &str) -> Result<(), String> {
+    let base = translation_base(app).ok_or("translation cache unavailable")?;
+    write_translation_in(&base.join("translations"), key, translation)
+}
+
+fn write_translation_in(
+    dir: &std::path::Path,
+    key: &str,
+    translation: &str,
+) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("translation cache unavailable: {e}"))?;
+    std::fs::write(dir.join(format!("{key}.txt")), translation)
+        .map_err(|e| format!("could not cache translation: {e}"))
 }
 
 /// Der Auftrag selbst — eigene Aufgabe, unabhängig vom aufrufenden Command.
@@ -3155,7 +3156,9 @@ async fn run_translate_job(
     .await;
     tracker.finish(&outcome);
     if let Ok(done) = &outcome {
-        write_translation(&app, &key, &done.text);
+        if let Err(e) = write_translation(&app, &key, &done.text) {
+            log::warn!("{e}");
+        }
     }
     let _ = app.emit(
         "llm-activity",
@@ -4625,16 +4628,23 @@ impl TtsManager {
     /// die maschinelle. Sonst holt die Oberflaeche beim naechsten Sprach- oder
     /// Seitenwechsel die urspruengliche Fassung zurueck und ueberschreibt die
     /// Korrektur (gemeldet 13.10.2026).
-    pub fn save_corrected_translation(&self, text: &str, target_lang: &str, translation: &str) {
+    ///
+    /// Scheitert das Schreiben, erfährt es die Oberfläche und behält die Korrektur (lva#1449).
+    pub fn save_corrected_translation(
+        &self,
+        text: &str,
+        target_lang: &str,
+        translation: &str,
+    ) -> Result<(), String> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
-            return;
+            return Ok(());
         }
-        self.store_translation(trimmed, target_lang, translation);
-    }
-
-    fn store_translation(&self, text: &str, target_lang: &str, translation: &str) {
-        write_translation(&self.app, &translation_key(text, target_lang), translation);
+        write_translation(
+            &self.app,
+            &translation_key(trimmed, target_lang),
+            translation,
+        )
     }
 
     /// Ablageort einer Übersetzung (Dateiname = [`translation_key`]).
@@ -7012,6 +7022,21 @@ pub(crate) mod attrappe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eine_nicht_ablegbare_uebersetzung_meldet_den_fehler() {
+        let dir = tempfile::tempdir().unwrap();
+        let ablage = dir.path().join("translations");
+        write_translation_in(&ablage, "a", "Guten Tag").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(ablage.join("a.txt")).unwrap(),
+            "Guten Tag"
+        );
+        // Statt der Datei steht dort ein Ordner; statt der Ablage eine Datei.
+        std::fs::create_dir(ablage.join("b.txt")).unwrap();
+        assert!(write_translation_in(&ablage, "b", "x").is_err());
+        assert!(write_translation_in(&ablage.join("a.txt"), "c", "x").is_err());
+    }
 
     fn absatzenden(text: &str) -> Vec<bool> {
         let sentences = protocol::split_sentences(text);

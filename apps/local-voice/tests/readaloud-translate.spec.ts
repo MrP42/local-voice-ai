@@ -1782,9 +1782,11 @@ test.describe("Beenden sichert Vorlesen und Stimmen-Baukasten (lva#1449)", () =>
     await stoeren(page, "tts_builder_list_drafts", null);
     await f.fill("Neuer Text");
     await expect.poll(() => geschrieben(page, "tts_builder_update_draft")).toContain("Neuer Text");
-    await page.waitForTimeout(200);
+    const gelesen = async () => (await calls(page)).filter(([c]) => c === "tts_builder_list_drafts").length;
+    const vorher = await gelesen();
     await loesen(page);
-    await page.waitForTimeout(300);
+    // Die verspätete Antwort ist verworfen, sobald neu gelesen wird.
+    await expect.poll(gelesen).toBeGreaterThan(vorher);
     await expect(f).toHaveValue("Neuer Text");
   });
 
@@ -1822,13 +1824,134 @@ test.describe("Beenden sichert Vorlesen und Stimmen-Baukasten (lva#1449)", () =>
     await page.locator("textarea").first().fill(`${ORIGINAL} `);
     await page.getByRole("tab", { name: "Übersetzung" }).click();
     await expect(f).toHaveValue("Ältere Korrektur");
+    await page.clock.install();
     await f.fill("Neuere Korrektur");
-    await page.waitForTimeout(900);
+    await page.clock.runFor(900);
     expect(await page.evaluate(() => (window as unknown as { __zugleich: number }).__zugleich)).toBe(1);
     await stoeren(page, "tts_store_translation", null);
     await loesen(page);
     await expect.poll(() => geschrieben(page, "tts_store_translation")).toContain("Neuere Korrektur");
     expect(await anzahl()).toBe(vorher + 2);
+  });
+
+  test("Stimmen-Baukasten: nach bestätigtem Speichern öffnet der Listeneintrag sofort den neuen Stand", async ({
+    page,
+  }) => {
+    const f = await baukasten(page);
+    await stoeren(page, "tts_builder_update_draft", "haengt");
+    await f.fill("Neue Beschreibung");
+    await page.keyboard.press("Escape");
+    await expect(f).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => !!(window as unknown as Fenster).__loesen)).toBe(true);
+    const speichernFertig = await page.evaluateHandle(() => (window as unknown as Fenster).__loesen!);
+    await page.evaluate((e) => {
+      const w = window as unknown as Fenster & { __frei?: boolean };
+      // Neu geöffnet zeigt die Liste den alten Stand; danach antwortet sie nicht mehr.
+      const davor = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = (cmd, args) =>
+        cmd === "tts_builder_list_drafts"
+          ? w.__frei
+            ? new Promise(() => undefined)
+            : Promise.resolve([structuredClone(e)])
+          : davor(cmd, args);
+    }, entwurf);
+    // Das Öffnen wartet auf das Offene; der Fortschritt liest die Liste sofort.
+    await page.getByRole("button", { name: "Neue Stimme erschaffen" }).click();
+    await emit(page, "tts-builder-progress", { done: 1, total: 4 });
+    const eintrag = page.getByRole("button", { name: /Drache/ }).last();
+    await expect(page.getByText("Entwürfe", { exact: false }).first()).toBeVisible();
+    await page.evaluate(() => void ((window as unknown as { __frei: boolean }).__frei = true));
+    await speichernFertig.evaluate((frei) => frei());
+    await expect.poll(() => geschrieben(page, "tts_builder_update_draft")).toContain("Neue Beschreibung");
+    await eintrag.click();
+    await expect(f).toHaveValue("Neue Beschreibung");
+  });
+
+  test("Stimmen-Baukasten: ein verworfener Entwurf ist sofort aus der Liste", async ({ page }) => {
+    await baukasten(page);
+    await page.evaluate(() => {
+      const w = window as unknown as Fenster;
+      const davor = w.__TAURI_INTERNALS__.invoke;
+      let weg = false;
+      w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+        if (weg && cmd === "tts_builder_list_drafts") return new Promise(() => undefined);
+        if (cmd === "tts_builder_delete_draft") weg = true;
+        return davor(cmd, args);
+      };
+    });
+    await page.getByLabel("Stimme erschaffen").getByRole("button", { name: "Verwerfen" }).click();
+    await expect(page.locator("#builder-desc")).toHaveCount(0);
+    await expect(page.getByTitle("Entwurf fortsetzen")).toHaveCount(0);
+  });
+
+  /** Übersetzung „Good day.“ liegt ab; der Kern antwortet danach aus seinem Speicher. */
+  const uebersetzt = async (page: Page) => {
+    await open(page);
+    await page.getByRole("tab", { name: "Übersetzung" }).click();
+    await page.getByTestId("tts-action-translate").click();
+    await finish(page, "tts_translate", "Good day.");
+    const f = page.locator("textarea").first();
+    await expect(f).toHaveValue("Good day.");
+    await page.waitForTimeout(800);
+    await kernAnschliessen(page);
+    await page.evaluate(() => {
+      const w = window as unknown as Fenster;
+      let abgelegt = "Good day.";
+      const davor = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+        if (cmd === "tts_translate") {
+          void davor("gezaehlt_translate", args).catch(() => undefined);
+          return abgelegt;
+        }
+        const antwort = await davor(cmd, args);
+        if (cmd === "tts_store_translation") abgelegt = args!.translation as string;
+        return antwort;
+      };
+    });
+    return f;
+  };
+  const uebersetzungen = async (page: Page) =>
+    (await calls(page)).filter(([c]) => c === "gezaehlt_translate").length;
+
+  test("Übersetzung: sofort nach einer Korrektur erneut übersetzen behält sie", async ({ page }) => {
+    const f = await uebersetzt(page);
+    await page.clock.install();
+    await f.fill("Meine Korrektur");
+    await page.getByTestId("tts-action-translate").click();
+    await expect.poll(() => uebersetzungen(page)).toBe(1);
+    await page.clock.runFor(900);
+    await expect(f).toHaveValue("Meine Korrektur");
+    expect(await geschrieben(page, "tts_store_translation")).toContain("Meine Korrektur");
+  });
+
+  test("Übersetzung: lässt sich die Korrektur nicht sichern, wird nicht neu übersetzt", async ({ page }) => {
+    const f = await uebersetzt(page);
+    await stoeren(page, "tts_store_translation", "scheitert");
+    await f.fill("Meine Korrektur");
+    await page.getByTestId("tts-action-translate").click();
+    await expect(page.getByText("Es wurde nicht neu übersetzt", { exact: false }).first()).toBeVisible();
+    await expect(f).toHaveValue("Meine Korrektur");
+    expect(await uebersetzungen(page)).toBe(0);
+    // Wiederholung beim Beenden, ohne neue Eingabe.
+    await stoeren(page, "tts_store_translation", null);
+    await emit(page, "app-quit-requested", 1);
+    await expect.poll(() => antworten(page)).toEqual([{ nummer: 1, gesichert: true }]);
+    expect(await geschrieben(page, "tts_store_translation")).toContain("Meine Korrektur");
+  });
+
+  test("Seitentext: ohne neue Eingabe gilt der Verzicht, der nächste Versuch sichert", async ({ page }) => {
+    const f = await faelle[0].feld(page);
+    await stoeren(page, "page_state_save", "scheitert");
+    await f.fill("Bleibt hier");
+    await emit(page, "app-quit-requested", 1);
+    await expect.poll(() => antworten(page)).toEqual([{ nummer: 1, gesichert: false }]);
+    await emit(page, "app-quit-held", 1);
+    await page.getByRole("button", { name: "Ohne Sichern beenden" }).click();
+    await expect.poll(() => antworten(page, "app-quit-discard")).toEqual([{ nummer: 1 }]);
+    await stoeren(page, "page_state_save", null);
+    await emit(page, "app-quit-requested", 2);
+    await expect.poll(() => antworten(page)).toContainEqual({ nummer: 2, gesichert: true });
+    expect(await geschrieben(page, "page_state_save")).toContain("Bleibt hier");
   });
 
   test("Ein Teilergebnis der Übersetzung ist nicht bearbeitbar", async ({ page }) => {

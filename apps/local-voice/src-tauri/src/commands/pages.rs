@@ -635,29 +635,47 @@ const STATE_NICHT_LESBAR: &str = "Seitenzustand nicht lesbar";
 #[specta::specta]
 pub fn page_state_save(app: AppHandle, id: String, state: String) -> Result<(), String> {
     let _guard = lock();
-    let dir = match page_lookup(&app, &id)? {
-        Some(dir) => dir,
-        // Ein verspätetes Sichern darf eine gelöschte Seite nicht neu anlegen (lva#1449).
-        None if geloescht(&load_index(&app)?, &id) => {
-            return Err(library_layout::meldung_fehlt(&id))
-        }
-        None => page_path_or_new(&app, &id)?,
-    };
-    std::fs::create_dir_all(&dir).map_err(|e| format!("could not create page dir: {e}"))?;
-    write_state_merged(&dir, &state)
+    write_state_merged(&ordner_anlegen(&app, &id)?, &state)
 }
 
-/// Eine Seite ohne Ordner gibt es noch, solange der Index sie nennt.
-fn geloescht(index: &PagesIndex, id: &str) -> bool {
-    !index.pages.iter().any(|p| p.id == id)
+/// Ordner einer Seite, bei Bedarf neu angelegt. Ein verspäteter Aufruf legt eine
+/// gelöschte Seite nicht neu an (lva#1449). Nur unter der Seitensperre aufrufen.
+fn ordner_anlegen(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
+    if ist_geloescht(app, id)? {
+        return Err(library_layout::meldung_fehlt(id));
+    }
+    let dir = page_path_or_new(app, id)?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("could not create page dir: {e}"))?;
+    Ok(dir)
+}
+
+fn ist_geloescht(app: &AppHandle, id: &str) -> Result<bool, String> {
+    Ok(geloescht(
+        page_lookup(app, id)?.as_deref(),
+        &load_index(app)?,
+        id,
+    ))
+}
+
+/// Weder ein Ordner noch ein Indexeintrag. Ein Buch im Papierkorb behält seinen
+/// Eintrag und lässt sich wiederherstellen.
+fn geloescht(ordner: Option<&Path>, index: &PagesIndex, id: &str) -> bool {
+    ordner.is_none() && !index.pages.iter().any(|p| p.id == id)
+}
+
+/// Ist die Seite endgültig gelöscht? Ein Buch im Papierkorb zählt nicht dazu.
+#[tauri::command]
+#[specta::specta]
+pub fn page_geloescht(app: AppHandle, id: String) -> Result<bool, String> {
+    let _guard = lock_lesend()?;
+    ist_geloescht(&app, &id)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn page_dir(app: AppHandle, id: String) -> Result<String, String> {
-    let dir = page_path_or_new(&app, &id)?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("could not create page dir: {e}"))?;
-    Ok(dir.to_string_lossy().into_owned())
+    let _guard = lock_lesend()?;
+    Ok(ordner_anlegen(&app, &id)?.to_string_lossy().into_owned())
 }
 
 /// Die Dateien einer Seite, jüngste zuerst. `state.json` gehört der App und
@@ -791,15 +809,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nur_eine_seite_im_index_wird_beim_sichern_neu_angelegt() {
+    fn geloescht_ist_eine_seite_nur_ohne_ordner_und_ohne_eintrag() {
         let index = PagesIndex {
             pages: vec![PageInfo {
                 id: "a".into(),
                 ..Default::default()
             }],
         };
-        assert!(!geloescht(&index, "a"));
-        assert!(geloescht(&index, "b"));
+        // „a“ kann im Papierkorb liegen: kein Ordner, aber ein Eintrag.
+        assert!(!geloescht(None, &index, "a"));
+        assert!(!geloescht(Some(Path::new("b")), &index, "b"));
+        assert!(geloescht(None, &index, "b"));
     }
 
     #[test]
