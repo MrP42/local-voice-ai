@@ -6071,6 +6071,7 @@
       "runningHint": "Das bisherige Transkript bleibt als Fassung erhalten. Während der Lauf fortschreitet, zeigt die Ansicht den neuen Text; erst am Ende wird er die aktive Fassung. Stoppst du vorher, bleibt das bisherige Transkript aktiv. Bei langen Aufzeichnungen dauert das eine Weile."
     },
     "notes": {
+      "quitBlocked": "Deine Notizen ließen sich nicht sichern. Local Voice bleibt offen, dein Text steht noch in der Besprechung.",
       "tab": "Notizen",
       "view": {
         "mine": "Meine Notizen",
