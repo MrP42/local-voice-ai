@@ -145,13 +145,26 @@ export interface TranslateErrorInfo {
 }
 
 /**
- * Sperren zuerst: Dahinter steht der frei gewählte Name der Verbindung, der
- * wie eine andere Ursache klingen kann. `own_input_only` meldet der Kern, weil
- * die Herkunft eines Seitentexts nicht belegt ist (#1485).
+ * Sperre aus der Meldung des Kerns lesen; null, wenn es keine ist. Die Kennung
+ * zählt nur direkt hinter den festen Vorsätzen von `translator.rs`, die Gründe
+ * nur in der letzten Klammer: Dazwischen steht der frei gewählte Name der
+ * Verbindung. `own_input_only` heißt, dass die Herkunft des Seitentexts nicht
+ * belegt ist (#1485).
  */
+function blockedKind(text: string): "ownInputOnly" | "blocked" | null {
+  const code = text
+    .replace(
+      /^Übersetzung bei Kapitel \d+, Abschnitt \d+ von \d+ abgebrochen: /,
+      "",
+    )
+    .replace(/^Übersetzung fehlgeschlagen: /, "");
+  if (/^besprechung_cloud_gesperrt(:|$)/.test(code)) return "blocked";
+  if (!/^compliance_blocked(:|$)/.test(code)) return null;
+  const reasons = code.match(/\(([a-z_, ]*)\)$/)?.[1].split(", ") ?? [];
+  return reasons.includes("own_input_only") ? "ownInputOnly" : "blocked";
+}
+
 const ERROR_KINDS: [RegExp, TranslateErrorKind][] = [
-  [/compliance_blocked:[\s\S]*\bown_input_only\b/, "ownInputOnly"],
-  [/compliance_blocked|besprechung_cloud_gesperrt:nur_lokal/, "blocked"],
   [/cli_timeout|timeout|timed out|zeitüberschreitung/i, "timeout"],
   [/429|rate.?limit|too many requests/i, "rateLimit"],
   [/capacity|overloaded|überlastet/i, "capacity"],
@@ -173,7 +186,9 @@ export function describeTranslateError(raw: string): TranslateErrorInfo {
   const afterColon = text.match(/(?:abgebrochen|unterbrochen)?:\s*([\s\S]+)$/);
   const detail = (afterColon ? afterColon[1] : text).trim();
   const kind =
-    ERROR_KINDS.find(([re]) => re.test(text))?.[1] ?? ("unknown" as const);
+    blockedKind(text) ??
+    ERROR_KINDS.find(([re]) => re.test(text))?.[1] ??
+    ("unknown" as const);
   return {
     kind,
     detail,
@@ -185,10 +200,8 @@ export function describeTranslateError(raw: string): TranslateErrorInfo {
 
 /** Textschlüssel, wenn das Regelwerk die Übersetzung gesperrt hat; sonst null. */
 export function translateBlockedKey(raw: string): string | null {
-  const { kind } = describeTranslateError(raw);
-  return kind === "ownInputOnly" || kind === "blocked"
-    ? `tts.transform.cause.${kind}`
-    : null;
+  const kind = blockedKind((raw ?? "").trim());
+  return kind && `tts.transform.cause.${kind}`;
 }
 
 /** Mittlere Zeichenzahl je Abschnitt, auf 100 gerundet; null ohne Angaben. */

@@ -33,6 +33,7 @@ import { counterWidthCh } from "./sentenceCounter";
 import { Button } from "../../ui/Button";
 import {
   describeTranslateError,
+  translateBlockedKey,
   progressParts,
   progressRatio,
   sectionChars,
@@ -377,7 +378,7 @@ const TranslateInterrupted: React.FC<{
               {where.charAt(0).toUpperCase() + where.slice(1)}
             </p>
           ) : null}
-          {info.detail ? (
+          {info.detail && !translateBlockedKey(partial.message) ? (
             <details className="text-xs text-text/70">
               <summary className="min-h-[44px] cursor-pointer py-3 sm:min-h-0 sm:py-0">
                 {t("tts.transform.errorDetails")}

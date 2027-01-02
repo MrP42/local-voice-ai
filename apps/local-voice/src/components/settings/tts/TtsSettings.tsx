@@ -955,7 +955,8 @@ export const TtsSettings = () => {
       const { ok, error, warnings, lang } = e.payload;
       const forText = textRef.current;
       const forLang = targetLangRef.current;
-      const wasStreaming = translatingRef.current || resyncJob.current;
+      const wasResync = resyncJob.current;
+      const wasStreaming = translatingRef.current || wasResync;
       // Es gibt nur einen Auftrag: sein Ende löst die Sperre immer, auch wenn
       // inzwischen eine andere Sprache gezeigt wird (sonst hinge „läuft“ fest).
       resyncJob.current = false;
@@ -1000,6 +1001,15 @@ export const TtsSettings = () => {
         } else {
           setTranslatePartial({ kind: "cancelled", message: "" });
         }
+      } else if (
+        wasResync &&
+        stand &&
+        giltNochRef.current(stand) &&
+        error &&
+        error !== TRANSFORM_CANCELLED
+      ) {
+        // Wieder geöffneter Auftrag: Kein Aufruf dieser Ansicht meldet den Fehler.
+        setLastError(translateErrorText(error));
       }
     });
     return () => void un.then((off) => off());

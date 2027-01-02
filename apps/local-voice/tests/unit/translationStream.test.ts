@@ -141,9 +141,28 @@ test("Fehlermeldung: Sperre durch das Regelwerk (#1485)", () => {
   // Der Name der Verbindung ist frei wählbar und darf die Ursache nicht bestimmen.
   assert.equal(key(`${vor}compliance_blocked: Timeout 429 ${gruende}`), eigen);
   assert.equal(key("compliance_blocked: Ollama (cloud_not_allowed)"), sperre);
-  assert.equal(key("besprechung_cloud_gesperrt:nur_lokal"), sperre);
-  // Andere Sperrgründe und echte Modellfehler bleiben, wie sie sind.
-  assert.equal(key("besprechung_cloud_gesperrt:lesefehler"), null);
+  for (const grund of ["nur_lokal", "lesefehler", "pruefzeit", "unbestimmt"]) {
+    const code = `besprechung_cloud_gesperrt:${grund}`;
+    assert.equal(key(code), sperre);
+    assert.equal(
+      key(`Übersetzung bei Kapitel 2, Abschnitt 3 von 4 abgebrochen: ${code}`),
+      sperre,
+    );
+  }
+  assert.equal(
+    key(`${vor}compliance_blocked: (own_input_only) (cloud_not_allowed)`),
+    sperre,
+  );
+  assert.equal(
+    key("compliance_blocked: own_input_only (cloud_not_allowed)"),
+    sperre,
+  );
+  // Nur an der festen Stelle: ein Modellfehler, der die Kennung nennt, ist keine Sperre.
+  assert.equal(key("HTTP 500: compliance_blocked"), null);
+  assert.equal(
+    key(`${vor}HTTP 500: besprechung_cloud_gesperrt:nur_lokal`),
+    null,
+  );
   assert.equal(key(`${vor}cli_timeout after 300s`), null);
   assert.equal(key("own_input_only"), null);
 });
