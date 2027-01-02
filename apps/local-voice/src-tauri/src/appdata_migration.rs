@@ -28,11 +28,29 @@ enum Hindernis {
     Benutzt,
 }
 
+/// Steht fest, dass es diese Wurzel nicht gibt? Nur wenn der nächste vorhandene Ordner darüber lesbar ist und sie nicht
+/// enthält. Ein getrenntes Laufwerk, eine Freigabe ohne Verbindung und ein Verweis ins Leere zählen nicht als Fehlen.
+fn fehlt(root: &Path) -> bool {
+    let mut glied = root;
+    while let Some(eltern) = glied.parent() {
+        if std::fs::metadata(eltern).is_ok() {
+            return std::fs::read_dir(eltern).is_ok()
+                && matches!(std::fs::symlink_metadata(glied), Err(e) if e.kind() == ErrorKind::NotFound);
+        }
+        glied = eltern;
+    }
+    false
+}
+
 /// Muss der alte Ordner dieser Wurzel umziehen? Sieht nur nach.
 fn pruefen(root: &Path) -> Result<bool, Hindernis> {
+    let erreichbar = || std::fs::metadata(root).is_ok();
+    let war_erreichbar = erreichbar();
     // Ein Verweis unter dem neuen Namen zählt als vorhanden. So lässt sich ein umgeleiteter Ordner von Hand übernehmen.
-    if std::fs::symlink_metadata(root.join(NEW_IDENTIFIER)).is_ok() {
-        return Ok(false);
+    match std::fs::symlink_metadata(root.join(NEW_IDENTIFIER)) {
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(_) => return Err(Hindernis::NichtPruefbar),
     }
     let old_dir = root.join(OLD_IDENTIFIER);
     match std::fs::symlink_metadata(&old_dir) {
@@ -41,15 +59,13 @@ fn pruefen(root: &Path) -> Result<bool, Hindernis> {
             Ok(Some(_)) => Err(Hindernis::Umgeleitet),
             Err(_) => Err(Hindernis::NichtPruefbar),
         },
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            // „Fehlt“ gilt nicht, wenn nur das Ziel der Umleitung gerade nicht erreichbar ist.
-            let abgehaengt = std::fs::metadata(root).is_err()
-                && matches!(crate::altprotokolle::umleitung(root), Ok(Some(_)));
-            if abgehaengt {
-                Err(Hindernis::NichtPruefbar)
-            } else {
-                Ok(false)
-            }
+        // „Nicht gefunden“ meldet Windows auch, wenn die Wurzel selbst nicht erreichbar ist. Es gilt nur, wenn sie
+        // davor und danach da war oder nachweislich nie angelegt wurde.
+        Err(e)
+            if e.kind() == ErrorKind::NotFound
+                && ((war_erreichbar && erreichbar()) || fehlt(root)) =>
+        {
+            Ok(false)
         }
         Err(_) => Err(Hindernis::NichtPruefbar),
     }
@@ -109,9 +125,9 @@ fn meldung(hindernisse: &[(PathBuf, Hindernis)], deutsch: bool) -> String {
         text.push_str(&format!("\n{}\n{grund}\n", root.display()));
     }
     text.push_str(&if deutsch {
-        format!("\nSo geht es weiter: Benenne in jedem genannten Ordner „{OLD_IDENTIFIER}“ in „{NEW_IDENTIFIER}“ um und starte Local Voice neu. Brauchst du die alten Daten nicht, gib dem Ordner einen anderen Namen.")
+        format!("\nSo geht es weiter: Benenne in jedem genannten Ordner „{OLD_IDENTIFIER}“ in „{NEW_IDENTIFIER}“ um und starte Local Voice neu. Ist er umgeleitet, sieh vorher nach, ob das Ziel erreichbar ist und deine Daten enthält. Fehlen dir die Rechte, wende dich an deine IT-Administration. Brauchst du die alten Daten nicht, gib dem Ordner einen anderen Namen.")
     } else {
-        format!("\nWhat to do: In each folder listed, rename “{OLD_IDENTIFIER}” to “{NEW_IDENTIFIER}” and start Local Voice again. If you do not need the old data, give the folder a different name.")
+        format!("\nWhat to do: In each folder listed, rename “{OLD_IDENTIFIER}” to “{NEW_IDENTIFIER}” and start Local Voice again. If it is redirected, first check that the target is available and contains your data. If you lack the permissions, contact your IT administrator. If you do not need the old data, give the folder a different name.")
     });
     text
 }
@@ -126,6 +142,7 @@ pub fn migrate_legacy_app_data(still: bool) {
     let roots: Vec<PathBuf> = ["APPDATA", "LOCALAPPDATA"]
         .iter()
         .filter_map(std::env::var_os)
+        .filter(|wurzel| !wurzel.is_empty())
         .map(PathBuf::from)
         .collect();
     let Err(hindernisse) = migrate_roots(&roots) else {
@@ -291,6 +308,41 @@ mod tests {
             migrate_roots(&wurzeln),
             Err(vec![(verweis, Hindernis::NichtPruefbar)])
         );
+    }
+
+    #[test]
+    fn eine_nachweislich_fehlende_wurzel_haelt_nicht_auf() {
+        let ort = Ort::neu();
+        let wurzeln = [ort.basis.join("neu"), ort.basis.join("neu").join("tiefer")];
+        assert_eq!(migrate_roots(&wurzeln), Ok(()));
+        assert!(!wurzeln[0].exists());
+    }
+
+    /// Windows meldet hier „nicht gefunden“, obwohl es über den alten Ordner nichts sagen kann.
+    #[test]
+    fn eine_unerreichbare_wurzel_stoppt_auch_die_andere() {
+        let ort = Ort::neu();
+        let [da_wurzel, _] = ort.wurzeln();
+        altbestand(&da_wurzel);
+        // Ein Glied darüber ist kein Ordner.
+        fs::write(ort.basis.join("datei"), b"").unwrap();
+        let mut unerreichbar = vec![ort.basis.join("datei").join("Local")];
+        #[cfg(windows)]
+        {
+            // Ein Laufwerk, das gerade nicht verbunden ist.
+            let frei = ('D'..='Z')
+                .map(|b| PathBuf::from(format!("{b}:\\")))
+                .find(|l| fs::metadata(l).is_err() && fs::symlink_metadata(l).is_err());
+            unerreichbar.extend(frei.map(|l| l.join("Profil").join("Local")));
+        }
+        for wurzel in unerreichbar {
+            assert!(!fehlt(&wurzel));
+            assert_eq!(
+                migrate_roots(&[da_wurzel.clone(), wurzel.clone()]),
+                Err(vec![(wurzel, Hindernis::NichtPruefbar)])
+            );
+            assert!(da(&da_wurzel, OLD_IDENTIFIER) && !da(&da_wurzel, NEW_IDENTIFIER));
+        }
     }
 
     #[cfg(windows)]
