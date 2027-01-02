@@ -56,6 +56,21 @@ const chipOf = (page: Page, id: string) =>
  *  der Fortschrittszeile (lva#1025), Vorziehen/Entfernen in deren Liste. */
 const line = (page: Page) => page.getByTestId("progress-line");
 const placeOf = (page: Page) => line(page).getByTestId("progress-line-place");
+/** Was früher in der Bedienspalte stand, muss ganz zu lesen sein: sichtbar,
+ *  im Bild, mit vollem Wortlaut und nicht abgeschnitten. */
+const expectPlace = async (page: Page, place: string, reason: string) => {
+  await expect(placeOf(page)).toHaveText(`${place} · ${reason}`);
+  await expect(placeOf(page)).toBeVisible();
+  await expect(placeOf(page)).toBeInViewport({ ratio: 1 });
+  expect(
+    await placeOf(page).evaluate(
+      (el) =>
+        el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight,
+    ),
+    "Platz und Grund sind abgeschnitten",
+  ).toBe(true);
+};
+const SLOT = "Eine andere Transkription läuft. Diese Datei ist danach dran.";
 const queueItem = async (page: Page, id: string) => {
   const toggle = line(page).getByTestId("progress-line-queue");
   if ((await toggle.getAttribute("aria-expanded")) !== "true")
@@ -169,8 +184,7 @@ test("waehrend A transkribiert: zwei weitere Dateien in einem Zug -> wartend mit
   await expect(page.getByTestId("status-chip")).toHaveText(
     "Wartet · Platz 1 von 2",
   );
-  await expect(placeOf(page)).toContainText("Wartet · Platz 1 von 2");
-  await expect(placeOf(page)).toContainText("Eine andere Transkription läuft");
+  await expectPlace(page, "Wartet · Platz 1 von 2", SLOT);
   // Platz 1: nach vorn ziehen ist nichts mehr zu tun.
   await expect(
     (await queueItem(page, "m-imp2")).getByTestId("progress-line-queue-front"),
@@ -275,10 +289,10 @@ test("Bedienspalte einer wartenden Datei: nach vorn ziehen und entfernen mit Sym
 }) => {
   await startWithThree(page);
   await rowOf(page, "m-imp3").click();
-  await expect(placeOf(page)).toContainText("Wartet · Platz 2 von 2");
+  await expectPlace(page, "Wartet · Platz 2 von 2", SLOT);
   const item = await queueItem(page, "m-imp3");
   await item.getByTestId("progress-line-queue-front").click();
-  await expect(placeOf(page)).toContainText("Wartet · Platz 1 von 2");
+  await expectPlace(page, "Wartet · Platz 1 von 2", SLOT);
   await expect(page.getByTestId("status-chip")).toHaveText(
     "Wartet · Platz 1 von 2",
   );
@@ -310,7 +324,9 @@ test('herausgenommene Datei: "Wieder einreihen" stellt sie hinten an und sie lae
   await expect
     .poll(async () => (await snapshot(page)).waiting)
     .toEqual(["m-imp3", "m-imp2"]);
-  // m-imp2 ist geöffnet: ihr Platz steht im Kopf.
+  await expect(chipOf(page, "m-imp2")).toHaveText("Wartet · Platz 2 von 2");
+  await expect(chipOf(page, "m-imp2")).toBeVisible();
+  // m-imp2 ist geöffnet: ihr Platz steht auch im Kopf.
   await expect(page.getByTestId("status-chip")).toHaveText(
     "Wartet · Platz 2 von 2",
   );
@@ -357,8 +373,10 @@ test("Aufnahme hat Vorrang: laufende Importe stehen angehalten, wartende beginne
     "Angehalten – eine Aufnahme läuft",
   );
   await rowOf(page, "m-imp2").click();
-  await expect(placeOf(page)).toContainText(
-    "Eine Aufnahme läuft und hat Vorrang",
+  await expectPlace(
+    page,
+    "Wartet · Platz 1 von 2",
+    "Eine Aufnahme läuft und hat Vorrang. Danach geht es automatisch weiter.",
   );
   await expect(chipOf(page, "m-imp2")).toHaveAttribute(
     "data-reason",
@@ -392,7 +410,11 @@ test("ohne Arbeitsspeicher fuer einen weiteren Lauf: die naechste Datei wartet m
       blocked: "memory",
     });
   await rowOf(page, "m-imp2").click();
-  await expect(placeOf(page)).toContainText("Wartet auf Arbeitsspeicher");
+  await expectPlace(
+    page,
+    "Wartet · Platz 1 von 1",
+    "Wartet auf Arbeitsspeicher: für eine weitere gleichzeitige Transkription ist nicht genug frei.",
+  );
   await expect(chipOf(page, "m-imp2")).toHaveAttribute("data-reason", "memory");
   await shoot(page, "nach-u7-wartet-auf-speicher");
   // Es ist frei: die zweite Datei beginnt gleichzeitig (Limit 2).
@@ -431,14 +453,25 @@ test("zurueckgestellte Datei: \"wartet auf Speicher\" mit Versuchszaehler statt 
   await startWithThree(page);
   await setQueueDeferred(page, "m-imp2", 2);
   await rowOf(page, "m-imp2").click();
-  await expect(placeOf(page)).toContainText("Wartet auf Speicher");
-  await expect(placeOf(page)).toContainText("Versuch 2/5");
+  await expectPlace(
+    page,
+    "Wartet · Platz 1 von 2",
+    "Wartet auf Speicher: für eine weitere gleichzeitige Transkription war nicht genug frei (Versuch 2/5). Die Datei wird automatisch erneut versucht; „Aus der Warteschlange nehmen“ bricht sie ab.",
+  );
   await expect(chipOf(page, "m-imp2")).toHaveAttribute("data-deferred", "2");
   await expect(rowOf(page, "m-imp2")).not.toContainText("Vorbereitung");
   await setQueueDeferred(page, "m-imp2", 3, "slot");
-  await expect(placeOf(page)).toContainText("Wartet auf freien Platz");
+  await expectPlace(
+    page,
+    "Wartet · Platz 1 von 2",
+    "Wartet auf freien Platz: ein anderer Auftrag belegt den zweiten Platz (Versuch 3/5). Die Datei wird automatisch erneut versucht.",
+  );
   await setQueueDeferred(page, "m-imp2", 5);
-  await expect(placeOf(page)).toContainText("gemeinsamen Platz");
+  await expectPlace(
+    page,
+    "Wartet · Platz 1 von 2",
+    "Wartet auf den gemeinsamen Platz: nach 5 Versuchen ohne freien Speicher beginnt die Datei, sobald die laufende Transkription fertig ist.",
+  );
   await expect(placeOf(page)).not.toContainText("{{");
   // Abbrechen entfernt den Eintrag aus der Warteschlange.
   await (await queueItem(page, "m-imp2"))
@@ -481,7 +514,7 @@ test("schmales Fenster (480): Platz und Bedienspalte der wartenden Datei ohne Se
     .poll(async () => await snapshot(page))
     .toMatchObject({ running: ["m-imp1"], waiting: ["m-imp2"] });
   // Die zuletzt importierte (wartende) Datei ist gewaehlt.
-  await expect(placeOf(page)).toContainText("Wartet · Platz 1 von 1");
+  await expectPlace(page, "Wartet · Platz 1 von 1", SLOT);
   await expect(page.getByTestId("status-chip")).toHaveAttribute(
     "data-state",
     "queued",

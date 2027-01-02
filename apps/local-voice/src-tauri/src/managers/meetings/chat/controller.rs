@@ -409,29 +409,20 @@ pub async fn ask(
         }
         number_excerpts(&mut cards, &mut excerpts);
         on_progress(ChatProgress::Stage(ChatStage::Reading, round));
-        let user_prompt = build_user_prompt(&PromptInput {
+        let eingabe = PromptInput {
             today: &today,
             live_position_ms: live_position,
             cards: &cards,
             excerpts: &excerpts,
             history: &history,
             question: &question,
-        });
+        };
         on_progress(ChatProgress::Stage(ChatStage::Answering, round));
-        let system = system_prompt_for(&excerpts);
         // The global search may have collected these before a withdrawal.
         read_meetings.extend(excerpts.iter().map(|e| e.meeting_id.clone()));
         sources.extend(prompt_sources(&read_meetings, &cards, used_history));
         check_sources(&store, &sources)?;
-        let raw = call_llm(
-            &provider,
-            api_key.clone(),
-            &model,
-            &system,
-            user_prompt,
-            on_progress,
-        )
-        .await?;
+        let raw = call_llm(&provider, api_key.clone(), &model, &eingabe, on_progress).await?;
         check_sources(&store, &sources)?;
         // Inzwischen geloeschte Besprechungen: ihre Zitate fallen weg.
         let alive = drop_deleted(&store, &excerpts);
@@ -563,8 +554,7 @@ async fn call_llm(
     provider: &crate::settings::PostProcessProvider,
     api_key: String,
     model: &str,
-    system: &str,
-    user_prompt: String,
+    eingabe: &PromptInput<'_>,
     on_progress: ProgressFn<'_>,
 ) -> Result<String, ChatError> {
     let filter = Mutex::new(DeltaFilter::default());
@@ -575,23 +565,25 @@ async fn call_llm(
         }
     };
     let messages = vec![
-        StreamMessage::new("system", system),
-        StreamMessage::new("user", user_prompt),
+        StreamMessage::new("system", system_prompt_for(eingabe.excerpts)),
+        StreamMessage::new("user", build_user_prompt(eingabe)),
     ];
-    crate::llm_versand::uebergang::send_chat_completion_stream(
-        Purpose::Chat,
-        provider,
-        api_key,
-        model,
-        messages,
-        &on_delta,
-    )
-    .await
-    .map_err(|e| {
-        let err = map_llm_error(&e);
-        log::warn!("Chat: LLM-Aufruf fehlgeschlagen ({err})");
-        err
-    })
+    eingabe
+        .nachweis()
+        .mit(crate::llm_versand::uebergang::send_chat_completion_stream(
+            Purpose::Chat,
+            provider,
+            api_key,
+            model,
+            messages,
+            &on_delta,
+        ))
+        .await
+        .map_err(|e| {
+            let err = map_llm_error(&e);
+            log::warn!("Chat: LLM-Aufruf fehlgeschlagen ({err})");
+            err
+        })
 }
 
 /// Auszuege ohne die Besprechungen, die inzwischen geloescht wurden.
@@ -1102,6 +1094,73 @@ mod tests {
 
     fn no_progress() -> impl Fn(ChatProgress<'_>) + Send + Sync {
         |_| {}
+    }
+
+    #[tokio::test]
+    async fn besprechungschat_herkunftsmatrix_inklusive_karten() {
+        use super::super::context::tests::{meeting, seg};
+        use super::super::context::{transcript_blocks, MeetingCard};
+        use crate::llm_versand::{testhaken, testhilfe};
+        use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+        use crate::projekte::versandschutz::TESTBESTAND;
+
+        let _wache = testhaken::wache();
+        testhaken::setze_regelwerk(|_, _, _| Ok(()));
+        let server = FakeServer::start(|_| Reply::text(500, "")).await;
+        testhaken::setze_cloud_proxy(&server.root);
+        let provider = testhilfe::anbieter("custom", "http://cloud.example/v1");
+        let (dir, _mdir, d, projekt, a, b) =
+            crate::projekte::tests_p4::versandumgebung_mit_besprechungen().await;
+        let auszug = transcript_blocks(&meeting(&a), &[seg(1, 1, "Text")], 0, 1000);
+        let karten = [MeetingCard {
+            label: "B2".into(),
+            meeting: meeting(&b),
+            folders: vec![],
+            summary: "Notiz".into(),
+        }];
+        let eingabe = PromptInput {
+            today: "01.01.2026",
+            live_position_ms: None,
+            cards: &karten,
+            excerpts: &auszug,
+            history: "Verlauf",
+            question: "Frage",
+        };
+        let alt = eingabe.nachweis();
+        d.besprechung_zuordnen(&projekt, &b).await.unwrap();
+        TESTBESTAND
+            .scope((d, dir.path().to_owned()), async {
+                let nur_karte = PromptInput {
+                    question: "",
+                    history: "",
+                    ..eingabe
+                };
+                assert!(nur_karte.nachweis().pruefen().await.is_err());
+                for (fall, karten, auszug) in [
+                    ("fehlend", &karten[..0], &auszug[..0]),
+                    ("falsch", &karten[..], &auszug[..]),
+                    ("veraltet", &karten[..0], &auszug[..]),
+                ] {
+                    let prompt = PromptInput {
+                        cards: karten,
+                        excerpts: auszug,
+                        ..eingabe
+                    };
+                    let antwort =
+                        call_llm(&provider, String::new(), "m", &prompt, &no_progress()).await;
+                    assert!(antwort.is_err(), "{fall}");
+                    assert!(server.requests().is_empty(), "{fall}");
+                }
+                assert!(alt.pruefen().await.is_err());
+                let nur_auszug = PromptInput {
+                    cards: &[],
+                    question: "",
+                    history: "",
+                    ..eingabe
+                };
+                assert!(nur_auszug.nachweis().pruefen().await.is_ok());
+            })
+            .await;
     }
 
     /// Nutzerprompt aus dem JSON-Body einer Anfrage.

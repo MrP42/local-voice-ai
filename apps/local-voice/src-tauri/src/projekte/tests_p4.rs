@@ -28,6 +28,14 @@ struct Env {
 async fn env() -> Env {
     let dir = tempfile::tempdir().unwrap();
     let (mdir, store) = tmp_store();
+    env_mit_store(dir, mdir, store).await
+}
+
+async fn env_mit_store(
+    dir: tempfile::TempDir,
+    mdir: tempfile::TempDir,
+    store: crate::managers::meetings::store::MeetingStore,
+) -> Env {
     let store = Arc::new(store);
     let seiten = Arc::new(Mutex::new(Some(Vec::<SeiteKurz>::new())));
     let texte = Arc::new(Mutex::new(HashMap::<String, String>::new()));
@@ -69,6 +77,46 @@ async fn env() -> Env {
         seiten,
         texte,
     }
+}
+
+pub(crate) async fn versandumgebung_mit_besprechungen() -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    Arc<ProjektDienst>,
+    String,
+    String,
+    String,
+) {
+    use crate::managers::meetings::search::index::tests::ready_meeting;
+    let (mdir, store) = tmp_store();
+    let a = ready_meeting(&store, "Auszug", 1_750_000_000);
+    let b = ready_meeting(&store, "Karte", 1_750_000_001);
+    let e = env_mit_store(tempfile::tempdir().unwrap(), mdir, store).await;
+    let p = e
+        .projekte
+        .anlegen("P", Klasse::Personal, false)
+        .await
+        .unwrap()
+        .id;
+    (e._dir, e._mdir, e.projekte, p, a.id, b.id)
+}
+
+pub(crate) async fn versandumgebung() -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    Arc<ProjektDienst>,
+    String,
+) {
+    let e = env().await;
+    let p = e
+        .projekte
+        .anlegen("P", Klasse::Personal, false)
+        .await
+        .unwrap()
+        .id;
+    seite(&e, "page_test", "Beleg");
+    seite(&e, "page_frei", "Beleg");
+    (e._dir, e._mdir, e.projekte, p)
 }
 
 fn seite(e: &Env, id: &str, text: &str) {
@@ -505,6 +553,25 @@ fn ohne_tor_kein_kontext_im_code() {
             if !betrifft_projekte {
                 continue;
             }
+            // Der Transport hat einen eigenen Typ gleichen Namens (Anbieterdaten, kein Projektinhalt).
+            // Ausgenommen ist nur diese eine Importzeile; ein Import aus `projekte` fiele weiter auf.
+            if rel == "llm_versand/transport/http.rs"
+                && zeile == "use super::{Ausgabe, Fehlschlag, Kontext, Versuch};"
+            {
+                let eltern = code_von(&dateien, "llm_versand/transport/mod.rs");
+                assert!(eltern.contains("struct Kontext<'a>"));
+                assert!(!eltern.contains("projekte::kontext"));
+                continue;
+            }
+            // Ebenso der Sprachdienst, dessen Typ in seinem eigenen Modul steht.
+            if rel == "sprachdienst/app.rs"
+                && zeile == "use super::kontext::{Konfig, Kontext, Meldung};"
+            {
+                let eigenes = code_von(&dateien, "sprachdienst/kontext.rs");
+                assert!(eigenes.contains("pub struct Kontext {"));
+                assert!(!eigenes.contains("projekte::"));
+                continue;
+            }
             assert!(
                 [
                     "projekte/dienst.rs",
@@ -550,9 +617,10 @@ fn allowlist_modellaufrufe_alle_wege_ueber_das_tor() {
         "voice_call/projekt.rs",
         "projekte/zustand.rs",
     ];
-    const OHNE_PROJEKTKONTEXT: [&str; 9] = [
+    // Das Buchgespräch trägt keinen Projektkontext, sein Modell hängt aber an der Klasse der Seite.
+    const SEITENWEGE: [&str; 1] = ["book_ai/talk/mod.rs"];
+    const OHNE_PROJEKTKONTEXT: [&str; 8] = [
         "actions.rs",
-        "book_ai/talk/mod.rs",
         "books.rs",
         "managers/meetings/chat/controller.rs",
         "summarizer.rs",
@@ -575,14 +643,44 @@ fn allowlist_modellaufrufe_alle_wege_ueber_das_tor() {
         .collect();
     for rel in &mit_aufruf {
         assert!(
-            PROJEKTWEGE.contains(rel) || OHNE_PROJEKTKONTEXT.contains(rel),
-            "{rel}: neuer Modellaufruf. Hier einordnen: Projektweg (hinter vor_versand) oder ohne Projektkontext"
+            PROJEKTWEGE.contains(rel)
+                || SEITENWEGE.contains(rel)
+                || OHNE_PROJEKTKONTEXT.contains(rel),
+            "{rel}: neuer Modellaufruf. Hier einordnen: Projektweg (hinter vor_versand), Seitenweg (hinter netz_erlaubt) oder ohne Projektkontext"
         );
     }
-    for rel in PROJEKTWEGE.iter().chain(OHNE_PROJEKTKONTEXT.iter()) {
+    for rel in PROJEKTWEGE
+        .iter()
+        .chain(SEITENWEGE.iter())
+        .chain(OHNE_PROJEKTKONTEXT.iter())
+    {
         assert!(
             mit_aufruf.contains(rel),
             "{rel} ruft kein send_chat_completion* mehr: die Liste pflegen"
+        );
+    }
+    // Seitenwege kennen vom Projektmodul nur die Bindung und fragen sie unmittelbar vor dem einzigen Versand.
+    for rel in SEITENWEGE {
+        let code = code_von(&dateien, rel);
+        let bindung = "use crate::projekte::zustand::Seitenbindung;";
+        assert_eq!(code.matches("projekte::").count(), 1, "{rel}");
+        assert!(code.contains(bindung), "{rel}");
+        for verboten in [
+            "wai_projekte",
+            "ProjektTor",
+            "kontext_fuer_ki",
+            "KontextQuelle",
+        ] {
+            assert!(!code.contains(verboten), "{rel}: `{verboten}` ohne Tor");
+        }
+        assert_eq!(code.matches("send_chat_completion").count(), 1, "{rel}");
+        let klasse = code
+            .find("!self.seite.netz_erlaubt().await")
+            .expect("Klassenprüfung fehlt");
+        assert!(klasse < code.find("send_chat_completion").unwrap(), "{rel}");
+        assert!(
+            code.contains("self.seite.nachweis().mit_freitext().mit(call)"),
+            "{rel}"
         );
     }
     // Aufrufer ohne Projektkontext kennen weder das Tor noch den Kontext.
@@ -595,6 +693,39 @@ fn allowlist_modellaufrufe_alle_wege_ueber_das_tor() {
             "kontext_fuer_ki",
             "KontextQuelle",
         ] {
+            // Skripte dürfen ausschließlich den Buchnachweis des Kerns verwenden.
+            if rel == "books.rs" && verboten == "projekte::" {
+                assert_eq!(code.matches("projekte::").count(), 8);
+                assert_eq!(
+                    code.matches("versandschutz::bibliothek_schreiben()")
+                        .count(),
+                    5
+                );
+                assert!(code.contains("Nachweis::seite(&buch)"));
+                assert!(code.contains("Nachweis::ohne()"));
+                assert!(code.contains("Seitenbindung::neu(&app, id).await"));
+                assert!(code.contains(".mit(generate("));
+                continue;
+            }
+            // Prompt und Beleg müssen aus derselben Eingabe stammen.
+            if rel == "managers/meetings/chat/controller.rs" && verboten == "projekte::" {
+                let aufruf = rumpf(code, "call_llm");
+                assert!(aufruf.contains("build_user_prompt(eingabe)"));
+                assert!(aufruf.contains("eingabe\n        .nachweis()"));
+                // Text geteilt: Die Aufruferliste zählt sonst diese Datei als Nutzer der Fassade.
+                assert!(aufruf.contains(concat!(
+                    ".mit(crate::llm_versand::",
+                    "uebergang::send_chat_completion_stream("
+                )));
+                let prompt = code_von(&dateien, "managers/meetings/chat/prompt.rs");
+                let beleg = rumpf(prompt, "nachweis");
+                assert!(beleg.contains("ex.meeting_id.clone()"));
+                assert!(beleg.contains("karte.meeting.id.clone()"));
+                assert!(beleg.contains("self.history.trim()"));
+                assert!(beleg.contains("self.question.trim()"));
+                assert!(beleg.contains("versandschutz::Nachweis::besprechungen(ids)"));
+                assert!(beleg.contains("nachweis.mit_freitext()"));
+            }
             assert!(!code.contains(verboten), "{rel}: `{verboten}` ohne Tor");
         }
     }
@@ -657,7 +788,9 @@ fn projektzweig_vor_versand_steht_vor_jedem_modellaufruf() {
         2,
         "beide Aufrufer prüfen vor jedem Versuch"
     );
-    assert!(rumpf(rech, "weg_modell").contains("vorpruefung::mit(pruefung, weg.senden("));
+    // Ohne Leerraum verglichen, damit ein Zeilenumbruch des Formatierers nicht zählt.
+    let weg_modell: String = rumpf(rech, "weg_modell").split_whitespace().collect();
+    assert!(weg_modell.contains("vorpruefung::mit(pruefung,weg.senden("));
     assert_eq!(rech.matches("weg.senden(").count(), 1, "ein Sendeweg");
     assert!(rumpf(rech, "weg_modell").contains("weg.senden("));
     assert!(
@@ -711,4 +844,787 @@ fn projektzweig_vor_versand_steht_vor_jedem_modellaufruf() {
             .collect();
         assert_eq!(stellen, vec![rel], "{weg}");
     }
+}
+
+#[tokio::test]
+async fn bestand_alle_klassen_leer_archiviert_und_ohne_projekte() {
+    use super::versandschutz::{Nachweis, TESTBESTAND};
+    for (klasse, art9, gesperrt) in [
+        (Klasse::Public, false, false),
+        (Klasse::Internal, false, false),
+        (Klasse::Personal, false, true),
+        (Klasse::Special, false, true),
+        (Klasse::Restricted, false, true),
+        (Klasse::Internal, true, true),
+    ] {
+        let e = env().await;
+        let data = e._dir.path().to_owned();
+        let d = &e.projekte;
+        assert!(!d.geschuetzter_bestand(&data).await);
+        assert!(d.verz_index.lock().await.is_none());
+        let p = d.anlegen("P", klasse, art9).await.unwrap().id;
+        assert!(!d.geschuetzter_bestand(&data).await);
+        seite(&e, "page_test", "Beleg");
+        if klasse == Klasse::Public {
+            // Die Seite selbst hat die Mindestklasse INTERNAL.
+            assert!(d.seite_zuordnen(&p, "page_test").await.is_err());
+        } else {
+            d.seite_zuordnen(&p, "page_test").await.unwrap();
+        }
+        d.archivieren_fuer_test(&p).await.unwrap();
+        assert_eq!(d.geschuetzter_bestand(&data).await, gesperrt);
+        let pruefung = TESTBESTAND
+            .scope((d.clone(), data), Nachweis::ohne().pruefen())
+            .await;
+        assert_eq!(pruefung.is_err(), gesperrt);
+    }
+}
+
+#[tokio::test]
+async fn mehrfachzuordnung_aendert_kontextstand_und_sperrt_den_neuversuch() {
+    use super::versandschutz::{Nachweis, TESTBESTAND};
+    let e = env().await;
+    let d = &e.projekte;
+    let data = e._dir.path().to_owned();
+    let p = projekt(&e).await;
+    let privat = d.anlegen("P", Klasse::Personal, false).await.unwrap().id;
+    seite(&e, "page_test", "Beleg");
+    d.seite_zuordnen(&p, "page_test").await.unwrap();
+    let k = d.kontext_fuer_test(&p).await.unwrap();
+    assert_eq!(k.texte[0].klasse, Klasse::Internal);
+    let (bindung, _) = super::zustand::Seitenbindung::test(Klasse::Internal);
+    let nachweis = Nachweis::seite(&bindung);
+    TESTBESTAND
+        .scope((d.clone(), data.clone()), async {
+            let mut anfragen = 0;
+            for versuch in 0..2 {
+                if versuch == 1 {
+                    d.seite_zuordnen(&privat, "page_test").await.unwrap();
+                }
+                if let Ok(_schutz) = nachweis.clone().pruefen().await {
+                    anfragen += 1;
+                }
+            }
+            assert_eq!(anfragen, 1);
+            assert!(Nachweis::ohne().pruefen().await.is_err());
+        })
+        .await;
+    let neu = d.kontext_fuer_test(&p).await.unwrap();
+    assert_eq!(neu.texte[0].klasse, Klasse::Personal);
+    assert_ne!(k.uebersicht.stand, neu.uebersicht.stand);
+    assert_eq!(d.seitenklasse(&data, "page_test").await, Klasse::Personal);
+}
+
+#[tokio::test]
+async fn unlesbarer_bestand_und_buchindex_mit_fassung() {
+    let e = env().await;
+    let d = &e.projekte;
+    let data = e._dir.path();
+    let p = projekt(&e).await;
+    let buch = data.join("books").join("book_test");
+    std::fs::create_dir_all(&buch).unwrap();
+    let meta = buch.join("buch.json");
+    std::fs::write(&meta, "{").unwrap();
+    assert_eq!(d.seitenklasse(data, "book_test").await, Klasse::Restricted);
+    assert!(d.verz_index.lock().await.is_none());
+    seite(&e, "page_test", "Beleg");
+    d.seite_zuordnen(&p, "page_test").await.unwrap();
+    let _schutz = super::versandschutz::bibliothek_schreiben().await;
+    std::fs::write(
+        &meta,
+        r#"{"id":"book_test","title":"B","created_ms":0,"page_ids":["page_test"],"characters":[]}"#,
+    )
+    .unwrap();
+    drop(_schutz);
+    assert_eq!(d.seitenklasse(data, "book_test").await, Klasse::Internal);
+    let leser = super::versandschutz::lesen().await;
+    assert_eq!(
+        d.seitenklasse_gesperrt(data, "book_test").await,
+        Klasse::Internal
+    );
+    let alt = d.verz_index.lock().await.clone().unwrap();
+    assert_eq!(
+        d.seitenklasse_gesperrt(data, "book_test").await,
+        Klasse::Internal
+    );
+    assert!(Arc::ptr_eq(
+        &alt,
+        d.verz_index.lock().await.as_ref().unwrap()
+    ));
+    drop(leser);
+    let _schutz = super::versandschutz::bibliothek_schreiben().await;
+    std::fs::write(&meta, "{").unwrap();
+    drop(_schutz);
+    assert_eq!(d.seitenklasse(data, "book_test").await, Klasse::Restricted);
+}
+
+#[tokio::test]
+async fn sql_buchscan_und_uebergabe_beide_reihenfolgen() {
+    use super::versandschutz::{Nachweis, TESTBESTAND, TESTPAUSE};
+    use tokio::sync::Barrier;
+    for punkt in [1, 2] {
+        let e = env().await;
+        let d = &e.projekte;
+        let p = d.anlegen("P", Klasse::Personal, false).await.unwrap().id;
+        let data = e._dir.path().to_owned();
+        seite(&e, "page_test", "Beleg");
+        let (seite, _) = super::zustand::Seitenbindung::test(Klasse::Internal);
+        let nachweis = Nachweis::seite(&seite);
+        let buch = data.join("books").join("book_test");
+        std::fs::create_dir_all(&buch).unwrap();
+        std::fs::write(
+            buch.join("buch.json"),
+            r#"{"id":"book_test","title":"B","created_ms":0,"page_ids":["page_test"],"characters":[]}"#,
+        ).unwrap();
+        let (buch, _) = super::zustand::Seitenbindung::test_mit_id("book_test", Klasse::Internal);
+        let nachweis = if punkt == 1 {
+            Nachweis::seite(&buch)
+        } else {
+            nachweis
+        };
+        use crate::managers::tts::providers::{
+            openai_speech::TESTSERVER_IM_NETZ,
+            test_http::{speech_reply, FakeServer},
+            CancelToken, OpenAiSpeechConfig, OpenAiSpeechProvider, SynthesisOptions, TtsProvider,
+        };
+        let server = FakeServer::start(|req| speech_reply(req, std::time::Duration::ZERO)).await;
+        let provider = OpenAiSpeechProvider::new(OpenAiSpeechConfig {
+            base_url: format!("{}/v1", server.root),
+            model: "test-modell".into(),
+            ..Default::default()
+        });
+        let opts = SynthesisOptions::default();
+        let cancel = CancelToken::detached();
+        let senden = || {
+            TESTBESTAND.scope(
+                (d.clone(), data.clone()),
+                nachweis.clone().mit(
+                    TESTSERVER_IM_NETZ.scope((), provider.synthesize("Beleg", &opts, &cancel)),
+                ),
+            )
+        };
+        let erreicht = Arc::new(Barrier::new(2));
+        let weiter = Arc::new(Barrier::new(2));
+        let versand = TESTPAUSE.scope((punkt, erreicht.clone(), weiter.clone()), senden());
+        let zuordnung = async {
+            erreicht.wait().await;
+            let mut schreiben = Box::pin(d.seite_zuordnen(&p, "page_test"));
+            assert!(futures_util::poll!(&mut schreiben).is_pending());
+            weiter.wait().await;
+            schreiben.await.unwrap();
+        };
+        let (antwort, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(versand, zuordnung)
+        })
+        .await
+        .unwrap();
+        antwort.unwrap();
+        assert_eq!(server.count("/v1/audio/speech"), 1);
+        assert!(TESTBESTAND
+            .scope((d.clone(), data.clone()), nachweis.clone().pruefen())
+            .await
+            .is_err());
+
+        // Umgekehrte Reihenfolge: die Zuordnung ist abgeschlossen, bevor
+        // der Leser die Prüfung beginnen darf.
+        d.seite_entfernen(&p, "page_test").await.unwrap();
+        let start = Barrier::new(2);
+        let schreiben = async {
+            d.seite_zuordnen(&p, "page_test").await.unwrap();
+            start.wait().await;
+        };
+        let danach = async {
+            start.wait().await;
+            assert!(senden().await.is_err());
+        };
+        tokio::join!(schreiben, danach);
+        assert_eq!(server.count("/v1/audio/speech"), 1);
+    }
+}
+
+#[tokio::test]
+async fn netzstimme_bestand_und_zuordnung_zwischen_zwei_anfragen() {
+    use super::versandschutz::{Nachweis, TESTBESTAND};
+    use crate::managers::tts::providers::{
+        openai_speech::TESTSERVER_IM_NETZ,
+        test_http::{speech_reply, FakeServer, Reply},
+        CancelToken, OpenAiSpeechConfig, OpenAiSpeechProvider, SynthesisOptions, TtsProvider,
+    };
+    let e = env().await;
+    let d = &e.projekte;
+    let privat = d.anlegen("P", Klasse::Personal, false).await.unwrap().id;
+    seite(&e, "page_test", "Beleg");
+    // Wie ein echter Sprachserver: andere Pfade gibt es nicht.
+    let server = FakeServer::start(|req| {
+        if req.path == "/v1/audio/speech" {
+            speech_reply(req, std::time::Duration::ZERO)
+        } else {
+            Reply::text(404, "")
+        }
+    })
+    .await;
+    let provider = OpenAiSpeechProvider::new(OpenAiSpeechConfig {
+        base_url: format!("{}/v1", server.root),
+        model: "test-modell".into(),
+        ..Default::default()
+    });
+    let opts = SynthesisOptions::default();
+    let cancel = CancelToken::detached();
+    let senden = || TESTSERVER_IM_NETZ.scope((), provider.synthesize("Beleg", &opts, &cancel));
+    let (seite, _) = super::zustand::Seitenbindung::test(Klasse::Internal);
+    let nachweis = seite.nachweis();
+    TESTBESTAND
+        .scope((d.clone(), e._dir.path().to_owned()), async {
+            Nachweis::ohne().mit(senden()).await.unwrap();
+            nachweis.clone().mit(senden()).await.unwrap();
+            d.seite_zuordnen(&privat, "page_test").await.unwrap();
+            assert!(nachweis.mit(senden()).await.is_err());
+            assert!(Nachweis::ohne().mit(senden()).await.is_err());
+            assert_eq!(server.count("/v1/audio/speech"), 2);
+            // Derselbe Server auf dem eigenen Rechner ist keine Netzstimme.
+            let lokal = provider.synthesize("Beleg", &opts, &cancel);
+            Nachweis::ohne().mit(lokal).await.unwrap();
+            assert_eq!(server.count("/v1/audio/speech"), 3);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn netzstimme_uebergabe_blockiert_zuordnung_nur_bis_zum_header() {
+    use super::versandschutz::{TESTBESTAND, TESTPAUSE};
+    use crate::managers::tts::providers::{
+        openai_speech::TESTSERVER_IM_NETZ,
+        test_http::{FakeServer, Reply, StreamEnd},
+        AudioEncoding, CancelToken, OpenAiSpeechConfig, OpenAiSpeechProvider, SynthesisOptions,
+        TtsProvider,
+    };
+    use std::time::Duration;
+    use tokio::sync::Barrier;
+
+    let e = env().await;
+    let d = &e.projekte;
+    let privat = d.anlegen("P", Klasse::Personal, false).await.unwrap().id;
+    seite(&e, "page_test", "Beleg");
+    let server =
+        FakeServer::start(|_| Reply::stream(vec![vec![0; 8]], Duration::ZERO, StreamEnd::Stall))
+            .await;
+    let provider = OpenAiSpeechProvider::new(OpenAiSpeechConfig {
+        base_url: format!("{}/v1", server.root),
+        model: "test-modell".into(),
+        ..Default::default()
+    });
+    let cancel = CancelToken::detached();
+    let opts = SynthesisOptions {
+        format: AudioEncoding::Pcm16Le,
+        timeout: Duration::from_secs(10),
+        ..Default::default()
+    };
+    let erreicht = Arc::new(Barrier::new(2));
+    let weiter = Arc::new(Barrier::new(2));
+    let synthese = TESTBESTAND.scope(
+        (d.clone(), e._dir.path().to_owned()),
+        TESTPAUSE.scope(
+            (2, erreicht.clone(), weiter.clone()),
+            TESTSERVER_IM_NETZ.scope((), provider.synthesize("Beleg", &opts, &cancel)),
+        ),
+    );
+    let zuordnung = async {
+        erreicht.wait().await;
+        let mut schreiben = Box::pin(d.seite_zuordnen(&privat, "page_test"));
+        assert!(futures_util::poll!(&mut schreiben).is_pending());
+        weiter.wait().await;
+        schreiben.await.unwrap();
+        while server.count("/v1/audio/speech") == 0 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(server.count("/v1/audio/speech"), 1);
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            _ = synthese => panic!("Antwortkörper ist noch offen"),
+            _ = zuordnung => {}
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn schreiber_wartet_nicht_auf_antwortheader() {
+    use super::versandschutz::{Nachweis, TESTBESTAND};
+    use crate::managers::tts::providers::{
+        openai_speech::TESTSERVER_IM_NETZ,
+        test_http::{FakeServer, Reply},
+        CancelToken, OpenAiSpeechConfig, OpenAiSpeechProvider, SynthesisOptions, TtsProvider,
+    };
+    use std::time::Duration;
+    let (dir, _mdir, d, p) = versandumgebung().await;
+    let server = FakeServer::start(|_| Reply::Hang).await;
+    let provider = OpenAiSpeechProvider::new(OpenAiSpeechConfig {
+        base_url: format!("{}/v1", server.root),
+        model: "test-modell".into(),
+        ..Default::default()
+    });
+    let opts = SynthesisOptions::default();
+    let cancel = CancelToken::detached();
+    let versand = TESTBESTAND.scope(
+        (d.clone(), dir.path().to_owned()),
+        Nachweis::ohne()
+            .mit(TESTSERVER_IM_NETZ.scope((), provider.synthesize("Beleg", &opts, &cancel))),
+    );
+    let schreiben = async {
+        while server.count("/v1/audio/speech") == 0 {
+            tokio::task::yield_now().await;
+        }
+        d.seite_zuordnen(&p, "page_test").await.unwrap();
+    };
+    tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::select! {
+            _ = versand => panic!("Antwort steht noch aus"),
+            _ = schreiben => {}
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(server.count("/v1/audio/speech"), 1);
+}
+
+#[tokio::test]
+async fn sprachdienst_agentenbruecke_workflows_herkunftsmatrix() {
+    use super::versandschutz::{Nachweis, TESTBESTAND};
+    use crate::managers::tts::providers::{
+        openai_speech::TESTSERVER_IM_NETZ,
+        test_http::{speech_reply, FakeServer},
+        CancelToken, OpenAiSpeechConfig, OpenAiSpeechProvider, SynthesisOptions, TtsProvider,
+    };
+    let (dir, _mdir, d, p) = versandumgebung().await;
+    let (seite, _) = super::zustand::Seitenbindung::test(Klasse::Internal);
+    let alt = seite.nachweis();
+    let (falsch, _) = super::zustand::Seitenbindung::test_mit_id("page_frei", Klasse::Internal);
+    d.seite_zuordnen(&p, "page_test").await.unwrap();
+    let server = FakeServer::start(|req| speech_reply(req, std::time::Duration::ZERO)).await;
+    let provider = OpenAiSpeechProvider::new(OpenAiSpeechConfig {
+        base_url: format!("{}/v1", server.root),
+        model: "test-modell".into(),
+        ..Default::default()
+    });
+    let opts = SynthesisOptions::default();
+    let cancel = CancelToken::detached();
+    let senden = || provider.synthesize("Fremder Text", &opts, &cancel);
+    TESTBESTAND
+        .scope(
+            (d, dir.path().to_owned()),
+            TESTSERVER_IM_NETZ.scope((), async {
+                for (fall, nachweis) in [
+                    ("fehlend", Nachweis::ohne()),
+                    ("falsch", falsch.nachweis()),
+                    ("veraltet", alt),
+                ] {
+                    let dienst = crate::sprachdienst::app::sprachauftrag(senden());
+                    let agent = crate::agent_bridge::tools::app_host::audioauftrag(senden());
+                    let workflow = crate::managers::workflows::app_services::audioauftrag(senden());
+                    let (a, b, c) = nachweis
+                        .mit(async { tokio::join!(dienst, agent, workflow) })
+                        .await;
+                    assert!(a.is_err() && b.is_err() && c.is_err(), "{fall}");
+                    assert!(server.requests().is_empty(), "{fall}");
+                }
+            }),
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn bestand_wird_bis_zum_schreiben_wiederverwendet() {
+    use super::versandschutz::{testfassung, Nachweis, TESTBESTAND, TESTPAUSE};
+    use tokio::sync::Barrier;
+    let (dir, _mdir, d, p) = versandumgebung().await;
+    let lesen = || {
+        TESTBESTAND.scope(
+            (d.clone(), dir.path().to_owned()),
+            Nachweis::ohne().pruefen(),
+        )
+    };
+    // Schreibt ein anderer Test zwischen den beiden Lesungen, ist eine neue Lesung richtig: dann wiederholen.
+    let mut wiederverwendet = false;
+    for _ in 0..200 {
+        let vorher = testfassung();
+        drop(lesen().await.unwrap());
+        let (erreicht, weiter) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+        tokio::select! {
+            r = TESTPAUSE.scope((1, erreicht.clone(), weiter), lesen()) => {
+                drop(r.unwrap());
+                wiederverwendet = true;
+                break;
+            }
+            _ = erreicht.wait() => assert_ne!(
+                testfassung(),
+                vorher,
+                "neu gelesen, obwohl niemand geschrieben hat"
+            ),
+        }
+    }
+    assert!(wiederverwendet, "der Bestand wurde nie wiederverwendet");
+    d.seite_zuordnen(&p, "page_test").await.unwrap();
+    assert!(lesen().await.is_err());
+}
+
+#[tokio::test]
+async fn fremde_buchaenderung_sperrt_sofort() {
+    use super::tests_p4c as f;
+    use super::versandschutz::{Nachweis, TESTBESTAND};
+    let e = f::env().await;
+    let d = &e.dienst;
+    let p = f::projekt(&e, Klasse::Personal).await;
+    let data = e.ordner.parent().unwrap();
+    f::seite(&e, "page_frei", "Beleg");
+    f::buch(&e, "book_test", None, "Beleg");
+    let buch = data.join("books/book_test");
+    std::fs::create_dir_all(&buch).unwrap();
+    let meta = buch.join("buch.json");
+    std::fs::write(
+        &meta,
+        r#"{"id":"book_test","title":"B","created_ms":0,"page_ids":["page_test"],"characters":[]}"#,
+    )
+    .unwrap();
+    d.buch_zuordnen(&p, "book_test").await.unwrap();
+    let (seite, _) = super::zustand::Seitenbindung::test_mit_id("page_frei", Klasse::Internal);
+    let lesen = || {
+        TESTBESTAND.scope(
+            (d.clone(), data.to_owned()),
+            Nachweis::seite(&seite).pruefen(),
+        )
+    };
+    // Das Buch gibt die Schutzklasse an die neu aufgenommene Seite weiter.
+    drop(lesen().await.unwrap());
+    assert!(d.verz_index.lock().await.is_some());
+    std::fs::write(
+        &meta,
+        r#"{"id":"book_test","title":"B","created_ms":0,"page_ids":["page_test","page_frei"],"characters":[]}"#,
+    )
+    .unwrap();
+    assert!(lesen().await.is_err());
+}
+
+#[test]
+fn herkunftsmatrix_einstiege_nur_ueber_freitext() {
+    // Die drei echten Einstiege benötigen Tauri-Zustand und einen TtsManager.
+    // Je Datei genau ein Aufruf, direkt in der geprüften Hülle.
+    for (code, einstieg, huelle, aufruf) in [
+        (
+            include_str!("../sprachdienst/app.rs"),
+            "fn sprechen(",
+            "sprachauftrag",
+            "tts.synthesize_wavs(&text,stimme.as_deref(),&abbruch).await",
+        ),
+        (
+            include_str!("../agent_bridge/tools/app_host.rs"),
+            "fn render_audio(",
+            "audioauftrag",
+            "tts.speak_to_file(text,&target_text,None,)",
+        ),
+        (
+            include_str!("../managers/workflows/app_services.rs"),
+            "fn render_speech(",
+            "audioauftrag",
+            "tts.speak_to_file(text,&out_text,None)",
+        ),
+    ] {
+        let funktion = code
+            .split_once(einstieg)
+            .unwrap()
+            .1
+            .split_once("\n    }")
+            .unwrap()
+            .0;
+        let funktion: String = funktion.chars().filter(|c| !c.is_whitespace()).collect();
+        let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+        let erwartung = if huelle == "sprachauftrag" {
+            format!("{huelle}(asyncmove{{{aufruf}}})")
+        } else {
+            format!("{huelle}({aufruf})")
+        };
+        assert_eq!(funktion.matches(&erwartung).count(), 1, "{einstieg}");
+        assert_eq!(funktion.matches("tts.").count(), 2);
+        for weg in [
+            "speak_to_file(",
+            "synthesize_wavs(",
+            "synthesize(",
+            "speak(",
+        ] {
+            assert_eq!(code.matches(weg).count(), usize::from(aufruf.contains(weg)));
+        }
+        let definition = code.split_once(&format!("asyncfn{huelle}<")).unwrap().1;
+        assert!(definition
+            .split_once('}')
+            .unwrap()
+            .0
+            .contains("Nachweis::auftrag().mit_freitext().mit(lauf).await"));
+    }
+}
+
+#[tokio::test]
+async fn echte_tts_einstiege_senden_nur_freien_text() {
+    use super::versandschutz::Nachweis;
+    use crate::agent_bridge::tools::{app_host::AppHost, Host};
+    use crate::managers::tts::{
+        attrappe::{Stimme, TestStimme, Zugang},
+        providers::{
+            test_http::{speech_reply, FakeServer},
+            OpenAiSpeechConfig, OpenAiSpeechProvider,
+        },
+    };
+    use crate::managers::workflows::{app_actions::AppServices, app_services::AppServicesImpl};
+    use crate::sprachdienst::{app::AppSprache, engine::Sprache};
+    use std::sync::atomic::AtomicBool;
+
+    let e = env().await;
+    let p = e
+        .projekte
+        .anlegen("P", Klasse::Personal, false)
+        .await
+        .unwrap()
+        .id;
+    seite(&e, "page_test", "Geschützt");
+    let server = FakeServer::start(|req| speech_reply(req, std::time::Duration::ZERO)).await;
+    let stimme = Arc::new(TestStimme {
+        provider: OpenAiSpeechProvider::new(OpenAiSpeechConfig {
+            base_url: format!("{}/v1", server.root),
+            model: "test-modell".into(),
+            ..Default::default()
+        }),
+        dienst: e.projekte.clone(),
+        ordner: e._dir.path().to_owned(),
+    });
+    let aufrufen = |text: &'static str, nachweis: Option<Nachweis>| {
+        let stimme = stimme.clone();
+        let lauf = move || {
+            let sprache = AppSprache {
+                app: Zugang::Test(stimme.clone()),
+            };
+            let host = AppHost {
+                app: Zugang::Test(stimme.clone()),
+            };
+            let workflow = AppServicesImpl {
+                app: Zugang::Test(stimme.clone()),
+            };
+            let abbruch = Arc::new(AtomicBool::new(false));
+            [
+                sprache.sprechen(text, None, &abbruch).is_ok(),
+                host.render_audio("page_test", text, "agent").is_ok(),
+                workflow
+                    .render_speech(text, &stimme.ordner.join("workflow.wav"), &|| false)
+                    .is_ok(),
+            ]
+        };
+        tokio::task::spawn_blocking(move || match nachweis {
+            Some(nachweis) => nachweis.mit_synchron(lauf),
+            None => lauf(),
+        })
+    };
+    assert_eq!(aufrufen("Frei", None).await.unwrap(), [true; 3]);
+    assert_eq!(server.count("/v1/audio/speech"), 3);
+    e.projekte.seite_zuordnen(&p, "page_test").await.unwrap();
+    assert_eq!(aufrufen("Geschützt", None).await.unwrap(), [false; 3]);
+    assert_eq!(server.requests().len(), 3);
+    for req in server.requests() {
+        assert_eq!(req.json()["input"], "Frei");
+    }
+
+    // Ein gültiger freier Nachweis des Aufrufers gilt nicht für den fremden Text der drei Einstiege.
+    seite(&e, "page_frei", "Beleg");
+    let (frei, _) = super::zustand::Seitenbindung::test_mit_id("page_frei", Klasse::Internal);
+    let gegenprobe = stimme.clone();
+    let nachweis = frei.nachweis();
+    tokio::task::spawn_blocking(move || {
+        nachweis.mit_synchron(|| {
+            tauri::async_runtime::block_on(Stimme::Test(gegenprobe).synthesize_wavs(
+                "Frei",
+                None,
+                &Arc::new(AtomicBool::new(false)),
+            ))
+        })
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(server.requests().len(), 4);
+    assert_eq!(
+        aufrufen("Geschützt", Some(frei.nachweis())).await.unwrap(),
+        [false; 3]
+    );
+    assert_eq!(server.requests().len(), 4);
+}
+
+/// Wechselt der Inhalt zwischen zwei Lesevorgängen hin und zurück, darf die freie
+/// Zuordnung nie unter der Prüfsumme der geschützten stehen.
+#[tokio::test]
+async fn buchindex_wertet_genau_die_geprueften_bytes_aus() {
+    use super::versandschutz::buchindex_lesen;
+    use crate::library_layout::VOR_DEM_LESEN;
+
+    let (e, meta, schutz) = freie_seite_neben_personal_buch().await;
+    drop(schutz);
+    let data = e.ordner.parent().unwrap().to_owned();
+    let geschuetzt = std::fs::read_to_string(&meta).unwrap();
+    let frei = geschuetzt.replace("page_test", "page_frei");
+    let (ziel, mut lesung) = (meta.clone(), 0);
+    VOR_DEM_LESEN.with(|haken| {
+        *haken.borrow_mut() = Some(Box::new(move |pfad: &std::path::Path| {
+            if pfad == ziel {
+                lesung += 1;
+                std::fs::write(&ziel, if lesung == 2 { &frei } else { &geschuetzt }).unwrap();
+            }
+        }));
+    });
+    let mut index = None;
+    for _ in 0..3 {
+        index = buchindex_lesen(data.clone(), 1, index);
+        if let Some(index) = &index {
+            assert!(index.buecher["book_test"].contains("page_test"));
+        }
+    }
+    VOR_DEM_LESEN.with(|haken| haken.borrow_mut().take());
+    assert!(index.is_some());
+}
+
+/// Erst die Auskunft bei der Übergabe zeigt, dass ein Modell am lokalen Server
+/// extern rechnet. „Nur lokal“ gilt dann auch hier, das lokale Modell bleibt frei.
+#[tokio::test]
+async fn nur_lokal_sperrt_extern_rechnendes_modell_am_lokalen_server() {
+    use super::versandschutz::{testprofil, Nachweis, TESTBESTAND};
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+
+    let e = super::tests_p4c::env().await;
+    let data = e.ordner.parent().unwrap().to_owned();
+    let server = FakeServer::start(|req| {
+        if req.path != "/api/show" {
+            Reply::text(404, "")
+        } else if String::from_utf8_lossy(&req.body).contains("extern") {
+            Reply::json(200, serde_json::json!({"remote_host":"https://ollama.com"}))
+        } else {
+            Reply::json(200, serde_json::json!({"details":{}}))
+        }
+    })
+    .await;
+    let basis = format!("http://127.0.0.1:{}/v1", server.port);
+    let pfad = data.join("profil.json");
+    let profil = |wert: &str| {
+        let roh = serde_json::json!({"settings":{"compliance_profile":wert}});
+        std::fs::write(&pfad, roh.to_string()).unwrap();
+    };
+    profil("eu");
+    testprofil(&pfad);
+    TESTBESTAND
+        .scope((e.dienst.clone(), data.clone()), async {
+            for (wert, extern_frei) in [("eu", true), ("local_only", false)] {
+                profil(wert);
+                for modell in ["extern", "m:cloud"] {
+                    let ergebnis = Nachweis::ohne().ollama(&basis, modell, true).await;
+                    assert_eq!(ergebnis.is_ok(), extern_frei, "{wert} {modell}");
+                }
+                let lokal = Nachweis::ohne().ollama(&basis, "m", true).await.unwrap();
+                assert!(lokal.netzschutz.is_none(), "{wert}");
+            }
+        })
+        .await;
+}
+
+/// Eine beschädigte Seitenkennung darf nicht dazu führen, dass die Seite als frei gilt.
+#[tokio::test]
+async fn buchindex_sperrt_bei_beschaedigter_seitenkennung() {
+    use super::versandschutz::buchindex_lesen;
+
+    let (e, meta, schutz) = freie_seite_neben_personal_buch().await;
+    drop(schutz);
+    let data = e.ordner.parent().unwrap().to_owned();
+    let index_pfad = crate::library_layout::index_pfad(&data);
+    std::fs::create_dir_all(index_pfad.parent().unwrap()).unwrap();
+    let index = |id: &str| {
+        let seite = serde_json::json!({"id":id,"title":"S","created_ms":0,"updated_ms":0,"buch":"book_test"});
+        std::fs::write(
+            &index_pfad,
+            serde_json::json!({"pages":[seite]}).to_string(),
+        )
+        .unwrap();
+    };
+    let buch = std::fs::read_to_string(&meta).unwrap();
+    std::fs::write(&meta, buch.replace("\"page_test\"", "")).unwrap();
+
+    index("page_test");
+    let gut = buchindex_lesen(data.clone(), 1, None).unwrap();
+    assert!(gut.buecher["book_test"].contains("page_test"));
+    index("page_test ");
+    assert!(buchindex_lesen(data.clone(), 1, Some(gut.clone())).is_none());
+    assert!(buchindex_lesen(data.clone(), 1, None).is_none());
+
+    index("page_test");
+    std::fs::write(&meta, buch.replace("\"page_test\"", "\"page_test \"")).unwrap();
+    assert!(buchindex_lesen(data, 1, Some(gut)).is_none());
+}
+
+pub(crate) async fn freie_seite_neben_personal_buch() -> (
+    super::tests_p4c::Env,
+    PathBuf,
+    super::versandschutz::Versandschutz,
+) {
+    use super::tests_p4c as f;
+    use super::versandschutz::TESTBESTAND;
+
+    let e = f::env().await;
+    let p = f::projekt(&e, Klasse::Personal).await;
+    let data = e.ordner.parent().unwrap().to_owned();
+    f::seite(&e, "page_frei", "Beleg");
+    f::buch(&e, "book_test", None, "Beleg");
+    let buch = data.join("books/book_test");
+    std::fs::create_dir_all(&buch).unwrap();
+    let meta = buch.join("buch.json");
+    std::fs::write(
+        &meta,
+        r#"{"id":"book_test","title":"B","created_ms":0,"page_ids":["page_test"],"characters":[]}"#,
+    )
+    .unwrap();
+    e.dienst.buch_zuordnen(&p, "book_test").await.unwrap();
+    let (seite, _) = super::zustand::Seitenbindung::test_mit_id("page_frei", Klasse::Internal);
+    let schutz = TESTBESTAND
+        .scope((e.dienst.clone(), data), seite.nachweis().pruefen())
+        .await
+        .unwrap();
+    assert!(e.dienst.verz_index.lock().await.is_some());
+    (e, meta, schutz)
+}
+
+pub(crate) fn seite_extern_ersetzen(meta: &std::path::Path) {
+    let alt = std::fs::metadata(meta).unwrap();
+    let zeit = alt.modified().unwrap();
+    let text = std::fs::read_to_string(meta).unwrap();
+    let neu = text.replace("page_test", "page_frei");
+    assert_ne!(text, neu);
+    assert_eq!(text.len(), neu.len());
+    std::fs::write(meta, neu).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(meta)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(zeit))
+        .unwrap();
+    let aktuell = std::fs::metadata(meta).unwrap();
+    assert_eq!(aktuell.len(), alt.len());
+    assert_eq!(aktuell.modified().unwrap(), zeit);
+}
+
+#[tokio::test]
+async fn buchindex_erkennt_ersatz_bei_gleicher_groesse_und_zeit() {
+    use super::versandschutz::testfassung;
+    let (e, meta, schutz) = freie_seite_neben_personal_buch().await;
+    let data = e.ordner.parent().unwrap();
+    // Der gehaltene Leser verhindert auch Schreibzugriffe anderer Tests.
+    let vorher = testfassung();
+    seite_extern_ersetzen(&meta);
+    assert_eq!(
+        e.dienst.seitenklasse_gesperrt(data, "page_frei").await,
+        Klasse::Personal
+    );
+    assert_eq!(testfassung(), vorher);
+    drop(schutz);
 }

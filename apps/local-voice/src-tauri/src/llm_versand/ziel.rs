@@ -14,8 +14,10 @@
 //! - **Cloud ist alles andere:** LAN-Adressen (`192.168.x.x`, `10.x.x.x`), sonstige
 //!   Hostnamen (auch `foo.local`), CLI-Programme, unbekannte Anbieter, leere und kaputte URLs
 //!   sowie jedes andere Schema als `http`/`https` (so wird `cli://localhost` nicht lokal).
-//! - Ein Cloud-Gateway auf Loopback (z. B. ein lokaler Proxy zu einem Cloud-Anbieter) zählt
-//!   als lokal. Diese Grenze ist akzeptiert und dokumentiert (lva#604).
+//! - Erkennbare Cloud-Modelle sind auch auf Loopback Netz. Auf Loopback prüft
+//!   die Übergabe zusätzlich /api/show. Ein selbst betriebenes Gateway, das
+//!   seine Weiterleitung weder im Namen noch in der Auskunft offenlegt, ist
+//!   technisch nicht von lokaler Verarbeitung zu unterscheiden.
 //! - `managers::llm::is_local` (erkennt an Anbieter-ID oder Platzhalter) wird hierfür
 //!   bewusst **nicht** benutzt: es sieht nicht auf die tatsächliche Adresse.
 //!
@@ -79,10 +81,10 @@ fn ist_http_loopback(url: &str) -> bool {
 }
 
 impl Ziel {
-    /// HTTP-Ziel mit seiner (aufgelösten) Basis-URL. Die Art folgt allein aus der URL.
+    /// HTTP-Ziel mit seiner aufgelösten Basis-URL und dem konkreten Modell.
     pub fn http(anbieter_id: &str, basis_url: &str, modell: &str) -> Self {
         let basis_url = basis_url.trim();
-        let art = if ist_http_loopback(basis_url) {
+        let art = if ist_http_loopback(basis_url) && !crate::llm_client::cloud_modell(modell) {
             ZielArt::Lokal
         } else {
             ZielArt::Cloud
@@ -140,6 +142,14 @@ impl Ziel {
     /// Lokal oder Cloud.
     pub fn art(&self) -> ZielArt {
         self.art
+    }
+
+    /// Hinweise für den Fehlerfall, keine Voraussetzung für die Modellauskunft.
+    pub(super) fn erwartet_ollama(&self) -> bool {
+        self.anbieter_id == "ollama"
+            || self
+                .basis_url()
+                .is_some_and(|url| url.contains(":11434") || url.contains("/api/chat"))
     }
 
     /// Ist das Ziel lokal (Loopback oder eingebautes Modell)?

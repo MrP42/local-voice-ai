@@ -805,18 +805,19 @@ pub struct ModelChoice {
 pub struct Decision {
     /// Der ANGEFRAGTE Modus; er ist Teil des Schluessels im Zwischenspeicher.
     pub mode: PrepMode,
-    /// Ein nicht-lokales, erlaubtes Modell stuende bereit, wurde aber nicht
+    /// Ein erlaubtes Modell stuende bereit, wurde aber nicht
     /// gefragt (oder ein Klick fand es besetzt): „Mit KI zusammenfassen“.
     pub summarizable: bool,
 }
 
 /// Modell oder Regeln? Regeln, sobald eine Bedingung fehlt. Ein lokales Modell
-/// wird beim Anzeigen und vorab gefragt; ein nicht-lokales NIE ohne Handlung des
-/// Nutzers: nur auf [`Trigger::Click`].
+/// wird nur auf Klick oder ausdruecklich eingeschaltet vorab gefragt; ein
+/// nicht-lokales nur auf [`Trigger::Click`]. Beim Anzeigen gelten immer Regeln.
 pub fn decide(trigger: Trigger, model: ModelChoice) -> Decision {
     let usable = model.configured && model.allowed && !model.busy;
     let by_trigger = match trigger {
-        Trigger::View | Trigger::Prefetch => model.local,
+        Trigger::View => false,
+        Trigger::Prefetch => model.local,
         Trigger::Click => true,
     };
     Decision {
@@ -825,7 +826,7 @@ pub fn decide(trigger: Trigger, model: ModelChoice) -> Decision {
         } else {
             PrepMode::Rules
         },
-        summarizable: usable && !model.local,
+        summarizable: usable,
     }
 }
 
@@ -1771,12 +1772,13 @@ mod tests {
     }
 
     #[test]
-    fn a_local_model_is_used_when_viewing_and_a_cloud_model_only_after_a_click() {
+    fn viewing_never_uses_a_model_and_cloud_requires_a_click() {
         use PrepMode::{Model, Rules};
         use Trigger::{Click, Prefetch, View};
         let mode = |t, c| decide(t, c).mode;
-        // lokal, erlaubt: beim Anzeigen, auf Klick und vorab
-        for t in [View, Click, Prefetch] {
+        // lokal, erlaubt: nur auf Klick oder ausdruecklich eingeschaltet vorab
+        assert_eq!(mode(View, choice(true, true, true, false)), Rules);
+        for t in [Click, Prefetch] {
             assert_eq!(mode(t, choice(true, true, true, false)), Model, "{t:?}");
         }
         // Cloud, vom Regelwerk erlaubt: NUR auf Klick, nie beim Anzeigen, nie vorab
@@ -1794,14 +1796,11 @@ mod tests {
     }
 
     #[test]
-    fn the_summarize_button_is_offered_for_an_allowed_cloud_model_only() {
+    fn the_summarize_button_is_offered_for_any_allowed_model() {
         use Trigger::{Click, View};
         assert!(decide(View, choice(true, false, true, false)).summarizable);
         assert!(decide(Click, choice(true, false, true, false)).summarizable);
-        assert!(
-            !decide(View, choice(true, true, true, false)).summarizable,
-            "lokal: automatisch"
-        );
+        assert!(decide(View, choice(true, true, true, false)).summarizable);
         assert!(
             !decide(View, choice(true, false, false, false)).summarizable,
             "gesperrt"

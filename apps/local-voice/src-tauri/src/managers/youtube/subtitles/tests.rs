@@ -488,6 +488,77 @@ mod process {
     }
 
     #[test]
+    fn yt_dlp_zaehlt_version_spuren_untertitel_und_audio() {
+        use crate::managers::youtube::tool::{run_version, ToolError};
+        use crate::projekte::versandschutz::testprofil;
+        let t = tools();
+        let profil = t.dir.path().join("profil.json");
+        testprofil(&profil);
+        let cancel = AtomicBool::new(false);
+        for roh in [r#"{"settings":{"compliance_profile":"local_only"}}"#, "{"] {
+            std::fs::write(&profil, roh).unwrap();
+            assert_eq!(
+                run_version(&t.exe, LIST_TIMEOUT).unwrap_err(),
+                ToolError::LocalOnly
+            );
+            assert_eq!(
+                list_tracks(&t.run(), ID, None).unwrap_err(),
+                YoutubeError::LocalOnly
+            );
+            assert_eq!(
+                fetch_track(&t.run(), ID, &de_track(), None).unwrap_err(),
+                YoutubeError::LocalOnly
+            );
+            assert!(matches!(
+                fetch::download_audio(&t.run(), ID, &cancel),
+                Err(YoutubeError::LocalOnly)
+            ));
+            assert!(calls(t.dir.path()).is_empty());
+        }
+        std::fs::write(&profil, r#"{"settings":{"compliance_profile":"eu"}}"#).unwrap();
+        assert_eq!(
+            run_version(&t.exe, LIST_TIMEOUT).unwrap_err(),
+            ToolError::Failed(9)
+        );
+        list_tracks(&t.run(), ID, None).unwrap();
+        fetch_track(&t.run(), ID, &de_track(), None).unwrap();
+        drop(fetch::download_audio(&t.run(), ID, &cancel).unwrap());
+        assert_eq!(calls(t.dir.path()).len(), 4);
+    }
+
+    #[test]
+    fn profilwechsel_beendet_yt_dlp_samt_kind() {
+        use crate::projekte::versandschutz::testprofil;
+        let t = tools();
+        let profil = t.dir.path().join("profil.json");
+        testprofil(&profil);
+        std::fs::write(&profil, r#"{"settings":{"compliance_profile":"eu"}}"#).unwrap();
+        std::fs::write(
+            &t.exe,
+            "@echo off\r\necho start >> \"%~dp0calls.log\"\r\nping -n 200 127.0.0.1 >nul\r\n",
+        )
+        .unwrap();
+        let dir = t.dir.path().to_owned();
+        let wechsel = std::thread::spawn(move || {
+            let deadline = Instant::now() + LIST_TIMEOUT;
+            while calls(&dir).is_empty() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            std::fs::write(
+                profil,
+                r#"{"settings":{"compliance_profile":"local_only"}}"#,
+            )
+            .unwrap();
+        });
+        let result = list_tracks(&t.run(), ID, None);
+        wechsel.join().unwrap();
+        assert_eq!(result.unwrap_err(), YoutubeError::LocalOnly);
+        assert_eq!(calls(t.dir.path()).len(), 1);
+        assert_eq!(t.leftovers(), 0);
+    }
+
+    #[test]
     fn the_track_list_is_read_from_the_tool_output() {
         let t = tools();
         let tracks = list_tracks(&t.run(), ID, None).unwrap();

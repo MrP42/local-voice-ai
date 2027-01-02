@@ -312,6 +312,8 @@ pub async fn book_ai_summarize(
     let _guard = RunGuard;
     CANCEL.store(false, Ordering::SeqCst);
 
+    let seite = crate::projekte::zustand::Seitenbindung::neu(&app, &page_id).await;
+    let nachweis = crate::projekte::versandschutz::Nachweis::seite(&seite);
     let dir = page_path(&app, &page_id)?;
     let job = Job::prepare(&app, &dir, &source, &template_id, target_lang.as_deref())?;
     let settings = &job.settings;
@@ -343,7 +345,12 @@ pub async fn book_ai_summarize(
     };
     let ask = |prompt| {
         let settings = settings.clone();
-        async move { crate::summarizer::ask_llm(&settings, prompt).await }
+        let nachweis = nachweis.clone();
+        async move {
+            nachweis
+                .mit(crate::summarizer::ask_llm(&settings, prompt))
+                .await
+        }
     };
     // Das Kurzbuch (lva#205) hat einen eigenen Ablauf mit Gliederung und
     // Schritten je Kernaussage. Der Lauf steht in einem Erfassungsbereich:
@@ -484,6 +491,8 @@ pub async fn book_ai_terms_extract(app: AppHandle, page_id: String) -> Result<Te
     let _guard = RunGuard;
     CANCEL.store(false, Ordering::SeqCst);
 
+    let seite = crate::projekte::zustand::Seitenbindung::neu(&app, &page_id).await;
+    let nachweis = crate::projekte::versandschutz::Nachweis::seite(&seite);
     let dir = page_path(&app, &page_id)?;
     let text = page_text(&dir)?;
     let sections = source::sections(&text);
@@ -527,11 +536,13 @@ pub async fn book_ai_terms_extract(app: AppHandle, page_id: String) -> Result<Te
         for chunk in
             crate::summarizer::chunk_text(&section.text, limit.saturating_sub(2_000).max(4_000))
         {
-            let answer = crate::summarizer::ask_llm(
-                &settings,
-                terms::extract_prompt(&label, &chunk, &language, &known),
-            )
-            .await?;
+            let answer = nachweis
+                .clone()
+                .mit(crate::summarizer::ask_llm(
+                    &settings,
+                    terms::extract_prompt(&label, &chunk, &language, &known),
+                ))
+                .await?;
             if CANCEL.load(Ordering::SeqCst) {
                 return Err(engine::CANCELLED.into());
             }

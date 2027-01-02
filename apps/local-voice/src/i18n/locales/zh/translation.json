@@ -1,6 +1,20 @@
 {
   "voiceCall": {
+    "aufnahmen": {
+      "titel": "未能识别语音",
+      "text": "无法识别这段语音。录音仍在内存中。",
+      "erneut": "重新识别",
+      "zurueck": "返回",
+      "verwerfen": "丢弃"
+    },
+    "speichern": {
+      "titel": "消息未保存",
+      "text": "对话未能完整保存。消息仍在内存中。",
+      "erneut": "重试",
+      "trotzdem": "不保存并挂断"
+    },
     "fehler": {
+      "beenden_offen": "对话未能完整保存。Local Voice 将保持打开。",
       "titel": "No answer",
       "cli_missing": "CLI is missing.",
       "cli_login": "CLI is not signed in.",

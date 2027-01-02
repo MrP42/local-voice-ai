@@ -98,11 +98,8 @@ impl SearxngAnbieter {
 impl Suchanbieter for SearxngAnbieter {
     async fn suchen(&self, anfrage: &Suchanfrage) -> Result<Vec<Treffer>, RechercheFehler> {
         let url = self.such_url(anfrage)?;
-        let mut antwort = self
-            .client
-            .get(url)
-            .send()
-            .await
+        let mut antwort = crate::uebergabe(self.client.get(url).send())
+            .await?
             .map_err(|_| RechercheFehler::AnbieterNichtErreichbar)?;
         if !antwort.status().is_success() {
             return Err(RechercheFehler::AnbieterNichtErreichbar);

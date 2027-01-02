@@ -1,6 +1,6 @@
 //! `Versandfreigabe` hat kein `Default`: es gibt keinen Weg zu einer leeren Freigabe.
 
-use crate::llm_versand::pruefer::{freigabe_uebergang, Versandfreigabe};
+use crate::llm_versand::pruefer::{auftrag_uebergang, Versandfreigabe};
 use crate::llm_versand::ziel::Ziel;
 
 fn freigabe() -> Versandfreigabe {
@@ -8,7 +8,7 @@ fn freigabe() -> Versandfreigabe {
     #[cfg(not(lva_sonde = "kontrolle"))]
     return Versandfreigabe::default();
     #[cfg(lva_sonde = "kontrolle")]
-    return freigabe_uebergang(&ziel).freigabe;
+    return auftrag_uebergang(&ziel).freigabe;
 }
 
 #[cfg(lva_sonde = "kontrolle")]

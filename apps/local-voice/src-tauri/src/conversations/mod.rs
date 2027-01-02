@@ -70,6 +70,7 @@ pub async fn conversation_create(
     let Some(projekt) = project_id else {
         return run(&app, move |s| s.create(title)).await;
     };
+    let _schutz = crate::projekte::versandschutz::schreiben().await;
     let (klasse, besonders) =
         crate::projekte::zustand::projekt_fuer_gespraech(&app, &projekt).await?;
     run(&app, move |s| {

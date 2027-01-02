@@ -1,6 +1,20 @@
 {
   "voiceCall": {
+    "aufnahmen": {
+      "titel": "Tale ikke genkendt",
+      "text": "Dette talte indlæg kunne ikke genkendes. Optagelsen er stadig i hukommelsen.",
+      "erneut": "Genkend igen",
+      "zurueck": "Tilbage",
+      "verwerfen": "Kassér"
+    },
+    "speichern": {
+      "titel": "Indlæg ikke gemt",
+      "text": "Samtalen kunne ikke gemmes helt. Indlægget er stadig i hukommelsen.",
+      "erneut": "Prøv igen",
+      "trotzdem": "Læg på uden at gemme"
+    },
     "fehler": {
+      "beenden_offen": "Samtalen kunne ikke gemmes helt. Local Voice forbliver åben.",
       "titel": "No answer",
       "cli_missing": "CLI is missing.",
       "cli_login": "CLI is not signed in.",

@@ -20,7 +20,7 @@ use tokio::net::TcpListener;
 use crate::settings::PostProcessProvider;
 
 /// Ein Anbieter mit dieser Kennung und Basis-Adresse.
-pub(super) fn anbieter(id: &str, basis_url: &str) -> PostProcessProvider {
+pub(crate) fn anbieter(id: &str, basis_url: &str) -> PostProcessProvider {
     PostProcessProvider {
         id: id.into(),
         label: "Test".into(),
@@ -138,8 +138,32 @@ impl Mock {
     }
 }
 
-/// Startet den Testserver; `handler` bekommt jede Anfrage und liefert die Antwort.
+pub(crate) const KEINE_AUSKUNFT: &[u8] =
+    b"HTTP/1.1 404 Mock\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+/// Die Modellauskunft vor jedem lokalen Versand. Der Testserver ist kein Ollama und kennt die Wege
+/// nicht; sie zählen nicht als Treffer. Trägt der Körper mehr als den Modellnamen, zählt er doch: So
+/// fiele Inhalt auf diesem Weg in jedem Test auf.
+pub(crate) fn ist_modellauskunft(zeile: &str, body: &str, modell: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Auskunft {
+        model: String,
+    }
+
+    match zeile {
+        "GET /api/version HTTP/1.1" | "GET / HTTP/1.1" => body.is_empty(),
+        "POST /api/show HTTP/1.1" => {
+            serde_json::from_str::<Auskunft>(body).is_ok_and(|a| a.model == modell)
+        }
+        _ => false,
+    }
+}
+
+/// Startet den Testserver; `handler` bekommt jede Anfrage und liefert die Antwort. Ausgenommen ist
+/// die inhaltsfreie Modellauskunft ([`ist_modellauskunft`]).
 pub(super) async fn mock(
+    modell: &'static str,
     handler: impl Fn(&MockAnfrage) -> RohAntwort + Send + Sync + 'static,
 ) -> Mock {
     let handler = Arc::new(handler);
@@ -187,6 +211,11 @@ pub(super) async fn mock(
                         break (zeile, body);
                     }
                 };
+                if ist_modellauskunft(&zeile, &body, modell) {
+                    let _ = sock.write_all(KEINE_AUSKUNFT).await;
+                    let _ = sock.shutdown().await;
+                    return;
+                }
                 let nr = zaehler.fetch_add(1, Ordering::SeqCst);
                 let anfrage = MockAnfrage { nr, zeile, body };
                 protokoll
@@ -264,7 +293,7 @@ pub(super) fn sammler() -> (Arc<Mutex<Vec<String>>>, impl Fn(&str) + Send + Sync
 const KIND_VAR: &str = "LVA_VERSAND_TEST_KIND";
 
 /// Bin ich der Kindprozess eines [`kind_ausfuehren`]?
-pub(super) fn ist_kind() -> bool {
+pub(crate) fn ist_kind() -> bool {
     std::env::var_os(KIND_VAR).is_some()
 }
 
@@ -272,7 +301,7 @@ pub(super) fn ist_kind() -> bool {
 /// höchstens eine Minute. Das Kind bekommt eine Umgebung ohne Proxyvariablen und ohne `NO_PROXY`;
 /// es setzt, was es braucht, selbst. Schlägt fehl, wenn das Kind scheitert, hängt oder nicht
 /// genau einen Test ausgeführt hat (falscher Name: `0 tests`).
-pub(super) fn kind_ausfuehren(modulpfad: &str, name: &str) {
+pub(crate) fn kind_ausfuehren(modulpfad: &str, name: &str) {
     let innen = modulpfad.split_once("::").map_or("", |(_, rest)| rest);
     let testname = if innen.is_empty() {
         name.to_string()
@@ -325,4 +354,13 @@ pub(super) fn kind_ausfuehren(modulpfad: &str, name: &str) {
         text.contains("test result: ok. 1 passed"),
         "Kindprozess hat nicht genau einen Test ausgeführt.\n{text}"
     );
+}
+
+#[test]
+fn nur_exakter_modellname_ist_auskunft() {
+    let pruefen = |body: &str| ist_modellauskunft("POST /api/show HTTP/1.1", body, "Alias");
+    assert!(pruefen(r#"{"model":"Alias"}"#));
+    assert!(!pruefen(r#"{"model":"alias"}"#));
+    assert!(!pruefen(r#"{"model":"Alias","input":"Text"}"#));
+    assert!(!pruefen(r#"{"model":"Text","model":"Alias"}"#));
 }

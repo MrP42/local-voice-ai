@@ -102,10 +102,16 @@ const openRecordings = async (page: Page) => {
 };
 
 test.describe("Terminvorbereitung: Karte", () => {
+  const setupEnabled = (page: Page, init: Init = {}) =>
+    setup(page, {
+      ...init,
+      settings: { meeting_prep_enabled: true, ...init.settings },
+    });
+
   test("zeigt die Punkte mit Quelle, fragt den Termin ab und springt zur Besprechung", async ({
     page,
   }) => {
-    await setup(page, { event: true, prep: PREP });
+    await setupEnabled(page, { event: true, prep: PREP });
     await openRecordings(page);
 
     const card = page.getByTestId("prep-card");
@@ -148,7 +154,7 @@ test.describe("Terminvorbereitung: Karte", () => {
   test("mit Modell steht der Hinweis auf die Auswahl durch das Modell", async ({
     page,
   }) => {
-    await setup(page, { event: true, prep: { ...PREP, mode: "model" } });
+    await setupEnabled(page, { event: true, prep: { ...PREP, mode: "model" } });
     await openRecordings(page);
     await expect(page.getByTestId("prep-mode")).toHaveText(
       "Vom gewählten Modell aus deinen Notizen ausgewählt und gekürzt.",
@@ -158,7 +164,7 @@ test.describe("Terminvorbereitung: Karte", () => {
   test("klappt ein und wieder auf; Schreiben in ein Notizfeld klappt sie ein", async ({
     page,
   }) => {
-    await setup(page, { event: true, prep: PREP });
+    await setupEnabled(page, { event: true, prep: PREP });
     await openRecordings(page);
     const card = page.getByTestId("prep-card");
     await expect(card).toHaveAttribute("data-expanded", "true");
@@ -186,7 +192,7 @@ test.describe("Terminvorbereitung: Karte", () => {
   test("mit Cloud-Modell: beim Anzeigen nur Regeln und ein Knopf, erst der Klick fragt das Modell", async ({
     page,
   }) => {
-    await setup(page, {
+    await setupEnabled(page, {
       event: true,
       prep: { ...PREP, summarizable: true },
       prepClick: { ...PREP, mode: "model", summarizable: false },
@@ -222,7 +228,7 @@ test.describe("Terminvorbereitung: Karte", () => {
   test("Klick ohne brauchbare Zusammenfassung: die Punkte bleiben, ein Hinweis erscheint", async ({
     page,
   }) => {
-    await setup(page, {
+    await setupEnabled(page, {
       event: true,
       prep: { ...PREP, summarizable: true },
       prepClick: { ...PREP, summarizable: false },
@@ -239,7 +245,7 @@ test.describe("Terminvorbereitung: Karte", () => {
   test("Y6: Vorbereitung unter Als Nächstes; Modulleiste bleibt stehen, Zugänglichkeit", async ({
     page,
   }) => {
-    await setup(page, { event: true, prep: PREP, prepDelay: 800 });
+    await setupEnabled(page, { event: true, prep: PREP, prepDelay: 800 });
     await openRecordings(page);
     const lower = page.getByTestId("rec-sessions");
     const notes = page.getByTestId("module-recent");
@@ -290,7 +296,7 @@ test.describe("Terminvorbereitung: Karte", () => {
   test("ohne frühere Notiz (leere Liste oder keine Antwort) erscheint nichts", async ({
     page,
   }) => {
-    await setup(page, {
+    await setupEnabled(page, {
       event: true,
       prep: { points: [], mode: "rules", meetings: 0, summarizable: false },
     });
@@ -304,7 +310,7 @@ test.describe("Terminvorbereitung: Karte", () => {
   test("ohne Termin gibt es keine Anfrage und keine Karte", async ({
     page,
   }) => {
-    await setup(page, {
+    await setupEnabled(page, {
       prep: { ...PREP, meetings: 1 },
     });
     await openRecordings(page);
@@ -315,21 +321,23 @@ test.describe("Terminvorbereitung: Karte", () => {
     await expect(page.getByTestId("prep-card")).toHaveCount(0);
   });
 
-  test("ausgeschaltet in den Einstellungen: keine Anfrage, keine Karte", async ({
-    page,
-  }) => {
-    await setup(page, {
-      event: true,
-      prep: PREP,
-      settings: { meeting_prep_enabled: false },
+  for (const enabled of [undefined, false]) {
+    test(`G4 ${enabled === undefined ? "ohne Einstellung" : "ausgeschaltet"}: keine Anfrage, keine Karte`, async ({
+      page,
+    }) => {
+      await setup(page, {
+        event: true,
+        prep: PREP,
+        settings: enabled === undefined ? {} : { meeting_prep_enabled: enabled },
+      });
+      await openRecordings(page);
+      await expect(
+        page.getByRole("button", { name: "Aufnahme starten" }).first(),
+      ).toBeVisible();
+      expect(await calls(page, "meeting_prep_get")).toHaveLength(0);
+      await expect(page.getByTestId("prep-card")).toHaveCount(0);
     });
-    await openRecordings(page);
-    await expect(
-      page.getByRole("button", { name: "Aufnahme starten" }).first(),
-    ).toBeVisible();
-    expect(await calls(page, "meeting_prep_get")).toHaveLength(0);
-    await expect(page.getByTestId("prep-card")).toHaveCount(0);
-  });
+  }
 });
 
 test.describe("Terminvorbereitung: Einstellungen", () => {
@@ -339,7 +347,7 @@ test.describe("Terminvorbereitung: Einstellungen", () => {
       .locator("xpath=ancestor::div[.//input[@type='checkbox']][1]")
       .locator("input[type=checkbox]");
 
-  test("Funktion steht auf an, Vorab auf aus; beide Schalter gehen ans Backend", async ({
+  test("Funktion und Vorab stehen auf aus; beide Schalter gehen ans Backend", async ({
     page,
   }) => {
     await setup(page);
@@ -348,8 +356,16 @@ test.describe("Terminvorbereitung: Einstellungen", () => {
 
     const enabled = toggleOf(page, "Vorbereitung vor dem Termin");
     const prefetch = toggleOf(page, "Termine des Tages vorab vorbereiten");
-    await expect(enabled).toBeChecked();
+    await expect(enabled).not.toBeChecked();
     await expect(prefetch).not.toBeChecked();
+    await expect(prefetch).toBeDisabled();
+
+    await enabled.evaluate((el) => (el as HTMLInputElement).click());
+    await expect(enabled).toBeChecked();
+    await expect(prefetch).toBeEnabled();
+    expect(
+      (await calls(page, "change_meeting_prep_enabled_setting"))[0].args,
+    ).toEqual({ enabled: true });
 
     await prefetch.evaluate((el) => (el as HTMLInputElement).click());
     await expect
@@ -368,9 +384,9 @@ test.describe("Terminvorbereitung: Einstellungen", () => {
         async () =>
           (await calls(page, "change_meeting_prep_enabled_setting")).length,
       )
-      .toBe(1);
+      .toBe(2);
     expect(
-      (await calls(page, "change_meeting_prep_enabled_setting"))[0].args,
+      (await calls(page, "change_meeting_prep_enabled_setting"))[1].args,
     ).toEqual({ enabled: false });
     // Ohne Funktion gibt es nichts vorab zu erzeugen.
     await expect(prefetch).toBeDisabled();

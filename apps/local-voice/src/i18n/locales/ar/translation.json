@@ -1,6 +1,20 @@
 {
   "voiceCall": {
+    "aufnahmen": {
+      "titel": "لم يتم التعرّف على الكلام",
+      "text": "تعذّر التعرّف على هذه الرسالة الصوتية. لا يزال التسجيل في الذاكرة.",
+      "erneut": "إعادة التعرّف",
+      "zurueck": "رجوع",
+      "verwerfen": "تجاهل"
+    },
+    "speichern": {
+      "titel": "لم تُحفظ الرسالة",
+      "text": "تعذّر حفظ المحادثة بالكامل. لا تزال الرسالة في الذاكرة.",
+      "erneut": "إعادة المحاولة",
+      "trotzdem": "إنهاء المكالمة دون حفظ"
+    },
     "fehler": {
+      "beenden_offen": "تعذّر حفظ المحادثة بالكامل. سيبقى Local Voice مفتوحًا.",
       "titel": "No answer",
       "cli_missing": "CLI is missing.",
       "cli_login": "CLI is not signed in.",

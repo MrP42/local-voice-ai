@@ -66,7 +66,7 @@ use std::time::Instant;
 use super::anfrage::{Anfrage, Antwort, ChatInhalt, Inhalt};
 use super::fehler::{grund, VersandFehler};
 use super::pruefer::{
-    abschliessen, besprechung_zu_pruefen, freigabe_ausstellen, freigabe_uebergang, FreigabeQuelle,
+    abschliessen, auftrag_uebergang, besprechung_zu_pruefen, freigabe_ausstellen, FreigabeQuelle,
     Geprueft, Versandfreigabe,
 };
 use super::quellen::Quellen;
@@ -155,11 +155,14 @@ impl<'a> Lauf<'a> {
     {
         let geprueft = match self.pruefung {
             Pruefung::Voll(quelle) => freigabe_ausstellen(quelle, self.ziel, self.quellen)?,
-            Pruefung::Uebergang => freigabe_uebergang(self.ziel),
+            Pruefung::Uebergang => auftrag_uebergang(self.ziel),
         };
         self.regelwerk_und_budget()?;
 
-        if crate::llm_client::CLI_CANCEL.try_with(|c| c.load(std::sync::atomic::Ordering::SeqCst)).unwrap_or(false) {
+        if crate::llm_client::CLI_CANCEL
+            .try_with(|c| c.load(std::sync::atomic::Ordering::SeqCst))
+            .unwrap_or(false)
+        {
             return Ok(Err(Fehlschlag::Fehler(VersandFehler::Abgebrochen)));
         }
 
@@ -188,7 +191,9 @@ impl<'a> Lauf<'a> {
                         }
                     } => Err(Fehlschlag::Fehler(VersandFehler::Abgebrochen)),
                 }
-            } else { transport.await }
+            } else {
+                transport.await
+            }
         };
         self.ausgefuehrt = true;
         if let Ok((_, verbrauch)) = &versuch {
@@ -198,9 +203,13 @@ impl<'a> Lauf<'a> {
         // Auch ein gleichzeitig eintreffender CLI-Erfolg wird erst nach der
         // Verbrauchsuebernahme verworfen; kein Text und kein Rueckfall bei Abbruch.
         let versuch = if crate::llm_client::CLI_CANCEL
-            .try_with(|c| c.load(std::sync::atomic::Ordering::SeqCst)).unwrap_or(false) {
+            .try_with(|c| c.load(std::sync::atomic::Ordering::SeqCst))
+            .unwrap_or(false)
+        {
             Err(Fehlschlag::Fehler(VersandFehler::Abgebrochen))
-        } else { versuch };
+        } else {
+            versuch
+        };
         let versuch = match self.pruefung {
             // R3 in jedem Fall, auch nach einem Transportfehler; bei Abweichung ist das ganze
             // Ergebnis verworfen.
@@ -412,9 +421,7 @@ pub(super) async fn ausfuehren(
         Inhalt::ChatBegrenzt {
             chat: inhalt,
             max_bytes,
-        } => {
-            Box::pin(chat(&mut lauf, &ctx, &inhalt, Some(max_bytes))).await
-        }
+        } => Box::pin(chat(&mut lauf, &ctx, &inhalt, Some(max_bytes))).await,
         Inhalt::Strom {
             nachrichten,
             grenzen,
@@ -520,7 +527,7 @@ async fn cli_versuch(
     senke: Option<DenkSenke>,
 ) -> Versuch<ChatReply> {
     #[cfg(test)]
-    let freigabe = match testhaken::cli_versuch(freigabe, ziel, quellen, senke.clone()) {
+    let freigabe = match testhaken::cli_versuch(freigabe, ziel, quellen, senke.clone()).await {
         Ok(ergebnis) => return ergebnis,
         Err(freigabe) => freigabe,
     };

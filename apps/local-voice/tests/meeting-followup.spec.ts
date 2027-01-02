@@ -118,6 +118,10 @@ test.beforeEach(async ({ page }) => {
               return null;
             case "meetings_list":
               return w.__meetings;
+            case "meetings_get":
+              return (
+                w.__meetings.find((m: any) => m.id === args.meetingId) ?? null
+              );
             case "meetings_search":
               return {
                 items: w.__meetings.map((m: any) => ({
@@ -256,7 +260,9 @@ const openDetail = async (page: Page, remote = false) => {
  *  „Kopieren“ (`copy-menu-email`). */
 const openFollowup = async (page: Page) => {
   await page.getByTestId("meeting-copy-menu").click();
-  await page.getByTestId("copy-menu-email").click();
+  const email = page.getByTestId("copy-menu-email");
+  await expect(email).toBeEnabled();
+  await email.click();
 };
 
 const dialog = (page: Page) => page.getByTestId("followup-dialog");

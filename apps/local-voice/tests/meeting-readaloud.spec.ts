@@ -339,11 +339,7 @@ const withSecondMeeting = (page: Page) =>
 const openMinutes = async (page: Page) => {
   await openRecordings(page);
   // Die Zeile der Übersicht: der Titel steht seit lva#1211 auch in der Leiste.
-  await page
-    .getByTestId("meeting-row")
-    .filter({ hasText: "Kundentermin Meyer" })
-    .first()
-    .click();
+  await meetingRow(page, "Kundentermin Meyer").click();
   await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
 };
 
@@ -436,6 +432,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
       .toBe(1);
     expect((await calls(page, "tts_speak_text"))[0].args).toEqual({
       text: SPOKEN,
+      herkunft: "frei",
     });
     await page.getByTestId("minutes-readaloud-bar-stop").click();
     await saveAudio(page);
@@ -444,6 +441,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
       .toBe(1);
     expect((await calls(page, "tts_speak_to_file"))[0].args).toEqual({
       text: SPOKEN,
+      herkunft: "frei",
       outPath: "C:\\Audio\\protokoll.wav",
     });
   });
@@ -466,6 +464,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
       .toBe(1);
     expect((await calls(page, "tts_speak_text"))[0].args).toEqual({
       text: SPOKEN,
+      herkunft: "frei",
     });
 
     // Die Steuerung steht IN der Werkzeugzeile (keine zweite Zeile darunter):
@@ -625,6 +624,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
       .toBe(1);
     expect((await calls(page, "tts_speak_text_at"))[0].args).toEqual({
       text: SPOKEN,
+      herkunft: "frei",
       sentenceIndex: 2,
     });
     expect((await calls(page, "tts_speak_resume")).length).toBe(resumes);
@@ -780,10 +780,15 @@ test.describe("Vorlesen in den Aufnahmen", () => {
       expect(
         await bar.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
       ).toBe(true);
-      await expect(menuButton).toBeInViewport();
+      // Pfeil ganz im Bild und wirklich zu treffen (nichts liegt darüber).
+      await expect(menuButton).toBeInViewport({ ratio: 1 });
+      await menuButton.click({ trial: true });
+      // Der Name bleibt sichtbar, mit lesbarer Breite und innerhalb des Blocks.
+      await expect(name).toBeVisible();
       const v = (await voice.boundingBox())!;
-      const n = await name.boundingBox();
-      if (n) expect(n.x + n.width).toBeLessThanOrEqual(v.x + v.width + 0.5);
+      const n = (await name.boundingBox())!;
+      expect(n.width).toBeGreaterThanOrEqual(32);
+      expect(n.x + n.width).toBeLessThanOrEqual(v.x + v.width + 0.5);
     };
     await ohneUeberlauf();
     const breit = page.viewportSize()!;
@@ -1023,6 +1028,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
     expect(dialog.options.filters[0].extensions).toEqual(["wav"]);
     expect((await calls(page, "tts_speak_to_file"))[0].args).toEqual({
       text: SPOKEN,
+      herkunft: "frei",
       outPath: "C:\\Audio\\protokoll.wav",
     });
     // Lesen ist dafuer nicht noetig: keine Wiedergabe gestartet.

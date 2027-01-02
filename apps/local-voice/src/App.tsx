@@ -54,6 +54,8 @@ import { useSettingsStore } from "./stores/settingsStore";
 import { commands } from "@/bindings";
 import { initializeShortcutsWithNotice } from "@/lib/initializeShortcuts";
 import { installMainCallBridge } from "./components/voice-call/mainCall";
+import { installQuitGuard } from "@/lib/quitGuard";
+import { AufnahmenFrage } from "./components/voice-call/AufnahmenFrage";
 import { getLanguageDirection, initializeRTL } from "@/lib/utils/rtl";
 import { pasteNoticeKeys } from "@/lib/utils/pasteNotice";
 import {
@@ -266,6 +268,19 @@ function App() {
     };
   }, []);
 
+  // Geschützter Inhalt: Der Kern liest mit einer lokalen Stimme weiter statt über das Netz.
+  // Der Grund für den Stimmwechsel gilt für jeden Vorleseweg, deshalb hier und nur einmal.
+  useEffect(() => {
+    const unlisten = listen("tts-netzstimme-gesperrt", () => {
+      toast.info(t("projekte.vorlesen.lokalWeiter"), {
+        id: "tts-netzstimme-gesperrt",
+      });
+    });
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, [t]);
+
   // Listen for recording errors from the backend and show a toast
   useEffect(() => {
     const unlisten = listen<RecordingErrorEvent>("recording-error", (event) => {
@@ -326,6 +341,9 @@ function App() {
 
   // Hauptgespräch per Tastenkürzel: läuft im Hauptfenster, auch wenn es verborgen ist.
   useEffect(() => installMainCallBridge(), []);
+
+  // Beenden erst, wenn offene Entwürfe gesichert sind (lva#1360).
+  useEffect(() => installQuitGuard(), []);
 
   // "Vorbereiten" im Hinweisfenster (M5-P5e): das Hauptfenster kommt nach vorn
   // (Backend), hier wechselt es zu den Aufnahmen. Den Brief oeffnet dort die
@@ -736,6 +754,7 @@ function App() {
         <HelpDockSlotContext.Provider value={helpDock}>
           {toaster}
           {content}
+          <AufnahmenFrage />
         </HelpDockSlotContext.Provider>
       </TitleContextSlotContext.Provider>
     </PageHeaderSlotContext.Provider>

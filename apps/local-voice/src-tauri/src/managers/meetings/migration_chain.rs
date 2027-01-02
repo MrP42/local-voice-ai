@@ -514,3 +514,91 @@ fn a_database_of_the_merged_order_is_never_mistaken_for_a_u7_only_one() {
     assert!(has_table(&conn, "transcript_variants"));
     assert!(has_table(&conn, "import_queue"));
 }
+
+/// So viele Schritte hat die Kette in 0.31.33 (`hotfix/0.31`). Seit 0.31.24 ist dort keiner
+/// dazugekommen; auf `main` haengen dahinter das Aufnahmetor (lva#722, Index 25 und 26) und die
+/// Tonsperre (lva#1219, Index 27).
+const HOTFIX_0_31_33: usize = 25;
+
+/// Pruefsumme eines Schritts; Zeilenenden zaehlen nicht (`core.autocrlf` unter Windows).
+fn fingerabdruck(schritt: &M<'static>) -> String {
+    use sha2::{Digest, Sha256};
+    let text = format!("{schritt:?}").replace("\\r\\n", "\\n");
+    let summe = Sha256::digest(text.as_bytes());
+    summe[..6].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// lva#1396: `user_version` zaehlt nur die Position. Wer von 0.31.33 kommt, hat genau diese 25
+/// Schritte hinter sich; aendert sich einer davon oder rutscht ein neuer dazwischen, bekaeme
+/// diese Datenbank ihn nie. Neue Schritte gehoeren deshalb ans Ende, hinter Index 27.
+#[test]
+fn die_ersten_25_schritte_sind_die_aus_0_31_33() {
+    let ist: Vec<String> = MIGRATIONS[..HOTFIX_0_31_33]
+        .iter()
+        .map(fingerabdruck)
+        .collect();
+    let soll: Vec<&str> = SCHRITTE_0_31_33.split_whitespace().collect();
+    assert_eq!(ist, soll);
+}
+
+const SCHRITTE_0_31_33: &str = "
+    1b617c3549ba 77f781a5f82a c263b18173d1 c15af125e2b2 94ac8d29dffd
+    baec6360a11c 0e0e356bf9fb 1ff50a7c8ae7 86d372614d05 181c2b4c2e1d
+    b1479c1568a8 20077478dba3 4e0d07f9096d b148c68aa6b7 bc6c1ec41214
+    909f40f0bcde 7526a36252e6 4413da3fe58e 0faf2786ce8c 0a6742e305ec
+    546b292747f6 038b4b3a3e25 6d4f44357e60 2177dfae2a23 860392ac43d8
+";
+
+/// Der Weg eines Nutzers von 0.31.33 auf den Stand von `main`: alle Altdaten bleiben, vorhandener
+/// Ton gilt als behalten (keine Sperre, keine Loeschung), und die Datei von vorher ist gesichert.
+#[test]
+fn eine_datenbank_aus_0_31_33_behaelt_alles_und_bekommt_tor_und_tonsperre() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = legacy_db(&dir);
+    let vorher = {
+        let mut conn = Connection::open(&path).unwrap();
+        Migrations::new(MIGRATIONS[..HOTFIX_0_31_33].to_vec())
+            .to_latest(&mut conn)
+            .unwrap();
+        assert_eq!(user_version(&conn), HOTFIX_0_31_33 as i64);
+        assert!(!has_table(&conn, "meeting_recording_blocks"));
+        conn.execute(
+            "UPDATE meetings SET mic_audio_path = 'L1/mic.wav' WHERE id = 'L1'",
+            [],
+        )
+        .unwrap();
+        dump_all(&conn)
+    };
+
+    let store = MeetingStore::open_at(&path).unwrap();
+    let conn = store.get_connection().unwrap();
+    assert_eq!(user_version(&conn), MIGRATIONS.len() as i64);
+    assert_eq!(dump_all(&conn), vorher, "Altdaten unveraendert");
+    assert!(has_table(&conn, "meeting_recording_blocks"));
+    assert_eq!(
+        dump(&conn, "meetings", "id, audio_state, mic_audio_path")
+            .iter()
+            .filter(|z| !z.contains("Text(\"kept\")"))
+            .count(),
+        0,
+        "die Tonsperre greift nicht rueckwirkend"
+    );
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT COUNT(*) FROM meetings WHERE mic_audio_path = 'L1/mic.wav'"
+        ),
+        1
+    );
+    assert!(
+        dir.path()
+            .join(format!("meetings.db.bak-v{HOTFIX_0_31_33}"))
+            .is_file(),
+        "Sicherung vor der Migration"
+    );
+    drop(conn);
+    drop(store);
+    // Ein zweites Oeffnen aendert nichts mehr.
+    let store = MeetingStore::open_at(&path).unwrap();
+    assert_eq!(dump_all(&store.get_connection().unwrap()), vorher);
+}

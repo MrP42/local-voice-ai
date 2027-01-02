@@ -133,7 +133,7 @@ pub struct NoticeTemplate {
 
 /// Einstellungen des Hinweises (`AppSettings::meeting_notice`).
 ///
-/// Standard des persoenlichen Profils: an, nicht Pflicht. Die Pflicht gehoert
+/// Standard des persoenlichen Profils: aus, nicht Pflicht. Die Pflicht gehoert
 /// zum Regelwerk (Einstellungen > Regeln) und wirkt nur bei eingeschalteter
 /// Funktion.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Type)]
@@ -158,7 +158,7 @@ pub struct MeetingNoticeSettings {
 impl Default for MeetingNoticeSettings {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             required: false,
             export_line: true,
             default_app: NoticeApp::default(),
@@ -1186,14 +1186,19 @@ mod tests {
     }
 
     #[test]
-    fn defaults_are_on_and_not_required_and_old_settings_files_load() {
+    fn defaults_are_off_and_not_required_and_old_settings_files_load() {
         let d = MeetingNoticeSettings::default();
-        assert!(d.enabled && !d.required && d.export_line);
+        assert!(!d.enabled && !d.required && d.export_line);
         let parsed: MeetingNoticeSettings =
             serde_json::from_value(json!({ "required": true })).unwrap();
-        assert!(parsed.required && parsed.enabled && parsed.export_line);
+        assert!(parsed.required && !parsed.enabled && parsed.export_line);
         assert_eq!(parsed.default_app, NoticeApp::Neutral);
         assert_eq!(parsed.default_lang, NoticeLang::De);
+        for enabled in [false, true] {
+            let chosen: MeetingNoticeSettings =
+                serde_json::from_value(json!({ "enabled": enabled })).unwrap();
+            assert_eq!(chosen.enabled, enabled);
+        }
     }
 
     // ---- Nachweis-Speicherung ---------------------------------------------
@@ -1372,6 +1377,7 @@ mod tests {
     #[test]
     fn required_mode_blocks_until_there_is_evidence() {
         let s = MeetingNoticeSettings {
+            enabled: true,
             required: true,
             ..Default::default()
         };
@@ -1393,6 +1399,7 @@ mod tests {
 
     fn required() -> MeetingNoticeSettings {
         MeetingNoticeSettings {
+            enabled: true,
             required: true,
             ..Default::default()
         }

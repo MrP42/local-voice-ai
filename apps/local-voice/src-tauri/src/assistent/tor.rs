@@ -1109,6 +1109,11 @@ impl StromTor {
         if self.teile.is_empty() { Err(()) } else { Ok(rest) }
     }
 
+    /// Freigegebene Einzelstücke ohne Werkzeugmarker.
+    pub(crate) fn prosa_stuecke(&self) -> &[String] {
+        &self.prosa
+    }
+
     /// Nur die freigegebene Prosa (fuer „wiederholen“ und „ja“ nach einer Rueckfrage).
     pub fn prosa(&self) -> String {
         self.prosa.join(" ")

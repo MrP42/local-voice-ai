@@ -780,8 +780,10 @@ export const MeetingList: React.FC<MeetingListProps> = ({
     );
   };
 
-  // Personenfilter: der Chip steht in der Übersicht, wo die gefilterte Liste
-  // steht (Codex zu lva#1259).
+  // Personenfilter: Chip und gefilterte Liste stehen zusammen, bei offener
+  // Besprechung oben in der Leiste (statt „Zuletzt“), sonst in der Übersicht
+  // (Codex zu lva#1259).
+  const personInLeiste = personFilter !== null && selected !== null;
   const personChip = personFilter && (
     <div
       className="flex shrink-0 flex-wrap items-center gap-1.5"
@@ -884,7 +886,9 @@ export const MeetingList: React.FC<MeetingListProps> = ({
           <p className="ms-5 px-2 py-1.5 text-xs text-text/60">
             {searching
               ? t("meetings.search.noResults")
-              : t("meetings.projects.emptyProject")}
+              : personInLeiste
+                ? t("meetings.search.noFilterResults")
+                : t("meetings.projects.emptyProject")}
           </p>
         ) : (
           items.map((item) => (
@@ -1124,7 +1128,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
             />
             <ProjectFilter value={filter} onChange={setFilter} />
           </div>
-          {personChip}
+          {!personInLeiste && personChip}
           {listError && <Alert variant="error">{listError}</Alert>}
           {searching && (
             <p data-testid="search-scope" className="text-xs text-text/60">
@@ -1163,6 +1167,12 @@ export const MeetingList: React.FC<MeetingListProps> = ({
         data-testid="projects-scroll"
         className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden"
       >
+          {personInLeiste && (
+            <section data-testid="person-meetings-list" className="px-2 pb-2">
+              {personChip}
+              {nestedMeetings()}
+            </section>
+          )}
           <nav aria-label={t("meetings.projects.title")}>
             <ProjectRow
               id={ALL_PROJECTS}
@@ -1233,7 +1243,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
                         onOpenRun={() => onOpenProjectRun?.(folder.id)}
                       />
                     )}
-                    {nestedMeetings()}
+                    {!personInLeiste && nestedMeetings()}
                   </>
                 )}
               </React.Fragment>
@@ -1278,14 +1288,17 @@ export const MeetingList: React.FC<MeetingListProps> = ({
                   : undefined
               }
             />
-            {selection === NO_PROJECT && listOpen && nestedMeetings()}
+            {selection === NO_PROJECT &&
+              listOpen &&
+              !personInLeiste &&
+              nestedMeetings()}
             <button type="button" data-testid="projects-add" onClick={() => { setRenamingId(null); setCreating(true); }} className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2 text-start text-sm text-text/70 hover:bg-mid-gray/10">
               <Plus width={16} height={16} aria-hidden="true" />{t("meetings.projects.new")}
             </button>
-            <section data-testid="module-recent">
+            {!personInLeiste && <section data-testid="module-recent">
               <h3 className="px-2 pb-1 pt-4 text-xs font-semibold text-text/60">{t("meetings.overview.recent")}</h3>
               {(selected ? [selected, ...recent.filter((m) => m.id !== selected.id)].slice(0, 5) : recent).map((meeting) => meetingRow({ meeting, snippet: null, hit_source: null }, false, true))}
-            </section>
+            </section>}
           </nav>
       </div>
 

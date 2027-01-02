@@ -135,7 +135,7 @@ async function run(job: BookJob): Promise<BookJobResult> {
       const r = await whenFree(job, async () => {
         ownTranslation = job.id;
         try {
-          return await commands.ttsTranslate(text, job.target!);
+          return await commands.ttsTranslate(text, job.target!, job.pageId);
         } finally {
           ownTranslation = null;
         }

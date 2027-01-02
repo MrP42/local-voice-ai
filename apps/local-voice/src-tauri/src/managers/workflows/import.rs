@@ -500,7 +500,7 @@ fn map_youtube_error(e: &YoutubeError) -> StepError {
         | YoutubeError::Http(_)
         | YoutubeError::BadResponse(_)
         | YoutubeError::Store(_) => StepError::Transient(message),
-        YoutubeError::Disabled(_) => StepError::Denied(message),
+        YoutubeError::LocalOnly | YoutubeError::Disabled(_) => StepError::Denied(message),
         _ => StepError::Permanent(message),
     }
 }
