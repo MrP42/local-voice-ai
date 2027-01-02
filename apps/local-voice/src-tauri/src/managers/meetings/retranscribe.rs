@@ -370,7 +370,10 @@ fn finish_run(
             Ok(())
         }
         Err(e) => {
-            error!("meetings: retranscribe failed ({meeting_id}): {e}");
+            error!(
+                "meetings: retranscribe failed: {}",
+                super::import::import_error_class(&e)
+            );
             // B17 / lva#523: das alte Transkript zurueck, aber erst nach dauerhaft
             // gespeicherter Absicht (`rerun_state::fail_run`). Ohne sie beginnt kein
             // Zuruecknehmen; der Stand bleibt, wie er ist.
