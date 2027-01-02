@@ -327,7 +327,7 @@ fn finish_run(
         // Fassung, Marke und `ready` stehen schon (`rerun_state::complete`).
         Ok(RetranscribeEnd::Completed) => {
             emit_state(app, meeting_id, "ready");
-            info!("meetings: retranscribe ready ({meeting_id})");
+            info!("meetings: retranscribe ready");
             Ok(())
         }
         Ok(RetranscribeEnd::Stopped) => {
@@ -355,7 +355,7 @@ fn finish_run(
                 // Nichts veraendert: Arbeitskopie und alte Fassung bleiben beide; ein
                 // spaeterer Abschluss (Fortsetzen, neuer Lauf, Fassungsliste) holt es nach.
                 Err(e) => {
-                    error!("meetings: stop not settled ({meeting_id}): {e}");
+                    error!("meetings: stop not settled");
                     let _ = store.set_status(meeting_id, MeetingStatus::Cancelled);
                     emit_reset(app, meeting_id);
                     emit_state(app, meeting_id, "cancelled");
@@ -365,18 +365,21 @@ fn finish_run(
             };
             emit_reset(app, meeting_id);
             emit_state(app, meeting_id, status_name(status));
-            info!("meetings: retranscribe stopped by the user ({meeting_id})");
+            info!("meetings: retranscribe stopped by the user");
             Ok(())
         }
         Err(e) => {
-            error!("meetings: retranscribe failed ({meeting_id}): {e}");
+            error!(
+                "meetings: retranscribe failed: {}",
+                super::import::import_error_class(&e)
+            );
             // B17 / lva#523: das alte Transkript zurueck, aber erst nach dauerhaft
             // gespeicherter Absicht (`rerun_state::fail_run`). Ohne sie beginnt kein
             // Zuruecknehmen; der Stand bleibt, wie er ist.
             let status = match rerun_state::fail_run(store, meeting_id, previous_status) {
                 Ok(status) => status,
-                Err(err) => {
-                    error!("meetings: rollback not started ({meeting_id}): {err}");
+                Err(_) => {
+                    error!("meetings: rollback not started");
                     MeetingStatus::Failed
                 }
             };

@@ -532,7 +532,7 @@ fn fehlschlag(programm: &str, output: &std::process::Output) -> String {
 /// Pastes text by invoking an external script.
 /// The script receives the text to paste as a single argument.
 fn paste_via_external_script(text: &str, script_path: &str) -> Result<(), String> {
-    info!("Pasting via external script: {}", script_path);
+    info!("Pasting via external script");
 
     let output = Command::new(script_path)
         .arg(text)
@@ -821,8 +821,8 @@ pub fn paste_notice_guarded(
     }
 
     // Genau ein Versuch, und nur der Einfuege-Tastendruck.
-    if let Err(error) = input::send_paste_ctrl_v(&mut enigo) {
-        warn!("notice paste: injection failed: {error}");
+    if input::send_paste_ctrl_v(&mut enigo).is_err() {
+        warn!("notice paste: injection failed");
         return GuardedPasteOutcome::Fallback(PasteFallback::InjectionFailed);
     }
     drop(enigo);
@@ -1032,8 +1032,8 @@ pub fn paste_transcript_guarded(
         }
         PasteMethod::None => unreachable!("handled above"),
     };
-    if let Err(error) = injection {
-        warn!("guarded paste: injection failed: {error}");
+    if injection.is_err() {
+        warn!("guarded paste: injection failed");
         drop(enigo);
         // For non-clipboard methods the transcript is not in the clipboard
         // yet; park it there so the notice can point somewhere real.
@@ -1059,8 +1059,8 @@ pub fn paste_transcript_guarded(
 
     if should_send_auto_submit(settings.auto_submit, paste_method) {
         std::thread::sleep(Duration::from_millis(50));
-        if let Err(error) = send_return_key(&mut enigo, settings.auto_submit_key) {
-            warn!("guarded paste: auto-submit failed: {error}");
+        if send_return_key(&mut enigo, settings.auto_submit_key).is_err() {
+            warn!("guarded paste: auto-submit failed");
         }
     }
     drop(enigo);
@@ -1178,15 +1178,15 @@ pub fn paste(text: String, app_handle: AppHandle) -> Result<(), String> {
     // paste manually — which would duplicate the already-inserted text).
     if should_send_auto_submit(settings.auto_submit, paste_method) {
         std::thread::sleep(Duration::from_millis(50));
-        if let Err(e) = send_return_key(&mut enigo, settings.auto_submit_key) {
-            warn!("paste: auto-submit keystroke failed after successful paste: {e}");
+        if send_return_key(&mut enigo, settings.auto_submit_key).is_err() {
+            warn!("paste: auto-submit keystroke failed after successful paste");
         }
     }
 
     // After pasting, optionally copy to clipboard based on settings
     if settings.clipboard_handling == ClipboardHandling::CopyToClipboard {
-        if let Err(e) = app_handle.clipboard().write_text(&text) {
-            warn!("paste: copy-to-clipboard after successful paste failed: {e}");
+        if app_handle.clipboard().write_text(&text).is_err() {
+            warn!("paste: copy-to-clipboard after successful paste failed");
         }
     }
 

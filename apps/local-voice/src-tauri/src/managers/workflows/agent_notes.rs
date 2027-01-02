@@ -224,11 +224,10 @@ impl AgentNote {
             "deadlines": ex.count(Kind::Deadline),
             "decisions": ex.count(Kind::Decision),
         }));
-        if let Err(e) = ctx.record_provenance(entry) {
+        if ctx.record_provenance(entry).is_err() {
             log::warn!(
-                "workflows: Herkunft der Notiz fuer {}/{} nicht geschrieben: {e}",
-                ctx.run_id,
-                ctx.step_id
+                "workflows: Herkunft der Notiz fuer {} nicht geschrieben",
+                ctx.run_id
             );
         }
     }

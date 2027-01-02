@@ -374,8 +374,8 @@ fn keep_display_name(fish_dir: &std::path::Path, id: &str, typed: &str) {
     let mut meta = registry::read_meta(fish_dir, id);
     if meta.display_name != typed {
         meta.display_name = typed.to_string();
-        if let Err(e) = registry::write_meta(fish_dir, id, &meta) {
-            log::warn!("voice {id}: display name not stored: {e}");
+        if registry::write_meta(fish_dir, id, &meta).is_err() {
+            log::warn!("voice: display name not stored");
         }
     }
 }
@@ -1112,7 +1112,7 @@ pub async fn tts_download_model(app: AppHandle, id: String) -> Result<(), String
     let manager = app.state::<Arc<TtsModelManager>>().inner().clone();
     let result = manager.download(&id).await;
     if let Err(ref error) = result {
-        log::error!("Piper download failed for {}: {}", id, error);
+        log::error!("Piper download failed for {}", id);
         let _ = app.emit(
             "model-download-failed",
             serde_json::json!({ "model_id": &id, "error": error }),
@@ -1666,7 +1666,7 @@ pub fn tts_rename_voice_id(
         crate::settings::write_settings(&app, settings);
     }
     voices::update_registry(&fish_dir);
-    log::info!("Stimme '{old_id}' nach '{new_id}' umbenannt");
+    log::info!("Stimme umbenannt");
     Ok(new_id)
 }
 

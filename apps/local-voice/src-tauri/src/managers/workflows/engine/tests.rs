@@ -360,11 +360,21 @@ fn retries_stop_when_exhausted_and_a_permanent_error_is_never_retried() {
     assert_eq!(w.steps(&run).last().unwrap().state, StepState::Failed);
 
     // Dauerhafter Fehler: ein Versuch, keine Wiederholung.
+    crate::testlog::installieren();
+    let marker = format!("Kranichspur_{}", ulid::Ulid::new());
+    let message = format!("Anhang {marker}.pdf fehlt");
     let w2 = world();
-    w2.notify
-        .push(Err(StepError::Permanent("Datei gibt es nicht".into())));
+    w2.notify.push(Err(StepError::Permanent(message.clone())));
     let (_, run2) = w2.live(&def(vec![note("a"), note("b")]));
+    let before = crate::testlog::zeilen_dieses_threads().len();
     let report = w2.engine.tick().unwrap();
+    assert!(w2.run(&run2).error.unwrap().contains(&message));
+    assert!(crate::testlog::zeilen_dieses_threads()[before..]
+        .iter()
+        .any(|line| line.contains(&run2) && line.ends_with(": permanent")));
+    assert!(!crate::testlog::zeilen()
+        .iter()
+        .any(|line| line.contains(&marker)));
     assert_eq!(
         outcome_of(&report, &run2),
         RunOutcome::Failed {

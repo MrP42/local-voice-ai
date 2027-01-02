@@ -413,11 +413,11 @@ pub async fn meetings_delete(app: tauri::AppHandle, meeting_id: String) -> Resul
     // geloggt, damit er das Loeschen nicht rueckgaengig aussehen laesst.
     match crate::managers::meetings::meetings_data_dir(&app) {
         Ok(base) => {
-            if let Err(e) = remove_meeting_dir(&base, &meeting_id) {
-                log::warn!("meetings_delete: folder of {meeting_id} not removed: {e}");
+            if remove_meeting_dir(&base, &meeting_id).is_err() {
+                log::warn!("meetings_delete: folder not removed");
             }
         }
-        Err(e) => log::warn!("meetings_delete: data folder unknown, folder kept: {e}"),
+        Err(_) => log::warn!("meetings_delete: data folder unknown, folder kept"),
     }
     Ok(())
 }
@@ -749,8 +749,8 @@ pub async fn meeting_followup_open(
     let copy = |d: &MailDraft| {
         app.clipboard()
             .write_html(d.body_html.clone(), Some(d.body_text.clone()))
-            .map_err(|e| {
-                log::warn!("Follow-up: Zwischenablage fehlgeschlagen ({e})");
+            .map_err(|_| {
+                log::warn!("Follow-up: Zwischenablage fehlgeschlagen");
                 "clipboard_failed".to_string()
             })
     };
@@ -761,8 +761,8 @@ pub async fn meeting_followup_open(
             if clipped {
                 copy(&d)?;
             }
-            app.opener().open_url(url, None::<String>).map_err(|e| {
-                log::warn!("Follow-up: mailto nicht geöffnet ({e})");
+            app.opener().open_url(url, None::<String>).map_err(|_| {
+                log::warn!("Follow-up: mailto nicht geöffnet");
                 "mailto_failed".to_string()
             })?;
             Ok(clipped)
@@ -782,8 +782,8 @@ pub async fn meeting_followup_open(
             tauri::async_runtime::spawn_blocking(move || std::fs::write(&target, bytes))
                 .await
                 .map_err(|e| e.to_string())?
-                .map_err(|e| {
-                    log::warn!("Follow-up: .eml nicht geschrieben ({e})");
+                .map_err(|_| {
+                    log::warn!("Follow-up: .eml nicht geschrieben");
                     "write_failed".to_string()
                 })?;
             Ok(false)
@@ -855,8 +855,8 @@ pub async fn meetings_start_from_event(
             notice_token.as_deref(),
         )?;
         let now = chrono::Utc::now().timestamp_millis();
-        for problem in finish_start(&store, &meeting.id, &plan, linked_by, now) {
-            log::warn!("meetings_start_from_event: {problem}");
+        for _ in finish_start(&store, &meeting.id, &plan, linked_by, now) {
+            log::warn!("meetings_start_from_event: Nachbereitung unvollständig");
         }
         Ok::<Meeting, String>(meeting)
     })

@@ -794,7 +794,7 @@ const FOLDER_UNSICHER: &str =
 /// Meldet ein Problem einmal je Aenderung (`skipped` mit dem Namen des Ablaufs).
 fn problem(state: &State, report: &mut TickReport, a: &Armed, text: &str) {
     if state.note_problem(&a.row.id, text) {
-        log::warn!("workflows: Ordner-Ausloeser „{}“: {text}", a.row.name);
+        log::warn!("workflows: Ordner-Ausloeser übersprungen");
         report.skipped.push(format!("{}: {text}", a.row.name));
     }
 }
@@ -1073,12 +1073,8 @@ fn scan_workflow(
                 },
             );
             if first {
-                log::info!(
-                    "workflows: „{}“: eine Datei liegt nur in OneDrive und wurde übersprungen",
-                    a.row.name
-                );
-                // Kein Dateiname: `skipped` geht ins Log; der Name erreicht die Oberflaeche nur ueber
-                // `State::cloud_only`.
+                log::info!("workflows: eine Datei liegt nur in OneDrive und wurde übersprungen");
+                // Der Dateiname erreicht die Oberflaeche nur ueber State::cloud_only.
                 report.skipped.push(format!(
                     "{}: eine Datei liegt nur in der Cloud (OneDrive) und wurde übersprungen; \"Immer auf diesem Gerät behalten\" macht sie lesbar.",
                     a.row.name
@@ -1203,7 +1199,7 @@ fn scan_workflow(
             match ledger::put(conn, &e) {
                 Ok(()) => wrote = true,
                 Err(err) => {
-                    log::warn!("workflows: Ledger nicht geschrieben: {err}");
+                    log::warn!("workflows: Ledger nicht geschrieben");
                     report.errors.push(format!("{}: Ledger: {err}", a.row.name));
                 }
             }
@@ -1227,8 +1223,8 @@ fn scan_workflow(
     }
     if wrote {
         for family in ["p:", "h:"] {
-            if let Err(e) = ledger::prune_family(conn, family, ledger::FILE_CAP) {
-                log::warn!("workflows: Ledger nicht bereinigt: {e}");
+            if ledger::prune_family(conn, family, ledger::FILE_CAP).is_err() {
+                log::warn!("workflows: Ledger nicht bereinigt");
             }
         }
     }

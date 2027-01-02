@@ -533,8 +533,8 @@ impl TtsCore {
         };
         let mut slot = self.engine.lock().unwrap();
         if slot.availability() != chosen.availability() {
-            if let (TtsEngineKind::Piper, Some(reason)) = chosen.availability() {
-                log::warn!("Piper-Engine gewählt, aber nicht einsatzbereit: {reason}");
+            if let (TtsEngineKind::Piper, Some(_)) = chosen.availability() {
+                log::warn!("Piper-Engine gewählt, aber nicht einsatzbereit");
             }
         }
         *slot = chosen;
@@ -1299,7 +1299,7 @@ impl TtsCore {
             .insert(cache_key, bytes.clone());
         if let Some(path) = self.disk_cache_path(cache_key) {
             if let Err(e) = std::fs::write(&path, &bytes) {
-                log::warn!("could not persist tts cache file: {e}");
+                log::warn!("could not persist tts cache file: {}", e.kind());
             }
         }
         Ok(bytes)
@@ -2975,7 +2975,7 @@ fn discard_stale_demos(dir: &std::path::Path) {
         }
     }
     if let Err(e) = std::fs::write(dir.join(DEMOS_NORMALIZED_MARKER), b"") {
-        log::warn!("could not mark demo dir: {e}");
+        log::warn!("could not mark demo dir: {}", e.kind());
         return;
     }
     if removed > 0 {
@@ -3148,8 +3148,8 @@ fn ergebnis_ablegen(
     if jetzt.is_some() && jetzt != *vorher.lock().unwrap() {
         return jetzt.unwrap_or_default();
     }
-    if let Err(e) = write_translation_in(dir, key, ergebnis) {
-        log::warn!("{e}");
+    if write_translation_in(dir, key, ergebnis).is_err() {
+        log::warn!("Übersetzung nicht gespeichert");
     }
     ergebnis.to_string()
 }
@@ -3260,8 +3260,8 @@ impl TtsManager {
         let emitter = app.clone();
         *core.on_phase_change.lock().unwrap() = Some(Box::new(move |status: TtsStatus| {
             crate::update_gate::geaendert(&emitter);
-            if let Err(e) = emitter.emit("tts-state-changed", status) {
-                log::warn!("Could not emit tts-state-changed: {e}");
+            if emitter.emit("tts-state-changed", status).is_err() {
+                log::warn!("Could not emit tts-state-changed");
             }
         }));
 
@@ -3310,7 +3310,7 @@ impl TtsManager {
                 .or_else(|| app.path().app_local_data_dir().ok());
             if let Some(dir) = base.map(|b| b.join("tts_cache")) {
                 if let Err(e) = std::fs::create_dir_all(&dir) {
-                    log::warn!("tts cache dir unavailable: {e}");
+                    log::warn!("tts cache dir unavailable: {}", e.kind());
                 } else {
                     *manager.core.cache_dir.lock().unwrap() = Some(dir.clone());
                     std::thread::spawn(move || prune_disk_cache(&dir));
@@ -3354,8 +3354,8 @@ impl TtsManager {
                 // Durch die Engine-Naht, nicht Fish-hart: bei aktiver
                 // Piper-Engine ist das nur ein Pfad-Check — der Fish-Server
                 // (17 GB VRAM) darf dann nicht anlaufen.
-                if let Err(e) = warming.ensure_engine_ready().await {
-                    log::warn!("Vorwaermen fehlgeschlagen: {e}");
+                if warming.ensure_engine_ready().await.is_err() {
+                    log::warn!("Vorwaermen fehlgeschlagen");
                 }
             });
         }
@@ -4118,8 +4118,8 @@ impl TtsManager {
         };
         let removed = match compile_cache::repair(&dir) {
             Ok(removed) => removed,
-            Err(e) => {
-                log::warn!("compile cache repair refused: {e}");
+            Err(_) => {
+                log::warn!("compile cache repair refused");
                 return Err(error);
             }
         };
@@ -4380,8 +4380,8 @@ impl TtsManager {
                 .state::<Arc<crate::managers::transcription::TranscriptionManager>>();
             match tm.transcribe(samples.clone()) {
                 Ok(text) => text,
-                Err(e) => {
-                    log::warn!("reference transcription failed, keeping audio: {e}");
+                Err(_) => {
+                    log::warn!("reference transcription failed, keeping audio");
                     String::new()
                 }
             }
@@ -5096,14 +5096,10 @@ impl TtsManager {
             }
         }
         match std::fs::rename(&old, &target) {
-            Ok(()) => log::info!(
-                "Compile-Cache aus {} nach {} verschoben",
-                old.display(),
-                target.display()
-            ),
+            Ok(()) => log::info!("Compile-Cache verschoben"),
             // Kein Fehler, der jemanden interessieren muss: dann wird eben
             // neu kompiliert, einmalig.
-            Err(e) => log::warn!("Compile-Cache liess sich nicht verschieben: {e}"),
+            Err(e) => log::warn!("Compile-Cache liess sich nicht verschieben: {}", e.kind()),
         }
     }
 
@@ -5169,18 +5165,18 @@ impl TtsManager {
         let audio = normalize_wav_bytes(&audio).unwrap_or(audio);
         let dir = voices::voice_dir(&fish_dir, &id);
         if let Err(e) = std::fs::create_dir_all(&dir) {
-            log::warn!("seed reference: could not create {}: {e}", dir.display());
+            log::warn!("seed reference: could not create directory: {}", e.kind());
             return None;
         }
         if let Err(e) = std::fs::write(dir.join("sample.wav"), &audio) {
-            log::warn!("seed reference: could not write sample: {e}");
+            log::warn!("seed reference: could not write sample: {}", e.kind());
             return None;
         }
         if let Err(e) = std::fs::write(dir.join("sample.lab"), Self::DEMO_TEXT.as_bytes()) {
-            log::warn!("seed reference: could not write transcript: {e}");
+            log::warn!("seed reference: could not write transcript: {}", e.kind());
             return None;
         }
-        log::info!("Standardstimme fuer Seed {seed} als Referenz {id} festgehalten");
+        log::info!("Standardstimme fuer Seed {seed} als Referenz festgehalten");
         Some(id)
     }
 
@@ -5221,7 +5217,7 @@ impl TtsManager {
         }
         voices::write_seed_marker(&fish_dir, &id, seed);
         voices::update_registry(&fish_dir);
-        log::info!("Seed {seed} als Stimme '{id}' gespeichert");
+        log::info!("Seed {seed} als Stimme gespeichert");
         Ok(id)
     }
 
@@ -5658,7 +5654,7 @@ impl TtsManager {
         use tauri_plugin_store::StoreExt;
         self.app
             .store(crate::portable::store_path(READING_STORE))
-            .map_err(|e| log::warn!("reading store unavailable: {e}"))
+            .map_err(|_| log::warn!("reading store unavailable"))
             .ok()
     }
 
@@ -5691,8 +5687,8 @@ impl TtsManager {
 
     fn emit_reading(&self, info: &ReadingInfo) {
         use tauri::Emitter;
-        if let Err(e) = self.app.emit("tts-reading-progress", info.clone()) {
-            log::warn!("Could not emit tts-reading-progress: {e}");
+        if self.app.emit("tts-reading-progress", info.clone()).is_err() {
+            log::warn!("Could not emit tts-reading-progress");
         }
     }
 
@@ -5765,11 +5761,11 @@ impl TtsManager {
             manager.refresh_from_settings();
             // Bereits synthetisierte Passagen spielen offline — der Server
             // startet nur, wenn noch Sätze fehlen.
-            if let Err(e) = manager
+            if let Err(_) = manager
                 .ensure_server_for(&sentences[(start as usize).min(sentences.len())..])
                 .await
             {
-                log::error!("reading: server start failed: {e}");
+                log::error!("reading: server start failed");
                 return;
             }
             // Live-Anzeige des gelesenen Satzes.
@@ -6062,8 +6058,8 @@ impl TtsManager {
         if !crate::process_guard::session_ending() {
             let port = *self.core.port.lock().unwrap();
             if let Some(pid) = listening_pid(port) {
-                if let Err(e) = kill_pid(self, pid, port) {
-                    log::warn!("Could not stop server on port {port}: {e}");
+                if kill_pid(self, pid, port).is_err() {
+                    log::warn!("Could not stop server on port {port}");
                 }
             }
         }
@@ -6419,7 +6415,7 @@ impl TtsManager {
         voices::write_seed_marker(&fish_dir, &id, seed);
         registry::write_meta(&fish_dir, &id, &meta)?;
         voices::update_registry(&fish_dir);
-        log::info!("Seed {seed} als Stimme '{id}' (mit Metadaten) gespeichert");
+        log::info!("Seed {seed} als Stimme (mit Metadaten) gespeichert");
         Ok(id)
     }
 
@@ -6640,7 +6636,7 @@ impl TtsManager {
         registry::write_meta(&fish_dir, &id, &meta)?;
         voices::update_registry(&fish_dir);
         builder::delete_draft(&fish_dir, draft_id)?;
-        log::info!("Baukasten: Entwurf {draft_id} als Stimme '{id}' gespeichert");
+        log::info!("Baukasten: Entwurf als Stimme gespeichert");
         Ok(id)
     }
 }
@@ -6715,8 +6711,8 @@ fn without_speakers_unless_switching(
 fn listening_pid(port: u16) -> Option<u32> {
     match crate::process_guard::listening_pid(port) {
         Ok(pid) => pid,
-        Err(e) => {
-            log::warn!("TTS-Port nicht abfragbar: {e}");
+        Err(_) => {
+            log::warn!("TTS-Port nicht abfragbar");
             None
         }
     }

@@ -4529,7 +4529,7 @@
   },
   "altprotokolle": {
     "titel": "Alte Protokolle können diktierten Text enthalten",
-    "text": "Frühere Versionen haben getippte Diktate und Ausgaben der KI- und Stimmserver unverschlüsselt in diese Dateien geschrieben. Diese Version tut das nicht mehr und braucht die Dateien nicht. Löschen ist endgültig.",
+    "text": "Frühere Versionen haben getippte Diktate, Datei- und Terminnamen und Ausgaben der KI- und Stimmserver unverschlüsselt in diese Dateien geschrieben. Diese Version tut das nicht mehr und braucht die Dateien nicht. Löschen ist endgültig.",
     "hinweis_one": "Ein altes Protokoll kann diktierten Text im Klartext enthalten.",
     "hinweis_other": "{{count}} alte Protokolle können diktierten Text im Klartext enthalten.",
     "entscheiden": "Jetzt entscheiden",

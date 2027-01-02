@@ -221,7 +221,10 @@ fn ordner_sync(dir: &Path) -> Result<bool, String> {
     match ergebnis {
         Ok(()) => Ok(true),
         Err(e) if sync_nicht_unterstuetzt(&e) => {
-            log::warn!("Buch-Ordner: Ordner-Sync vom Dateisystem nicht unterstützt ({e})");
+            log::warn!(
+                "Buch-Ordner: Ordner-Sync vom Dateisystem nicht unterstützt ({})",
+                e.kind()
+            );
             Ok(false)
         }
         Err(e) => Err(format!(
@@ -1439,7 +1442,8 @@ pub fn sicherung_loeschen(data: &Path, name: &str) -> Result<(), String> {
         // zurückbenannten Ordner entfernen, und nur, wenn dort die Sicherung liegt.
         if let Err(zurueck) = fs::rename(&privat, &dir) {
             log::error!(
-                "Buch-Ordner: Sicherung nach abgebrochenem Löschen nicht zurückbenannt ({zurueck})"
+                "Buch-Ordner: Sicherung nach abgebrochenem Löschen nicht zurückbenannt ({})",
+                zurueck.kind()
             );
             return Err(format!(
                 "{e} Die Sicherung ließ sich nicht an ihren Platz zurückbringen ({zurueck}); \
@@ -1467,7 +1471,7 @@ pub fn sicherung_loeschen(data: &Path, name: &str) -> Result<(), String> {
         }
         if let Err(marke) = fs::remove_file(dir.join(LOESCHMARKE)) {
             if marke.kind() != std::io::ErrorKind::NotFound {
-                log::error!("Buch-Ordner: Löschmarke nicht entfernt ({marke})");
+                log::error!("Buch-Ordner: Löschmarke nicht entfernt ({})", marke.kind());
                 return Err(format!(
                     "{e} Die Löschmarke in {} ließ sich nicht entfernen ({marke}).",
                     dir.display()
@@ -1851,7 +1855,10 @@ fn reste_loeschen(data: &Path, wurzel: Kennung, eltern: Kennung) {
             && ordner_kennung(&ort).is_ok_and(|k| k == rest);
         if am_platz {
             if let Err(e) = fs::remove_dir_all(&ort) {
-                log::warn!("Buch-Ordner: Rest eines Löschens nicht entfernt ({e})");
+                log::warn!(
+                    "Buch-Ordner: Rest eines Löschens nicht entfernt ({})",
+                    e.kind()
+                );
             }
         }
     }
@@ -2269,7 +2276,10 @@ fn datei_sync(pfad: &Path) -> Result<bool, String> {
     match optionen.open(pfad).and_then(|f| f.sync_all()) {
         Ok(()) => Ok(true),
         Err(e) if sync_nicht_unterstuetzt(&e) => {
-            log::warn!("Buch-Ordner: Datei-Sync vom Dateisystem nicht unterstützt ({e})");
+            log::warn!(
+                "Buch-Ordner: Datei-Sync vom Dateisystem nicht unterstützt ({})",
+                e.kind()
+            );
             Ok(false)
         }
         Err(e) => Err(format!(
@@ -3175,7 +3185,7 @@ pub fn sicherung_zurueckspielen(
         if ist_absturz(&e) {
             return Err(e);
         }
-        log::warn!("Buch-Ordner: Aufräumen nach dem Zurückspielen unvollständig: {e}");
+        log::warn!("Buch-Ordner: Aufräumen nach dem Zurückspielen unvollständig");
     }
     Ok(Wiederherstellung {
         dateien: manifest.dateien.len(),
@@ -4909,7 +4919,10 @@ fn ziel_ausserhalb(data: &Path, ziel_echt: &Path) -> Result<bool, String> {
         Ok(vollstaendig)
     })();
     if let Err(e) = fs::remove_file(&marke_pfad) {
-        log::warn!("Buch-Ordner: Markendatei der Zielprüfung nicht entfernbar ({e})");
+        log::warn!(
+            "Buch-Ordner: Markendatei der Zielprüfung nicht entfernbar ({})",
+            e.kind()
+        );
     }
     ergebnis
 }
@@ -5032,12 +5045,15 @@ pub fn sicherung_exportieren(data: &Path, name: &str, ziel: &Path) -> Result<Exp
         );
     }
     if let Err(e) = fs::remove_file(neu.join(&besitz)) {
-        log::warn!("Buch-Ordner: Besitznachweis im Export nicht entfernbar ({e})");
+        log::warn!(
+            "Buch-Ordner: Besitznachweis im Export nicht entfernbar ({})",
+            e.kind()
+        );
     }
     let dauerhaft = baum_sync(&neu)
         .and_then(|b| Ok(b && ordner_sync(&ziel_echt)?))
-        .unwrap_or_else(|e| {
-            log::warn!("Buch-Ordner: Export nicht dauerhaft gesichert ({e})");
+        .unwrap_or_else(|_| {
+            log::warn!("Buch-Ordner: Export nicht dauerhaft gesichert");
             false
         });
     Ok(Export {
