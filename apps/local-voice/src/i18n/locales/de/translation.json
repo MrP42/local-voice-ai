@@ -7116,6 +7116,7 @@
     "none": "Kein Sprachmodell",
     "loading": "{{name}} lädt …",
     "error": "{{name}}: Fehler",
+    "blocked": "Für diesen Text ist das gewählte Modell gesperrt. Wähle dafür ein Modell auf diesem Gerät.",
     "empty": "Kein Modell freigegeben — unter Modelle ein Sprachmodell laden und „Verwenden“, oder in den Einstellungen einen Anbieter verbinden.",
     "unload": "Aus dem Speicher entladen",
     "budget": "Budget: {{spent}} von {{limit}} USD ({{percent}} %) in diesem Monat",

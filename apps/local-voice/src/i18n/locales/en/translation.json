@@ -7116,6 +7116,7 @@
     "none": "No language model",
     "loading": "{{name}} loading …",
     "error": "{{name}}: error",
+    "blocked": "The selected model is blocked for this text. Choose a model on this device for it.",
     "empty": "No model released — download one under Models and press “Use”, or connect a provider in Settings.",
     "unload": "Unload from memory",
     "budget": "Budget: {{spent}} of {{limit}} USD ({{percent}} %) this month",

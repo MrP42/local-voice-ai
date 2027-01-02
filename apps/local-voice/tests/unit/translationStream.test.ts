@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   addChunk,
   describeTranslateError,
+  isBlockedError,
   translateBlockedKey,
   sectionChars,
   workerStatus,
@@ -128,6 +129,27 @@ test("Fehlermeldung: weitere bekannte Ursachen", () => {
     ).kind,
     "timeout",
   );
+});
+
+test("Sperre auch bei anderen KI-Aufträgen erkennen (#1487)", () => {
+  const sperre = "compliance_blocked: Ollama (cloud_not_allowed)";
+  for (const art of [
+    "Übersetzung",
+    "Zusammenfassung",
+    "Auto-Tagging",
+    "Skript-Erzeugung",
+  ])
+    assert.equal(isBlockedError(`${art} fehlgeschlagen: ${sperre}`), true);
+  assert.equal(isBlockedError(sperre), true);
+  assert.equal(
+    isBlockedError(`Auto-Tagging fehlgeschlagen: sagt ${sperre}`),
+    false,
+  );
+  assert.equal(
+    isBlockedError("Zusammenfassung fehlgeschlagen: HTTP 500"),
+    false,
+  );
+  assert.equal(isBlockedError(""), false);
 });
 
 test("Fehlermeldung: Sperre durch das Regelwerk (#1485)", () => {

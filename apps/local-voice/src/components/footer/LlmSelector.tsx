@@ -21,6 +21,7 @@ import { RoleTip } from "./RoleTip";
 import { ModelBadges, reasonsText } from "../compliance/ModelBadges";
 import { availabilityKey, useLlmAvailability } from "@/lib/llmAvailability";
 import { modelLabel } from "@/lib/modelNames";
+import { isBlockedError } from "@/lib/reader/translationStream";
 import { openSettingsTab } from "@/lib/openSettingsTab";
 import { waehlbareModelle } from "@/lib/llm/modellReihenfolge";
 import { AboNutzungAnzeige } from "../llm/AboNutzungAnzeige";
@@ -513,11 +514,17 @@ export const LlmSelector: React.FC<{ fn?: string }> = ({ fn }) => {
           },
         )
       : undefined;
+  // Die Meldung kommt von jedem KI-Auftrag, nicht nur vom Übersetzen; bei einer
+  // Sperre steht ein Satz statt des rohen Codes (#1487).
+  const ollamaErrorText =
+    ollamaError && isBlockedError(ollamaError)
+      ? t("llmSelector.blocked")
+      : ollamaError;
   const ollamaTitle = !ollamaRelevant
     ? undefined
     : ollamaBusy
       ? t("tts.llm.busy")
-      : (ollamaError ??
+      : (ollamaErrorText ??
         (ollamaLoaded.length > 0
           ? t("tts.llm.loaded", { models: ollamaLoaded.join(", ") })
           : undefined));
@@ -804,7 +811,7 @@ export const LlmSelector: React.FC<{ fn?: string }> = ({ fn }) => {
               <div
                 className={`px-3 py-1 text-xs ${ollamaError ? "text-orange-500" : "text-text/60"}`}
               >
-                {ollamaError ??
+                {ollamaErrorText ??
                   (ollamaBusy
                     ? t("tts.llm.busy")
                     : ollamaLoaded.length > 0

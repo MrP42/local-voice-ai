@@ -364,6 +364,16 @@ const formatEta = (seconds: number) => {
 /** Fehlercode des Backends, wenn der Nutzer abgebrochen hat. */
 const TRANSFORM_CANCELLED = "transform_cancelled";
 
+/** Meldung `tts-translate-done` des Kerns. */
+type TranslateDone = {
+  /** Schlüssel des Originaltexts, wie in `TranslateJob`. */
+  textKey?: string;
+  ok: boolean;
+  lang?: string;
+  error?: string | null;
+  warnings?: unknown[] | null;
+};
+
 /** Hintergrund-Übersetzung des Backends, nur wenn sie zu diesem Text und dieser Sprache gehört. */
 const fetchTranslateJob = async (
   text: string,
@@ -844,7 +854,22 @@ export const TtsSettings = () => {
   const [translating, setTranslating] = useState(false);
   const [dictating, setDictating] = useState(false);
   const [startingSeconds, setStartingSeconds] = useState(0);
-  const [lastError, setLastError] = useState<string | null>(null);
+  const [lastError, setLastErrorRaw] = useState<string | null>(null);
+  /** Gescheiterte Übersetzungen je Seite, im Wortlaut des Kerns (lva#1487): Die
+   *  Meldung steht nur auf der Seite, auf der die Übersetzung begann. */
+  const [translateErrors, setTranslateErrors] = useState<
+    Record<string, string>
+  >({});
+  const setTranslateError = (seite: string | null, message: string | null) =>
+    setTranslateErrors((alt) => {
+      const { [seite ?? ""]: _, ...rest } = alt;
+      return message === null ? rest : { ...rest, [seite ?? ""]: message };
+    });
+  /** Jede andere Meldung (oder ihr Löschen) ersetzt auch die der Übersetzung. */
+  const setLastError = (message: string | null) => {
+    setLastErrorRaw(message);
+    setTranslateError(textSeite.current, null);
+  };
   /** Fortschritt von Übersetzung/Zusammenfassung (Backend: Block für Block). */
   const [transformProgress, setTransformProgress] =
     useState<TransformProgress | null>(null);
@@ -902,6 +927,15 @@ export const TtsSettings = () => {
   /** Übersetzung läuft im Hintergrund weiter, wir sind erst später dazugekommen:
    *  der Text wird aus dem Job nachgeführt statt aus Abschnitten aufgebaut. */
   const resyncJob = useRef(false);
+  /** Nachfrage beim Kern, ob für die geöffnete Seite ein Auftrag läuft. Endet er
+   *  währenddessen oder gleich danach, geht sein Ende hier nicht verloren (lva#1487). */
+  const uebernahme = useRef<{
+    stand: Ladestand;
+    lang: string;
+    /** Schon beendeter Auftrag, dessen Meldung noch aussteht. */
+    job: TranslateJob | null;
+    ende: TranslateDone | null;
+  } | null>(null);
   /** Die Wiedergabe wartet auf neuen Text der noch laufenden Übersetzung. */
   const [waitingForTranslation, setWaitingForTranslation] = useState(false);
   /** Zählt Sprechstarts/Stopps; alte Warteschleifen erkennen daran, dass sie überholt sind. */
@@ -945,95 +979,137 @@ export const TtsSettings = () => {
     };
   }, []);
   // Hintergrund-Übersetzung: Ende melden und beim Öffnen einen laufenden Job wieder aufnehmen.
-  useEffect(() => {
-    const un = listen<{
-      ok: boolean;
-      lang?: string;
-      error?: string | null;
-      warnings?: unknown[] | null;
-    }>("tts-translate-done", (e) => {
-      const { ok, error, warnings, lang } = e.payload;
-      const forText = textRef.current;
-      const forLang = targetLangRef.current;
-      const wasResync = resyncJob.current;
-      const wasStreaming = translatingRef.current || wasResync;
-      // Es gibt nur einen Auftrag: sein Ende löst die Sperre immer, auch wenn
-      // inzwischen eine andere Sprache gezeigt wird (sonst hinge „läuft“ fest).
-      resyncJob.current = false;
-      translatingRef.current = false;
-      setTranslating(false);
-      setTransformProgress(null);
-      if (lang && lang !== forLang) return;
-      setTranslateWarnings((warnings ?? []).map(warningText));
-      if (!wasStreaming) return;
-      const stand = streamStand.current;
-      if (ok) {
-        if (!stand || !giltNochRef.current(stand)) return;
-        void commands
-          .ttsCachedTranslation(forText, forLang)
-          .then(async (hit) => {
-            const final =
-              hit ??
-              (await commands.ttsCachedTranslation(
-                stripPageMarks(forText),
-                forLang,
-              ));
-            if (
-              final === null ||
-              textRef.current !== forText ||
-              !giltNochRef.current(stand)
-            )
-              return;
-            translationFor.current = translationKey(forText, forLang);
-            savedTranslation.current = final;
-            void ausstandVerwerfen(uebersetzungAusstand(forText, forLang));
-            addTranslatedLang(forLang);
-            setTranslation(final);
-          });
-      } else if (
-        stand &&
-        giltNochRef.current(stand) &&
-        (streamRef.current.contiguous > 0 || translationRef.current)
-      ) {
-        // Nur wenn ein Teilergebnis steht, bietet sich „Fortsetzen“ an.
-        if (error && error !== TRANSFORM_CANCELLED) {
-          setTranslatePartial({ kind: "error", message: error });
-        } else {
-          setTranslatePartial({ kind: "cancelled", message: "" });
-        }
-      } else if (
-        wasResync &&
-        stand &&
-        giltNochRef.current(stand) &&
-        error &&
-        error !== TRANSFORM_CANCELLED
-      ) {
-        // Wieder geöffneter Auftrag: Kein Aufruf dieser Ansicht meldet den Fehler.
-        setLastError(translateErrorText(error));
+  const auftragBeendet = (ende: TranslateDone) => {
+    const { ok, error, warnings, lang } = ende;
+    const forText = textRef.current;
+    const forLang = targetLangRef.current;
+    const wasResync = resyncJob.current;
+    const wasStreaming = translatingRef.current || wasResync;
+    // Es gibt nur einen Auftrag: sein Ende löst die Sperre immer, auch wenn
+    // inzwischen eine andere Sprache gezeigt wird (sonst hinge „läuft“ fest).
+    resyncJob.current = false;
+    translatingRef.current = false;
+    setTranslating(false);
+    setTransformProgress(null);
+    const stand = streamStand.current;
+    const fehler = !ok && error && error !== TRANSFORM_CANCELLED ? error : null;
+    const andereSprache = !!lang && lang !== forLang;
+    // Wieder geöffneter Auftrag: Kein Aufruf dieser Ansicht meldet den Fehler.
+    // Nach einem Wechsel wartet die Meldung auf der Seite des Auftrags.
+    if (wasResync && stand && fehler && (andereSprache || !giltNoch(stand)))
+      setTranslateError(stand.seite, fehler);
+    if (andereSprache) return;
+    setTranslateWarnings((warnings ?? []).map(warningText));
+    if (!wasStreaming || !stand || !giltNoch(stand)) return;
+    if (ok) {
+      void commands
+        .ttsCachedTranslation(forText, forLang)
+        .then(async (hit) => {
+          const final =
+            hit ??
+            (await commands.ttsCachedTranslation(
+              stripPageMarks(forText),
+              forLang,
+            ));
+          if (
+            final === null ||
+            textRef.current !== forText ||
+            !giltNochRef.current(stand)
+          )
+            return;
+          translationFor.current = translationKey(forText, forLang);
+          savedTranslation.current = final;
+          void ausstandVerwerfen(uebersetzungAusstand(forText, forLang));
+          addTranslatedLang(forLang);
+          setTranslation(final);
+        });
+    } else if (streamRef.current.contiguous > 0 || translationRef.current) {
+      // Nur wenn ein Teilergebnis steht, bietet sich „Fortsetzen“ an.
+      setTranslatePartial(
+        fehler
+          ? { kind: "error", message: fehler }
+          : { kind: "cancelled", message: "" },
+      );
+    } else if (wasResync && fehler) {
+      setTranslateError(stand.seite, fehler);
+    }
+  };
+  /** Auftrag des Kerns in diese Ansicht übernehmen. */
+  const auftragUebernehmen = (stand: Ladestand, job: TranslateJob) => {
+    const partial = job.partial ?? "";
+    resyncJob.current = true;
+    translatingRef.current = true;
+    streamKey.current = translationKey(textRef.current, targetLangRef.current);
+    streamStand.current = stand;
+    // Abschnitte einer früheren Übersetzung sind kein Teilergebnis dieses
+    // Auftrags (lva#1487).
+    streamRef.current = emptyStream();
+    translationRef.current = partial;
+    translationFor.current = streamKey.current;
+    savedTranslation.current = partial;
+    setTranslateError(stand.seite, null);
+    setTranslating(true);
+    setTranslation(partial);
+    setTab("translation");
+  };
+  /** Gehört das gemeldete Ende zu diesem Auftrag und nicht zu einem anderen Text? */
+  const endeVon = (ende: TranslateDone, job: TranslateJob) =>
+    !ende.textKey || ende.textKey === job.textKey;
+  const endeGemeldet = (ende: TranslateDone) => {
+    const offen = uebernahme.current;
+    if (offen && (!ende.lang || ende.lang === offen.lang)) {
+      if (translatingRef.current && !resyncJob.current) {
+        // Eigener Aufruf dieser Ansicht: Er meldet sein Ende selbst.
+        uebernahme.current = null;
+      } else if (offen.job) {
+        uebernahme.current = null;
+        if (endeVon(ende, offen.job))
+          auftragUebernehmen(offen.stand, offen.job);
+      } else {
+        offen.ende = ende;
       }
-    });
+    }
+    auftragBeendet(ende);
+  };
+  const endeGemeldetRef = useRef(endeGemeldet);
+  endeGemeldetRef.current = endeGemeldet;
+  // Hintergrund-Übersetzung: Ende melden und beim Öffnen einen laufenden Job wieder aufnehmen.
+  useEffect(() => {
+    const un = listen<TranslateDone>("tts-translate-done", (e) =>
+      endeGemeldetRef.current(e.payload),
+    );
     return () => void un.then((off) => off());
   }, []);
   useEffect(() => {
     if (!text.trim() || !pageLoaded.current) return;
-    let abandoned = false;
     const stand = ladestand();
+    const offen: NonNullable<typeof uebernahme.current> = {
+      stand,
+      lang: targetLang,
+      job: null,
+      ende: null,
+    };
+    uebernahme.current = offen;
     void fetchTranslateJob(text, targetLang).then((job) => {
-      if (abandoned || !job?.running) return;
-      if (translatingRef.current) return;
-      if (!giltNoch(stand)) return;
-      resyncJob.current = true;
-      translatingRef.current = true;
-      streamKey.current = translationKey(text, targetLang);
-      streamStand.current = stand;
-      translationFor.current = streamKey.current;
-      savedTranslation.current = job.partial ?? "";
-      setTranslating(true);
-      setTranslation(job.partial ?? "");
-      setTab("translation");
+      // Überholt: anderer Text, andere Sprache, Seitenwechsel oder eigener Aufruf.
+      if (uebernahme.current !== offen) return;
+      if (!job || translatingRef.current || !giltNoch(stand)) {
+        uebernahme.current = null;
+        return;
+      }
+      if (offen.ende && !endeVon(offen.ende, job)) offen.ende = null;
+      if (!job.running && !offen.ende) {
+        // Beendet, aber noch nicht gemeldet: Der Kern schließt den Auftrag ab,
+        // bevor er das Ende meldet. Liegt es lange zurück, kommt nichts mehr.
+        offen.job = job;
+        return;
+      }
+      uebernahme.current = null;
+      auftragUebernehmen(stand, job);
+      if (offen.ende) auftragBeendet(offen.ende);
     });
     return () => {
-      abandoned = true;
+      if (uebernahme.current === offen) uebernahme.current = null;
     };
   }, [text, targetLang, pageLoadTick]);
   /** Piper mit Spracherkennung: die Stimme, die den Text des Reiters WIRKLICH liest. */
@@ -4159,6 +4235,10 @@ export const TtsSettings = () => {
     const key = translateBlockedKey(error);
     return key ? t(key) : error;
   };
+  const uebersetzungsfehler = translateErrors[geladeneSeite ?? ""];
+  const sichtbarerFehler = uebersetzungsfehler
+    ? translateErrorText(uebersetzungsfehler)
+    : lastError;
 
   /**
    * Uebersetzen — nur uebersetzen. Kein Abspielen, kein Aufnehmen.
@@ -4183,13 +4263,14 @@ export const TtsSettings = () => {
     if (!(await korrekturAblegen(forText, forLang))) {
       setTranslating(false);
       translatingRef.current = false;
-      setLastError(t("tts.translationNotSaved"));
+      setTranslateError(stand.seite, t("tts.translationNotSaved"));
       return;
     }
     streamKey.current = key;
     streamStand.current = stand;
     streamRef.current = emptyStream();
     resyncJob.current = false;
+    uebernahme.current = null;
     // Die Seitenmarken bleiben im Text; das Backend maskiert sie selbst.
     const result = await commands.ttsTranslate(
       forText,
@@ -4214,7 +4295,7 @@ export const TtsSettings = () => {
       if (streamKey.current === key) streamKey.current = "";
       if (result.status === "ok") addTranslatedLang(forLang);
       else if (result.error !== TRANSFORM_CANCELLED)
-        setLastError(translateErrorText(result.error));
+        setTranslateError(stand.seite, result.error);
       return;
     }
     if (result.status === "error") {
@@ -4230,7 +4311,7 @@ export const TtsSettings = () => {
         });
         addTranslatedLang(forLang);
       } else if (!cancelled) {
-        setLastError(translateErrorText(result.error));
+        setTranslateError(stand.seite, result.error);
       }
       return;
     }
@@ -5514,9 +5595,9 @@ export const TtsSettings = () => {
                 {t("tts.vramHint")}
               </p>
             )}
-            {lastError && (
+            {sichtbarerFehler && (
               <p className="px-4 pb-2 text-sm text-red-500 break-words">
-                {lastError}
+                {sichtbarerFehler}
               </p>
             )}
             {/* overflow-y-auto: reicht der Platz selbst dann nicht (kleines
