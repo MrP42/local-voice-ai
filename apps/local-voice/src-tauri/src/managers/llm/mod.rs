@@ -5,6 +5,7 @@
 //! holt, startet und beendet. Muster wie bei der Piper-Laufzeit
 //! (`managers::tts::models`): Katalogeintrag je Plattform, Download mit
 //! Pruefsumme, entpacken, aufloesen.
+pub mod abo;
 pub mod app_usage;
 pub mod cli;
 pub mod cli_install;

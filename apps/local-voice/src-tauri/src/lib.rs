@@ -2041,6 +2041,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::llm::llm_answer_model_updates,
             commands::llm::llm_set_auto_update_models,
             commands::llm::llm_cli_status,
+            commands::llm::llm_abo_nutzung,
             commands::llm::llm_availability,
             commands::llm::llm_cli_login,
             commands::llm::llm_cli_setup,
@@ -2515,6 +2516,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             voice_call::voice_call_diagnose_ende,
             voice_call::voice_call_aeusserung_verworfen,
             voice_call::turn::voice_call_turn,
+            voice_call::voice_call_versandziel,
             voice_call::voice_call_cancel,
             voice_call::vad::voice_call_vad_open,
             voice_call::vad::voice_call_vad_push,
@@ -3964,6 +3966,7 @@ pub fn run(cli_args: CliArgs) {
             }
             // Teardown transcribe.cpp before exit
             tauri::RunEvent::Exit => {
+                managers::llm::abo::beenden();
                 model_lifecycle::begin_exit();
                 // B2: die Workflow-Arbeiter zuerst (hoechstens 3 s); ein laufender Lauf wird
                 // beim naechsten Start fortgesetzt.

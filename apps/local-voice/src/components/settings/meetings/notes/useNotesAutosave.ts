@@ -125,6 +125,26 @@ const release = (d: NotesDraft) => {
   d.unregister();
 };
 
+/** Gibt es Getipptes, dessen Speichern noch nicht bestaetigt ist? */
+export const hatUngesicherteNotizen = (): boolean =>
+  [...drafts.values()].some((d) => d.dirty);
+
+/**
+ * Vor dem Beenden (lva#1447): wie `flushAllNotes`, samt dessen Frist, aber nur fuer Bloecke mit
+ * Ungespeichertem. Haengt nur das Laden unveraenderter Notizen, haelt das nicht auf.
+ * Ob es gelang, sagt danach `hatUngesicherteNotizen`.
+ */
+export const notizenVorEnde = async (): Promise<void> => {
+  await flushWhere((id) => id !== null && !!drafts.get(id)?.dirty, 3000);
+};
+
+const eingabeHoerer = new Set<() => void>();
+/** Meldet jede neue Eingabe in einem Notizblock; die Rueckgabe meldet den Hoerer ab. */
+export const beiNotizEingabe = (hoerer: () => void): (() => void) => {
+  eingabeHoerer.add(hoerer);
+  return () => void eingabeHoerer.delete(hoerer);
+};
+
 /** Nach bestaetigtem Loeschen bzw. ausdruecklichem Verwerfen eigener Notizen. */
 export const discardNotesDraft = (meetingId: string): void => {
   const d = drafts.get(meetingId);
@@ -372,6 +392,7 @@ export const useNotesAutosave = (
       d.missingCheckAfter = null;
       notify(d);
       scheduleSave(d, debounceMs);
+      eingabeHoerer.forEach((hoerer) => hoerer());
     },
     [debounceMs],
   );

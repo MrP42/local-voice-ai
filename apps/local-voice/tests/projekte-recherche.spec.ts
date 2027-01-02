@@ -740,3 +740,233 @@ for (const [breite, hoehe] of [
     await shoot(page, "sprache-recherche-ergebnis");
   });
 }
+
+// Paket A1: Kennt der Kern Projektordner, fragt das Löschen nach dem Ordner (Vorgabe: behalten).
+type Vorschau = Record<string, unknown> | "fehler" | "haengt";
+const VOLL = { zustand: "bereit", dateien: 3, unterordner: 1, stand: "s1" };
+
+const loeschenOeffnen = async (
+  page: Page,
+  vorschauen: Vorschau[],
+  opt: {
+    alterKern?: boolean;
+    loeschFehler?: string;
+    loeschenHaengt?: boolean;
+    /** Vorschau eines zweiten Projekts, unabhängig von der Reihenfolge der Anfragen. */
+    sp1?: Vorschau;
+  } = {},
+) => {
+  await setup(page, 1440, 900, async (p) => {
+    await p.addInitScript(
+      ({ vorschauen, opt }) => {
+        const w = window as any;
+        const tauri = w.__TAURI_INTERNALS__;
+        const alt = tauri.invoke;
+        w.__geloescht = [];
+        w.__befehle = [];
+        w.__freigeben = [];
+        let nr = 0;
+        tauri.invoke = async (cmd: string, args?: any, o?: any) => {
+          w.__befehle.push(cmd);
+          if (cmd === "projekte_liste") {
+            const liste = await alt(cmd, args, o);
+            return opt.alterKern
+              ? liste
+              : liste.map((p: any) => ({ ...p, projektordner: true }));
+          }
+          if (cmd === "projekt_ordner_vorschau") {
+            w.__vorschauIds = [...(w.__vorschauIds ?? []), args.id];
+            if (args.id === "sp1" && opt.sp1) return opt.sp1;
+            const v = vorschauen[Math.min(nr++, vorschauen.length - 1)];
+            if (v === "fehler") throw "ablage.gesperrt: x";
+            if (v === "haengt")
+              return new Promise((ok) => w.__freigeben.push(ok));
+            return v;
+          }
+          if (cmd === "projekt_loeschen") {
+            w.__geloescht.push(args);
+            if (opt.loeschenHaengt && w.__geloescht.length === 1)
+              return new Promise((ok, fehler) => {
+                w.__loeschAntwort = (f: string | null) =>
+                  f ? fehler(f) : ok({ recherchenGeloescht: 0 });
+              });
+            if (opt.loeschFehler && w.__geloescht.length === 1)
+              throw opt.loeschFehler;
+            await new Promise((ok) => setTimeout(ok, 200));
+            return { recherchenGeloescht: 0 };
+          }
+          return alt(cmd, args, o);
+        };
+      },
+      { vorschauen, opt },
+    );
+  });
+  await oeffneSuite(page, "f3");
+  await page.getByRole("button", { name: "Suite-Projekt löschen" }).click();
+  const dlg = page.getByRole("dialog");
+  await expect(dlg).toBeVisible();
+  return {
+    dlg,
+    knopf: dlg.getByRole("button", { name: "Suite-Projekt löschen" }),
+    frage: dlg.getByTestId("projekt-loeschen-ordner"),
+    geloescht: () => page.evaluate(() => (window as any).__geloescht),
+  };
+};
+
+test("Projekt löschen beim heutigen Kern: wie bisher, ohne neue Befehle", async ({
+  page,
+}) => {
+  const d = await loeschenOeffnen(page, [VOLL], { alterKern: true });
+  await expect(d.frage).toHaveCount(0);
+  await d.knopf.click();
+  await expect.poll(d.geloescht).toEqual([{ id: "sp2" }]);
+  const befehle = await page.evaluate(() => (window as any).__befehle);
+  expect(befehle).not.toContain("projekt_ordner_vorschau");
+  expect(befehle).not.toContain("ablage_stand");
+});
+
+test("Projekt löschen: Vorgabe behalten, Stand des Kerns geht mit, Doppelklick löscht einmal", async ({
+  page,
+}) => {
+  const d = await loeschenOeffnen(page, [VOLL]);
+  await expect(d.frage).toContainText("3 Dateien und 1 Unterordner");
+  await expect(d.dlg.getByTestId("projekt-ordner-behalten")).toBeChecked();
+  await d.knopf.evaluate((k: HTMLElement) => {
+    k.click();
+    k.click();
+  });
+  await expect(d.dlg).toHaveCount(0);
+  expect(await d.geloescht()).toEqual([
+    { id: "sp2", ordner: "behalten", erwartet: "s1" },
+  ]);
+  const befehle = await page.evaluate(() => (window as any).__befehle);
+  expect(befehle).not.toContain("ablage_stand");
+});
+
+test("Projekt löschen: geänderter Ordner fragt neu, mit neuem Stand und Vorgabe behalten", async ({
+  page,
+}) => {
+  const d = await loeschenOeffnen(page, [VOLL, { ...VOLL, stand: "s2" }], {
+    loeschFehler: "ablage.projektordner_geaendert: x",
+  });
+  await d.dlg.getByTestId("projekt-ordner-papierkorb").check();
+  if (process.env.LV_SHOT_DIR)
+    await page.screenshot({
+      path: path.join(process.env.LV_SHOT_DIR, "projekt-loeschen-1440.png"),
+      animations: "disabled",
+    });
+  await d.knopf.click();
+  await expect(d.dlg).toContainText("Es wurde nichts gelöscht.");
+  await expect(d.dlg.getByTestId("projekt-ordner-behalten")).toBeChecked();
+  await d.dlg.getByTestId("projekt-ordner-papierkorb").check();
+  await d.knopf.click();
+  await expect(d.dlg).toHaveCount(0);
+  expect((await d.geloescht()).map((a: any) => [a.ordner, a.erwartet])).toEqual(
+    [
+      ["papierkorb", "s1"],
+      ["papierkorb", "s2"],
+    ],
+  );
+});
+
+test("Projekt löschen: leerer Ordner ohne Frage, aber mit Stand", async ({
+  page,
+}) => {
+  const d = await loeschenOeffnen(page, [
+    { zustand: "bereit", dateien: 0, unterordner: 0, stand: "leer" },
+  ]);
+  await expect(d.knopf).toBeEnabled();
+  await expect(d.frage).toHaveCount(0);
+  await d.knopf.click();
+  await expect
+    .poll(d.geloescht)
+    .toEqual([{ id: "sp2", ordner: "papierkorb", erwartet: "leer" }]);
+});
+
+for (const [titel, v] of [
+  ["unklare Zuordnung", { zustand: "unklar" }],
+  ["Lesefehler", "fehler"],
+] as const)
+  test(`Projekt löschen gesperrt: ${titel}`, async ({ page }) => {
+    const d = await loeschenOeffnen(page, [v]);
+    await expect(d.dlg.getByTestId("projekt-loeschen-unklar")).toBeVisible();
+    await expect(d.knopf).toBeDisabled();
+    expect(await d.geloescht()).toEqual([]);
+  });
+
+test("Projekt löschen: verspätete Antwort einer geschlossenen Frage zählt nicht", async ({
+  page,
+}) => {
+  const d = await loeschenOeffnen(page, ["haengt", "haengt"]);
+  await expect(d.knopf).toBeDisabled();
+  await d.dlg.getByRole("button", { name: "Abbrechen" }).last().click();
+  await expect(d.dlg).toHaveCount(0);
+  const antworte = (i: number, stand: string) =>
+    page.evaluate(([i, v]) => (window as any).__freigeben[i as number](v), [
+      i,
+      { ...VOLL, stand },
+    ] as const);
+  await page.getByRole("button", { name: "Suite-Projekt löschen" }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__freigeben.length))
+    .toBeGreaterThanOrEqual(2);
+  await antworte(0, "alt");
+  await expect(d.knopf).toBeDisabled();
+  const letzte = await page.evaluate(
+    () => (window as any).__freigeben.length - 1,
+  );
+  await antworte(letzte, "neu");
+  await d.knopf.click();
+  await expect
+    .poll(d.geloescht)
+    .toEqual([{ id: "sp2", ordner: "behalten", erwartet: "neu" }]);
+});
+
+for (const [titel, antwort, meldung] of [
+  ["Erfolg", null, /Kunde Stadtwerke.*Gelöscht\./],
+  [
+    "Abweichung",
+    "ablage.projektordner_geaendert: x",
+    /Kunde Stadtwerke.*Es wurde nichts gelöscht/,
+  ],
+] as const)
+  test(`Projektwechsel während des Löschens: ${titel} zu A lässt den Dialog zu B unberührt`, async ({
+    page,
+  }) => {
+    const d = await loeschenOeffnen(page, [VOLL], {
+      loeschenHaengt: true,
+      sp1: { ...VOLL, dateien: 7, stand: "b1" },
+    });
+    const vorschauIds = () =>
+      page.evaluate(() => (window as any).__vorschauIds as string[]);
+    await d.knopf.click();
+    await expect.poll(d.geloescht).toHaveLength(1);
+    // Derselbe Besprechungsordner gehört jetzt zu Projekt B; die Seite bleibt stehen.
+    await page.evaluate(() => {
+      (window as any).__suite.links.f3 = "sp1";
+      window.dispatchEvent(new CustomEvent("lva:meetings-changed"));
+    });
+    await expect(d.dlg).toHaveCount(0);
+    await page.getByRole("button", { name: "Suite-Projekt löschen" }).click();
+    await expect(d.dlg).toContainText("Geschäftlich");
+    await expect(d.frage).toContainText("7 Dateien");
+    await d.dlg.getByTestId("projekt-ordner-papierkorb").check();
+
+    const vorher = await vorschauIds();
+    await page.evaluate((a) => (window as any).__loeschAntwort(a), antwort);
+    await expect(
+      page.locator("[data-sonner-toast]").filter({ hasText: meldung }),
+    ).toBeVisible();
+    await expect(d.dlg).toContainText("Geschäftlich");
+    await expect(d.dlg).not.toContainText("Es wurde nichts gelöscht");
+    await expect(d.frage).toContainText("7 Dateien");
+    await expect(d.dlg.getByTestId("projekt-ordner-papierkorb")).toBeChecked();
+    // Keine neue Anfrage zu A, die den Stand von B verdrängen könnte.
+    expect(await vorschauIds()).toEqual(vorher);
+
+    await d.knopf.click();
+    await expect.poll(d.geloescht).toEqual([
+      { id: "sp2", ordner: "behalten", erwartet: "s1" },
+      { id: "sp1", ordner: "papierkorb", erwartet: "b1" },
+    ]);
+  });

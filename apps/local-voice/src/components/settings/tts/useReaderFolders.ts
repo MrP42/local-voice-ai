@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { commands, type LibraryBook, type PageInfo } from "@/bindings";
+import { useOrdnerListe } from "../../../hooks/useOrdnerListe";
 import { usePersistentState } from "../../../hooks/usePersistentState";
 import {
   FOLDER_ALL,
@@ -16,6 +17,7 @@ import {
   type ProjectPages,
 } from "@/lib/reader/folders";
 import { buchIdVon, seiteIdVon } from "@/lib/projekteKontext";
+import { useReaderOrigin } from "@/lib/library/readerOrigin";
 import { useProjekteStand } from "../../projekte/useProjekte";
 
 /**
@@ -135,9 +137,13 @@ export function useReaderFolders(
     [searching, pages, query, folders, selection, allIds, projectPages],
   );
   const recentIds = useMemo(() => recentPages(pages), [pages]);
-  // Die gewählte Zeile steht immer aufgeklappt (wie in „Gespräche“, Y6:
-  // ein zweiter Klick zeigt dieselbe Liste, statt sie zu schließen).
-  const listOpen = true;
+  // Auch der gewählte Ordner lässt sich zuklappen; der Stand bleibt gemerkt.
+  // Folgt die Auswahl nur der offenen Seite, bleibt er ebenfalls, wie er ist.
+  const {
+    offen: listOpen,
+    setOffen: setListOpen,
+    umschalten: toggleList,
+  } = useOrdnerListe("vorlesen");
   const countOf = useCallback(
     (key: string) => pagesInFolder(folders, key, allIds, projectPages).length,
     [folders, allIds, projectPages],
@@ -176,7 +182,10 @@ export function useReaderFolders(
     const movedOut = last.selection === selection && last.visible && !visible;
     if (!pageChanged && !movedOut) return;
     const target = followFolder(folders, visibleIds, allIds, activePage);
-    if (target) setStored(target);
+    if (!target) return;
+    setStored(target);
+    // Ein geöffnetes Buch zeigt seine Fassungen.
+    if (target !== FOLDER_ALL) setListOpen(true);
   }, [
     pending,
     projectIds,
@@ -188,7 +197,18 @@ export function useReaderFolders(
     allIds,
     folders,
     setStored,
+    setListOpen,
   ]);
+
+  // Ein Buch aus der Bibliothek geöffnet (auch dasselbe noch einmal, die offene
+  // Seite wechselt dann nicht): sein Ordner ist gewählt und zeigt die Fassungen.
+  // Jedes Öffnen setzt eine neue Herkunft.
+  const origin = useReaderOrigin();
+  useEffect(() => {
+    if (!origin) return;
+    setStored(bookFolderKey(origin.bookId));
+    setListOpen(true);
+  }, [origin, setStored, setListOpen]);
 
   /**
    * Ordner wählen; liegt die offene Seite nicht darin, öffnet die erste.
@@ -198,6 +218,7 @@ export function useReaderFolders(
   const select = useCallback(
     (key: string, open: (id: string) => void, openFirst = true) => {
       setStored(key);
+      setListOpen(true);
       const ids = pagesInFolder(folders, key, allIds, projectPages);
       const opens = openFirst && ids.length > 0 && !ids.includes(activePage);
       if (opens) open(ids[0]);
@@ -209,7 +230,7 @@ export function useReaderFolders(
         visible: opens || ids.includes(activePage),
       };
     },
-    [folders, allIds, activePage, setStored, projectPages],
+    [folders, allIds, activePage, setStored, setListOpen, projectPages],
   );
 
   return {
@@ -228,6 +249,7 @@ export function useReaderFolders(
     searching,
     recentIds,
     listOpen,
+    toggleList,
     total: pages.length,
     /** Bücher geladen: erst dann darf „Noch keine Bücher“ erscheinen. */
     booksReady: !pending && !failed,

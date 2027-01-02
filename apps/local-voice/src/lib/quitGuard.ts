@@ -7,6 +7,11 @@ import {
   saveBeforeLeave,
 } from "@/components/settings/meetings/notes/leaveGuard";
 import {
+  beiNotizEingabe,
+  hatUngesicherteNotizen,
+  notizenVorEnde,
+} from "@/components/settings/meetings/notes/useNotesAutosave";
+import {
   oberflaecheFreigeben,
   oberflaecheSperren,
 } from "@/lib/sicherungssperre";
@@ -26,16 +31,18 @@ let ungesichert: { nummer: number; grund: string; gezeigt: boolean } | null =
 let lauf = 0;
 
 /**
- * Sperrt die Oberfläche und sichert KI-Notizen und Sprachgespräch zugleich,
- * jedes mit eigener Frist unter der des Kerns: was hängt oder scheitert, hält
- * das andere nicht auf (lva#1367). `null` heißt gesichert und aufgelegt, sonst
- * steht hier, was offen blieb, und der Anruf läuft weiter. Die Sperre bleibt in
- * jedem Fall bis `sicherungZuruecknehmen`.
+ * Sperrt die Oberfläche und sichert eigene Notizen, KI-Notizen und
+ * Sprachgespräch zugleich, jedes mit eigener Frist unter der des Kerns: was
+ * hängt oder scheitert, hält das andere nicht auf (lva#1367, lva#1447).
+ * `null` heißt gesichert und aufgelegt, sonst steht hier, was offen blieb, und
+ * der Anruf läuft weiter. Die Sperre bleibt in jedem Fall bis
+ * `sicherungZuruecknehmen`.
  */
 async function sichern(): Promise<{ offen: string | null; gilt: boolean }> {
   const nr = ++lauf;
   oberflaecheSperren();
-  const [notizen, gespraech] = await Promise.all([
+  const [, kiNotizen, gespraech] = await Promise.all([
+    notizenVorEnde(),
     // Eingaben während des Sicherns zählen als ungesichert.
     saveBeforeLeave().then(
       (gut) => gut && !hatOffeneEntwuerfe(),
@@ -48,11 +55,16 @@ async function sichern(): Promise<{ offen: string | null; gilt: boolean }> {
   ]);
   const offen = i18n.t("voiceCall.fehler.beenden_offen");
   if (nr !== lauf) return { offen, gilt: false };
-  if (!notizen) {
-    const grund = i18n.t("meetings.enhanced.quitBlocked");
-    return { offen: gespraech ? grund : `${grund} ${offen}`, gilt: true };
+  const gruende: string[] = [];
+  // Erst nach allen prüfen: zählt, was jetzt noch nicht gespeichert ist.
+  if (hatUngesicherteNotizen())
+    gruende.push(i18n.t("meetings.notes.quitBlocked"));
+  if (!kiNotizen) gruende.push(i18n.t("meetings.enhanced.quitBlocked"));
+  if (gruende.length) {
+    if (!gespraech) gruende.push(offen);
+    return { offen: gruende.join(" "), gilt: true };
   }
-  // Erst jetzt auflegen: scheitern die KI-Notizen, läuft der Anruf weiter.
+  // Erst jetzt auflegen: scheitern die Notizen, läuft der Anruf weiter.
   const aufgelegt =
     gespraech && useVoiceCallStore.getState().gesichertAuflegen();
   return { offen: aufgelegt ? null : offen, gilt: true };
@@ -173,8 +185,10 @@ export function installQuitGuard(): () => void {
   const abbestellen = useVoiceCallStore.subscribe((jetzt, vorher) => {
     if (ungesichert && neueEingabe(jetzt, vorher)) verzichtEntwerten();
   });
+  const notizenAbbestellen = beiNotizEingabe(verzichtEntwerten);
   return () => {
     abbestellen();
+    notizenAbbestellen();
     clearInterval(nachfrage);
     hoerer.forEach((h) => void h.then((fn) => fn()));
   };

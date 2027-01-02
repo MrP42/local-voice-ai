@@ -350,6 +350,87 @@ pub fn kill_tree(child: &mut std::process::Child, guard: Option<ProcessGuard>) {
     }
 }
 
+// Nur fuer angehalten gestartete Windows-Kinder bzw. eigene Unix-Prozessgruppen.
+// Die Sperre deckt Start, Registrierung und das komplette Aufraeumen ab.
+type Kind = (std::process::Child, Option<ProcessGuard>);
+
+#[derive(Default)]
+pub(crate) struct Prozessregister {
+    kinder: std::sync::Mutex<std::collections::HashMap<u32, Kind>>,
+    beendet: std::sync::atomic::AtomicBool,
+}
+
+pub(crate) struct Lauf<'a> {
+    register: &'a Prozessregister,
+    id: u32,
+}
+
+impl Prozessregister {
+    pub(crate) fn beendet(&self) -> bool {
+        self.beendet.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn starten(
+        &self,
+        start: impl FnOnce() -> Result<std::process::Child, &'static str>,
+    ) -> Result<
+        (
+            Lauf<'_>,
+            Option<std::process::ChildStdin>,
+            Option<std::process::ChildStdout>,
+        ),
+        &'static str,
+    > {
+        let mut kinder = self.kinder.lock().unwrap_or_else(|e| e.into_inner());
+        if self.beendet() || session_ending() {
+            return Err("nicht_verfuegbar");
+        }
+        let mut kind = start()?;
+        let job =
+            ProcessGuard::attach_suspended(&mut kind, None, 100).map_err(|_| "nicht_verfuegbar")?;
+        let id = kind.id();
+        let stdin = kind.stdin.take();
+        let stdout = kind.stdout.take();
+        kinder.insert(id, (kind, job));
+        Ok((Lauf { register: self, id }, stdin, stdout))
+    }
+
+    pub(crate) fn beenden(&self) {
+        self.beendet
+            .store(true, std::sync::atomic::Ordering::Release);
+        let mut kinder = self.kinder.lock().unwrap_or_else(|e| e.into_inner());
+        for (_, kind) in kinder.drain() {
+            beende_kind(kind);
+        }
+    }
+}
+
+impl Drop for Lauf<'_> {
+    fn drop(&mut self) {
+        let mut kinder = self
+            .register
+            .kinder
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(kind) = kinder.remove(&self.id) {
+            beende_kind(kind);
+        }
+    }
+}
+
+fn beende_kind((mut kind, job): Kind) {
+    // Vor jedem wait: auch ein bereits beendeter Gruppenleiter haelt die
+    // Kennung bis zur Ernte. Nur dieser Besitzer darf das Kind ernten.
+    #[cfg(unix)]
+    if let Ok(gruppe) = i32::try_from(kind.id()) {
+        // SAFETY: process_group(0) beim Start, kein fremder Prozess in der Gruppe.
+        unsafe {
+            libc::kill(-gruppe, libc::SIGKILL);
+        }
+    }
+    kill_tree(&mut kind, job);
+}
+
 /// Win32-Handle mit eindeutigem Besitz (auch auf Fehlerwegen).
 #[cfg(windows)]
 pub(crate) struct OwnedHandle(pub(crate) windows::Win32::Foundation::HANDLE);
@@ -643,6 +724,11 @@ fn drain_listener_tree<H>(
 #[cfg(windows)]
 pub const CREATE_SUSPENDED: u32 = 0x0000_0004;
 
+#[cfg(all(test, windows))]
+thread_local! {
+    pub(crate) static VOR_FREIGABE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
 /// Setzt die Threads eines mit [`CREATE_SUSPENDED`] gestarteten Prozesses
 /// fort (bei diesem Start genau der Hauptthread). `std::process::Child`
 /// gibt das Thread-Handle nicht heraus, darum über eine Thread-Momentaufnahme.
@@ -670,6 +756,12 @@ pub fn resume_suspended(child: &std::process::Child) -> Result<(), String> {
         while ok {
             if entry.th32OwnerProcessID == pid {
                 if let Ok(thread) = OpenThread(THREAD_SUSPEND_RESUME, false, entry.th32ThreadID) {
+                    #[cfg(test)]
+                    VOR_FREIGABE.with(|hook| {
+                        if let Some(hook) = hook.take() {
+                            hook();
+                        }
+                    });
                     let previous = ResumeThread(thread);
                     let _ = CloseHandle(thread);
                     // Schutzsoftware kann zwischen Start und Fortsetzen eigene,

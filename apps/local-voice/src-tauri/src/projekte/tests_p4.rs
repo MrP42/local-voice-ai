@@ -10,7 +10,7 @@ use super::recherche::RechercheStore;
 use crate::managers::meetings::search::index::tests::tmp_store;
 use regex::Regex;
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use wai_projekte::Klasse;
 
@@ -1606,4 +1606,444 @@ async fn buchindex_erkennt_ersatz_bei_gleicher_groesse_und_zeit() {
     );
     assert_eq!(testfassung(), vorher);
     drop(schutz);
+}
+
+/// Bestand wie beim gemeldeten Fehler: ein Projekt PERSONAL mit einer Besprechung, daneben der
+/// Gesprächsspeicher der App.
+async fn personal_bestand_mit_gespraechen() -> (
+    Env,
+    Arc<crate::conversations::store::ConversationStore>,
+    PathBuf,
+) {
+    let (e, gespraeche, _, data) = personal_projekt_mit_gespraechen(
+        crate::conversations::store::ConversationStore::open_in_memory().unwrap(),
+    )
+    .await;
+    (e, gespraeche, data)
+}
+
+/// Ein Projekt der Klasse PERSONAL mit einer einzigen Seite; daneben die Gespräche.
+async fn personal_projekt_mit_gespraechen(
+    gespraeche: crate::conversations::store::ConversationStore,
+) -> (
+    Env,
+    Arc<crate::conversations::store::ConversationStore>,
+    String,
+    PathBuf,
+) {
+    let mut e = env().await;
+    let gespraeche = Arc::new(gespraeche);
+    Arc::get_mut(&mut e.projekte).unwrap().gespraeche = Some(gespraeche.clone());
+    let p = e
+        .projekte
+        .anlegen("P", Klasse::Personal, false)
+        .await
+        .unwrap()
+        .id;
+    seite(&e, "page_test", "Beleg");
+    e.projekte.seite_zuordnen(&p, "page_test").await.unwrap();
+    let data = e._dir.path().to_owned();
+    assert!(e.projekte.geschuetzter_bestand(&data).await);
+    (e, gespraeche, p, data)
+}
+
+/// Vermerk und Bestand entscheiden zusammen. Fällt der letzte geschützte Inhalt weg, bleiben die nicht
+/// freien Gespräche gesperrt, auch nach einem Neustart und ohne ihren Vermerk.
+#[tokio::test]
+async fn vermerkmatrix_letzter_bestand_entfernt_herabgestuft_neustart_vermerkverlust() {
+    use super::versandschutz::{Nachweis, TESTBESTAND};
+    use crate::conversations::store::ConversationStore;
+    use crate::conversations::{frei_anlegen, loeschen};
+    use crate::llm_versand::{fehler::grund, VersandFehler};
+
+    // Frei, App-Bezug, ohne Vermerk, beschädigt.
+    async fn vier(s: &Arc<ConversationStore>) -> [String; 4] {
+        let mut ids: [String; 4] = Default::default();
+        for id in &mut ids {
+            *id = frei_anlegen(s.clone(), None).await.unwrap().id;
+        }
+        s.app_bezug_setzen(&ids[1]).unwrap();
+        s.vermerk_fuer_test(&ids[2], None);
+        s.vermerk_fuer_test(&ids[3], Some("{"));
+        ids
+    }
+    async fn gruende(d: &Arc<ProjektDienst>, data: &Path, ids: &[String]) -> Vec<&'static str> {
+        let mut aus = Vec::new();
+        for id in ids {
+            let fehler = TESTBESTAND
+                .scope(
+                    (d.clone(), data.to_owned()),
+                    Nachweis::gespraech_fuer_test(id).pruefen(),
+                )
+                .await
+                .err();
+            aus.push(match fehler {
+                None => "frei",
+                Some(f) if f == VersandFehler::gesperrt(grund::APP_BEZUG) => "app",
+                Some(f) if f == VersandFehler::gesperrt(grund::ALTBESTAND) => "alt",
+                Some(_) => "anders",
+            });
+        }
+        aus
+    }
+    const GESPERRT: [&str; 4] = ["frei", "app", "alt", "alt"];
+
+    // Ohne geschützten Bestand sperrt nur ein beschädigter Vermerk.
+    {
+        let mut e = env().await;
+        let s = Arc::new(ConversationStore::open_in_memory().unwrap());
+        Arc::get_mut(&mut e.projekte).unwrap().gespraeche = Some(s.clone());
+        let ids = vier(&s).await;
+        let data = e._dir.path().to_owned();
+        let soll = ["frei", "frei", "frei", "alt"];
+        assert_eq!(gruende(&e.projekte, &data, &ids).await, soll);
+        // Auch ein leeres Projekt der Klasse PERSONAL ist noch kein Bestand.
+        e.projekte
+            .anlegen("Leer", Klasse::Personal, false)
+            .await
+            .unwrap();
+        assert_eq!(gruende(&e.projekte, &data, &ids).await, soll);
+    }
+
+    for weg in ["seite", "projekt", "herabgestuft", "gespraech"] {
+        let ordner = tempfile::tempdir().unwrap();
+        let pfad = ordner.path().join("gespraeche.db");
+        let (mut e, s, p, data) =
+            personal_projekt_mit_gespraechen(ConversationStore::open(&pfad).unwrap()).await;
+        let ids = vier(&s).await;
+        let d = e.projekte.clone();
+        // Bei zwei Wegen hängt der Schutz nicht an der Seite.
+        let mut geschuetzt = String::new();
+        if weg == "gespraech" || weg == "herabgestuft" {
+            let (projekt, klasse) = if weg == "gespraech" {
+                let frei = d.anlegen("Frei", Klasse::Internal, false).await.unwrap().id;
+                (frei, "PERSONAL")
+            } else {
+                (p.clone(), "INTERNAL")
+            };
+            geschuetzt = s
+                .create_in_project_class(None, &projekt, klasse, false)
+                .unwrap()
+                .id;
+            d.seite_entfernen(&p, "page_test").await.unwrap();
+            assert!(d.geschuetzter_bestand(&data).await, "{weg}");
+        }
+        match weg {
+            "seite" => {
+                // Lässt sich die Sperre nicht sichern, bleibt der Bestand.
+                let liste = ordner.path().join("gespraeche.versandsperren.json");
+                std::fs::write(&liste, "{").unwrap();
+                assert!(d.seite_entfernen(&p, "page_test").await.is_err());
+                assert!(d.geschuetzter_bestand(&data).await);
+                assert_eq!(gruende(&d, &data, &ids).await, GESPERRT);
+                std::fs::remove_file(&liste).unwrap();
+                d.seite_entfernen(&p, "page_test").await.unwrap();
+            }
+            "projekt" => {
+                d.loeschen(&p).await.unwrap();
+            }
+            "herabgestuft" => {
+                // Eine andere App senkt die Klasse in der gemeinsamen Datenbank. Davor lief eine Prüfung.
+                assert_eq!(gruende(&d, &data, &ids).await, GESPERRT);
+                let alt = d.projekt(&p).await.unwrap();
+                d.verzeichnis()
+                    .projekt_aendern(
+                        &lokaler_principal(),
+                        &p,
+                        alt.revision,
+                        wai_projekte::Aenderung {
+                            data_class: Some(Klasse::Internal),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+                drop(super::versandschutz::bibliothek_schreiben().await);
+            }
+            _ => {
+                loeschen(s.clone(), geschuetzt).await.unwrap();
+            }
+        }
+        assert!(!d.geschuetzter_bestand(&data).await, "{weg}");
+        assert_eq!(gruende(&d, &data, &ids).await, GESPERRT, "{weg}");
+
+        // Neustart und verlorener Vermerk: Der Grund wird ungenauer, die Sperre bleibt. Ein neues
+        // Gespräch ist frei.
+        drop((d, s));
+        let s = Arc::new(ConversationStore::open(&pfad).unwrap());
+        Arc::get_mut(&mut e.projekte).unwrap().gespraeche = Some(s.clone());
+        assert_eq!(gruende(&e.projekte, &data, &ids).await, GESPERRT, "{weg}");
+        for id in &ids[1..] {
+            s.vermerk_fuer_test(id, None);
+        }
+        assert_eq!(
+            gruende(&e.projekte, &data, &ids).await,
+            ["frei", "alt", "alt", "alt"],
+            "{weg}"
+        );
+        let neu = frei_anlegen(s.clone(), None).await.unwrap().id;
+        assert_eq!(gruende(&e.projekte, &data, &[neu]).await, ["frei"]);
+    }
+}
+
+/// Eine andere App senkt die Klasse in der gemeinsamen Datenbank, ohne dass hier davor etwas verschickt,
+/// geprüft oder am Projekt geändert wurde. Danach startet die App neu.
+#[tokio::test]
+async fn herabstufung_von_aussen_ohne_vorherigen_versand() {
+    use super::versandschutz::{Nachweis, TESTBESTAND};
+    use crate::conversations::{anhaengen, frei_anlegen, store::ConversationStore};
+    use crate::voice_call::freigabe::{app_bezug_merken, tests as chat};
+
+    for liste_verloren in [false, true] {
+        let ordner = tempfile::tempdir().unwrap();
+        let pfad = ordner.path().join("gespraeche.db");
+        let (e, s, p, data) =
+            personal_projekt_mit_gespraechen(ConversationStore::open(&pfad).unwrap()).await;
+        let mut ids = Vec::new();
+        for _ in 0..4 {
+            ids.push(frei_anlegen(s.clone(), None).await.unwrap().id);
+        }
+        let [frei, werkzeug, anhang, alt] = ids.as_slice() else {
+            unreachable!()
+        };
+        s.vermerk_fuer_test(alt, None);
+        // Beim Öffnen der Projekte.
+        e.projekte.sperren_beim_start().await;
+        // Danach, sobald ein Gespräch App-Inhalte bekommt.
+        TESTBESTAND
+            .scope((e.projekte.clone(), data.clone()), async {
+                app_bezug_merken(&s, werkzeug).await.unwrap();
+                let mut eintrag = chat::eintrag("user", "Siehe Datei");
+                eintrag.attachments = vec![chat::anhang()];
+                anhaengen(s.clone(), anhang.clone(), eintrag).await.unwrap();
+            })
+            .await;
+
+        let stand = e.projekte.projekt(&p).await.unwrap().revision;
+        let andere_app = wai_projekte::Projektverzeichnis::oeffnen(e.ablage.join("projekte.db"))
+            .await
+            .unwrap();
+        let aenderung = wai_projekte::Aenderung {
+            data_class: Some(Klasse::Internal),
+            ..Default::default()
+        };
+        andere_app
+            .projekt_aendern(&lokaler_principal(), &p, stand, aenderung)
+            .await
+            .unwrap();
+        if liste_verloren {
+            std::fs::remove_file(ordner.path().join("gespraeche.versandsperren.json")).unwrap();
+        }
+
+        drop(s);
+        let Env {
+            _dir,
+            _mdir,
+            seiten,
+            ..
+        } = e;
+        let seiten = seiten.lock().unwrap().clone();
+        let (mdir, besprechungen) = tmp_store();
+        let mut neu = env_mit_store(_dir, mdir, besprechungen).await;
+        *neu.seiten.lock().unwrap() = seiten;
+        let s = Arc::new(ConversationStore::open(&pfad).unwrap());
+        Arc::get_mut(&mut neu.projekte).unwrap().gespraeche = Some(s);
+        assert!(!neu.projekte.geschuetzter_bestand(&data).await);
+        for id in &ids {
+            let frei_gegeben = TESTBESTAND
+                .scope(
+                    (neu.projekte.clone(), data.clone()),
+                    Nachweis::gespraech_fuer_test(id).pruefen(),
+                )
+                .await
+                .is_ok();
+            assert_eq!(frei_gegeben, id == frei, "{id} {liste_verloren}");
+        }
+    }
+}
+
+/// Ein gelöschtes Projekt lässt seine Gespräche zurück (lva#1439). Sie sperren nur sich selbst: Gespräche
+/// aus früheren Versionen und neue funktionieren neben einem anderen Projekt, ohne ein einziges Projekt,
+/// nach jedem Neustart und nach dem Löschen des verwaisten Gesprächs. Gegenprobe mit wirklich geschütztem
+/// Bestand, als verwaistes Gespräch und im anderen Projekt.
+#[tokio::test]
+async fn verwaistes_projektgespraech_sperrt_nur_sich_selbst() {
+    use super::versandschutz::{Nachweis, TESTBESTAND};
+    use crate::conversations::{frei_anlegen, loeschen, store::ConversationStore};
+
+    let intern = ("INTERNAL", Klasse::Internal);
+    let personal = ("PERSONAL", Klasse::Personal);
+    for (a, b) in [(intern, intern), (personal, intern), (intern, personal)] {
+        let geschuetzt = a == personal || b == personal;
+        let ordner = tempfile::tempdir().unwrap();
+        let pfad = ordner.path().join("gespraeche.db");
+        let liste = ordner.path().join("gespraeche.versandsperren.json");
+        let mut e = env().await;
+        let data = e._dir.path().to_owned();
+        let mut s = Arc::new(ConversationStore::open(&pfad).unwrap());
+        // Wie nach dem Update: ohne Vermerk und ohne Sperrliste.
+        let alt = s.create(None).unwrap().id;
+        s.vermerk_fuer_test(&alt, None);
+        let (mut projekte, mut waisen) = (Vec::new(), Vec::new());
+        for (text, klasse) in [a, b] {
+            let p = e.projekte.anlegen("P", klasse, false).await.unwrap().id;
+            let g = s.create_in_project_class(None, &p, text, false).unwrap();
+            projekte.push(p);
+            waisen.push(g.id);
+        }
+        Arc::get_mut(&mut e.projekte).unwrap().gespraeche = Some(s.clone());
+
+        // Erst jedes Projekt, zuletzt die verwaisten Gespräche.
+        let schritte = projekte.into_iter().map(Some).chain([None]);
+        for (schritt, projekt) in schritte.enumerate() {
+            match projekt {
+                Some(p) => drop(e.projekte.loeschen(&p).await.unwrap()),
+                None => {
+                    let scope = (e.projekte.clone(), data.clone());
+                    for id in std::mem::take(&mut waisen) {
+                        let s = s.clone();
+                        let weg = TESTBESTAND.scope(scope.clone(), loeschen(s, id));
+                        assert!(weg.await.unwrap());
+                    }
+                }
+            }
+            // Vor und nach einem Neustart.
+            for _ in 0..2 {
+                let d = e.projekte.clone();
+                TESTBESTAND
+                    .scope((d.clone(), data.clone()), async {
+                        let fall = format!("{a:?} {b:?} Schritt {schritt}");
+                        let frei = |id: &str| Nachweis::gespraech_fuer_test(id).pruefen();
+                        let bestand = geschuetzt && schritt < 2;
+                        assert_eq!(d.geschuetzter_bestand(&data).await, bestand, "{fall}");
+                        assert_eq!(frei(&alt).await.is_ok(), !geschuetzt, "{fall}");
+                        let neu = frei_anlegen(s.clone(), None).await.unwrap().id;
+                        assert!(frei(&neu).await.is_ok(), "{fall}");
+                        assert_eq!(Nachweis::ohne().pruefen().await.is_ok(), !bestand);
+                        for id in waisen.iter().take(schritt + 1) {
+                            assert!(frei(id).await.is_err(), "{fall}");
+                        }
+                        assert_eq!(liste.exists(), geschuetzt, "{fall}");
+                    })
+                    .await;
+                drop(d);
+                s = Arc::new(ConversationStore::open(&pfad).unwrap());
+                Arc::get_mut(&mut e.projekte).unwrap().gespraeche = Some(s.clone());
+                drop(super::versandschutz::bibliothek_schreiben().await);
+                e.projekte.sperren_beim_start().await;
+            }
+        }
+    }
+}
+
+/// Die Gesprächsdatenbank ging nicht auf: Keine Änderung, die den Schutz mindern kann, denn die Sperren
+/// lassen sich nicht sichern.
+#[tokio::test]
+async fn ohne_gespraechsspeicher_bleibt_geschuetzter_bestand() {
+    let (mut e, _s, p, data) = personal_projekt_mit_gespraechen(
+        crate::conversations::store::ConversationStore::open_in_memory().unwrap(),
+    )
+    .await;
+    let d = Arc::get_mut(&mut e.projekte).unwrap();
+    d.gespraeche = None;
+    d.gespraeche_fehlen = true;
+    let d = &e.projekte;
+    assert!(d.seite_entfernen(&p, "page_test").await.is_err());
+    assert!(d.loeschen(&p).await.is_err());
+    assert!(d.projekt(&p).await.is_ok());
+    // Mit dem Speicher (hier: die Kennzeichnung fällt weg) geht es wieder, und der Bestand war noch da.
+    Arc::get_mut(&mut e.projekte).unwrap().gespraeche_fehlen = false;
+    assert!(e.projekte.geschuetzter_bestand(&data).await);
+    e.projekte.seite_entfernen(&p, "page_test").await.unwrap();
+
+    // Ohne geschützten Bestand ist nichts zu sichern.
+    let mut leer = env().await;
+    Arc::get_mut(&mut leer.projekte).unwrap().gespraeche_fehlen = true;
+    leer.projekte
+        .anlegen("P", Klasse::Internal, false)
+        .await
+        .unwrap();
+}
+
+/// Umgebung des gemeldeten Fehlers für die Tests des Versands.
+pub(crate) async fn chatumgebung() -> (
+    (tempfile::TempDir, tempfile::TempDir),
+    Arc<ProjektDienst>,
+    Arc<crate::conversations::store::ConversationStore>,
+    PathBuf,
+) {
+    let store = crate::conversations::store::ConversationStore::open_in_memory().unwrap();
+    chatumgebung_mit(store).await
+}
+
+pub(crate) async fn chatumgebung_mit(
+    store: crate::conversations::store::ConversationStore,
+) -> (
+    (tempfile::TempDir, tempfile::TempDir),
+    Arc<ProjektDienst>,
+    Arc<crate::conversations::store::ConversationStore>,
+    PathBuf,
+) {
+    let (e, gespraeche, _, data) = personal_projekt_mit_gespraechen(store).await;
+    ((e._dir, e._mdir), e.projekte, gespraeche, data)
+}
+
+/// Dieselbe Umgebung ohne ein einziges Projekt.
+pub(crate) async fn leere_chatumgebung() -> (
+    (tempfile::TempDir, tempfile::TempDir),
+    Arc<ProjektDienst>,
+    Arc<crate::conversations::store::ConversationStore>,
+    PathBuf,
+) {
+    let mut e = env().await;
+    let store = Arc::new(crate::conversations::store::ConversationStore::open_in_memory().unwrap());
+    Arc::get_mut(&mut e.projekte)
+        .unwrap()
+        .gespraeche_fuer_test(store.clone());
+    let data = e._dir.path().to_owned();
+    ((e._dir, e._mdir), e.projekte, store, data)
+}
+
+/// Kalter und warmer Bestand: Ein neues Gespräch ohne Projekt ist sofort bekannt und frei.
+#[tokio::test]
+async fn neues_gespraech_ohne_projekt_ist_bei_kaltem_und_warmem_bestand_frei() {
+    use super::versandschutz::{testfassung, Nachweis, TESTBESTAND};
+    use crate::conversations::frei_anlegen;
+    let (e, gespraeche, data) = personal_bestand_mit_gespraechen().await;
+    let erstes = frei_anlegen(gespraeche.clone(), None).await.unwrap().id;
+    TESTBESTAND
+        .scope((e.projekte.clone(), data), async {
+            // Erste Prüfung liest den Bestand, danach ist er geteilt.
+            assert!(Nachweis::gespraech_fuer_test(&erstes)
+                .pruefen()
+                .await
+                .is_ok());
+            let vorher = testfassung();
+            let zweites = frei_anlegen(gespraeche.clone(), None).await.unwrap().id;
+            assert!(testfassung() > vorher);
+            assert!(Nachweis::gespraech_fuer_test(&zweites)
+                .pruefen()
+                .await
+                .is_ok());
+            let geschuetzt = gespraeche
+                .create_in_project_class(None, "projekt_x", "PERSONAL", false)
+                .unwrap()
+                .id;
+            for id in [geschuetzt.as_str(), "gibt_es_nicht"] {
+                assert!(Nachweis::gespraech_fuer_test(id).pruefen().await.is_err());
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn unbelegter_text_neben_geschuetztem_bestand_nennt_den_grund() {
+    use super::versandschutz::{Nachweis, TESTBESTAND};
+    use crate::llm_versand::{fehler::grund, VersandFehler};
+    let (e, _gespraeche, data) = personal_bestand_mit_gespraechen().await;
+    let fehler = TESTBESTAND
+        .scope((e.projekte.clone(), data), Nachweis::ohne().pruefen())
+        .await
+        .err();
+    assert_eq!(fehler, Some(VersandFehler::gesperrt(grund::UNBESTIMMT)));
 }

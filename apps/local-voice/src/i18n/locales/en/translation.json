@@ -327,7 +327,7 @@
       "zurueck": "Back",
       "weiter": "Next"
     },
-    "title": "Planning",
+    "title": "Planner",
     "description": "Prepare meetings: goal, agenda, roles and documents. Outlook leads time, place and attendees.",
     "neu": "New plan",
     "neuTitel": "New plan",
@@ -614,7 +614,7 @@
     "voiceCallHint": "Chat with AI using text or voice.",
     "tts": "Read Aloud",
     "meetings": "Meetings",
-    "planung": "Planning",
+    "planung": "Planner",
     "settings": "Settings",
     "ariaLabel": "Main navigation"
   },
@@ -4226,6 +4226,7 @@
               "anmelden": "The program is installed, but the sign-in couldn't be opened. Click “Sign in”."
             }
           },
+          "localOnly": "Under the “Local only” rule set, the app doesn't start the subscription program. The sign-in status is shown again as soon as another rule set applies.",
           "loggedIn": "Signed in.",
           "loggedOut": "Not signed in. Signing in opens a window and then your browser.",
           "unknown": "The sign-in could not be checked.",
@@ -4384,8 +4385,9 @@
         "effort": "Effort",
         "effortDefault": "Default ({{level}})",
         "fast": "Fast mode",
-        "fastOn": "Fast mode on: 1.5–2× faster, uses more of your plan allowance. Click to turn off.",
-        "fastOff": "Fast mode off. Click for 1.5–2× speed at a higher plan usage."
+        "fastOn": "Fast mode on: 1.5–2× faster, uses 2 to 2.5 times the plan allowance. Click to turn off.",
+        "fastOff": "Fast mode off. Click for 1.5–2× speed at 2 to 2.5 times the plan usage.",
+        "fastHint": "1.5–2× faster, uses 2 to 2.5 times the plan allowance. Applies wherever this model runs."
       },
       "usage": {
         "title": "Usage",
@@ -4833,6 +4835,8 @@
       "close": "Close projects",
       "resize": "Width of the projects column",
       "nameLabel": "Project name",
+      "openFolder": "Expand {{name}}",
+      "closeFolder": "Collapse {{name}}",
       "namePlaceholder": "New project",
       "new": "New project",
       "newHint": "Create a project such as “Private” or “Client Utilities”",
@@ -5392,6 +5396,7 @@
         "none": "None",
         "noneHint": "Clear the selection",
         "start": "Create joint minutes …",
+        "folderLocked": "Finish selecting for the joint minutes first.",
         "needTwo": "Pick at least two recordings.",
         "cancel": "Cancel",
         "loading": "Checking recordings …",
@@ -6071,6 +6076,7 @@
       "runningHint": "The existing transcript is kept as a version. While the run progresses the view shows the new text; only at the end does it become the active version. If you stop early, the existing transcript stays active. This can take a while for long recordings."
     },
     "notes": {
+      "quitBlocked": "Your notes could not be saved. Local Voice stays open, and your text is still in the meeting.",
       "tab": "Notes",
       "view": {
         "mine": "My notes",
@@ -9215,6 +9221,27 @@
       "stop": "Stop reading"
     }
   },
+  "aboNutzung": {
+    "titel": "Usage of your plans",
+    "laedt": "Checking usage …",
+    "prozent": "{{prozent}}% used",
+    "erreicht": "Limit reached",
+    "zurueck": "Resets: {{zeit}}",
+    "stand": "Measured: {{zeit}}",
+    "fenster": {
+      "sitzung": "Current session",
+      "woche": "This week",
+      "woche_modell": "This week, {{modell}}",
+      "woche_modell_ohne_name": "This week, single model",
+      "sonstig": "Other limit"
+    },
+    "status": {
+      "nicht_verfuegbar": "The provider is not reporting usage right now.",
+      "nicht_angemeldet": "Not signed in, so no usage information.",
+      "fehlt": "The provider's program is not installed.",
+      "veraltet": "The provider's program is too old to report usage. Please update it."
+    }
+  },
   "voiceCall": {
     "aufnahmen": {
       "titel": "Speech not recognized",
@@ -9238,6 +9265,12 @@
       "zeitueberschreitung": "The model didn't answer in time.",
       "tor_verworfen": "The answer contained no supported statements, so it wasn't shown.",
       "schutz_gesperrt": "The protection check held back this message.",
+      "schutz_herkunft": "This device holds protected content. The app could not be sure that this message contains none of it, so it was not sent online. A local model can answer.",
+      "schutz_lesefehler": "The app could not check whether protected content is affected because the stored data could not be read completely. The message was not sent online.",
+      "schutz_zeit": "The protection check did not finish in time. The message was not sent online.",
+      "schutz_altbestand": "This chat comes from an older version. The app cannot tell whether it contains protected content, so nothing was sent online. Start a new chat or choose a local model.",
+      "schutz_app_bezug": "This chat contains content from the app, such as a file or a tool result. Because this device holds protected content, it is not sent online. Start a new chat or choose a local model.",
+      "schutz_anweisung": "A custom role or changed instruction is active. Because this device holds protected content, the message is not sent online with it. Use the default assistant with the standard instruction or choose a local model.",
       "nur_lokal": "The selected model doesn't match this conversation's sovereignty. Choose a matching model or change the sovereignty.",
       "einstufung": "This message wasn't sent to the model.",
       "anbieter_fehlt": "No model is selected, or its connection is missing.",
@@ -9280,7 +9313,7 @@
         "anfrage": "The request was incomplete. Nothing was sent. Please ask the question again.",
         "fremdkontext": "Only content from the project is allowed in a project conversation. Nothing was sent.",
         "register": "The project's answer register cannot be read or written right now. As long as that lasts, nothing is sent and nothing is kept. Try again later.",
-        "ablage": "The document store cannot be read right now. Nothing was sent. Try again later.",
+        "ablage": "“Files” cannot be read right now. Nothing was sent. Try again later.",
         "bindung": "This conversation can no longer be safely matched to the project. Nothing was sent. Start a new conversation in the project.",
         "werkzeuge_aus": "Tools are switched off in the project. Nothing was run.",
         "kein_modell": "No permitted model is selected. Nothing was sent. Choose a model under Settings > AI models & providers.",
@@ -9459,9 +9492,11 @@
       "tokens": "Tokens in / out",
       "tokensHint": "Input {{input}} · output {{output}}",
       "cost": "Cost",
-      "latency": "Time to first sound, last answer",
+      "latency": "Breakdown, last answer",
       "recognitionVoice": "Speech recognition · voice",
-      "model": "Answer model"
+      "model": "Answer model",
+      "firstSound": "Time to first sound",
+      "firstSoundValue": "{{last}} · median {{median}}"
     },
     "empty": {
       "title": "What would you like to talk about?",
@@ -9611,14 +9646,19 @@
       "reset": "Reset",
       "voice": "Voice",
       "voiceHint": "Same choice as under Read Aloud; it applies there too.",
-      "note": "You choose the answer model in the chat input field; the voice also applies to Read Aloud (default: Phonon, Anton).",
+      "note": "You choose the answer model at the top left of the chat; the voice also applies to Read Aloud (default: Phonon, Anton).",
       "recognitionModel": "Speech recognition model",
       "answerModel": "Answer model",
-      "answerModelHint": "Chosen at the bottom of the chat input field, left of the microphone.",
+      "answerModelHint": "Chosen at the top left, in the header of the chat.",
       "denker": "Thinker model",
       "denkerHint": "A second, stronger model for questions that need knowledge or longer thought. The speaker stays fast and asks the thinker only when needed.",
       "denkerOff": "Off",
       "denkerBlocked": "With \"local only\" this cloud model is not used. Pick a more open level or a local model.",
+      "sofort": "Instant speaker",
+      "sofortHint": "Voice conversations only: a fast local model bridges the wait and answers simple questions itself. Typed text is always answered by the answer model.",
+      "sofortNone": "This needs an enabled local model.",
+      "sofortModel": "Instant speaker model",
+      "sofortAuto": "Automatic ({{model}})",
       "sovereignty": "Sovereignty",
       "sovereigntyHint": {
         "nur_lokal": "Local models only: cloud models do not take part and receive no tool data.",
@@ -9632,7 +9672,7 @@
       },
       "transcripts": "Read transcripts in the chat",
       "transcriptsHint": "Off by default. When on, the AI may read and search meeting transcripts. The content then goes to the answer model, with \"local only\" that means a local one only.",
-      "speakerBlocked": "The answer model is not allowed at this sovereignty level. Pick a local model in the chat input field or a more open level here, otherwise the AI will not answer.",
+      "speakerBlocked": "The answer model is not allowed at this sovereignty level. Pick a local model at the top left of the chat or a more open level here, otherwise the AI will not answer.",
       "tools": "Use LVA tools",
       "toolsHint": "Read-only: the AI looks things up in the areas you share under “Knowledge”. It changes nothing, every call is in the integrations log."
     },
@@ -9707,9 +9747,9 @@
         "switch": "Search all shared content",
         "hint": "Before each answer the app searches the shared areas locally and gives the model matching excerpts with sources. Local language model only; books only up to your reading position.",
         "enableAll": "Share books, knowledge areas and transcripts",
-        "enableAllHint": "Turns the search on and shares these areas: meetings with transcripts, dictations, earlier conversations, appointments, read-aloud pages, books, book notes and AI documents. Not included: notebook sections (separate permission below) and the storage area (not yet connected to the voice call). The content goes only to the built-in local model.",
+        "enableAllHint": "Turns the search on and shares these areas: meetings with transcripts, dictations, earlier conversations, appointments, read-aloud pages, books, book notes and AI documents. Not included: notebook sections (separate permission below) and “Files” (not yet connected to the voice call). The content goes only to the built-in local model.",
         "allOn": "Books, knowledge areas and transcripts are shared",
-        "allOnHint": "Meetings with transcripts, dictations, conversations, appointments, read-aloud pages, books, book notes and AI documents. You share notebook sections separately; the storage area is not yet connected to the voice call. The content goes only to the built-in local model. You can switch off single areas above.",
+        "allOnHint": "Meetings with transcripts, dictations, conversations, appointments, read-aloud pages, books, book notes and AI documents. You share notebook sections separately; “Files” is not yet connected to the voice call. The content goes only to the built-in local model. You can switch off single areas above.",
         "enableAllError": "The permission could not be saved. The previous setting still applies.",
         "enableAllConflict": "The setting has changed in the meantime. Nothing was overwritten; the switches show the current state.",
         "localOnly": "Content currently goes only to the built-in local model. With {{model}}, the assistant answers without access to your content."
@@ -10618,7 +10658,7 @@
       "art": {
         "buch": "Book",
         "aufnahme": "Recording",
-        "ablage": "Document storage",
+        "ablage": "Files",
         "text": "Text",
         "datei": "File",
         "recherche": "Research",
@@ -10710,7 +10750,7 @@
       "fehlt": "Source is missing.",
       "nicht_lesbar": "No read access.",
       "form": "Form does not fit the entry.",
-      "auszuege": "Excerpts per question from the document storage."
+      "auszuege": "Excerpts per question from your files."
     },
     "nichtImKontextPunkt": "Not in context.",
     "weitereAktionen": "More actions for {{name}}",
@@ -10765,14 +10805,14 @@
       "start": "Start a conversation in the project",
       "startHinweis": "Opens a new conversation that uses only this selection as context.",
       "dokument": "Create AI document",
-      "dokumentHinweis": "The AI writes a draft in the document store from the selection in the project.",
+      "dokumentHinweis": "The AI writes a draft in “Files” from the selection in the project.",
       "dokumentAuftrag": "Task for the AI",
       "dokumentName": "Name of the document",
-      "dokumentRegel": "The draft is saved in the document store and is switched off in the project. Its class is at least as high as the highest class of the content used.",
+      "dokumentRegel": "The draft is saved in “Files” and is switched off in the project. Its class is at least as high as the highest class of the content used.",
       "dokumentSenden": "Create document",
       "dokumentLaeuft": "The AI is writing …",
       "dokumentFertig": "Draft “{{name}}” created (class {{klasse}}). It is switched off in the project; switch it on to use it as context.",
-      "dokumentNurAblage": "Draft “{{name}}” is in the document store (class {{klasse}}) but could not be added to the project."
+      "dokumentNurAblage": "Draft “{{name}}” is in “Files” (class {{klasse}}) but could not be added to the project."
     },
     "banner": {
       "reset": "The context selection of this device could not be read. For safety all entries are switched off. Switch on what the AI should use.",
@@ -10894,6 +10934,16 @@
       "loeschen": "Delete suite project",
       "loeschenTitel": "Delete suite project?",
       "loeschenText": "“{{name}}” is deleted with all its entries and research. Meetings and books are kept.",
+      "ordnerFrage": "What should happen to the project folder?",
+      "ordnerInhalt": "It contains {{dateien}} and {{unterordner}}.",
+      "ordnerDateien_one": "{{count}} file",
+      "ordnerDateien_other": "{{count}} files",
+      "ordnerUnterordner_one": "{{count}} subfolder",
+      "ordnerUnterordner_other": "{{count}} subfolders",
+      "ordnerPruefung": "Checking the project folder …",
+      "ordnerUnklar": "The project folder cannot be checked reliably right now, so the project cannot be deleted.",
+      "ordner_behalten": "Keep it, it then appears under “My folders”",
+      "ordner_papierkorb": "Move to the trash, permanently deleted after 30 days",
       "adresse": "Search service address",
       "adresseSpeichern": "Save",
       "verknuepft_one": "Linked. 1 meeting assigned.",
@@ -11055,7 +11105,7 @@
       "projekt.ungueltig": "The project is not available right now. Nothing was sent. Open the project and check that it still exists.",
       "projekt.anfrage": "The request was incomplete. Nothing was sent. Please try again.",
       "projekt.stand_veraltet": "The selection in the project changed since it was displayed. Nothing was sent. Look at the current selection and start again.",
-      "projekt.ablage": "The document store cannot be read right now. Nothing was sent. Try again later.",
+      "projekt.ablage": "“Files” cannot be read right now. Nothing was sent. Try again later.",
       "projekt.register": "The project’s answer register cannot be read or written right now. Nothing was accepted. Try again later.",
       "projekt.verspaetet": "The selection in the project changed while the answer was being written. The answer was not accepted. Start again.",
       "projekt.widerrufen": "The selection in the project changed. Nothing was sent. Start again.",
@@ -11151,6 +11201,19 @@
     "abbrechen": "Cancel",
     "speichern": "Save",
     "zurueck": "Back",
+    "projekt": {
+      "gruppe": "Projects",
+      "unklar": "It is unclear which folder belongs to which project. Until this is resolved, these folders stay unchanged and are not used.",
+      "archivGruppe": "Archived projects",
+      "chip": "Project folder",
+      "chipArchiv": "Folder of an archived project",
+      "schutz": "Protection: {{klasse}}",
+      "oeffnen": "Open project",
+      "umbenennen": "Rename project",
+      "name": "Project name",
+      "umbenennenHinweis": "The folder gets the same name. If that name is taken, a suffix is added.",
+      "nurGeraet": "For now, project folders stay on this device."
+    },
     "baum": {
       "knopf": "Choose folder",
       "label": "Folders",
@@ -11309,7 +11372,7 @@
       "abgeloest": "superseded",
       "angaben": "Details",
       "ordner": "Folder",
-      "ablage": "Storage",
+      "ablage": "Storage location",
       "nurDiesesGeraet": "Only on this device",
       "umbenennen": "Rename file",
       "papierkorb": "Move to trash"
@@ -11321,7 +11384,7 @@
         "aus": "Off",
         "gesperrt": "Locked"
       },
-      "erklaerung": "The AI reaches files in two ways: directly (the assistant searches the file store) and through projects as context. “On” allows both ways. “Off” (also when nothing is set) blocks only the direct way; files stay usable as project context as long as they are switched on in the project. “Locked” blocks both ways and always wins, even over “On” in subfolders. The data class applies on top: “Personal data” never goes to cloud models, “Confidential” only to local models or by exception.",
+      "erklaerung": "The AI reaches files in two ways: directly (the assistant searches the files) and through projects as context. “On” allows both ways. “Off” (also when nothing is set) blocks only the direct way; files stay usable as project context as long as they are switched on in the project. “Locked” blocks both ways and always wins, even over “On” in subfolders. The data class applies on top: “Personal data” never goes to cloud models, “Confidential” only to local models or by exception.",
       "erben": "Inherit from parent folder",
       "chipAn": "AI on",
       "chipUnklar": "AI unclear",
@@ -11398,7 +11461,7 @@
       "titel": "The files cannot be opened",
       "fehlt": "The file index is missing, but files exist.",
       "defekt": "The file index is damaged.",
-      "neuer": "The files come from a newer version of the app.",
+      "neuer": "The file index comes from a newer version of the app.",
       "nicht_lesbar": "The file index cannot be read.",
       "neuAufbauen": "Rebuild index",
       "aufgebaut_one": "{{count}} file recovered",
@@ -11477,7 +11540,7 @@
       "gruppe": "Linked folders (read-only)",
       "verknuepfen": "Link folder",
       "waehlen": "Choose a folder to link",
-      "hinweis": "Read-only, this device only: the files stay where they are. The store reads them for search only, never changes them and never uploads anything. The AI does not access linked folders.",
+      "hinweis": "Read-only, this device only: the files stay where they are. The app reads them for search only, never changes them and never uploads anything. The AI does not access linked folders.",
       "hinweisKurz": "Read-only, this device only",
       "cloudGrenze": "Local Voice skips online-only files it recognizes. Simultaneous changes by the sync service can still trigger an automatic download while a file is being read.",
       "angabe": "Linked – read-only, this device only",
@@ -11493,7 +11556,7 @@
       "neuEinlesen": "Rescan",
       "loesen": "Unlink folder",
       "loesenTitel": "Unlink “{{name}}”?",
-      "loesenText": "The store forgets the folder, its text versions and search hits. The files in the folder itself stay unchanged.",
+      "loesenText": "The app forgets the folder, its text versions and search hits. The files in the folder itself stay unchanged.",
       "loesenAktion": "Unlink",
       "einstellungenHinweis": "Linked folder: read-only, this device only. It is never uploaded or synchronised; the AI does not access it. The data class can still be set.",
       "toastVerknuepft": "Folder linked",
@@ -11501,18 +11564,21 @@
       "toastGeloest": "Folder unlinked",
       "nurLesenChip": "Read-only",
       "keineKi": "The AI never accesses linked folders – neither with local models nor through a cloud provider. That is why there is neither AI sharing nor a cloud exception here.",
-      "keineKi2": "If the AI should use certain files, put copies in a folder of your own in the file store and share that folder.",
+      "keineKi2": "If the AI should use certain files, put copies in a folder of your own in “Files” and share that folder.",
       "nurOnlineTipp": "The file is online-only at the cloud provider (e.g. OneDrive), not on this device. It is not read and not searched. Choose “Always keep on this device” in OneDrive to make it readable. Local Voice skips online-only files it recognizes. Simultaneous changes by the sync service can still trigger an automatic download while a file is being read.",
       "behaltenTitel": "Keep on this device",
       "behaltenText": "This file is online-only at the cloud provider (e.g. OneDrive). Local Voice skips online-only files it recognizes. Simultaneous changes by the sync service can still trigger an automatic download while a file is being read. As long as the file is not on the device, it stays unread and is missing from search.",
       "behaltenSchritt1": "In File Explorer, right-click the file.",
       "behaltenSchritt2": "Choose “Always keep on this device”.",
-      "behaltenDanach": "Once the file is on the device, the file store usually reads it itself within a minute. Otherwise “Rescan” helps.",
+      "behaltenDanach": "Once the file is on the device, the app usually reads it itself within a minute. Otherwise “Rescan” helps.",
       "keineVorschau": "No preview – the file is online-only.",
       "keineVorschauLabel": "No preview: the file is online-only",
       "unterordnerLeer": "No subfolders and no files in this folder"
     },
     "fehler": {
+      "projektordner": "This folder belongs to a project. It can only be deleted together with the project.",
+      "projektordner_geaendert": "The project folder has changed in the meantime. Nothing was deleted. Please check your choice again.",
+      "projektordner_unklar": "It is unclear which folder belongs to which project. Nothing was changed.",
       "verknuepft_defekt": "The list of linked folders is damaged.",
       "verknuepft_nur_lesen": "Linked folders are read-only and stay on this device.",
       "verknuepft_doppelt": "The folder is already linked or lies inside or above a linked folder.",
@@ -11523,7 +11589,7 @@
       "nicht_erreichbar": "The folder is not reachable.",
       "hartlink": "Hard links are not read.",
       "allgemein": "That did not work.",
-      "zaehler_erschoepft": "The file store cannot accept any more changes right now.",
+      "zaehler_erschoepft": "“Files” cannot accept any more changes right now.",
       "name_vorhanden": "This name is already taken.",
       "name_ungueltig": "This name is not allowed.",
       "journal_defekt": "The file index is damaged.",
@@ -11803,7 +11869,7 @@
         "ki_dokumente": "AI documents",
         "besprechungen": "Meetings",
         "sprachnotizen": "Dictations",
-        "ablage": "Filing",
+        "ablage": "Files",
         "gespraeche": "Earlier conversations",
         "kalender": "Appointments",
         "vorlesen": "Read aloud",
@@ -11934,6 +12000,18 @@
       "keine_tastatur_hooks": "Set by company policy: shortcuts use Windows hotkeys only, without system-wide keyboard monitoring.",
       "keine_besprechungserkennung": "Blocked by company policy: the app does not detect running meetings automatically. Start recordings yourself.",
       "kein_systemton": "Blocked by company policy: only the microphone is recorded, not the computer's audio."
+    }
+  },
+  "leiste": {
+    "darstellung": {
+      "titel": "List view",
+      "hinweis": "Compact, Standard or Detailed, set per module",
+      "kompakt": "Compact",
+      "kompaktHinweis": "Title and date",
+      "standard": "Standard",
+      "standardHinweis": "With key details",
+      "detailliert": "Detailed",
+      "detailliertHinweis": "With more content"
     }
   }
 }

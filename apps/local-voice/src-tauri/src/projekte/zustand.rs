@@ -251,6 +251,8 @@ impl ProjekteZustand {
             .app
             .try_state::<Arc<crate::conversations::store::ConversationStore>>()
             .map(|s| s.inner().clone());
+        projekte.gespraeche_fehlen = projekte.gespraeche.is_none();
+        projekte.sperren_beim_start().await;
         let projekte = Arc::new(projekte);
         let tor = Arc::new(ProjektTor::neu(
             projekte.clone(),

@@ -220,7 +220,7 @@ export interface SofortKandidat {
 
 /**
  * Lokales Modell für den Sofort-Sprecher: nur, wenn das Modell des Gesprächs nicht lokal ist. Gewählt
- * wird das Modell der Funktion `voice_sofort`, wenn es lokal ist, sonst das erste lokale Modell.
+ * wird das Modell aus den Gesprächseinstellungen, wenn es lokal ist, sonst das erste lokale Modell.
  */
 export function sofortModell<T extends SofortKandidat>(
   active: T | null,

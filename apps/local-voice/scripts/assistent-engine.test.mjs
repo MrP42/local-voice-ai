@@ -260,7 +260,7 @@ for (const textmodus of [false, true]) {
         t.engine.cb.onProjekt = (h) => hinweise.push(h);
         if (textmodus) {
           t.engine.state = "idle";
-          await t.engine.sendText("Synthetische Frage");
+          await t.engine.sendText("Synthetische Frage", true);
         } else {
           await t.start("Synthetische Frage").done;
         }
@@ -296,7 +296,7 @@ for (const [textmodus, weg] of [
       let turn;
       if (textmodus) {
         t.engine.state = "idle";
-        await t.engine.sendText("Synthetische Frage");
+        await t.engine.sendText("Synthetische Frage", true);
       } else {
         const lauf = t.start("Synthetische Frage");
         turn = lauf.turn;
@@ -420,7 +420,7 @@ test("Textmodus: Ansage und Überbrückung nur in der Denk-Anzeige, nie im Chat"
     { seiteMit: seite(BRUECKE, ANTWORT) },
   );
   t.engine.state = "idle";
-  await t.engine.sendText("Was steht im Kalender?");
+  await t.engine.sendText("Was steht im Kalender?", true);
   const letzte = t.log.assistant.at(-1);
   assert.equal(letzte.final, true);
   assert.equal(letzte.t, ANTWORT);
@@ -501,7 +501,7 @@ test("Tor-Weg: eine Überbrückung wird weder gesprochen noch Teil von Chat oder
 test("Tor-Weg im Textmodus: die Rückgabe mit Überbrückung zählt nicht, nur das Angezeigte", async () => {
   const t = neu({ voice_call_chat: chatSagt(BRUECKE, ANTWORT) });
   t.engine.state = "idle";
-  await t.engine.sendText("Was steht im Kalender?");
+  await t.engine.sendText("Was steht im Kalender?", true);
   assert.equal(t.log.assistant.at(-1).t, ANTWORT);
   assert.deepEqual(verlauf(t), [
     "user:Was steht im Kalender?",
@@ -529,7 +529,7 @@ test("Projekt: der Verlauf führt genau die registrierte Rückgabe des Tors (Spr
   const t2 = neu({ voice_call_chat: tor });
   t2.engine.cb.projekt = () => ({ id: "p1", stand: null });
   t2.engine.state = "idle";
-  await t2.engine.sendText("Was steht im Kalender?");
+  await t2.engine.sendText("Was steht im Kalender?", true);
   assert.deepEqual(verlauf(t2), [
     "user:Was steht im Kalender?",
     `assistant:${RUECKGABE}`,
@@ -562,7 +562,7 @@ test("Denktext des Modells (reasoning) geht nur an die Denk-Anzeige", async () =
 test("Abbruch des Schritts meldet das Ende der Denk-Anzeige", async () => {
   const t = neu({ voice_call_chat: () => new Promise(() => undefined) });
   t.engine.state = "idle";
-  const p = t.engine.sendText("Was steht im Kalender?");
+  const p = t.engine.sendText("Was steht im Kalender?", true);
   await settle(20);
   t.engine.cancelText(false);
   await p;
@@ -592,7 +592,7 @@ for (const textmodus of [false, true]) {
       const belege = [];
       t.engine.cb.onCitations = (...args) => belege.push(args);
       if (textmodus) t.engine.state = "idle";
-      const lauf = textmodus ? t.engine.sendText(text) : t.start(text).done;
+      const lauf = textmodus ? t.engine.sendText(text, true) : t.start(text).done;
       await settle();
       assert.equal(t.aufrufe("voice_call_chat").length, 1);
       assert.deepEqual(t.player.enqueued, []);
@@ -631,7 +631,7 @@ for (const textmodus of [false, true]) {
     t.engine.cb.onProjekt = (h) => hinweise.push(h);
     if (textmodus) {
       t.engine.state = "idle";
-      await t.engine.sendText("Belegte Frage");
+      await t.engine.sendText("Belegte Frage", true);
     } else await t.start("Belegte Frage").done;
     assert.equal(hinweise.at(-1)?.code, "voiceCall.fehler.tor_verworfen");
     assert.deepEqual(t.player.enqueued, []);
@@ -819,7 +819,7 @@ test("Wiederholen im Textmodus: Anzeige ohne Verlauf", async () => {
   });
   t.engine.state = "idle";
   t.engine.ausgabeKey = { id: "c1" };
-  await t.engine.sendText("Wiederhole das");
+  await t.engine.sendText("Wiederhole das", true);
   assert.equal(
     t.log.assistant.at(-1).t,
     "Ich wiederhole. Das ist die Antwort.",
@@ -933,7 +933,7 @@ test("Verworfener spekulativer Schritt ändert die Lautstärke nicht", async () 
 test("Bedienung im Textmodus ohne Wiedergabe: wahre Meldung statt falscher Zusage", async () => {
   const t = neu({ assistent_einstufen: () => s0E("schneller", "Schneller.") });
   t.engine.state = "idle";
-  await t.engine.sendText("schneller");
+  await t.engine.sendText("schneller", true);
   assert.equal(
     t.log.assistant.at(-1).t,
     "Das Tempo kann ich hier nicht ändern.",

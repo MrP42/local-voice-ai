@@ -153,8 +153,12 @@ fn werkzeugaufruf_im_projekt_wird_vor_allem_anderen_verweigert() {
 fn loeschen_eines_gespraechs_ruft_gespraech_vergessen() {
     let r = rumpf(CONVERSATIONS, "conversation_delete");
     // Der Befehl löscht nur über `gespraech_loeschen`, nie mit einem eigenen `delete`.
-    assert!(r.contains("projekt::gespraech_loeschen("));
-    assert!(!r.contains(".delete("));
+    assert!(r.contains("loeschen(speicher(&app)?, id.clone())"));
+    let l = rumpf(CONVERSATIONS, "loeschen");
+    assert!(l.contains("projekt::gespraech_loeschen("));
+    for teil in [&r, &l] {
+        assert!(!teil.contains(".delete("));
+    }
     assert!(r.contains("projekt::gespraech_vergessen"));
     let g = rumpf(PROJEKT, "gespraech_vergessen");
     assert!(g.contains("gespraech_geloescht("));

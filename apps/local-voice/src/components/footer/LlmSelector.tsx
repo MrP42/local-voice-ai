@@ -22,6 +22,8 @@ import { ModelBadges, reasonsText } from "../compliance/ModelBadges";
 import { availabilityKey, useLlmAvailability } from "@/lib/llmAvailability";
 import { modelLabel } from "@/lib/modelNames";
 import { openSettingsTab } from "@/lib/openSettingsTab";
+import { waehlbareModelle } from "@/lib/llm/modellReihenfolge";
+import { AboNutzungAnzeige } from "../llm/AboNutzungAnzeige";
 import {
   COMPLIANCE_CHANGED,
   notifyComplianceChanged,
@@ -91,14 +93,10 @@ export const LlmSelector: React.FC<{ fn?: string }> = ({ fn }) => {
     Record<string, FunctionModel>
   >;
 
-  const selectable = useMemo(() => {
-    const on = new Map(
-      connections.filter((c) => c.enabled !== false).map((c) => [c.id, c]),
-    );
-    return models
-      .filter((m) => m.enabled !== false && on.has(m.connection_id))
-      .map((m) => ({ model: m, connection: on.get(m.connection_id)! }));
-  }, [connections, models]);
+  const selectable = useMemo(
+    () => waehlbareModelle(connections, models),
+    [connections, models],
+  );
 
   // Abo-Verbindung ohne installierte CLI: läuft hier nicht, der Ersatz gilt
   // (wie Rust `active_llm_model`).
@@ -784,6 +782,11 @@ export const LlmSelector: React.FC<{ fn?: string }> = ({ fn }) => {
               );
             })
           )}
+          <AboNutzungAnzeige
+            connections={connections}
+            aktiv={open}
+            className="mt-1 border-t border-mid-gray/20 px-3 py-2"
+          />
           {activeIsLocal && status?.phase === "ready" && (
             <button
               type="button"
