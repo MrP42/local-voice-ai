@@ -201,6 +201,11 @@ impl Versandfreigabe {
             // Eingangsprüfung kein Beleg für die Cloud-Sichtbarkeit.
             if schutz.netzschutz.is_some() && quellen.besprechungs_ids().next().is_some() {
                 let quelle = app::produktiv();
+                // Auch die nachträgliche Prüfung eines Ollama-Alias braucht die Testfreigaben.
+                #[cfg(test)]
+                let testquelle = testquelle_fuer_aufruf();
+                #[cfg(test)]
+                let quelle = testquelle.as_ref().map_or(quelle, |q| q.as_ref());
                 let stand = lesen(quelle)?;
                 quellen_pruefen(quelle, &stand, quellen)?;
                 if lesen(quelle)? != stand {
