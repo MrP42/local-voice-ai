@@ -3,6 +3,11 @@ import { join } from "node:path";
 import { writeFileSync } from "node:fs";
 import { oeffneProfilmenue } from "./profilmenue";
 import { installLibraryTranscriptionMock } from "./libraryTranscriptionMock";
+import { BuchKern } from "./kernFake";
+import {
+  korrekturSchluesselText,
+  speicherVormerkung,
+} from "../src/lib/reader/korrekturAblage";
 
 // Bibliothek (lva#152): ein Buch = ein Eintrag, Raster mit Weiterhören,
 // Produktseite, Hinzufügen mit Dublettenerkennung, dauerhafter Fortschritt.
@@ -166,6 +171,19 @@ test.beforeEach(async ({ page }) => {
             const list = listeners[String(args?.event)] ?? [];
             listeners[String(args?.event)] = list.filter((h) => h !== Number(args?.eventId));
             return null;
+          }
+          // lva#1256: Kern-Nachbau in Node (Korrekturen und Bibliothek), der
+          // das Neuladen übersteht.
+          if (typeof w.__kern === "function") {
+            const kern = w.__kern as (
+              c: string,
+              a: unknown,
+            ) => Promise<{ nicht?: true; ok?: unknown; err?: string }>;
+            const r = await kern(cmd, args ?? {});
+            if (!r.nicht) {
+              if (r.err !== undefined) throw r.err;
+              return r.ok;
+            }
           }
           if (cmd === "pages_create")
             return { id: "page_new", title: String(args?.title ?? ""), modified_ms: 0, preview: "" };
@@ -4958,4 +4976,343 @@ test("Anhängen scheitert und rollt zurück: gesicherte Rohfassungen der Seite b
   ) as { text: string; einfuegungen?: { roh: string }[] };
   expect(after.text).toBe(text);
   expect(after.einfuegungen?.map((e) => e.roh)).toEqual(["Roh"]);
+});
+
+// ---------------------------------------------------------------------------
+// lva#1256: Löschen und Zusammenführen dürfen offene Übersetzungskorrekturen
+// nicht verschwinden lassen. Die Korrektur entsteht im Vorlesen; das Speichern
+// scheitert, sie bleibt also offen.
+
+/** Vorlesen mit der offenen Seite `aktiv`; gelöschte Seiten fehlen danach in der Liste. */
+const mitVorlesen = (page: Page, aktiv: string, seiten: { id: string; title: string }[]) =>
+  page.addInitScript(([aktiv, seiten]) => {
+    window.localStorage.setItem("lva.ui.tts.activePage", aktiv);
+    const w = window as unknown as Record<string, any>;
+    const internals = w.__TAURI_INTERNALS__;
+    const orig = internals.invoke;
+    const weg = new Set<string>();
+    internals.invoke = async (cmd: string, args: Record<string, any>) => {
+      if (cmd === "pages_list") return seiten.filter((s) => !weg.has(s.id));
+      if (cmd === "pages_delete") weg.add(args.id);
+      // `purgeStaleTrash` (ids: null) räumt hier nichts.
+      if (cmd === "library_purge" && args.ids)
+        for (const id of w.__seitenDesBuchs ?? []) weg.add(id);
+      if (cmd === "page_state_save") w.__pageText[args.id] = JSON.parse(args.state).text;
+      if (cmd === "tts_store_translation") {
+        w.__calls.push([cmd, args]);
+        throw "Datenträger voll";
+      }
+      return orig(cmd, args);
+    };
+  }, [aktiv, seiten] as const);
+
+const offeneKorrektur = async (page: Page, text: string) => {
+  const nav = page.getByRole("navigation", { name: "Hauptnavigation" });
+  await nav.getByRole("button", { name: "Vorlesen", exact: true }).click();
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const feld = page.locator("textarea:visible:not([readonly])");
+  await expect(feld).toHaveCount(1);
+  await feld.fill(text);
+  await expect
+    .poll(async () => (await calls(page, "tts_store_translation")).length)
+    .toBeGreaterThan(0);
+  await nav.getByRole("button", { name: "Bibliothek", exact: true }).click();
+};
+
+test("Endgültig löschen: die offene Korrektur einer Nebenfassung bleibt erreichbar (lva#1256)", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, any>;
+    const buch = w.__books.find((b: any) => b.id === "book_3");
+    const fassung = (id: string, lang: string, page_id: string) => ({
+      id,
+      lang,
+      title: "Die Verwandlung",
+      text: { page_id, origin: "document", source_name: null },
+      audio: null,
+      audio_key: id,
+      origin: "import",
+    });
+    buch.editions = [fassung("ed_a", "de", "page_3"), fassung("ed_b", "en", "page_3b")];
+    buch.schema = 2;
+    w.__seitenDesBuchs = ["page_3", "page_3b"];
+    w.__pageText.page_3b = "Als Gregor Samsa erwachte.";
+  });
+  await mitVorlesen(page, "page_3b", [
+    { id: "page_3", title: "Die Verwandlung" },
+    { id: "page_3b", title: "Metamorphosis" },
+  ]);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await offeneKorrektur(page, "Offene Korrektur der Nebenfassung.");
+  await page.getByTestId("library-more-book_3").click();
+  await page.getByTestId("library-remove-book_3").click();
+  await page.getByTestId("library-remove-scope-delete").check();
+  await page.getByTestId("library-remove-sure").check();
+  await page.getByTestId("library-remove-confirm").click();
+  await expect.poll(async () => (await calls(page, "library_purge")).length).toBeGreaterThan(0);
+  await expect(page.getByTestId("correction-orphan")).toContainText(
+    "Offene Korrektur der Nebenfassung.",
+  );
+});
+
+test("Zusammenführen: wechselt das Original der Zielseite, bleibt ihre offene Korrektur erreichbar (lva#1256)", async ({
+  page,
+}) => {
+  await mitVorlesen(page, "page_book_t1", [
+    { id: "page_book_t1", title: "Teil eins" },
+    { id: "page_book_t2", title: "Teil zwei" },
+  ]);
+  await addBooks(page, [
+    partWithTranscript("book_t2", MERGE_TITLES[0], 60_000),
+    partWithTranscript("book_t1", MERGE_TITLES[1], 30_000),
+  ]);
+  await page.addInitScript((titles) => {
+    const w = window as unknown as Record<string, any>;
+    w.__pageText.page_book_t1 = `# ${titles[1]}\n\nAnfang des Buchs.`;
+    w.__pageText.page_book_t2 = `# ${titles[0]}\n\nZweiter Teil.`;
+  }, MERGE_TITLES);
+  await unlockMerge(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await offeneKorrektur(page, "Offene Korrektur des ersten Teils.");
+  await page.getByTestId("library-select-start").click();
+  for (const id of ["book_t1", "book_t2"])
+    await page.locator(`[data-drop-book="${id}"] [data-testid="library-select"]`).check();
+  await page.getByTestId("library-select-merge").click();
+  await page.getByTestId("library-merge-confirm").click();
+  await expect.poll(async () => (await calls(page, "library_merge_audio")).length).toBe(1);
+  await expect(page.getByTestId("correction-orphan")).toContainText(
+    "Offene Korrektur des ersten Teils.",
+  );
+});
+
+// ---------------------------------------------------------------------------
+// lva#1256, Abnahmepunkt 4: Ersetzen eines Hörbuchs verliert keine offene
+// Korrektur und überträgt nie eine auf das neue Hörbuch.
+// ---------------------------------------------------------------------------
+
+const KORREKTUR = "Korrektur zum alten Hörbuch.";
+
+/** Eine unbestätigte Korrektur der Transkript-Seite, wie die App sie vormerkt. */
+const vorgemerkteKorrektur = () => {
+  const speicher = new Map<string, string>();
+  const schluessel = {
+    seite: "page_m",
+    text: followText().text.trim(),
+    lang: "English",
+  };
+  speicherVormerkung(
+    () =>
+      ({
+        setItem: (name: string, wert: string) => speicher.set(name, wert),
+        removeItem: (name: string) => speicher.delete(name),
+      }) as unknown as Storage,
+  ).setzen(korrekturSchluesselText(schluessel), {
+    schluessel,
+    wert: KORREKTUR,
+    verwaist: false,
+    basis: { fassung: "0.1", stand: 0 },
+  } as never);
+  return [...speicher][0];
+};
+
+/** Buch mit Transkript; die Korrektur ist abgeschickt und noch unbestätigt. */
+const mitOffenerKorrektur = async (page: Page) => {
+  const buch = {
+    ...transcriptBook("m7"),
+    audio_path: "C:/lib/book_m/audio/teil_001.wav",
+    audio_paths: [
+      "C:/lib/book_m/audio/teil_001.wav",
+      "C:/lib/book_m/audio/teil_002.wav",
+    ],
+  };
+  const kern = new BuchKern([buch as never], { page_m: followText().text });
+  await kern.verbinde(page);
+  await page.addInitScript(([name, wert]) => {
+    // Speicher voll nach Wunsch: `__voll` nennt die betroffenen Namen.
+    const setzen = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (k: string, v: string) {
+      const voll = (window as unknown as { __voll?: string }).__voll;
+      if (voll && k.startsWith(voll))
+        throw new DOMException("voll", "QuotaExceededError");
+      setzen.call(this, k, v);
+    };
+    if (!sessionStorage.getItem("gesaet")) {
+      sessionStorage.setItem("gesaet", "1");
+      localStorage.setItem(name, wert);
+    }
+  }, vorgemerkteKorrektur());
+  kern.halteAblage = true;
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await expect.poll(() => kern.anzahl("tts_store_translation")).toBe(1);
+  return kern;
+};
+
+const karteM = (page: Page) =>
+  page.getByTestId("library-card").filter({ hasText: "Der Prozess" });
+
+const ablegen = async (page: Page, paths: string[]) => {
+  await dragTo(
+    page,
+    await centerOf(page, karteM(page).locator(".library-card__open")),
+    paths,
+  );
+  await page.getByTestId("library-drop-attach").click();
+};
+
+const ERSETZWEGE = [
+  {
+    name: "eine Datei",
+    befehl: "library_audio_import",
+    los: (page: Page) => ablegen(page, ["C:/Downloads/Neu.mp3"]),
+  },
+  {
+    name: "mehrere Dateien",
+    befehl: "library_audio_import_tracks",
+    los: (page: Page) =>
+      ablegen(page, [
+        "C:/Downloads/Prozess - Teil 1.mp3",
+        "C:/Downloads/Prozess - Teil 2.mp3",
+      ]),
+  },
+  {
+    name: "Detailansicht",
+    befehl: "library_audio_import",
+    los: async (page: Page) => {
+      await karteM(page).locator(".library-card__open").click();
+      const detail = page.getByTestId("library-detail");
+      await detail.getByRole("tab", { name: "Fassungen" }).click();
+      await page.evaluate(() => {
+        (window as unknown as { __pick: string[] }).__pick = [
+          "C:/Downloads/Neu.mp3",
+        ];
+      });
+      await detail.getByRole("button", { name: "Hörbuch ersetzen …" }).click();
+    },
+  },
+];
+
+const rettung = (page: Page) => page.getByTestId("correction-orphan");
+
+const vermerke = (page: Page) =>
+  page.evaluate(() =>
+    Object.keys(localStorage).filter((k) => k.startsWith("lv.ersatz.")),
+  );
+
+for (const weg of ERSETZWEGE) {
+  test(`A4: ${weg.name}: ohne dauerhafte Sicherung wird nicht ersetzt`, async ({
+    page,
+  }) => {
+    const kern = await mitOffenerKorrektur(page);
+    await page.evaluate(() => {
+      (window as unknown as { __voll: string }).__voll = "lv.ersatz.";
+    });
+    await weg.los(page);
+    await expect(
+      page.getByText("Das Hörbuch wurde nicht ersetzt."),
+    ).toBeVisible();
+    expect(kern.anzahl(weg.befehl)).toBe(0);
+    expect(kern.anzahl("meetings_delete")).toBe(0);
+    expect(kern.seiten.has("page_m")).toBe(true);
+    kern.gibAblageFrei();
+    await expect.poll(() => kern.feld("page_m").wert).toBe(KORREKTUR);
+  });
+
+  test(`A4: ${weg.name}: späte Bestätigung während des Aufräumens wird zur Rettungskarte`, async ({
+    page,
+  }) => {
+    const kern = await mitOffenerKorrektur(page);
+    kern.halte.add("meetings_delete");
+    await weg.los(page);
+    await expect.poll(() => kern.anzahl("meetings_delete")).toBe(1);
+    kern.gibAblageFrei();
+    await expect.poll(() => kern.feld("page_m").wert).toBe(KORREKTUR);
+    kern.gibFrei("meetings_delete");
+    await expect.poll(() => kern.seiten.has("page_m")).toBe(false);
+    await expect(rettung(page)).toContainText(
+      "Das Hörbuch von „Der Prozess“ wurde ersetzt.",
+    );
+    await expect(rettung(page)).toContainText(KORREKTUR);
+    await expect.poll(() => vermerke(page)).toEqual([]);
+  });
+}
+
+test("A4: eine nur im Arbeitsspeicher stehende Korrektur verhindert das Ersetzen", async ({
+  page,
+}) => {
+  const kern = await mitOffenerKorrektur(page);
+  await page.evaluate(() => {
+    (window as unknown as { __voll: string }).__voll = "lv.korrektur.";
+  });
+  await ERSETZWEGE[1].los(page);
+  await expect(
+    page.getByText("Das Hörbuch wurde nicht ersetzt."),
+  ).toBeVisible();
+  expect(kern.anzahl("library_audio_import_tracks")).toBe(0);
+  kern.gibAblageFrei();
+  await expect.poll(() => kern.feld("page_m").wert).toBe(KORREKTUR);
+});
+
+test("A4: Absturz vor der Buchumschaltung setzt bei unveränderter Zuordnung fort", async ({
+  page,
+}) => {
+  const kern = await mitOffenerKorrektur(page);
+  kern.halte.add("library_audio_import_tracks");
+  await ERSETZWEGE[1].los(page);
+  await expect
+    .poll(() => kern.angehalten)
+    .toContain("library_audio_import_tracks");
+  kern.stuerzeAb();
+  await page.reload();
+  await expect.poll(() => kern.feld("page_m").wert).toBe(KORREKTUR);
+  await expect(karteM(page)).toBeVisible();
+  await expect.poll(() => vermerke(page)).toEqual([]);
+  await expect(rettung(page)).toHaveCount(0);
+});
+
+for (const fall of [
+  {
+    name: "nach der Buchumschaltung, vor dem Aufräumen",
+    halte: "meetings_delete",
+  },
+  { name: "vor dem Löschen der alten Seite", halte: "pages_delete" },
+]) {
+  test(`A4: Absturz ${fall.name}: Rettungskarte, nichts auf die neue Fassung`, async ({
+    page,
+  }) => {
+    const kern = await mitOffenerKorrektur(page);
+    kern.halte.add(fall.halte);
+    await ERSETZWEGE[1].los(page);
+    await expect.poll(() => kern.angehalten).toContain(fall.halte);
+    kern.stuerzeAb();
+    await page.reload();
+    await expect(rettung(page)).toContainText(
+      "Das Hörbuch von „Der Prozess“ wurde ersetzt.",
+    );
+    await expect(rettung(page)).toContainText(KORREKTUR);
+    await expect.poll(() => vermerke(page)).toEqual([]);
+    // Nach der Ruhezeit der Ablage ist immer noch nichts geschrieben.
+    await page.waitForTimeout(1200);
+    expect(kern.feld("page_m").wert).toBeNull();
+    expect(kern.anzahl("tts_store_translation")).toBe(1);
+  });
+}
+
+test("A4: Absturz während der Seitenlöschung nennt die Herkunft", async ({
+  page,
+}) => {
+  const kern = await mitOffenerKorrektur(page);
+  kern.halteAntwort.add("pages_delete");
+  await ERSETZWEGE[1].los(page);
+  await expect.poll(() => kern.seiten.has("page_m")).toBe(false);
+  kern.stuerzeAb();
+  await page.reload();
+  await expect(rettung(page)).toContainText(
+    "Das Hörbuch von „Der Prozess“ wurde ersetzt.",
+  );
+  await expect(rettung(page)).toContainText(KORREKTUR);
+  expect(kern.anzahl("tts_store_translation")).toBe(1);
 });

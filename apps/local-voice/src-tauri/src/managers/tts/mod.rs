@@ -14,6 +14,7 @@ pub mod dsp;
 pub mod encode;
 pub mod engine;
 pub mod enhance;
+pub mod feld;
 pub mod flow;
 pub mod gradium;
 pub mod hf_access;
@@ -1891,6 +1892,8 @@ pub struct TtsManager {
     provider_roster: Mutex<Option<providers::speakers::RosterCache>>,
     /// Der laufende (oder zuletzt beendete) Übersetzungsauftrag. Er läuft
     /// im Hintergrund und hängt nicht am Aufrufer.
+    /// Start, gezielter Abbruch und Auskunft werden unter dieser Sperre
+    /// entschieden (lva#1256); die Startabsichten liegen in [`feld`].
     translate_job: Mutex<Option<TranslateJobHandle>>,
 }
 
@@ -2634,9 +2637,12 @@ impl crate::translator::TranslateObserver for TranslateEmitter {
     fn started(&self, info: &crate::translator::StartInfo) {
         use tauri::Emitter;
         self.tracker.started(info);
+        let job = self.tracker.snapshot();
         let _ = self.app.emit(
             "tts-translate-start",
             serde_json::json!({
+                "auftrag": job.job_id,
+                "tickets": job.tickets,
                 "total": info.total,
                 "chapters": info.chapters,
                 "totalChars": info.total_chars,
@@ -2647,9 +2653,12 @@ impl crate::translator::TranslateObserver for TranslateEmitter {
     fn chunk(&self, info: &crate::translator::ChunkInfo) {
         use tauri::Emitter;
         self.tracker.chunk(info);
+        let job = self.tracker.snapshot();
         let _ = self.app.emit(
             "tts-translate-chunk",
             serde_json::json!({
+                "auftrag": job.job_id,
+                "tickets": job.tickets,
                 "index": info.index,
                 "total": info.total,
                 "chapter": info.chapter,
@@ -2669,10 +2678,13 @@ impl crate::translator::TranslateObserver for TranslateEmitter {
             .iter()
             .map(|&(done, total)| serde_json::json!({ "done": done, "total": total }))
             .collect();
+        let job = self.tracker.snapshot();
         let _ = self.app.emit(
             "tts-transform-progress",
             serde_json::json!({
                 "kind": "translation",
+                "auftrag": job.job_id,
+                "tickets": job.tickets,
                 "done": info.done,
                 "total": info.total,
                 "chapter": info.chapter,
@@ -2698,25 +2710,51 @@ fn translation_base(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
 /// das Original, zeigt er woandershin, und die alte Übersetzung wird nie
 /// fälschlich ausgeliefert.
 fn translation_key(text: &str, target_lang: &str) -> String {
+    key_mit_fassung(text, target_lang, "v3-nur-maschinell")
+}
+
+/// Schlüssel der Fassung v2 (bis lva#1249). In diese Dateien schrieb die App auch
+/// Korrekturen des Nutzers, ohne Seite. Sie bleiben erhalten und werden nie gelöscht.
+/// Führt eine Seite die Sprache schon als übersetzt, übernimmt sie
+/// [`fruehere_uebernehmen`] als deren Korrektur; sonst bietet sie
+/// [`TtsManager::earlier_translation`] nur auf Nachfrage an.
+fn earlier_key(text: &str, target_lang: &str) -> String {
+    key_mit_fassung(text, target_lang, "v2-geschuetzte-marken")
+}
+
+fn key_mit_fassung(text: &str, target_lang: &str, fassung: &str) -> String {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut hasher);
     target_lang.hash(&mut hasher);
-    // Fassung der Uebersetzung: seit v2 bleiben Sprechermarken und Tags
-    // stehen. Aeltere Eintraege (mit uebersetzten Marken) gelten nicht mehr.
-    "v2-geschuetzte-marken".hash(&mut hasher);
+    // Fassung der Uebersetzung: seit v2 bleiben Sprechermarken und Tags stehen,
+    // seit v3 liegen hier nur noch maschinelle Übersetzungen.
+    fassung.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
+}
+
+/// Schlüssel einer vom Nutzer korrigierten Übersetzung: an die Seite gebunden (lva#1242).
+/// Zwei Seiten mit gleichem Original teilen die maschinelle Übersetzung, nie eine Korrektur.
+fn correction_key(page_id: &str, text: &str, target_lang: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    "korrektur-v1".hash(&mut hasher);
+    page_id.hash(&mut hasher);
+    format!(
+        "k{:016x}-{}",
+        hasher.finish(),
+        translation_key(text, target_lang)
+    )
 }
 
 /// Ganztext-Übersetzung ablegen (am Buch hinterlegt; `tts_cached_translation`
 /// findet sie).
-fn write_translation(app: &tauri::AppHandle, key: &str, translation: &str) {
-    let Some(base) = translation_base(app) else {
-        return;
-    };
-    if let Err(e) = translation_ablegen(&base.join("translations"), key, translation) {
+fn write_translation(app: &tauri::AppHandle, key: &str, translation: &str) -> Result<(), String> {
+    let base = translation_base(app).ok_or("Ablage für Übersetzungen nicht verfügbar")?;
+    translation_ablegen(&base.join("translations"), key, translation).map_err(|e| {
         log::warn!("could not cache translation: {e}");
-    }
+        "Übersetzung konnte nicht gespeichert werden".to_string()
+    })
 }
 
 /// Eine Übersetzung unter `dir/<key>.txt` ablegen. Liegt dort schon eine Datei, die sich
@@ -2736,6 +2774,269 @@ fn translation_ablegen(dir: &std::path::Path, key: &str, translation: &str) -> R
         }
     }
     crate::library_layout::schreibe_atomar(&pfad, translation.as_bytes())
+}
+
+/// Eine abgelegte Übersetzung lesen (lva#1249): fehlt die Datei oder ist sie leer,
+/// `Ok(None)`; jeder andere Lesefehler ist ein Fehler, nie „nicht vorhanden“.
+fn lies_uebersetzung(pfad: &std::path::Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(pfad) {
+        Ok(s) if s.is_empty() => Ok(None),
+        Ok(s) => Ok(Some(s)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => {
+            log::warn!("translation unreadable: {e}");
+            Err(format!("Übersetzung nicht lesbar: {e}"))
+        }
+    }
+}
+
+/// Was `tts_translate` ohne neue Rechnung liefert (lva#1256): die Korrektur dieser
+/// Seite, sonst die maschinelle Fassung. Sonst würde neu gerechnet und das Ergebnis
+/// gleich von der Korrektur verdeckt. Eine leere Korrektur ist kein Treffer; wer
+/// ausdrücklich neu übersetzt, will das Ergebnis sehen, darum wird sie entfernt.
+/// Nicht Lesbares ist kein Treffer (es bleibt stehen, siehe `translation_ablegen`).
+fn uebersetzung_fuer_start(
+    dir: &std::path::Path,
+    page_id: Option<&str>,
+    text: &str,
+    target_lang: &str,
+) -> Option<String> {
+    let text = text.trim();
+    if let Some(p) = page_id.filter(|p| !p.trim().is_empty()) {
+        let ziel = feld::Ziel {
+            seite: Some(p),
+            text,
+            lang: target_lang,
+        };
+        match feld::KERN.korrektur(dir, &ziel) {
+            Ok(Some(korrektur)) if !korrektur.is_empty() => return Some(korrektur),
+            Ok(Some(_)) => {
+                if let Err(e) = feld::KERN.entferne_leere(dir, &ziel) {
+                    log::warn!("empty correction not removed: {e}");
+                }
+            }
+            _ => {}
+        }
+    }
+    lies_uebersetzung(&dir.join(format!("{}.txt", translation_key(text, target_lang))))
+        .ok()
+        .flatten()
+}
+
+/// Übersetzung in `dir` für diese Seite: zuerst deren Korrektur, sonst die maschinelle.
+/// Ist eine der Dateien da, aber nicht lesbar, ist das ein Fehler (lva#1249).
+fn uebersetzung_nachschlagen(
+    dir: &std::path::Path,
+    page_id: Option<&str>,
+    text: &str,
+    target_lang: &str,
+) -> Result<Option<String>, String> {
+    let text = text.trim();
+    if let Some(p) = page_id.filter(|p| !p.trim().is_empty()) {
+        let ziel = feld::Ziel {
+            seite: Some(p),
+            text,
+            lang: target_lang,
+        };
+        // Eine leere Korrektur ist eine Korrektur (lva#1256): der Nutzer hat das Feld
+        // geleert. Sie darf beim Nachladen nicht zur maschinellen Fassung zurückfallen.
+        match feld::KERN.korrektur(dir, &ziel) {
+            Ok(Some(korrektur)) => return Ok(Some(korrektur)),
+            Ok(None) => {}
+            Err(e) => {
+                log::warn!("translation unreadable: {e}");
+                return Err(e);
+            }
+        }
+    }
+    lies_uebersetzung(&dir.join(format!("{}.txt", translation_key(text, target_lang))))
+}
+
+/// Frühere Übersetzung (Fassung v2) zum Anbieten (lva#1249). Hat die Seite schon eine
+/// eigene Korrektur, gibt es kein Angebot; eine maschinelle Fassung (v3) verdeckt es nicht,
+/// sonst bliebe die alte Korrektur einer Seite unauffindbar, sobald irgendeine Seite
+/// dasselbe Original neu übersetzt.
+fn fruehere_angebot(
+    dir: &std::path::Path,
+    page_id: Option<&str>,
+    text: &str,
+    target_lang: &str,
+) -> Option<String> {
+    let mut texte = vec![text, text.trim()];
+    texte.dedup();
+    let lies = |name: String| {
+        std::fs::read_to_string(dir.join(format!("{name}.txt")))
+            .ok()
+            .filter(|s| !s.is_empty())
+    };
+    let eigene = page_id.filter(|p| !p.trim().is_empty()).is_some_and(|p| {
+        texte
+            .iter()
+            // Auch eine leere eigene Korrektur schließt das Angebot aus (lva#1256).
+            .any(|t| {
+                let ziel = feld::Ziel {
+                    seite: Some(p),
+                    text: t,
+                    lang: target_lang,
+                };
+                !matches!(feld::KERN.korrektur(dir, &ziel), Ok(None))
+            })
+    });
+    if eigene {
+        return None;
+    }
+    texte
+        .into_iter()
+        .find_map(|t| lies(earlier_key(t, target_lang)))
+}
+
+/// Anlagezeit aus der Seitenkennung `page_<Unix-ms>` (`commands::pages::fresh_id`).
+fn seite_angelegt_ms(page_id: &str) -> Option<u128> {
+    let ziffern: String = page_id
+        .strip_prefix("page_")?
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .take(13)
+        .collect();
+    if ziffern.len() < 13 {
+        return None;
+    }
+    ziffern.parse().ok()
+}
+
+/// Eine Seite, soweit sie die Zuordnung einer v2-Datei betrifft. `stand` = `None`:
+/// nicht lesbar.
+pub(crate) struct SeitenBeleg {
+    pub id: String,
+    pub stand: Option<SeitenStand>,
+}
+
+pub(crate) struct SeitenStand {
+    original: String,
+    sprachen: Vec<String>,
+    geaendert_ms: u128,
+}
+
+fn geaendert_ms(pfad: &std::path::Path) -> Option<u128> {
+    std::fs::metadata(pfad)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|z| z.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis())
+}
+
+/// Gespeicherter Stand der Seite in `dir`. Ohne `state.json` ist sie leer; ein alter
+/// reiner Text führt keine Sprache.
+pub(crate) fn seiten_stand(dir: &std::path::Path) -> Option<SeitenStand> {
+    let pfad = dir.join("state.json");
+    let roh = match std::fs::read_to_string(&pfad) {
+        Ok(roh) => roh,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return None,
+    };
+    let wert: serde_json::Value = serde_json::from_str(&roh).unwrap_or_default();
+    let sprachen = wert["translatedLangs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|l| l.as_str().map(str::to_string))
+        .collect();
+    Some(SeitenStand {
+        original: wert["text"].as_str().unwrap_or_default().to_string(),
+        sprachen,
+        // Ohne Zeit gilt die Seite als eben geändert.
+        geaendert_ms: geaendert_ms(&pfad).unwrap_or(u128::MAX),
+    })
+}
+
+/// Gehört die v2-Datei belegbar dieser Seite? Nur dann wird sie selbst übernommen:
+/// beide Zeiten sind bekannt, die Seite gab es schon, genau EINE Seite hat dieses
+/// Original und diese Sprache, und ihr Stand ist seit der Datei unverändert. Eine
+/// nicht lesbare Seite könnte die Besitzerin sein.
+fn zuordnung_eindeutig(
+    seiten: &[SeitenBeleg],
+    page_id: &str,
+    texte: &[&str],
+    target_lang: &str,
+    v2_ms: Option<u128>,
+) -> bool {
+    let (Some(v2), Some(angelegt)) = (v2_ms, seite_angelegt_ms(page_id)) else {
+        return false;
+    };
+    let mut treffer = seiten.iter().filter(|s| {
+        s.stand.as_ref().is_none_or(|st| {
+            let ohne = crate::translator::ohne_seitenmarken(&st.original);
+            (texte.contains(&st.original.trim()) || texte.contains(&ohne.trim()))
+                && st.sprachen.iter().any(|l| l == target_lang)
+        })
+    });
+    match (treffer.next(), treffer.next()) {
+        (Some(s), None) => {
+            angelegt <= v2
+                && s.id == page_id
+                && s.stand.as_ref().is_some_and(|st| st.geaendert_ms <= v2)
+        }
+        _ => false,
+    }
+}
+
+/// Übernahme der Fassung v2 als Korrektur dieser Seite (lva#1256). Bis lva#1249 lagen
+/// Korrekturen dort, ohne Seite; ohne Übernahme wären sie nach dem Umstieg auf v3 nicht
+/// mehr zu sehen. `texte[0]` ist das Original, weitere sind ältere Schreibweisen.
+///
+/// Liefert v3 schon etwas, gilt das. Selbst übernommen wird nur bei eindeutiger
+/// Zuordnung ([`zuordnung_eindeutig`]); sonst bleibt es beim Angebot. Vorhandene
+/// Korrekturen werden nie ersetzt, v2-Dateien nie gelöscht. Unlesbar ist ein Fehler,
+/// nie „nicht vorhanden“. Scheitert das Ablegen, wird der Text trotzdem geliefert;
+/// das nächste Lesen übernimmt erneut.
+fn fruehere_uebernehmen(
+    dir: &std::path::Path,
+    page_id: &str,
+    texte: &[String],
+    target_lang: &str,
+    belege: impl Fn() -> Result<Vec<SeitenBeleg>, String>,
+    schreibe: impl Fn(&std::path::Path, &feld::Ziel, &str) -> Result<(), String>,
+) -> Result<Option<String>, String> {
+    let texte: Vec<&str> = texte
+        .iter()
+        .map(|t| t.trim())
+        .filter(|t| !t.is_empty())
+        .collect();
+    let Some(&original) = texte.first() else {
+        return Ok(None);
+    };
+    if page_id.trim().is_empty() {
+        return Ok(None);
+    }
+    for t in &texte {
+        if let Some(v3) = uebersetzung_nachschlagen(dir, Some(page_id), t, target_lang)? {
+            return Ok(Some(v3));
+        }
+    }
+    for t in &texte {
+        let pfad = dir.join(format!("{}.txt", earlier_key(t, target_lang)));
+        let Some(alt) = lies_uebersetzung(&pfad)? else {
+            continue;
+        };
+        let seiten = belege().unwrap_or_else(|e| {
+            log::warn!("earlier translation not assigned: {e}");
+            Vec::new()
+        });
+        if !zuordnung_eindeutig(&seiten, page_id, &texte, target_lang, geaendert_ms(&pfad)) {
+            return Ok(None);
+        }
+        let ziel = feld::Ziel {
+            seite: Some(page_id),
+            text: original,
+            lang: target_lang,
+        };
+        // Der Feldstand ersetzt nie eine inzwischen abgelegte Korrektur.
+        if let Err(e) = schreibe(dir, &ziel, &alt) {
+            log::warn!("earlier translation not adopted: {e}");
+        }
+        return Ok(Some(alt));
+    }
+    Ok(None)
 }
 
 /// Der Auftrag selbst — eigene Aufgabe, unabhängig vom aufrufenden Command.
@@ -2769,18 +3070,38 @@ async fn run_translate_job(
         &observer,
     )
     .await;
-    tracker.finish(&outcome);
     if let Ok(done) = &outcome {
-        write_translation(&app, &key, &done.text);
+        let _ = write_translation(&app, &key, &done.text);
     }
+    // Erst ablegen, dann die Feldstände, dann „fertig“: wer den Auftrag als
+    // beendet sieht, muss die Übersetzung auch lesen können (lva#1256).
+    let fehler = outcome.as_ref().err().cloned();
+    let starts = tracker.schliessen();
+    if let Some(base) = translation_base(&app) {
+        let dir = feld::ordner(&base);
+        for (ticket, seite) in &starts {
+            let ziel = feld::Ziel {
+                seite: seite.as_deref(),
+                text: &text,
+                lang: &target_lang,
+            };
+            if let Err(e) = feld::KERN.beende(&dir, &ziel, ticket, fehler.as_deref()) {
+                log::warn!("translation state not written: {e}");
+            }
+        }
+    }
+    tracker.finish(&outcome);
     let _ = app.emit(
         "llm-activity",
         serde_json::json!({ "busy": false, "error": outcome.as_ref().err().cloned() }),
     );
-    let warnings = tracker.snapshot().warnings;
+    let job = tracker.snapshot();
+    let warnings = job.warnings;
     let _ = app.emit(
         "tts-translate-done",
         serde_json::json!({
+            "auftrag": job.job_id,
+            "tickets": job.tickets,
             "textKey": key,
             "lang": target_lang,
             "ok": outcome.is_ok(),
@@ -4046,56 +4367,103 @@ impl TtsManager {
     /// Läuft der Fish-Server, weicht die Übersetzung auf die CPU aus: er hält
     /// rund 17 GB Grafikspeicher, und ein zweites Modell daneben bringt beide
     /// zum Straucheln.
-    pub async fn translate_text(&self, text: &str, target_lang: &str) -> Result<String, String> {
+    pub async fn translate_text(
+        &self,
+        text: &str,
+        target_lang: &str,
+        page_id: Option<&str>,
+        ticket: &str,
+    ) -> Result<String, String> {
         let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return Err("kein Text zum Übersetzen".to_string());
-        }
-        if let Some(hit) = self.cached_translation(trimmed, target_lang) {
-            // Der Ganztext-Cache trifft: die Oberfläche bekommt trotzdem den
-            // Ablauf start + ein Abschnitt mit dem ganzen Text.
-            use crate::translator::TranslateObserver;
-            let observer = TranslateEmitter {
-                app: self.app.clone(),
-                tracker: Arc::new(crate::translator::JobTracker::new(target_lang, "")),
-            };
-            observer.started(&crate::translator::StartInfo {
-                total: 1,
-                chapters: 1,
-                total_chars: trimmed.chars().count(),
-            });
-            observer.chunk(&crate::translator::ChunkInfo {
-                index: 0,
-                total: 1,
-                chapter: 0,
-                chapters: 1,
-                chapter_title: None,
-                text: hit.clone(),
-                cached: true,
-            });
-            return Ok(hit);
-        }
         let key = translation_key(trimmed, target_lang);
-        // Läuft schon ein Auftrag für denselben Text und dieselbe Sprache,
-        // hängt sich dieser Aufruf daran an (kein Doppelstart).
-        let mut done_rx = {
-            let mut guard = self.translate_job.lock().unwrap();
-            let running = guard.as_ref().map(|h| h.tracker.snapshot());
-            match running {
-                Some(job) if job.running => {
-                    if job.text_key != key || job.lang != target_lang {
-                        return Err("Es läuft bereits eine Übersetzung für einen anderen Text oder eine andere Sprache.".to_string());
-                    }
-                    guard.as_ref().unwrap().done.clone()
+        let dir = self.uebersetzungs_ordner()?;
+        let page_id = page_id.filter(|p| !p.trim().is_empty());
+        let ziel = feld::Ziel {
+            seite: page_id,
+            text: trimmed,
+            lang: target_lang,
+        };
+        let (mut done_rx, nachzutragen) = {
+            let mut auftrag = self.translate_job.lock().unwrap();
+            let laufend = auftrag
+                .as_ref()
+                .map(|h| h.tracker.snapshot())
+                .filter(|j| j.running);
+            let nummer = laufend
+                .as_ref()
+                .filter(|j| j.text_key == key && j.lang == target_lang)
+                .map_or_else(|| ticket.to_string(), |j| j.job_id.clone());
+            // Ohne gültige Absicht (abgebrochen, veraltet, doppelt) beginnt nichts.
+            feld::KERN.starte(&dir, &ziel, ticket, &nummer)?;
+            let ablehnen = |fehler: &str| {
+                if let Err(e) = feld::KERN.beende(&dir, &ziel, ticket, Some(fehler)) {
+                    log::warn!("translation state not written: {e}");
                 }
-                _ => {
+                Err(fehler.to_string())
+            };
+            if trimmed.is_empty() {
+                return ablehnen("kein Text zum Übersetzen");
+            }
+            if let Some(hit) = uebersetzung_fuer_start(&dir, page_id, trimmed, target_lang) {
+                if let Err(e) = feld::KERN.beende(&dir, &ziel, ticket, None) {
+                    log::warn!("translation state not written: {e}");
+                }
+                drop(auftrag);
+                // Der Cache trifft: die Oberfläche bekommt trotzdem den Ablauf
+                // start + ein Abschnitt mit dem ganzen Text.
+                use crate::translator::TranslateObserver;
+                let tracker = Arc::new(
+                    crate::translator::JobTracker::new(target_lang, &key).mit_kennung(Some(ticket)),
+                );
+                tracker.anhaengen(ticket, page_id);
+                let observer = TranslateEmitter {
+                    app: self.app.clone(),
+                    tracker,
+                };
+                observer.started(&crate::translator::StartInfo {
+                    total: 1,
+                    chapters: 1,
+                    total_chars: trimmed.chars().count(),
+                });
+                observer.chunk(&crate::translator::ChunkInfo {
+                    index: 0,
+                    total: 1,
+                    chapter: 0,
+                    chapters: 1,
+                    chapter_title: None,
+                    text: hit.clone(),
+                    cached: true,
+                });
+                return Ok(hit);
+            }
+            match laufend {
+                // Läuft schon ein Auftrag für denselben Text und dieselbe Sprache,
+                // hängt sich dieser Aufruf daran an (kein Doppelstart).
+                Some(job) => {
+                    if job.text_key != key || job.lang != target_lang {
+                        return ablehnen(
+                            "Es läuft bereits eine Übersetzung für einen anderen Text oder eine andere Sprache.",
+                        );
+                    }
+                    let handle = auftrag.as_ref().unwrap();
+                    // Beendet er sich gerade, trägt dieser Aufruf sein Ende selbst ein.
+                    let angehaengt = handle.tracker.anhaengen(ticket, page_id);
+                    (handle.done.clone(), !angehaengt)
+                }
+                None => {
                     // Modell der Funktion „Vorlesen“ (Fusszeile), sonst das aktive.
                     let settings = crate::settings::get_settings(&self.app)
                         .for_function(crate::settings::FN_READ_ALOUD);
                     let gpu_busy = self.gpu_busy();
-                    let tracker = Arc::new(crate::translator::JobTracker::new(target_lang, &key));
+                    let tracker = Arc::new(
+                        crate::translator::JobTracker::new(target_lang, &key)
+                            .mit_kennung(Some(ticket))
+                            .for_page(page_id),
+                    );
+                    tracker.anhaengen(ticket, page_id);
+                    crate::translator::TRANSLATE_CANCEL.store(false, Ordering::SeqCst);
                     let (tx, rx) = tokio::sync::watch::channel(None);
-                    *guard = Some(TranslateJobHandle {
+                    *auftrag = Some(TranslateJobHandle {
                         tracker: tracker.clone(),
                         done: rx.clone(),
                     });
@@ -4116,7 +4484,7 @@ impl TtsManager {
                             tracker.finish(&Err("Übersetzung unerwartet beendet".to_string()));
                         }
                     });
-                    rx
+                    (rx, false)
                 }
             }
         };
@@ -4125,7 +4493,107 @@ impl TtsManager {
             .await
             .map_err(|_| "Übersetzung abgebrochen".to_string())?
             .clone();
-        finished.unwrap_or_else(|| Err("Übersetzung abgebrochen".to_string()))
+        let ergebnis = finished.unwrap_or_else(|| Err("Übersetzung abgebrochen".to_string()));
+        if nachzutragen {
+            let fehler = ergebnis.as_ref().err().map(String::as_str);
+            if let Err(e) = feld::KERN.beende(&dir, &ziel, ticket, fehler) {
+                log::warn!("translation state not written: {e}");
+            }
+        }
+        ergebnis
+    }
+
+    fn uebersetzungs_ordner(&self) -> Result<std::path::PathBuf, String> {
+        translation_base(&self.app)
+            .map(|b| feld::ordner(&b))
+            .ok_or_else(|| "Datenordner für Übersetzungen nicht ermittelbar".to_string())
+    }
+
+    /// Eine Ansicht wurde (neu) geladen, siehe [`feld::FeldKern::ansicht_geladen`].
+    pub fn ansicht_geladen(&self) -> u32 {
+        feld::KERN.ansicht_geladen()
+    }
+
+    /// Stand eines Felds, auf dem die Oberfläche aufbaut (lva#1256).
+    pub fn korrektur_basis(
+        &self,
+        page_id: Option<&str>,
+        text: &str,
+        target_lang: &str,
+    ) -> Result<feld::KorrekturBasis, String> {
+        let dir = self.uebersetzungs_ordner()?;
+        let seite = page_id.filter(|p| !p.trim().is_empty());
+        // Seite und Feldstand unter einer Sperre: dazwischen ändert sich nichts.
+        let _seiten = crate::commands::pages::lock_lesend()?;
+        let platte = match seite {
+            Some(p) => crate::commands::pages::original_der_seite(&self.app, p)?,
+            None => feld::Platte::OhneSeite,
+        };
+        let ziel = feld::Ziel {
+            seite,
+            text: text.trim(),
+            lang: target_lang,
+        };
+        feld::KERN.basis(&dir, &ziel, &platte)
+    }
+
+    /// Startabsicht dauerhaft festhalten, bevor die Oberfläche den Start übergibt.
+    pub fn translate_intent(
+        &self,
+        page_id: Option<&str>,
+        text: &str,
+        target_lang: &str,
+        ticket: &str,
+        erwartet: u32,
+        sitzung: u32,
+    ) -> Result<u32, String> {
+        let ziel = feld::Ziel {
+            seite: page_id.filter(|p| !p.trim().is_empty()),
+            text: text.trim(),
+            lang: target_lang,
+        };
+        feld::KERN.absicht(
+            &self.uebersetzungs_ordner()?,
+            &ziel,
+            ticket,
+            erwartet,
+            sitzung,
+        )
+    }
+
+    /// Einen eigenen Start zurücknehmen, auch wenn er noch nicht angekommen ist.
+    /// Unter derselben Sperre, unter der `translate_text` startet.
+    pub fn revoke_translation(
+        &self,
+        page_id: Option<&str>,
+        text: &str,
+        target_lang: &str,
+        ticket: &str,
+    ) -> Result<(), String> {
+        let ziel = feld::Ziel {
+            seite: page_id.filter(|p| !p.trim().is_empty()),
+            text: text.trim(),
+            lang: target_lang,
+        };
+        let dir = self.uebersetzungs_ordner()?;
+        let auftrag = self.translate_job.lock().unwrap();
+        feld::KERN.widerrufe(&dir, &ziel, ticket)?;
+        let job = auftrag.as_ref().map(|h| h.tracker.snapshot());
+        // Läuft er schon, endet er nach seinem Block; sonst gibt es nichts zu tun.
+        let _ = crate::translator::cancel_job(
+            job.as_ref(),
+            ticket,
+            &crate::translator::TRANSLATE_CANCEL,
+        );
+        Ok(())
+    }
+
+    /// Abbruch des benannten Auftrags (lva#1256). Unter derselben Sperre, unter
+    /// der `translate_text` neue Aufträge anlegt: er trifft nie einen späteren.
+    pub fn cancel_translation(&self, job_id: &str) -> Result<(), String> {
+        let auftrag = self.translate_job.lock().unwrap();
+        let job = auftrag.as_ref().map(|h| h.tracker.snapshot());
+        crate::translator::cancel_job(job.as_ref(), job_id, &crate::translator::TRANSLATE_CANCEL)
     }
 
     /// Stand des laufenden oder zuletzt beendeten Übersetzungsauftrags.
@@ -4137,46 +4605,155 @@ impl TtsManager {
             .map(|h| h.tracker.snapshot())
     }
 
-    /// Der Auftrag, aber nur wenn er zu GENAU diesem Text und dieser Sprache
-    /// gehört (Text wie bei `tts_translate`, also mit Seitenmarken).
+    /// Mit Startkennung: was der Kern über genau diesen Start weiß (`None`:
+    /// noch nicht angekommen, nie „beendet“). Ohne: der Auftrag, aber nur wenn
+    /// er zu GENAU diesem Text und dieser Sprache gehört (mit Seitenmarken).
     pub fn translate_job_for(
         &self,
         text: &str,
         target_lang: &str,
+        kennung: Option<&str>,
+        page_id: Option<&str>,
+        erwartet: Option<u32>,
     ) -> Option<crate::translator::TranslateJob> {
         let key = translation_key(text.trim(), target_lang);
-        self.translate_job()
-            .filter(|job| job.text_key == key && job.lang == target_lang)
+        let Some(ticket) = kennung else {
+            return self
+                .translate_job()
+                .filter(|job| job.text_key == key && job.lang == target_lang);
+        };
+        let dir = self.uebersetzungs_ordner().ok()?;
+        let ziel = feld::Ziel {
+            seite: page_id.filter(|p| !p.trim().is_empty()),
+            text: text.trim(),
+            lang: target_lang,
+        };
+        let auftrag = self.translate_job.lock().unwrap();
+        let job = auftrag.as_ref().map(|h| h.tracker.snapshot());
+        if let Some(j) = job
+            .as_ref()
+            .filter(|j| j.tickets.iter().any(|t| t == ticket))
+        {
+            return Some(j.clone());
+        }
+        let ende = |nummer: Option<String>, fehler: Option<String>| {
+            Some(crate::translator::TranslateJob {
+                job_id: nummer.unwrap_or_else(|| ticket.to_string()),
+                lang: target_lang.to_string(),
+                text_key: key.clone(),
+                error: fehler,
+                tickets: vec![ticket.to_string()],
+                ..Default::default()
+            })
+        };
+        match feld::KERN.auskunft(&dir, &ziel, ticket, erwartet) {
+            feld::Auskunft::Unbekannt | feld::Auskunft::Beantragt => None,
+            // Nur ein Auftrag läuft zur Zeit: ist es ein anderer, endete dieser.
+            feld::Auskunft::Laeuft { auftrag } => match job {
+                Some(j) if j.job_id == auftrag => Some(j),
+                _ => ende(Some(auftrag), None),
+            },
+            feld::Auskunft::Beendet { auftrag, fehler } => ende(auftrag, fehler),
+        }
     }
 
-    /// Liegt für diesen Text in dieser Sprache schon eine Übersetzung?
-    pub fn cached_translation(&self, text: &str, target_lang: &str) -> Option<String> {
-        let path = self.translation_path(text, target_lang)?;
-        std::fs::read_to_string(path).ok().filter(|s| !s.is_empty())
+    /// Übersetzung für diese Seite: zuerst die Korrektur dieser Seite, sonst die maschinelle.
+    ///
+    /// `Ok(None)` heißt bestätigt nicht vorhanden. Eine Datei, die da ist, sich aber
+    /// nicht lesen lässt, ist ein Fehler (lva#1249): Die Oberfläche darf dann weder die
+    /// maschinelle Fassung zeigen noch das Feld zum Überschreiben freigeben.
+    pub fn cached_translation_for(
+        &self,
+        page_id: Option<&str>,
+        text: &str,
+        target_lang: &str,
+    ) -> Result<Option<String>, String> {
+        // Ohne Datenordner ist nichts bestätigt abwesend (Codex zu lva#1256): sonst
+        // gäbe die Oberfläche das Feld frei und eine lesbare Korrektur würde beim
+        // nächsten Schreiben ersetzt.
+        match translation_base(&self.app) {
+            Some(base) => {
+                uebersetzung_nachschlagen(&base.join("translations"), page_id, text, target_lang)
+            }
+            None => Err("Datenordner für Übersetzungen nicht ermittelbar".to_string()),
+        }
     }
 
     /// Eine vom Nutzer korrigierte Uebersetzung ablegen -- an derselben Stelle wie
     /// die maschinelle. Sonst holt die Oberflaeche beim naechsten Sprach- oder
     /// Seitenwechsel die urspruengliche Fassung zurueck und ueberschreibt die
     /// Korrektur (gemeldet 13.10.2026).
-    pub fn save_corrected_translation(&self, text: &str, target_lang: &str, translation: &str) {
+    ///
+    /// Die Korrektur gehört der Seite (lva#1242): Eine andere Seite mit gleichem Original sieht
+    /// sie nicht. Ohne Seite wird nichts abgelegt.
+    ///
+    /// Geschrieben wird nur, wenn `basis` noch gilt (lva#1256), sonst kommt der
+    /// Konflikt zurück und die Oberfläche bietet beide Fassungen an.
+    pub fn save_corrected_translation(
+        &self,
+        page_id: &str,
+        text: &str,
+        target_lang: &str,
+        translation: &str,
+        basis: Option<&feld::KorrekturBasis>,
+        vorgaenger: &[String],
+    ) -> Result<feld::Abgelegt, String> {
         let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return;
+        if page_id.trim().is_empty() {
+            return Err("Korrektur ohne Seite wird nicht gespeichert".to_string());
         }
-        self.store_translation(trimmed, target_lang, translation);
+        if trimmed.is_empty() {
+            return Err("Korrektur ohne Original wird nicht gespeichert".to_string());
+        }
+        let dir = self.uebersetzungs_ordner()?;
+        // Seite und Feldstand unter einer Sperre: dazwischen ändert sich nichts.
+        let _seiten = crate::commands::pages::lock();
+        let platte = crate::commands::pages::original_der_seite(&self.app, page_id)?;
+        let ziel = feld::Ziel {
+            seite: Some(page_id),
+            text: trimmed,
+            lang: target_lang,
+        };
+        feld::KERN.ablegen(&dir, &ziel, &platte, translation, basis, vorgaenger)
     }
 
-    fn store_translation(&self, text: &str, target_lang: &str, translation: &str) {
-        write_translation(&self.app, &translation_key(text, target_lang), translation);
+    /// Übersetzung aus der Zeit vor seitenbezogenen Korrekturen (Fassung v2), falls es
+    /// eine gibt. Sie kann eine Korrektur oder eine maschinelle Übersetzung sein; die
+    /// Oberfläche bietet sie nur an und ordnet sie erst nach Zustimmung der Seite zu.
+    pub fn earlier_translation(
+        &self,
+        page_id: Option<&str>,
+        text: &str,
+        target_lang: &str,
+    ) -> Option<String> {
+        let dir = translation_base(&self.app)?.join("translations");
+        fruehere_angebot(&dir, page_id, text, target_lang)
     }
 
-    /// Ablageort einer Übersetzung (Dateiname = [`translation_key`]).
-    fn translation_path(&self, text: &str, target_lang: &str) -> Option<std::path::PathBuf> {
-        Some(
-            translation_base(&self.app)?
-                .join("translations")
-                .join(format!("{}.txt", translation_key(text, target_lang))),
+    /// Fassung v2 als Korrektur dieser Seite übernehmen, siehe [`fruehere_uebernehmen`].
+    pub fn adopt_earlier_translation(
+        &self,
+        page_id: &str,
+        texts: &[String],
+        target_lang: &str,
+    ) -> Result<Option<String>, String> {
+        let base =
+            translation_base(&self.app).ok_or("Datenordner für Übersetzungen nicht ermittelbar")?;
+        fruehere_uebernehmen(
+            &base.join("translations"),
+            page_id,
+            texts,
+            target_lang,
+            || {
+                Ok(crate::commands::pages::seiten_ordner(&self.app)?
+                    .into_iter()
+                    .map(|(id, ordner)| SeitenBeleg {
+                        stand: ordner.and_then(|d| seiten_stand(&d)),
+                        id,
+                    })
+                    .collect())
+            },
+            |dir, ziel, wert| feld::KERN.uebernimm(dir, ziel, wert),
         )
     }
 
@@ -6479,6 +7056,24 @@ pub(crate) mod attrappe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn korrekturen_gehoeren_der_seite_nicht_dem_gleichen_original() {
+        let a = correction_key("seite_a", "Gleicher Text.", "en");
+        assert_eq!(a, correction_key("seite_a", "Gleicher Text.", "en"));
+        assert_ne!(a, correction_key("seite_b", "Gleicher Text.", "en"));
+        assert_ne!(a, correction_key("seite_a", "Gleicher Text.", "fr"));
+        assert_ne!(a, translation_key("Gleicher Text.", "en"));
+    }
+
+    #[test]
+    fn fruehere_uebersetzungen_liegen_nicht_unter_dem_maschinellen_schluessel() {
+        // Fassung v2 enthielt auch Korrekturen ohne Seite: nie automatisch ausliefern.
+        let alt = earlier_key("Gleicher Text.", "en");
+        assert_ne!(alt, translation_key("Gleicher Text.", "en"));
+        assert_eq!(alt, earlier_key("Gleicher Text.", "en"));
+        assert_ne!(alt, earlier_key("Gleicher Text.", "fr"));
+    }
 
     fn absatzenden(text: &str) -> Vec<bool> {
         let sentences = protocol::split_sentences(text);
@@ -9145,6 +9740,81 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
     }
 
     #[test]
+    fn fruehere_korrektur_wird_trotz_maschineller_fassung_angeboten() {
+        // lva#1249, Codex Runde 1: Seite B übersetzt dasselbe Original neu (v3). Das
+        // Angebot der alten Korrektur (v2) für Seite A bleibt, bis A eine eigene hat.
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path();
+        let text = "Guten Tag.";
+        std::fs::write(
+            dir.join(format!("{}.txt", earlier_key(text, "English"))),
+            "Hi there.",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(format!("{}.txt", translation_key(text, "English"))),
+            "Good day.",
+        )
+        .unwrap();
+        assert_eq!(
+            fruehere_angebot(dir, Some("page_a"), text, "English").as_deref(),
+            Some("Hi there.")
+        );
+        std::fs::write(
+            dir.join(format!("{}.txt", correction_key("page_b", text, "English"))),
+            "Hello.",
+        )
+        .unwrap();
+        assert_eq!(
+            fruehere_angebot(dir, Some("page_a"), text, "English").as_deref(),
+            Some("Hi there."),
+            "Korrektur einer anderen Seite verdeckt das Angebot nicht"
+        );
+        std::fs::write(
+            dir.join(format!("{}.txt", correction_key("page_a", text, "English"))),
+            "Hi there.",
+        )
+        .unwrap();
+        assert_eq!(fruehere_angebot(dir, Some("page_a"), text, "English"), None);
+    }
+
+    #[test]
+    fn unlesbare_korrektur_ist_ein_fehler_nicht_die_maschinelle_fassung() {
+        // lva#1249, Codex Runde 6: Eine Korrekturdatei, die da ist, sich aber nicht
+        // lesen lässt, darf nicht als „nicht vorhanden“ gelten.
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path();
+        let text = "Guten Tag.";
+        std::fs::write(
+            dir.join(format!("{}.txt", translation_key(text, "English"))),
+            "Good day.",
+        )
+        .unwrap();
+        assert_eq!(
+            uebersetzung_nachschlagen(dir, Some("page_a"), text, "English").unwrap(),
+            Some("Good day.".to_string()),
+            "ohne Korrektur: die maschinelle Fassung"
+        );
+        assert_eq!(
+            uebersetzung_nachschlagen(dir, Some("page_a"), "Fehlt.", "English").unwrap(),
+            None,
+            "nichts da: bestätigt nicht vorhanden"
+        );
+        let korrektur = dir.join(format!("{}.txt", correction_key("page_a", text, "English")));
+        std::fs::write(&korrektur, [0x4bu8, 0xff, 0xfe]).unwrap();
+        assert!(uebersetzung_nachschlagen(dir, Some("page_a"), text, "English").is_err());
+        // Rand des Originals wie beim Ablegen: dieselbe Datei.
+        assert!(
+            uebersetzung_nachschlagen(dir, Some("page_a"), " Guten Tag.\n", "English").is_err()
+        );
+        std::fs::write(&korrektur, "Hello.").unwrap();
+        assert_eq!(
+            uebersetzung_nachschlagen(dir, Some("page_a"), text, "English").unwrap(),
+            Some("Hello.".to_string())
+        );
+    }
+
+    #[test]
     fn uebersetzung_ohne_gueltigen_text_wird_nicht_ersetzt() {
         // Beim Nachschlagen ist ungültiges UTF-8 ein Fehltreffer; die Neuübersetzung
         // darf die Datei trotzdem nicht ersetzen (lva#1252, Codex Runde 1).
@@ -9157,5 +9827,318 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
         assert_eq!(std::fs::read(dir.join("k.txt")).unwrap(), alt);
         let reste: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
         assert_eq!(reste.len(), 1);
+    }
+
+    /// Bestand aus main: Korrekturen lagen unter v2, ohne Seite (lva#1256).
+    fn v2_bestand(text: &str, alt: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let t = tempfile::tempdir().unwrap();
+        let v2 = t
+            .path()
+            .join(format!("{}.txt", earlier_key(text, "English")));
+        std::fs::write(&v2, alt).unwrap();
+        (t, v2)
+    }
+
+    /// Seite aus der Zeit vor, bzw. nach dem Schreiben der v2-Datei.
+    const ALTE_SEITE: &str = "page_1000000000000";
+    const NEUE_SEITE: &str = "page_9000000000000";
+
+    /// Seite mit diesem Original, als „English“ geführt, zuletzt zu `geaendert_ms` gespeichert.
+    fn beleg(page: &str, original: &str, geaendert_ms: u128) -> SeitenBeleg {
+        SeitenBeleg {
+            id: page.to_string(),
+            stand: Some(SeitenStand {
+                original: original.to_string(),
+                sprachen: vec!["English".to_string()],
+                geaendert_ms,
+            }),
+        }
+    }
+
+    fn uebernimm(
+        dir: &std::path::Path,
+        page: &str,
+        texte: &[&str],
+    ) -> Result<Option<String>, String> {
+        uebernimm_mit(dir, page, texte, &|| vec![beleg(page, texte[0], 0)])
+    }
+
+    fn uebernimm_mit(
+        dir: &std::path::Path,
+        page: &str,
+        texte: &[&str],
+        seiten: &dyn Fn() -> Vec<SeitenBeleg>,
+    ) -> Result<Option<String>, String> {
+        let texte: Vec<String> = texte.iter().map(|t| t.to_string()).collect();
+        fruehere_uebernehmen(
+            dir,
+            page,
+            &texte,
+            "English",
+            || Ok(seiten()),
+            |dir, ziel, wert| feld::KERN.uebernimm(dir, ziel, wert),
+        )
+    }
+
+    fn korrektur_datei(dir: &std::path::Path, page: &str, text: &str) -> std::path::PathBuf {
+        dir.join(format!("{}.txt", correction_key(page, text, "English")))
+    }
+
+    /// Korrektur des Felds, gleich ob im Feldstand oder noch im Bestand.
+    fn korrektur_von(dir: &std::path::Path, page: &str, text: &str) -> Option<String> {
+        let ziel = feld::Ziel {
+            seite: Some(page),
+            text,
+            lang: "English",
+        };
+        feld::KERN.korrektur(dir, &ziel).unwrap()
+    }
+
+    #[test]
+    fn fruehere_fassung_wird_einmal_als_korrektur_der_seite_uebernommen() {
+        let (t, v2) = v2_bestand("Guten Tag.", "Hi there.");
+        let dir = t.path();
+        for _ in 0..2 {
+            assert_eq!(
+                uebernimm(dir, ALTE_SEITE, &["Guten Tag."])
+                    .unwrap()
+                    .as_deref(),
+                Some("Hi there.")
+            );
+        }
+        assert_eq!(
+            uebersetzung_nachschlagen(dir, Some(ALTE_SEITE), "Guten Tag.", "English").unwrap(),
+            Some("Hi there.".to_string())
+        );
+        assert_eq!(
+            std::fs::read_to_string(&v2).unwrap(),
+            "Hi there.",
+            "v2 bleibt"
+        );
+        assert_eq!(
+            fruehere_angebot(dir, Some(ALTE_SEITE), "Guten Tag.", "English"),
+            None
+        );
+    }
+
+    #[test]
+    fn uebernahme_ersetzt_keine_korrektur_und_weicht_v3() {
+        let (t, _) = v2_bestand("Guten Tag.", "Hi there.");
+        let dir = t.path();
+        std::fs::write(
+            korrektur_datei(dir, ALTE_SEITE, "Guten Tag."),
+            "Neu getippt.",
+        )
+        .unwrap();
+        assert_eq!(
+            uebernimm(dir, ALTE_SEITE, &["Guten Tag."])
+                .unwrap()
+                .as_deref(),
+            Some("Neu getippt.")
+        );
+        std::fs::write(
+            dir.join(format!("{}.txt", translation_key("Guten Tag.", "English"))),
+            "Good day.",
+        )
+        .unwrap();
+        let andere = "page_1000000000001";
+        assert_eq!(
+            uebernimm(dir, andere, &["Guten Tag."]).unwrap().as_deref(),
+            Some("Good day.")
+        );
+        assert_eq!(korrektur_von(dir, andere, "Guten Tag."), None);
+    }
+
+    #[test]
+    fn spaeter_angelegte_seite_uebernimmt_nichts() {
+        let (t, _) = v2_bestand("Guten Tag.", "Hi there.");
+        let dir = t.path();
+        assert_eq!(uebernimm(dir, NEUE_SEITE, &["Guten Tag."]).unwrap(), None);
+        assert_eq!(korrektur_von(dir, NEUE_SEITE, "Guten Tag."), None);
+        assert_eq!(
+            seite_angelegt_ms("page_17300000000001"),
+            Some(1_730_000_000_000)
+        );
+        assert_eq!(seite_angelegt_ms("page_abc"), None);
+    }
+
+    /// Ohne eindeutige Zuordnung wird nichts übernommen; das Angebot bleibt (lva#1256).
+    #[test]
+    fn mehrdeutige_fruehere_fassung_wird_nur_angeboten() {
+        let (t, _) = v2_bestand("Guten Tag.", "Hi there.");
+        let dir = t.path();
+        let zweite = "page_1000000000001";
+        type Seiten = Box<dyn Fn() -> Vec<SeitenBeleg>>;
+        let faelle: [(&str, Seiten); 5] = [
+            (
+                "zwei gleichlautende Seiten",
+                Box::new(move || {
+                    vec![
+                        beleg(ALTE_SEITE, "Guten Tag.", 0),
+                        beleg(zweite, "Guten {{S. 2}} Tag.", 0),
+                    ]
+                }),
+            ),
+            (
+                "Original seit der v2-Datei gespeichert",
+                Box::new(|| vec![beleg(ALTE_SEITE, "Guten Tag.", u128::MAX)]),
+            ),
+            (
+                "andere Seite nicht lesbar",
+                Box::new(move || {
+                    vec![
+                        beleg(ALTE_SEITE, "Guten Tag.", 0),
+                        SeitenBeleg {
+                            id: zweite.to_string(),
+                            stand: None,
+                        },
+                    ]
+                }),
+            ),
+            (
+                "Seite führt ein anderes Original",
+                Box::new(|| vec![beleg(ALTE_SEITE, "Guten Abend.", 0)]),
+            ),
+            ("Bestand nicht ermittelbar", Box::new(Vec::new)),
+        ];
+        for (fall, seiten) in &faelle {
+            assert_eq!(
+                uebernimm_mit(dir, ALTE_SEITE, &["Guten Tag."], seiten.as_ref()).unwrap(),
+                None,
+                "{fall}"
+            );
+            assert_eq!(korrektur_von(dir, ALTE_SEITE, "Guten Tag."), None, "{fall}");
+        }
+        // Unbekannte Anlagezeit: keine Kennung der Form `page_<ms>`.
+        assert_eq!(uebernimm(dir, "page_alt", &["Guten Tag."]).unwrap(), None);
+        assert_eq!(
+            fruehere_angebot(dir, Some(ALTE_SEITE), "Guten Tag.", "English").as_deref(),
+            Some("Hi there.")
+        );
+    }
+
+    #[test]
+    fn seitenstand_fuer_die_zuordnung() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path();
+        let leer = seiten_stand(dir).unwrap();
+        assert!(leer.original.is_empty() && leer.sprachen.is_empty());
+        std::fs::write(
+            dir.join("state.json"),
+            r#"{"text":"Guten Tag.","translatedLangs":["English"]}"#,
+        )
+        .unwrap();
+        let stand = seiten_stand(dir).unwrap();
+        assert_eq!(stand.original, "Guten Tag.");
+        assert_eq!(stand.sprachen, ["English"]);
+        assert!(stand.geaendert_ms > 1_000_000_000_000);
+        std::fs::remove_file(dir.join("state.json")).unwrap();
+        std::fs::create_dir(dir.join("state.json")).unwrap();
+        assert!(seiten_stand(dir).is_none(), "nicht lesbar ist nicht leer");
+    }
+
+    #[test]
+    fn ausdruecklicher_start_liefert_die_korrektur_der_seite() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path();
+        let text = "Guten Tag.";
+        let start = |page: &str| uebersetzung_fuer_start(dir, Some(page), text, "English");
+        assert_eq!(start(ALTE_SEITE), None);
+        std::fs::write(korrektur_datei(dir, ALTE_SEITE, text), "Hello.").unwrap();
+        assert_eq!(start(ALTE_SEITE).as_deref(), Some("Hello."));
+        assert_eq!(start(NEUE_SEITE), None, "Korrektur einer anderen Seite");
+        std::fs::write(
+            dir.join(format!("{}.txt", translation_key(text, "English"))),
+            "Good day.",
+        )
+        .unwrap();
+        assert_eq!(start(ALTE_SEITE).as_deref(), Some("Hello."));
+        // Geleertes Feld: ausdrücklich neu übersetzt, also weg damit.
+        std::fs::write(korrektur_datei(dir, ALTE_SEITE, text), "").unwrap();
+        // Das geleerte Feld ist jetzt ohne Korrektur.
+        std::fs::remove_dir_all(dir.join("felder")).ok();
+        assert_eq!(start(ALTE_SEITE).as_deref(), Some("Good day."));
+        assert_eq!(korrektur_von(dir, ALTE_SEITE, text), None);
+    }
+
+    #[test]
+    fn aeltere_schreibweise_wird_unter_dem_original_abgelegt() {
+        let (t, _) = v2_bestand("Guten Tag.", "Hi there.");
+        let dir = t.path();
+        let original = "[[S.1]] Guten Tag.";
+        assert_eq!(
+            uebernimm(dir, ALTE_SEITE, &[original, "Guten Tag."])
+                .unwrap()
+                .as_deref(),
+            Some("Hi there.")
+        );
+        assert_eq!(
+            korrektur_von(dir, ALTE_SEITE, original).as_deref(),
+            Some("Hi there.")
+        );
+        assert_eq!(uebernimm(dir, ALTE_SEITE, &["Fehlt."]).unwrap(), None);
+    }
+
+    #[test]
+    fn unlesbare_fruehere_fassung_ist_ein_fehler_und_bleibt() {
+        let (t, v2) = v2_bestand("Guten Tag.", "");
+        let dir = t.path();
+        std::fs::write(&v2, [0x4bu8, 0xff, 0xfe]).unwrap();
+        assert!(uebernimm(dir, ALTE_SEITE, &["Guten Tag."]).is_err());
+        assert_eq!(korrektur_von(dir, ALTE_SEITE, "Guten Tag."), None);
+        assert_eq!(std::fs::read(&v2).unwrap(), [0x4bu8, 0xff, 0xfe]);
+    }
+
+    #[test]
+    fn scheiterndes_ablegen_liefert_den_text_und_wird_wiederholt() {
+        let (t, v2) = v2_bestand("Guten Tag.", "Hi there.");
+        let dir = t.path();
+        let voll = fruehere_uebernehmen(
+            dir,
+            ALTE_SEITE,
+            &["Guten Tag.".to_string()],
+            "English",
+            || Ok(vec![beleg(ALTE_SEITE, "Guten Tag.", 0)]),
+            |_, _, _| Err("Datenträger voll".to_string()),
+        );
+        assert_eq!(voll.unwrap().as_deref(), Some("Hi there."));
+        assert!(v2.exists());
+        assert_eq!(korrektur_von(dir, ALTE_SEITE, "Guten Tag."), None);
+        uebernimm(dir, ALTE_SEITE, &["Guten Tag."]).unwrap();
+        assert_eq!(
+            korrektur_von(dir, ALTE_SEITE, "Guten Tag.").as_deref(),
+            Some("Hi there.")
+        );
+    }
+
+    /// Leere Korrektur der Seite verdeckt die maschinelle Fassung (lva#1256).
+    #[test]
+    fn leere_korrektur_faellt_nicht_auf_die_maschine_zurueck() {
+        let dir = std::env::temp_dir().join(format!(
+            "lva-1256-leer-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = "Ein Satz.";
+        let maschine = dir.join(format!("{}.txt", super::translation_key(text, "English")));
+        std::fs::write(&maschine, "One sentence.").unwrap();
+        let korrektur = dir.join(format!(
+            "{}.txt",
+            super::correction_key("p1", text, "English")
+        ));
+        std::fs::write(&korrektur, "").unwrap();
+        assert_eq!(
+            super::uebersetzung_nachschlagen(&dir, Some("p1"), text, "English").unwrap(),
+            Some(String::new())
+        );
+        assert_eq!(
+            super::uebersetzung_nachschlagen(&dir, Some("p2"), text, "English").unwrap(),
+            Some("One sentence.".to_string())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

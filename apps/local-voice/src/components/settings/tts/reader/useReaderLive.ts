@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { commands, type ReaderLiveSentence } from "@/bindings";
+import {
+  KORREKTUR_FRIST_MS,
+  appAblage,
+} from "@/lib/reader/korrekturAblageApp";
 
 /** Übersetzter Originalsatz, Bereich in UTF-16 im unveränderten Original. */
 export interface LiveUnit {
@@ -225,8 +229,8 @@ export function useReaderLive({
     const mine = { epoch: epoch.current, from, position };
     inFlight.current = mine;
     setState({ kind: "translating" });
-    void commands
-      .readerLiveTranslate({
+    const bestelle = () =>
+      commands.readerLiveTranslate({
         session_id: session.current,
         session_generation: live.generation,
         page_id: pageId,
@@ -235,9 +239,25 @@ export function useReaderLive({
         source_offset: from,
         epoch: mine.epoch,
         rate,
-      })
+      });
+    // Der Kern zeigt eine vorhandene Korrektur vorrangig (lva#1256): offene
+    // Texte dieser Seite erst schreiben, sonst läuft Live daran vorbei.
+    const passt = (k: { seite: string }) => k.seite === pageId;
+    const aufruf = !appAblage.ausstehend(passt)
+      ? bestelle()
+      : appAblage.schreibe(passt, KORREKTUR_FRIST_MS).then((gesichert) => {
+          // Inzwischen abgelöst: nichts mehr bestellen.
+          if (inFlight.current !== mine) return null;
+          return gesichert
+            ? bestelle()
+            : {
+                status: "error" as const,
+                error: "reader_live:corrections_unsaved",
+              };
+        });
+    void aufruf
       .then((result) => {
-        if (inFlight.current !== mine) return;
+        if (!result || inFlight.current !== mine) return;
         inFlight.current = null;
         if (result.status === "error") {
           const code = liveErrorCode(result.error);

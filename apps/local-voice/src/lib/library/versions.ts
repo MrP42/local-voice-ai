@@ -11,6 +11,7 @@ import { commands, type KiDocument, type LibraryBook } from "@/bindings";
 import { TTS_TARGET_LANGS } from "@/lib/constants/languages";
 import { KURZBUCH_TEMPLATE_ID } from "@/lib/kurzbuch/kurzbuch";
 import { getPageStateStore } from "@/lib/reader/pageStore";
+import { leseUebersetzung } from "@/lib/reader/korrekturAblageApp";
 import { tracksOf } from "./names";
 
 export type VersionKind =
@@ -112,10 +113,11 @@ export async function listVersions(book: LibraryBook): Promise<BookVersion[]> {
     // Übersetzungen: was die Seite kennt, nur wenn der Zwischenspeicher sie hat.
     const translations = await Promise.all(
       page.translatedLangs.map(async (target) => {
-        const hit = page.text.trim()
-          ? await commands.ttsCachedTranslation(page.text, target)
-          : null;
-        return hit ? target : null;
+        if (!page.text.trim()) return null;
+        // Dieselbe Lesung wie das Feld, mit offenen Korrekturen (lva#1256).
+        const hit = await leseUebersetzung(pageId, page.text, target);
+        // Nicht lesbar zählt hier als nicht angeboten; Exportpfade: lva#1257.
+        return hit.ok && hit.wert !== null ? target : null;
       }),
     );
     for (const target of translations) {
@@ -182,7 +184,11 @@ export async function versionText(
   if (v.kind === "original") return (await loadPageState(pageId)).text || null;
   if (v.kind === "translation" && v.target) {
     const page = await loadPageState(pageId);
-    return (await commands.ttsCachedTranslation(page.text, v.target)) ?? null;
+    // Mit offenen Korrekturen der Warteschlange (lva#1256): ein Sofortexport
+    // direkt nach dem Tippen schreibt die Korrektur, nicht den alten Stand.
+    const r = await leseUebersetzung(pageId, page.text, v.target);
+    if (!r.ok) throw new Error(r.fehler);
+    return r.wert;
   }
   if ((v.kind === "kurzbuch" || v.kind === "kidoc") && v.doc) {
     const r = await commands.bookAiDocumentText(pageId, v.doc.id);

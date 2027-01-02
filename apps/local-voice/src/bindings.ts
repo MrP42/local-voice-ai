@@ -7259,9 +7259,9 @@ async ttsServerKill() : Promise<Result<string, string>> {
  * Text uebersetzen, ohne ihn abzuspielen. Zwischengespeichert je Text und
  * Sprache; laeuft der Fish-Server, rechnet die Uebersetzung auf der CPU.
  */
-async ttsTranslate(text: string, targetLang: string) : Promise<Result<string, string>> {
+async ttsTranslate(text: string, targetLang: string, pageId: string | null, jobId: string) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_translate", { text, targetLang }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_translate", { text, targetLang, pageId, jobId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -7271,17 +7271,68 @@ async ttsTranslate(text: string, targetLang: string) : Promise<Result<string, st
  * Stand des Uebersetzungsauftrags im Hintergrund (laufend oder zuletzt
  * beendet): Fortschritt, Arbeiter, bisher fertiger Text, Fehler, Warnungen.
  * Die Oberflaeche holt sich damit den Stand zurueck, wenn sie neu geladen hat.
+ * Mit `job_id` (lva#1256): Auskunft zu genau diesem Start; `null` heisst noch
+ * nicht angekommen, nie „beendet“.
  */
-async ttsTranslateJob(text: string, targetLang: string) : Promise<TranslateJob | null> {
-    return await TAURI_INVOKE("tts_translate_job", { text, targetLang });
+async ttsTranslateJob(text: string, targetLang: string, jobId: string | null, pageId: string | null, erwartet: number | null) : Promise<TranslateJob | null> {
+    return await TAURI_INVOKE("tts_translate_job", { text, targetLang, jobId, pageId, erwartet });
+},
+/**
+ * Eine Ansicht wurde (neu) geladen (lva#1256): frühere, noch nicht begonnene
+ * Starts sind damit entwertet. Liefert die Nummer dieser Ansicht.
+ */
+async ttsUiLoaded() : Promise<number> {
+    return await TAURI_INVOKE("tts_ui_loaded");
+},
+/**
+ * Stand eines Übersetzungsfelds. Die Oberfläche holt ihn, BEVOR sie den
+ * Inhalt liest oder einen Start beantragt.
+ */
+async ttsCorrectionBase(pageId: string | null, text: string, targetLang: string) : Promise<Result<KorrekturBasis, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("tts_correction_base", { pageId, text, targetLang }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Startabsicht dauerhaft festhalten, bevor `tts_translate` aufgerufen wird.
+ * `erwartet` ist der Stand aus `tts_correction_base`; hat er sich geändert,
+ * wird abgelehnt. Liefert den neuen Stand.
+ */
+async ttsTranslateIntent(pageId: string | null, text: string, targetLang: string, jobId: string, erwartet: number, sitzung: number) : Promise<Result<number, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("tts_translate_intent", { pageId, text, targetLang, jobId, erwartet, sitzung }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Einen eigenen Start zurücknehmen: kommt er noch an, beginnt nichts; läuft
+ * er, endet er nach seinem Block.
+ */
+async ttsTranslateRevoke(pageId: string | null, text: string, targetLang: string, jobId: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("tts_translate_revoke", { pageId, text, targetLang, jobId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 },
 /**
  * Liegt fuer diesen Text in dieser Sprache schon eine Uebersetzung bereit?
  * Damit die Oberflaeche beim Umschalten zwischen Sprachen sofort zeigen
  * kann, was da ist, ohne eine Uebersetzung anzustossen.
  */
-async ttsCachedTranslation(text: string, targetLang: string) : Promise<string | null> {
-    return await TAURI_INVOKE("tts_cached_translation", { text, targetLang });
+async ttsCachedTranslation(pageId: string | null, text: string, targetLang: string) : Promise<Result<string | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("tts_cached_translation", { pageId, text, targetLang }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 },
 /**
  * Bestellt nur die aktuelle Stelle plus Vorlauf. Vor invoke auf das Satzereignis hören.
@@ -8405,10 +8456,17 @@ async ttsSummarizeText(text: string, options: SummaryOptions) : Promise<Result<s
 },
 /**
  * Laufende Übersetzung (`translation`) oder Zusammenfassung (`summary`)
- * abbrechen; sie endet nach dem Block, an dem sie gerade arbeitet.
+ * abbrechen; sie endet nach dem Block, an dem sie gerade arbeitet. Die
+ * Übersetzung nur mit ihrer Kennung aus `tts_translate_job` (`job_id`); läuft
+ * ein anderer Auftrag oder keiner, bleibt er unberührt (`job_mismatch`).
  */
-async ttsTransformCancel(kind: string) : Promise<void> {
-    await TAURI_INVOKE("tts_transform_cancel", { kind });
+async ttsTransformCancel(kind: string, jobId: string | null) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("tts_transform_cancel", { kind, jobId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 },
 /**
  * Stimme oder Engine wurden umgestellt: sofort gelten lassen, auch mitten im
@@ -8419,10 +8477,42 @@ async ttsVoiceChanged() : Promise<void> {
 },
 /**
  * Die vom Nutzer korrigierte Uebersetzung zu diesem Text und dieser Sprache
- * ablegen; `tts_cached_translation` liefert danach SIE statt der maschinellen.
+ * ablegen; `tts_cached_translation` liefert danach SIE statt der maschinellen, aber nur
+ * fuer diese Seite (lva#1242).
  */
-async ttsStoreTranslation(text: string, targetLang: string, translation: string) : Promise<void> {
-    await TAURI_INVOKE("tts_store_translation", { text, targetLang, translation });
+async ttsStoreTranslation(pageId: string, text: string, targetLang: string, translation: string, basis: KorrekturBasis | null, vorgaenger: string[]) : Promise<Result<Abgelegt, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("tts_store_translation", { pageId, text, targetLang, translation, basis, vorgaenger }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Übersetzung aus der Zeit vor seitenbezogenen Korrekturen (lva#1249). Die Oberfläche
+ * bietet sie auf Nachfrage an; übernommen wird sie mit `tts_store_translation` der Seite.
+ *
+ * Mit Seite: kein Angebot, sobald diese Seite eine eigene Korrektur hat; eine maschinelle
+ * Fassung verdeckt es nicht.
+ */
+async ttsEarlierTranslation(pageId: string | null, text: string, targetLang: string) : Promise<string | null> {
+    return await TAURI_INVOKE("tts_earlier_translation", { pageId, text, targetLang });
+},
+/**
+ * Die Fassung v2 (bis lva#1249, ohne Seite) als Korrektur dieser Seite übernehmen
+ * (lva#1256). Aufgerufen, wenn die Seite die Sprache als übersetzt führt und
+ * `tts_cached_translation` nichts liefert. `texts[0]` ist das Original, weitere
+ * sind ältere Schreibweisen davon (ohne Seitenmarken).
+ *
+ * `None`: nichts zu übernehmen. Nicht lesbar ist ein Fehler, nicht „nicht vorhanden“.
+ */
+async ttsAdoptEarlierTranslation(pageId: string, texts: string[], targetLang: string) : Promise<Result<string | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("tts_adopt_earlier_translation", { pageId, texts, targetLang }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 },
 /**
  * Die Piper-Stimme, die diesen Text tatsaechlich liest, wenn die automatische
@@ -10407,6 +10497,10 @@ ttsProviderVoiceSample: "tts-provider-voice-sample"
 
 /** user-defined types **/
 
+/**
+ * Ergebnis eines Ablegens: der neue Stand oder der Konflikt.
+ */
+export type Abgelegt = { basis: KorrekturBasis | null; konflikt: Konflikt | null }
 /**
  * Ergebnis eines Abgleich-Laufs. Enthaelt nur Ids, Codes und Zahlen, keine Inhalte.
  */
@@ -13809,6 +13903,16 @@ export type Kollision = { titel: string;
  * `seite` (wird unter neuer Kennung lokal behalten) oder `buch` (bleibt in der Sicherung).
  */
 art: string }
+export type Konflikt = { grund: KonfliktGrund;
+/**
+ * Die Fassung, die stattdessen auf der Platte steht.
+ */
+gespeichert: string | null }
+/**
+ * Warum eine Korrektur nicht geschrieben wurde. Sie bleibt dann bei der
+ * Oberfläche und wird dort zur Entscheidung angeboten.
+ */
+export type KonfliktGrund = "neuer" | "original_geaendert" | "seite_fehlt" | "ohne_stand" | "defekt"
 /**
  * Form, in der ein Eintrag als Kontext dient.
  */
@@ -13874,6 +13978,10 @@ export type KontoProfilDto = { id: string; anzeigename: string; vorname: string 
  */
 geaendertMs: number; anmeldung: KontoAnmeldungDto | null }
 export type KontoStatus = { aktiv: KontoProfilDto; weitere: KontoProfilDto[]; sitzungsrevision: number }
+/**
+ * Der Stand, auf dem eine Ansicht aufbaut.
+ */
+export type KorrekturBasis = { fassung: string; stand: number }
 export type LLMPrompt = { id: string; name: string; prompt: string }
 /**
  * Was der Chip im Kopf der Besprechung braucht.
@@ -17106,7 +17214,19 @@ flagged: number }
  * Backend: schließt die Oberfläche, läuft er weiter, und sie holt sich den
  * Stand mit `tts_translate_job` wieder.
  */
-export type TranslateJob = { lang: string;
+export type TranslateJob = {
+/**
+ * Kennung des Auftrags: ein Abbruch trifft nur diese (lva#1256).
+ */
+jobId: string;
+/**
+ * Die Starts, die an diesem Auftrag hängen (lva#1256).
+ */
+tickets: string[];
+/**
+ * Seite, für die er gestartet wurde.
+ */
+pageId: string | null; lang: string;
 /**
  * Schlüssel des Originaltexts (wie der Dateiname im Ganztext-Cache).
  */

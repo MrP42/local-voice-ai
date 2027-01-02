@@ -233,6 +233,42 @@ pub static TRANSLATE_CANCEL: std::sync::atomic::AtomicBool =
 /// Fehlercode, wenn der Nutzer abgebrochen hat.
 pub const CANCELLED: &str = "transform_cancelled";
 
+/// Fehlercode: Der Abbruch meinte einen anderen Auftrag als den laufenden.
+pub const JOB_MISMATCH: &str = "job_mismatch";
+
+/// Den Abbruch an den gemeinten Auftrag binden (lva#1256): Der Merker wird nur
+/// gesetzt, wenn genau dieser Auftrag noch läuft, benannt mit seiner Nummer
+/// oder einem daran angeschlossenen Start. Der Aufrufer hält dabei die Sperre,
+/// unter der auch neue Aufträge angelegt werden.
+pub fn cancel_job(
+    job: Option<&TranslateJob>,
+    job_id: &str,
+    flag: &std::sync::atomic::AtomicBool,
+) -> Result<(), String> {
+    match job {
+        Some(job)
+            if job.running && (job.job_id == job_id || job.tickets.iter().any(|t| t == job_id)) =>
+        {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+        _ => Err(JOB_MISMATCH.to_string()),
+    }
+}
+
+/// Fehlertext, wenn eine Startkennung ein zweites Mal ankommt.
+pub const DOPPELTER_START: &str = "Diese Übersetzung wurde bereits gestartet.";
+
+/// Die Oberfläche vergibt die Startkennung vor dem Aufruf (lva#1256): kurz,
+/// nur Buchstaben, Ziffern und Bindestriche.
+pub fn startkennung_pruefen(kennung: &str) -> Result<(), String> {
+    let zeichen = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+    if kennung.is_empty() || kennung.len() > 64 || !kennung.bytes().all(zeichen) {
+        return Err("Ungültige Startkennung".to_string());
+    }
+    Ok(())
+}
+
 /// Text in Blöcke ganzer Zeilen bis etwa `max` Zeichen. Leerzeilen bleiben
 /// erhalten; zusammengesetzt mit `"\n"` ergibt sich wieder der Ausgangstext.
 pub fn split_blocks(text: &str, max: usize) -> Vec<String> {
@@ -251,6 +287,39 @@ pub fn split_blocks(text: &str, max: usize) -> Vec<String> {
     }
     blocks.push(current.join("\n"));
     blocks
+}
+
+/// Wie `stripPageMarks` der Oberfläche (`spokenScript.ts`): ` ?{{S. n}} ?`
+/// entfällt; zwischen zwei Wörtern bleibt genau ein Leerzeichen.
+pub fn ohne_seitenmarken(text: &str) -> String {
+    // Länge der Marke am Anfang von `rest`, ohne die Leerzeichen darum.
+    fn marke(rest: &str) -> Option<usize> {
+        let r = rest.strip_prefix("{{S.")?;
+        let r = r.strip_prefix(' ').unwrap_or(r);
+        let ziffern = r.bytes().take_while(u8::is_ascii_digit).count();
+        if !(1..=5).contains(&ziffern) {
+            return None;
+        }
+        let r = r[ziffern..].strip_prefix("}}")?;
+        Some(rest.len() - r.len())
+    }
+    let mut aus = String::with_capacity(text.len());
+    let mut i = 0;
+    while let Some(c) = text[i..].chars().next() {
+        let davor = c == ' ';
+        let kern = &text[i + usize::from(davor)..];
+        if let Some(n) = marke(kern) {
+            let danach = kern[n..].starts_with(' ');
+            if i > 0 && davor && danach {
+                aus.push(' ');
+            }
+            i += usize::from(davor) + n + usize::from(danach);
+            continue;
+        }
+        aus.push(c);
+        i += c.len_utf8();
+    }
+    aus
 }
 
 /// Länge (in Bytes) einer Seitenmarke `{{S. n}}` am Anfang von `text`.
@@ -1077,8 +1146,8 @@ pub async fn translate_blocks(
     cache: &dyn SectionCache,
     observer: &dyn TranslateObserver,
 ) -> Result<Outcome, String> {
-    use std::sync::atomic::Ordering;
-    TRANSLATE_CANCEL.store(false, Ordering::SeqCst);
+    // Den Abbruchmerker setzt zurück, wer den Auftrag anlegt: unter derselben
+    // Sperre, unter der ihn `cancel_job` setzt (lva#1256).
     translate_document(
         text,
         translation_block_chars(settings),
@@ -1106,6 +1175,12 @@ pub struct WorkerProgress {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TranslateJob {
+    /// Kennung des Auftrags: ein Abbruch trifft nur diese (lva#1256).
+    pub job_id: String,
+    /// Die Starts, die an diesem Auftrag hängen (lva#1256).
+    pub tickets: Vec<String>,
+    /// Seite, für die er gestartet wurde.
+    pub page_id: Option<String>,
     pub lang: String,
     /// Schlüssel des Originaltexts (wie der Dateiname im Ganztext-Cache).
     pub text_key: String,
@@ -1125,18 +1200,65 @@ pub struct TranslateJob {
 /// Hält den [`TranslateJob`] aktuell; als Beobachter an die Übersetzung gehängt.
 pub struct JobTracker {
     inner: std::sync::Mutex<TranslateJob>,
+    starts: std::sync::Mutex<Starts>,
+}
+
+/// Die angeschlossenen Starts mit ihrer Seite; `zu`: das Ende wird eingetragen.
+#[derive(Default)]
+struct Starts {
+    liste: Vec<(String, Option<String>)>,
+    zu: bool,
 }
 
 impl JobTracker {
     pub fn new(lang: &str, text_key: &str) -> Self {
         Self {
             inner: std::sync::Mutex::new(TranslateJob {
+                job_id: ulid::Ulid::new().to_string(),
                 lang: lang.to_string(),
                 text_key: text_key.to_string(),
                 running: true,
                 ..TranslateJob::default()
             }),
+            starts: std::sync::Mutex::default(),
         }
+    }
+
+    /// Einen Start anschließen. `false`: der Auftrag endet gerade, sein Ende
+    /// wird für diesen Start nicht mehr eingetragen.
+    pub fn anhaengen(&self, ticket: &str, page_id: Option<&str>) -> bool {
+        let mut starts = self.starts.lock().unwrap();
+        if starts.zu {
+            return false;
+        }
+        starts
+            .liste
+            .push((ticket.to_string(), page_id.map(str::to_string)));
+        self.inner.lock().unwrap().tickets.push(ticket.to_string());
+        true
+    }
+
+    /// Ab jetzt schließt sich nichts mehr an; die Starts für das Eintragen.
+    pub fn schliessen(&self) -> Vec<(String, Option<String>)> {
+        let mut starts = self.starts.lock().unwrap();
+        starts.zu = true;
+        starts.liste.clone()
+    }
+
+    /// Der Auftrag trägt die Startkennung der Oberfläche (lva#1256).
+    pub fn mit_kennung(mut self, kennung: Option<&str>) -> Self {
+        let job = self.inner.get_mut().unwrap_or_else(|e| e.into_inner());
+        if let Some(k) = kennung {
+            job.job_id = k.to_string();
+        }
+        self
+    }
+
+    /// Für diese Seite gestartet (lva#1256).
+    pub fn for_page(mut self, page_id: Option<&str>) -> Self {
+        let job = self.inner.get_mut().unwrap_or_else(|e| e.into_inner());
+        job.page_id = page_id.map(str::to_string);
+        self
     }
 
     pub fn snapshot(&self) -> TranslateJob {
@@ -1898,6 +2020,37 @@ mod section_tests {
             .iter()
             .any(|p| p.done == 2 && p.workers[1].0 == 2 && p.workers[0].0 == 0));
         assert_eq!(chunks.len(), 4);
+    }
+
+    #[test]
+    fn start_ids_are_checked() {
+        assert_eq!(startkennung_pruefen("0f8a-11"), Ok(()));
+        for schlecht in ["", "a b", "../x", &"a".repeat(65)] {
+            assert!(startkennung_pruefen(schlecht).is_err(), "{schlecht}");
+        }
+    }
+
+    #[test]
+    fn a_cancel_only_hits_the_job_it_names() {
+        let flag = AtomicBool::new(false);
+        let first = JobTracker::new("German", "abc").for_page(Some("p1"));
+        let second = JobTracker::new("German", "abc").for_page(Some("p2"));
+        let (a, b) = (first.snapshot(), second.snapshot());
+        // Gleicher Text und gleiche Sprache: Kennung und Seite unterscheiden.
+        assert_ne!(a.job_id, b.job_id);
+        assert_eq!(a.page_id.as_deref(), Some("p1"));
+        let mismatch = Err(JOB_MISMATCH.to_string());
+        assert_eq!(cancel_job(Some(&b), &a.job_id, &flag), mismatch);
+        assert_eq!(cancel_job(None, &a.job_id, &flag), mismatch);
+        assert_eq!(cancel_job(Some(&a), "", &flag), mismatch);
+        assert!(!flag.load(Ordering::SeqCst));
+        assert_eq!(cancel_job(Some(&a), &a.job_id, &flag), Ok(()));
+        assert!(flag.load(Ordering::SeqCst));
+        flag.store(false, Ordering::SeqCst);
+        first.finish(&Err("x".into()));
+        let done = first.snapshot();
+        assert_eq!(cancel_job(Some(&done), &a.job_id, &flag), mismatch);
+        assert!(!flag.load(Ordering::SeqCst));
     }
 
     #[test]

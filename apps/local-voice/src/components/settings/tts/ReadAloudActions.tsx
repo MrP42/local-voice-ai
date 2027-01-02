@@ -120,6 +120,9 @@ export interface ReadAloudActionsProps {
   /** „Fortsetzen“ nach Fehler/Abbruch. */
   onResumeTranslate?: () => void;
   onCancelTransform: (kind: "translation" | "summary") => void;
+  cancelElsewhere?: boolean;
+  /** Noch keine vom Kern bestätigte Auftragskennung: ohne Abbruchknopf. */
+  cancelHidden?: boolean;
   /** Sprecher der Übersetzung gegen Stimmen der Zielsprache tauschen. */
   onSwapSpeakers: () => void;
 }
@@ -189,8 +192,12 @@ const Bar: React.FC<{
 const TranslateProgress: React.FC<{
   progress: TransformProgress | null;
   waiting: boolean;
+  /** Die laufende Übersetzung gehört nicht zur gezeigten Auswahl (lva#1256). */
+  elsewhere?: boolean;
+  /** Ohne bestätigte Kennung lässt sich nichts abbrechen (lva#1256). */
+  hidden?: boolean;
   onCancel: () => void;
-}> = ({ progress, waiting, onCancel }) => {
+}> = ({ progress, waiting, elsewhere, hidden, onCancel }) => {
   const { t, i18n } = useTranslation();
   const started = !!progress && progress.total > 1;
   const ratio = progress ? progressRatio(progress) : 0;
@@ -208,15 +215,22 @@ const TranslateProgress: React.FC<{
         <span className="text-sm font-semibold">
           {t("tts.transform.running")}
         </span>
-        <button
-          type="button"
-          className="mbtn mbtn--sm min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0"
-          onClick={onCancel}
-          aria-label={t("tts.transform.cancel")}
-          title={t("tts.transform.cancel")}
-        >
-          <Glyph name="stop" />
-        </button>
+        {!hidden && (
+          <button
+            type="button"
+            className="mbtn mbtn--sm min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0"
+            onClick={onCancel}
+            disabled={elsewhere}
+            aria-label={t("tts.transform.cancel")}
+            title={t(
+              elsewhere
+                ? "tts.translationStatus.otherSelection"
+                : "tts.transform.cancel",
+            )}
+          >
+            <Glyph name="stop" />
+          </button>
+        )}
       </div>
       {!started ? (
         <p className="text-xs text-text/70">
@@ -643,6 +657,8 @@ export const ReadAloudActions: React.FC<ReadAloudActionsProps> = (props) => {
         key="progress"
         progress={running}
         waiting={!!props.waitingForTranslation}
+        elsewhere={props.cancelElsewhere}
+        hidden={props.cancelHidden}
         onCancel={() => props.onCancelTransform("translation")}
       />,
     );

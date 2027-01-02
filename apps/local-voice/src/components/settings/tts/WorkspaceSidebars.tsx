@@ -18,6 +18,7 @@ import { useContextMenu, type ContextMenuItem } from "../../ui/ContextMenu";
 import { createPortal } from "react-dom";
 import { useHelpDockSlot } from "../../shell/PageHeaderSlot";
 import { splitFileNameTail } from "@/lib/utils/exportName";
+import { loescheSeite } from "@/lib/reader/korrekturAblageApp";
 import { HelpPanel } from "../../help/HelpPanel";
 import { PageExportDialog, PageImportDialog } from "./pages/PagePackageDialogs";
 import { GROUP_HEAD } from "./BookFolder";
@@ -243,7 +244,7 @@ export const PagesSidebar: React.FC<{
 
   const remove = async (page: PageInfo) => {
     setDeleteTarget(null);
-    await commands.pagesDelete(page.id);
+    await loescheSeite(page.id);
     onChanged();
     if (page.id === activeId) {
       // Nachfolger aus der sichtbaren Liste (Nachbar), damit der Ordner bleibt.

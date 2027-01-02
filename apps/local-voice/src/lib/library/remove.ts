@@ -2,6 +2,12 @@ import { commands, type LibraryBook, type TrashEntry } from "@/bindings";
 import { pendingJobs } from "./books";
 import { audioKeysOf, editionsOf } from "./editions";
 import {
+  KORREKTUR_FRIST_MS,
+  appAblage,
+  beiBuchAenderung,
+  loescheSeite,
+} from "@/lib/reader/korrekturAblageApp";
+import {
   flushProgress,
   removeProgress,
   textProgressKey,
@@ -24,9 +30,26 @@ export const UNDO_MS = 12_000;
 
 export type RemoveScope = "trash" | "delete";
 
-export async function trashBooks(books: LibraryBook[]): Promise<void> {
+/** Alle Textseiten der Bücher, auch die der Nebenfassungen. */
+const seitenDer = (books: LibraryBook[]) =>
+  new Set(
+    books.flatMap((b) => [
+      b.text?.page_id,
+      ...editionsOf(b).map((e) => e.text?.page_id),
+    ]),
+  );
+
+async function inDenPapierkorb(books: LibraryBook[]): Promise<void> {
   const r = await commands.libraryTrash(books.map((b) => b.id));
   if (r.status !== "ok") throw new Error(r.error);
+}
+
+export async function trashBooks(books: LibraryBook[]): Promise<void> {
+  // Erst schreiben: im Papierkorb ist eine Seite nicht mehr beschreibbar. Was
+  // nicht durchgeht, bleibt als verwaist sichtbar (lva#1256).
+  const seiten = seitenDer(books);
+  await appAblage.schreibe((k) => seiten.has(k.seite), KORREKTUR_FRIST_MS);
+  await beiBuchAenderung(() => inDenPapierkorb(books));
 }
 
 export async function restoreBooks(books: LibraryBook[]): Promise<void> {
@@ -51,6 +74,10 @@ export async function sizesOf(books: LibraryBook[]): Promise<number> {
  * Hörstelle sowie Text bzw. Transkript im Vorlesen samt Lesestelle.
  */
 export async function purgeBooks(books: LibraryBook[]): Promise<void> {
+  await beiBuchAenderung(() => endgueltig(books));
+}
+
+async function endgueltig(books: LibraryBook[]): Promise<void> {
   const r = await commands.libraryPurge(books.map((b) => b.id));
   // Bleibt das Buch im Papierkorb, bleibt auch sein Text.
   if (r.status !== "ok") throw new Error(r.error);
@@ -61,7 +88,7 @@ export async function purgeBooks(books: LibraryBook[]): Promise<void> {
       if (e.text) removeProgress(textProgressKey(e.text.page_id));
     if (book.text) {
       removeProgress(textProgressKey(book.text.page_id));
-      await commands.pagesDelete(book.text.page_id);
+      await loescheSeite(book.text.page_id);
     }
   }
   await flushProgress();
@@ -69,13 +96,16 @@ export async function purgeBooks(books: LibraryBook[]): Promise<void> {
 
 /** Sofort endgültig löschen (aus der Bibliothek heraus). */
 export async function deleteBooks(books: LibraryBook[]): Promise<void> {
-  await trashBooks(books);
-  await purgeBooks(books);
+  // Eine Sicherung über beide Schritte: dazwischen wird nichts geschrieben.
+  await beiBuchAenderung(async () => {
+    await inDenPapierkorb(books);
+    await endgueltig(books);
+  });
 }
 
 /** Was länger als 30 Tage im Papierkorb liegt, wegräumen. */
 export async function purgeStaleTrash(): Promise<void> {
-  await commands.libraryPurge(null);
+  await beiBuchAenderung(() => commands.libraryPurge(null));
 }
 
 export function formatBytes(bytes: number, locale = "de"): string {

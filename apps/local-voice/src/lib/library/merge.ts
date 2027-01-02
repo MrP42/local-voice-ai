@@ -1,5 +1,9 @@
 import { commands, type LibraryBook } from "@/bindings";
 import { getPageStateStore } from "@/lib/reader/pageStore";
+import {
+  beiBuchAenderung,
+  loescheSeite,
+} from "@/lib/reader/korrekturAblageApp";
 import type { SplitGroup } from "./audioGroups";
 import { assetUrl, pendingJobs, totalDuration, tracksOf } from "./books";
 import {
@@ -303,7 +307,20 @@ async function durationsOf(book: LibraryBook): Promise<(number | null)[]> {
   return out;
 }
 
-export async function mergeGroup(
+export function mergeGroup(
+  group: SplitGroup,
+  plan: MergePlan,
+): Promise<LibraryBook> {
+  // Quellseiten verschwinden, das Ziel bekommt womöglich ein neues Original:
+  // vorher alle offenen Korrekturen festhalten (lva#1256).
+  const { text } = plan.target;
+  return beiBuchAenderung(
+    () => zusammenfuehren(group, plan),
+    text?.origin === "transcript" ? text.page_id : null,
+  );
+}
+
+async function zusammenfuehren(
   group: SplitGroup,
   plan: MergePlan,
 ): Promise<LibraryBook> {
@@ -357,12 +374,12 @@ export async function mergeGroup(
   for (const pageId of sourcePages) {
     if (pageId === result.text?.page_id) continue;
     removeProgress(textProgressKey(pageId));
-    await commands.pagesDelete(pageId);
+    await loescheSeite(pageId);
   }
   for (const id of oldJobs) await commands.meetingsDelete(id);
   if (oldText) {
     removeProgress(textProgressKey(oldText.page_id));
-    await commands.pagesDelete(oldText.page_id);
+    await loescheSeite(oldText.page_id);
   }
   if (plan.replacesAudio) removeProgress(primaryAudioKey(target));
   for (const source of sources) removeProgress(primaryAudioKey(source));

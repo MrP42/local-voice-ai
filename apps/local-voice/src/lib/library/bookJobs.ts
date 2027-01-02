@@ -12,6 +12,10 @@
 import { listen } from "@tauri-apps/api/event";
 import { useSyncExternalStore } from "react";
 import { commands, type KiDocument } from "@/bindings";
+import i18n from "@/i18n";
+import { KORREKTUR_FRIST_MS, appAblage } from "@/lib/reader/korrekturAblageApp";
+import { neueStartKennung, type OffenerStart } from "@/lib/reader/offeneStarts";
+import { beantrageStart } from "@/lib/reader/startAbsicht";
 import { markTranslated } from "./versions";
 
 export type BookJobKind = "translation" | "kurzbuch" | "kidoc";
@@ -30,6 +34,10 @@ export interface BookJob {
   status: "queued" | "running";
   done: number;
   total: number;
+  /** Der Übersetzungsaufruf läuft im Kern. Abbrechen lässt er sich erst mit
+   *  der dort bestätigten Kennung `kernId` (lva#1256). */
+  imKern?: boolean;
+  kernId?: string;
 }
 
 export interface BookJobResult {
@@ -49,6 +57,8 @@ let counter = 0;
 const cancelled = new Set<string>();
 /** Nur während des eigenen Aufrufs zählen Übersetzungsschritte (Vorlesen meldet dieselben Events). */
 let ownTranslation: string | null = null;
+/** Der eigene Start: seine Kennung steht an jedem Ereignis seines Auftrags. */
+let ownStart: OffenerStart | null = null;
 let ownKi: string | null = null;
 const BUSY_RETRY_MS = 4000;
 
@@ -67,10 +77,10 @@ async function whenFree<T>(
   >,
 ): Promise<{ status: "ok"; data: T } | { status: "error"; error: string }> {
   for (;;) {
+    if (cancelled.has(job.id)) return { status: "error", error: "cancelled" };
     const r = await call();
     if (r.status === "ok" || !isBusy(r.error)) return r;
     await sleep(BUSY_RETRY_MS);
-    if (cancelled.has(job.id)) return { status: "error", error: "cancelled" };
   }
 }
 
@@ -86,6 +96,36 @@ const update = (id: string, patch: Partial<BookJob>) => {
 
 const lane = (kind: BookJobKind) => (kind === "translation" ? "t" : "k");
 
+/** Kennung des eigenen Kern-Auftrags erfragen, solange der Aufruf läuft: er
+ *  muss den eigenen Start führen (lva#1256). */
+async function erfrageKennung(
+  job: BookJob,
+  start: OffenerStart,
+  offen: () => boolean,
+) {
+  for (let warte = 500; offen(); warte = Math.min(warte * 2, 5000)) {
+    const stand = await commands
+      .ttsTranslateJob(
+        start.original,
+        start.lang,
+        start.jobId,
+        job.pageId,
+        start.erwartet,
+      )
+      .catch(() => null);
+    if (!offen()) return;
+    if (
+      stand?.running &&
+      stand.jobId &&
+      (stand.tickets?.includes(start.jobId) || stand.pageId === job.pageId)
+    ) {
+      update(job.id, { kernId: stand.jobId });
+      return;
+    }
+    await sleep(warte);
+  }
+}
+
 let eventsBound = false;
 function bindEvents() {
   if (eventsBound) return;
@@ -100,14 +140,19 @@ function bindEvents() {
       if (run) update(run.id, { done: e.payload.done, total: e.payload.total });
     },
   );
-  void listen<{ index: number; total: number }>("tts-translate-chunk", (e) => {
-    const run = jobs.find((j) => j.id === ownTranslation);
-    if (run)
-      update(run.id, {
-        done: Math.min(run.done + 1, e.payload.total),
-        total: e.payload.total,
-      });
-  });
+  void listen<{ index: number; total: number; tickets?: string[] }>(
+    "tts-translate-chunk",
+    (e) => {
+      // Nur Abschnitte des eigenen Auftrags zählen (lva#1256).
+      if (!ownStart || !e.payload.tickets?.includes(ownStart.jobId)) return;
+      const run = jobs.find((j) => j.id === ownTranslation);
+      if (run)
+        update(run.id, {
+          done: Math.min(run.done + 1, e.payload.total),
+          total: e.payload.total,
+        });
+    },
+  );
 }
 
 /** Nächsten wartenden Auftrag einer Spur starten. */
@@ -132,12 +177,46 @@ async function run(job: BookJob): Promise<BookJobResult> {
       const text = state.status === "ok" ? pageText(state.data) : "";
       if (!text.trim())
         return { job, ok: false, error: "book_ai:page_without_text" };
-      const r = await whenFree(job, async () => {
+      const passt = (k: { seite: string }) => k.seite === job.pageId;
+      const r = await whenFree<string>(job, async () => {
+        // Offene Korrekturen dieser Seite vor JEDEM Versuch bestätigen
+        // (lva#1256): beim Warten auf den Kern kann getippt worden sein.
+        if (!(await appAblage.schreibe(passt, KORREKTUR_FRIST_MS)))
+          return {
+            status: "error",
+            error: i18n.t("tts.translationStatus.correctionsUnsaved"),
+          };
+        if (cancelled.has(job.id))
+          return { status: "error", error: "cancelled" };
         ownTranslation = job.id;
+        const start: OffenerStart = {
+          jobId: neueStartKennung(),
+          original: text,
+          lang: job.target!,
+          seite: job.pageId,
+          erwartet: null,
+        };
+        ownStart = start;
+        let offen = true;
         try {
-          return await commands.ttsTranslate(text, job.target!);
+          const absicht = await beantrageStart(start);
+          if (cancelled.has(job.id))
+            return { status: "error", error: "cancelled" };
+          if (!absicht.ok) return { status: "error", error: absicht.fehler };
+          const aufruf = commands.ttsTranslate(
+            text,
+            job.target!,
+            job.pageId,
+            start.jobId,
+          );
+          update(job.id, { imKern: true });
+          void erfrageKennung(job, start, () => offen);
+          return await aufruf;
         } finally {
+          offen = false;
           ownTranslation = null;
+          ownStart = null;
+          update(job.id, { imKern: false, kernId: undefined });
         }
       });
       if (r.status === "error") return { job, ok: false, error: r.error };
@@ -218,7 +297,17 @@ export function cancelBookJob(id: string) {
   // Wartet der Auftrag noch auf einen Lauf aus dem Vorlesen, reicht die Marke;
   // sonst würde der fremde Lauf mit abgebrochen.
   if (job.kind === "translation") {
-    if (ownTranslation === id) void commands.ttsTransformCancel("translation");
+    if (ownTranslation !== id || !ownStart) return;
+    // Den eigenen Start widerrufen: er beginnt dann auch nicht mehr, wenn er
+    // erst noch ankommt.
+    ownStart.widerrufen = true;
+    void commands.ttsTranslateRevoke(
+      ownStart.seite,
+      ownStart.original,
+      ownStart.lang,
+      ownStart.jobId,
+    );
+    if (job.kernId) void commands.ttsTransformCancel("translation", job.kernId);
   } else if (ownKi === id) void commands.bookAiCancel();
 }
 
