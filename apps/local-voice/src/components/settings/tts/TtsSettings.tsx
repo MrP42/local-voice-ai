@@ -5297,6 +5297,11 @@ export const TtsSettings = () => {
                   readerFolders.select(key, setActivePage, true);
                   setMobileLevel("list");
                 }}
+                onToggle={(key) =>
+                  key === readerFolders.selection && !readerFolders.searching
+                    ? readerFolders.toggleList()
+                    : readerFolders.select(key, setActivePage, false)
+                }
                 projekte={readerFolders.projekte}
                 countOf={readerFolders.countOf}
                 query={readerFolders.query}

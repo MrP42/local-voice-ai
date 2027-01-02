@@ -54,8 +54,10 @@ export interface OrchestrationConfig {
   souveraenitaet: Souveraenitaet;
   /** Lesende LVA-Werkzeuge nutzen. */
   useTools: boolean;
-  /** Sofort-Sprecher: ein lokales Modell antwortet zuerst (Standard: an). */
+  /** Sofort-Sprecher im Sprachgespräch: ein lokales Modell antwortet zuerst (Standard: an). */
   sofort?: boolean;
+  /** Lokales Modell des Sofort-Sprechers (`llm_models[].id`); fehlt = das erste lokale Modell. */
+  sofortModellId?: string;
 }
 
 export const DEFAULT_ORCHESTRATION: OrchestrationConfig = {
@@ -117,7 +119,12 @@ export interface TurnEvent {
 
 export interface OrchestrationDeps {
   /** Typisierte Ablehnung; auch wenn der Orchestrator danach noch einen Rückfall versucht. */
-  onFehler?(fehler: unknown, requestId: string): void;
+  onFehler?(
+    fehler: unknown,
+    requestId: string,
+    /** Kennung, unter der die Anfrage an den Kern ging (je Durchgang eine eigene). */
+    anfrage?: string,
+  ): void;
   /** Hört auf die Ereignisse einer Anfrage (`voice-call`); gibt die Abmeldung zurück. */
   subscribe(
     requestId: string,
@@ -129,6 +136,8 @@ export interface OrchestrationDeps {
   conversationId?(): string | null | Promise<string | null>;
   /** Schlüssel der letzten Ausgabe in Rust (Tor: „ja“ nach einer Rückfrage, „wiederholen“); sonst `conversationId`. */
   ausgabeKey?(): string | null | Promise<string | null>;
+  /** Der selbst eingegebene Text zur Anfrage `requestId`; `null` mit Anhang. */
+  eingabe?(requestId: string): string | null;
   /** Denktext (Reasoning) eines Modells zur Anfrage `requestId`; nur für die Denk-Anzeige. */
   onDenktext?(requestId: string, text: string): void;
   /** Belegstatus der tatsächlichen Antwort, nicht des Sofort-Sprechers. */
@@ -371,12 +380,18 @@ export const TURN_TIMEOUT_TEXT = "Das Modell antwortet gerade nicht.";
 export const TOOL_TIMEOUT_TEXT =
   "Das Werkzeug hat nicht rechtzeitig geantwortet.";
 
+/** `eingabe`: der selbst eingegebene Text dieses Schritts; Rust prüft, ob er allein gehen darf (lva#1414). */
 function wireMessages(
   messages: ModelMessage[],
-): { role: string; content: string }[] {
-  return messages.map((m) => ({
+  eingabe: string | null = null,
+): { role: string; content: string; selbst?: boolean }[] {
+  const eigene = messages
+    .map((m) => m.role === "user" && m.content === eingabe)
+    .lastIndexOf(true);
+  return messages.map((m, i) => ({
     role: m.role === "tool" ? "user" : m.role,
     content: m.content,
+    ...(i === eigene ? { selbst: true } : {}),
   }));
 }
 
@@ -468,7 +483,10 @@ function makeModel(
       try {
         const text = await invoke<string>("voice_call_turn", {
           requestId: turnId,
-          messages: wireMessages(req.messages),
+          messages: wireMessages(
+            req.messages,
+            deps.eingabe?.(req.requestId) ?? null,
+          ),
           modelId: info.id,
           stufe,
           forFunction,
@@ -491,7 +509,7 @@ function makeModel(
         onText = () => undefined;
         return { text, toolCalls: [] };
       } catch (e) {
-        if (!req.signal.aborted && !ohneGespraech) deps.onFehler?.(e, req.requestId);
+        if (!req.signal.aborted && !ohneGespraech) deps.onFehler?.(e, req.requestId, turnId);
         throw e;
       } finally {
         clearTimeout(timer);
@@ -571,7 +589,6 @@ interface LoadedModels {
   active: ModelDescription | null;
   all: ModelDescription[];
   /** Lokales Modell für den Sofort-Sprecher; nur, wenn das Modell des Gesprächs nicht lokal ist. */
-  sofort: ModelDescription | null;
   /** Freigegebene Wissensbereiche (Einstellungen), gelesen mit den Modellen. */
   knowledge: KnowledgeState;
 }
@@ -582,24 +599,16 @@ async function loadModels(): Promise<LoadedModels> {
     commands.complianceAssessModels().catch(() => null),
   ]);
   if (!settings || settings.status !== "ok")
-    return { active: null, all: [], sofort: null, knowledge: NO_KNOWLEDGE };
+    return { active: null, all: [], knowledge: NO_KNOWLEDGE };
   const all = describeModels(settings.data, assessedById(compliance));
   const speakerId = speakerModelId(settings.data);
   const active = all.find((m) => m.id === speakerId) ?? null;
   return {
     active,
     all,
-    sofort: sofortModell(
-      active,
-      all,
-      settings.data.function_models?.[VOICE_SOFORT]?.model_id ?? null,
-    ),
     knowledge: knowledgeFrom(settings.data),
   };
 }
-
-/** Funktion des Sofort-Sprechers in `function_models` (optional; sonst das erste lokale Modell). */
-export const VOICE_SOFORT = "voice_sofort";
 
 /** Fehlertext eines Werkzeugs für das Modell: kurz, ohne Steuerzeichen. */
 function errorText(e: unknown): string {
@@ -717,7 +726,10 @@ export class OrchestrationSession {
       deps.onStatus({ kind: "notice", code: "speaker_blocked" });
       return { side: null, blocked: true, systemPrompt };
     }
-    const sofortInfo = cfg.sofort === false ? null : this.models.sofort;
+    const sofortInfo =
+      cfg.sofort === false
+        ? null
+        : sofortModell(active, all, cfg.sofortModellId ?? null);
     this.sofort =
       sofortInfo && this.sofort?.id === sofortInfo.id
         ? this.sofort

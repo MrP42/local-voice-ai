@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 
@@ -86,6 +86,7 @@ async function install(
         },
       ],
       llm_active_model_id: "cli:sonnet",
+      compliance_profile: "none",
       push_to_talk: true,
     };
     Object.assign(settings, extra.settings ?? {});
@@ -363,7 +364,18 @@ async function install(
             // Einstufung (ADR-0028 A2): ohne Vorgabe keine (Ansagen aus).
             case "assistent_einstufen":
               return w.__einstufung ?? null;
+            // Wie der Kern: Das Ziel steht mit dem Absenden fest, spätere Wechsel ändern es nicht.
+            case "voice_call_versandziel":
+              if (w.__zielStumm) await new Promise((r) => (w.__zielAntwort = r));
+              return w.__ziele?.[args.requestId] ?? null;
             case "voice_call_chat":
+              if (!w.__zielUnbekannt) {
+                const id = settings.function_models?.voice_speaker?.model_id ?? settings.llm_active_model_id;
+                const modell = settings.llm_models?.find((m: { id: string }) => m.id === id);
+                (w.__ziele ??= {})[args.requestId] = settings.llm_connections?.find(
+                  (c: { id: string }) => c.id === modell?.connection_id,
+                )?.kind;
+              }
               return new Promise((resolve, reject) => {
                 w.__chat = { args, resolve, reject };
               });
@@ -543,6 +555,13 @@ async function install(
             }
             case "llm_model_efforts":
               return w.__efforts ?? ["low", "medium", "high"];
+            case "llm_model_offers_fast":
+              return !!w.__schnell && args.remoteId.startsWith("gpt-");
+            case "llm_abo_nutzung": {
+              const n = w.__nutzung?.[args.connectionId];
+              if (!n) throw "Command llm_abo_nutzung not found";
+              return n;
+            }
             case "conversation_delete": {
               const c = find(args.id);
               convs.splice(convs.indexOf(c), 1);
@@ -550,6 +569,8 @@ async function install(
               return null;
             }
             case "conversation_append_entry": {
+              if (w.__appendWarten)
+                await new Promise<void>((resolve) => (w.__appendWeiter = resolve));
               if (w.__failAppend) throw "Datenbank gesperrt.";
               const c = find(args.conversationId);
               const stored = {
@@ -788,6 +809,8 @@ test.describe("Sprachgespraech", () => {
   for (const code of [
     "cli_missing", "cli_login", "cli_limit", "zeitueberschreitung",
     "tor_verworfen", "schutz_gesperrt", "nur_lokal", "einstufung",
+    "schutz_herkunft", "schutz_lesefehler", "schutz_zeit",
+    "schutz_altbestand", "schutz_app_bezug", "schutz_anweisung",
     "anbieter_fehlt", "netz", "http_status=407", "unbekannt",
   ]) {
     test(`Turnfehler ${code} zeigt Hinweis und Aktion ohne Floskel`, async ({ page }) => {
@@ -800,6 +823,12 @@ test.describe("Sprachgespraech", () => {
       await expect(leiste).toHaveAttribute("data-code", `voiceCall.fehler.${code}`);
       await expect(leiste.getByTestId("turn-fehler-aktion")).toBeVisible();
       await expect(page.getByRole("log")).not.toContainText("Das kann ich gerade nicht sicher beantworten");
+      if (code === "schutz_altbestand" || code === "schutz_app_bezug") {
+        await leiste.getByRole("button", { name: "Neues Gespräch" }).click();
+        await expect(leiste).toBeHidden();
+        await expect(page.getByRole("log").getByText("Synthetische Frage")).toBeHidden();
+        await expect(message(page)).toBeEditable();
+      }
     });
   }
 
@@ -1454,6 +1483,42 @@ test.describe("Sprachgespraech", () => {
     await expect(page.getByRole("menu")).toHaveCount(0);
   });
 
+  test("Verlauf: Kompakt zeigt Titel und Datum, Standard und Detailliert den Text (lva#1419)", async ({
+    page,
+  }) => {
+    await openPage(page);
+    await exchange(page, "Hallo KI", "Hallo zurück.");
+    const zeile = historyItem(page, "Hallo KI");
+    await expect(zeile.locator("time")).toBeVisible();
+    await expect(page.getByTestId("history-text")).toHaveCount(0);
+    for (const name of ["Standard", "Detailliert"]) {
+      await page.getByTestId("darstellung-menue").click();
+      await page
+        .getByRole("menuitemcheckbox", { name: new RegExp(`^${name}`) })
+        .click();
+      await expect(zeile.getByTestId("history-text")).toHaveText(
+        "Hallo zurück.",
+      );
+      await expect(zeile.locator("time")).toBeVisible();
+    }
+  });
+
+  test("Schmal: Escape schließt nur das Darstellungsmenü, dann die Schublade (lva#1419)", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openPage(page);
+    await historyToggle(page).click();
+    const knopf = page.getByTestId("darstellung-menue");
+    await knopf.click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(knopf).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(knopf).toHaveCount(0);
+  });
+
   test("Verlaufsspalte lässt sich einklappen, die Wahl bleibt", async ({
     page,
   }) => {
@@ -1582,6 +1647,227 @@ const send = async (page: Page, text: string) => {
   await message(page).press("Enter");
 };
 
+test.describe("Gesprächskosten", () => {
+  const modell = (page: Page) => page.getByTitle("Antwortmodell");
+  const abo = (page: Page) => page.getByText("Abo · keine API-Kosten");
+  const ohneKosten = async (page: Page) => {
+    await expect(modell(page)).not.toContainText("· lokal");
+    await expect(page.getByText("lokal · kostenlos")).toHaveCount(0);
+    await expect(page.getByText("Kosten nicht erfasst")).toHaveCount(0);
+    await expect(abo(page)).toHaveCount(0);
+    await expect(page.getByTestId("chat-kopfzeile")).not.toContainText("$");
+  };
+
+  test.beforeEach(async ({ page }) => {
+    await fakeMicrophone(page);
+    await install(page, "light", { settings: LOCAL_SPEAKER });
+    await openPage(page);
+    await page.evaluate(async () => {
+      const pfad = "/src/stores/voiceCallStore.ts";
+      const { useVoiceCallStore } = await import(/* @vite-ignore */ pfad);
+      useVoiceCallStore.setState({
+        ready: { llm: "Gemma", llm_local: true, warnings: [], warmup_ms: 0 },
+      });
+    });
+    await exchange(page, "Erste Frage", "Lokale Antwort.", {
+      prompt_tokens: 120,
+      completion_tokens: 30,
+      usage_event_ids: [],
+      usage_event_id: null,
+      provider_id: "local",
+      local: true,
+    });
+    await expect(page.getByText("150 Token")).toBeVisible();
+    await expect(modell(page)).toHaveText("Gemma");
+    await ohneKosten(page);
+  });
+
+  async function cloudWaehlen(page: Page) {
+    await page.getByTestId("model-picker").click();
+    await page.getByRole("menuitemradio", { name: /Sonnet/ }).click();
+    await expect(page.getByTestId("model-picker")).toContainText("Sonnet");
+  }
+
+  async function cloud(page: Page) {
+    await cloudWaehlen(page);
+    await page.evaluate(() => ((window as any).__chat = null));
+    await send(page, "Zweite Frage");
+    await expect.poll(() => page.evaluate(() => !!(window as any).__chat)).toBe(true);
+    await ohneKosten(page);
+    expect(await calls(page, "voice_call_versandziel")).toHaveLength(0);
+  }
+
+  async function abbruch(page: Page) {
+    await cloud(page);
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__emit("voice-call", {
+        kind: "sentence",
+        request_id: w.__chat.args.requestId,
+        index: 0,
+        text: "Teilantwort.",
+      });
+    });
+    await expect(page.getByRole("log").getByText("Teilantwort.")).toBeVisible();
+    await page.getByRole("button", { name: "Antwort stoppen" }).click();
+    await expect(page.getByRole("log").getByText("Teilantwort.")).toBeVisible();
+    await ohneKosten(page);
+    await expect.poll(async () => (await calls(page, "conversation_append_entry")).length).toBe(4);
+    const { entry } = (await calls(page, "conversation_append_entry"))[3].args;
+    expect(entry.status).toBe("interrupted");
+    expect(entry.ext).toBeUndefined();
+  }
+
+  test("Lokal, dann Cloud mit Abbruch nach dem ersten Textstück", async ({ page }) => {
+    await abbruch(page);
+    await page.getByRole("button", { name: "Informationen zum Chat" }).click();
+    await expect(page.getByText("Token Eingabe / Ausgabe")).toBeVisible();
+    await expect(page.getByRole("row", { name: /Kosten/ })).toHaveCount(0);
+  });
+
+  test("Wiederöffnen nach Abbruch ohne Verbrauch", async ({ page }) => {
+    await abbruch(page);
+    await newChat(page).click();
+    await expect(emptyTitle(page)).toBeVisible();
+    await historyItem(page, "Erste Frage").click();
+    await expect(page.getByRole("log").getByText("Teilantwort.")).toBeVisible();
+    await expect(page.getByText("150 Token")).toBeVisible();
+    await ohneKosten(page);
+  });
+
+  test("Cloud mit Fehler ohne Verbrauch", async ({ page }) => {
+    await cloud(page);
+    await page.evaluate(() => (window as any).__chat.reject("voiceCall.fehler.netz"));
+    await expect(page.getByTestId("projekt-hinweis")).toBeVisible();
+    await ohneKosten(page);
+  });
+
+  test("Nur lokal zeigt Token ohne Kostenangabe", async ({ page }) => {
+    await expect(page.getByText("150 Token")).toBeVisible();
+    await ohneKosten(page);
+  });
+
+  test("Neues Gespräch beginnt ohne Cloud-Verbrauch", async ({ page }) => {
+    await cloud(page);
+    await newChat(page).click();
+    await expect(emptyTitle(page)).toBeVisible();
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__emit("voice-call", {
+        kind: "done",
+        request_id: w.__chat.args.requestId,
+        usage: { prompt_tokens: 50, completion_tokens: 5, local: false },
+      });
+    });
+    await expect(page.getByText(/\d+ Token/)).toHaveCount(0);
+    await ohneKosten(page);
+  });
+
+  test("Gesprächswechsel während der Versand auf die Kennung wartet", async ({ page }) => {
+    await newChat(page).click();
+    await expect(emptyTitle(page)).toBeVisible();
+    await cloudWaehlen(page);
+    await page.evaluate(() => ((window as any).__appendWarten = true));
+    await send(page, "Noch eine Frage");
+    await page.waitForFunction(() => !!(window as any).__appendWeiter);
+    await expect(page.getByRole("button", { name: "Antwort stoppen" })).toBeVisible();
+    await newChat(page).click();
+    await expect(emptyTitle(page)).toBeVisible();
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__appendWarten = false;
+      w.__appendWeiter();
+    });
+    await exchange(page, "Neues Thema", "Neue Antwort.");
+    expect(await calls(page, "voice_call_chat")).toHaveLength(2);
+    await expect(page.getByText("150 Token")).toBeVisible();
+    await expect(abo(page)).toBeVisible();
+    expect(await calls(page, "voice_call_versandziel")).toHaveLength(0);
+  });
+
+  test("Verspäteter Verbrauch im laufenden Textstrom zählt einmal", async ({ page }) => {
+    await cloud(page);
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__chat.resolve("Cloud-Antwort.");
+    });
+    await expect(page.getByRole("button", { name: "Antwort stoppen" })).toBeVisible();
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__emit("voice-call", {
+        kind: "done",
+        request_id: w.__chat.args.requestId,
+        usage: {
+          prompt_tokens: 50,
+          completion_tokens: 5,
+          provider_id: "claude_cli",
+          local: false,
+        },
+      });
+    });
+    await expect(page.getByText("205 Token")).toBeVisible();
+    await expect(abo(page)).toBeVisible();
+    await expect(modell(page)).toHaveText("Gemma");
+    await expect(page.getByRole("log").getByText("Cloud-Antwort.")).toBeVisible();
+    await expect.poll(async () => (await calls(page, "conversation_append_entry")).length).toBe(4);
+    await newChat(page).click();
+    await expect(emptyTitle(page)).toBeVisible();
+    await historyItem(page, "Erste Frage").click();
+    await expect(page.getByText("205 Token")).toBeVisible();
+    await expect(abo(page)).toBeVisible();
+  });
+
+  test("Später Verbrauch nach Abbruch bleibt ohne Textstrom ungezählt", async ({ page }) => {
+    await cloud(page);
+    await page.getByRole("button", { name: "Antwort stoppen" }).click();
+    await page.evaluate(() => {
+      const w = window as any;
+      const event = {
+        kind: "done",
+        request_id: w.__chat.args.requestId,
+        usage: {
+          prompt_tokens: 50,
+          completion_tokens: 5,
+          provider_id: "claude_cli",
+          local: false,
+        },
+      };
+      w.__emit("voice-call", event);
+      w.__emit("voice-call", event);
+    });
+    await expect(page.getByText("150 Token")).toBeVisible();
+    await ohneKosten(page);
+  });
+
+  test("Neustart des Hauptgesprächs während einer Textantwort", async ({ page }) => {
+    const phone = page.locator(".workspace-status [data-call-button]");
+    await page.evaluate(async () => {
+      const pfad = "/src/stores/voiceCallStore.ts";
+      const { useVoiceCallStore: store } = await import(/* @vite-ignore */ pfad);
+      store.setState({ mainConversationId: store.getState().conversationId });
+      await store.getState().toggleMainCall();
+    });
+    await expect(phone).toHaveAttribute("data-state", "active");
+    await phone.click();
+    await expect(phone).toHaveAttribute("data-state", "idle");
+    await cloud(page);
+    await phone.click();
+    await expect(phone).toHaveAttribute("data-state", "active");
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__emit("voice-call", {
+        kind: "done",
+        request_id: w.__chat.args.requestId,
+        usage: { prompt_tokens: 50, completion_tokens: 5, local: false },
+      });
+      w.__chat.resolve("Alte Antwort.");
+    });
+    await expect(page.getByText("150 Token")).toBeVisible();
+    await expect(page.getByText("Alte Antwort.")).toHaveCount(0);
+    await ohneKosten(page);
+  });
+});
+
 test.describe("Sprachgespraech Orchestrator", () => {
   test("Orchestrator-Ablehnung bleibt als Ursache sichtbar", async ({ page }) => {
     await install(page, "light", {
@@ -1662,6 +1948,181 @@ test.describe("Sprachgespraech Orchestrator", () => {
     expect(await calls(page, "voice_call_chat")).toHaveLength(0);
     // Beide Durchgänge laufen in die Infozeile ein.
     await expect(page.getByText("220 Token")).toBeVisible();
+  });
+
+  // Rust gibt nur frei, was es zuordnen kann (lva#1414). Diese Texte liest auch der Rust-Test
+  // `systemtexte_der_oberflaeche_sind_bekannt`. Neu schreiben: SYSTEMTEXTE_SCHREIBEN=1.
+  test("Selbst Getipptes ist gekennzeichnet, der Systemtext entspricht der Freigabe in Rust", async ({
+    page,
+  }) => {
+    const SONNET = { ...LOCAL_SPEAKER, llm_active_model_id: "cli:sonnet" };
+    const texte: Record<string, unknown> = { werkzeuge: [MEETINGS_TOOL] };
+    const eigene = (messages: any[]) =>
+      messages.filter((m) => m.selbst).map((m) => m.content);
+
+    await install(page, "light", {
+      settings: SONNET,
+      config: orchestration({ souveraenitaet: "frei", useTools: false }),
+    });
+    await openPage(page);
+    await exchange(page, "Erste Frage", "Erste Antwort.");
+    await exchange(page, "Zweite Frage", "Zweite Antwort.");
+    const gesendet = await calls(page, "voice_call_chat");
+    // Ohne Gesprächskennung kann Rust nichts zuordnen, auch nicht bei der ersten Nachricht.
+    for (const c of gesendet) expect(c.args.conversationId).toBeTruthy();
+    const chat = gesendet.map((c) => c.args.messages);
+    texte.ohne_werkzeuge = chat[0][0].content;
+    expect(eigene(chat[0])).toEqual(["Erste Frage"]);
+    expect(eigene(chat[1])).toEqual(["Zweite Frage"]);
+    expect(chat[1].map((m: any) => m.content).slice(1)).toEqual([
+      "Erste Frage",
+      "Erste Antwort.",
+      "Zweite Frage",
+    ]);
+
+    const orchestriert = async (denkerModelId: string, antworten: string[]) => {
+      const seite = await page.context().newPage();
+      await install(seite, "light", {
+        settings: { ...SONNET, voice_call_knowledge: ["meetings"] },
+        tools: [MEETINGS_TOOL],
+        config: orchestration({ denkerModelId, souveraenitaet: "frei" }),
+      });
+      await openPage(seite);
+      await replies(seite, antworten);
+      await send(seite, "Was ist ein Qubit?");
+      await expect(
+        seite.getByRole("log").getByText("Eine Recheneinheit."),
+      ).toBeVisible();
+      const gesendet = await calls(seite, "voice_call_turn");
+      for (const c of gesendet) expect(c.args.conversationId).toBeTruthy();
+      const turns = gesendet.map((c) => c.args.messages);
+      for (const m of turns) expect(eigene(m)).toEqual(["Was ist ein Qubit?"]);
+      await seite.close();
+      return turns;
+    };
+    texte.mit_werkzeugen = (
+      await orchestriert("", ["Eine Recheneinheit."])
+    )[0][0].content;
+    const [sprecher, denker] = await orchestriert("loc:gemma", [
+      '\u27e6werkzeug denker_fragen {"frage":"Was ist ein Qubit genau?"}\u27e7',
+      "Eine Recheneinheit.",
+    ]);
+    texte.mit_denker = sprecher[0].content;
+    texte.denker = denker[0].content;
+    expect(denker[denker.length - 1].content).toBe(
+      "Aufgabe vom Sprecher: Was ist ein Qubit genau?",
+    );
+
+    const datei = join("tests", "fixtures", "voice-systemtexte.json");
+    if (process.env.SYSTEMTEXTE_SCHREIBEN)
+      writeFileSync(datei, `${JSON.stringify(texte, null, 2)}\n`);
+    expect(texte).toEqual(JSON.parse(readFileSync(datei, "utf8")));
+  });
+
+  // Der vierte Aufrufer, die Projektfrage, steht in projekt-raum.spec.ts unter demselben Namen.
+  test("sendText_alle_vier_aufrufer_mit_umbenannten_stimmen_und_wiederholung", async ({
+    page,
+  }) => {
+    await install(page, "light", {
+      settings: { ...LOCAL_SPEAKER, llm_active_model_id: "cli:sonnet" },
+      config: orchestration({ souveraenitaet: "frei", useTools: false }),
+    });
+    await openPage(page);
+    const chats = () => calls(page, "voice_call_chat");
+    /** Wartet auf die n-te Anfrage; liefert ihre letzte Nachricht und wie viele als selbst eingegeben gelten. */
+    const anfrage = async (n: number) => {
+      await expect.poll(async () => (await chats()).length).toBe(n);
+      const m = (await chats())[n - 1].args.messages as any[];
+      return {
+        text: m[m.length - 1].content as string,
+        selbst: m[m.length - 1].selbst === true,
+        anzahl: m.filter((x) => x.selbst).length,
+      };
+    };
+    const frist = () =>
+      page.evaluate(() =>
+        (window as any).__chat.reject("voiceCall.fehler.zeitueberschreitung"),
+      );
+    const nochmal = () => page.getByTestId("turn-fehler-aktion").click();
+    const neu = async () => {
+      await page.evaluate(() =>
+        import("/src/stores/voiceCallStore.ts" as string).then((m) =>
+          m.useVoiceCallStore.getState().newConversation(),
+        ),
+      );
+    };
+
+    // Eingabezeile: selbst, auch bei der Wiederholung.
+    await send(page, "Was ist ein Qubit?");
+    const getippt = { text: "Was ist ein Qubit?", selbst: true, anzahl: 1 };
+    expect(await anfrage(1)).toEqual(getippt);
+    await frist();
+    await nochmal();
+    expect(await anfrage(2)).toEqual(getippt);
+    await frist();
+
+    // Mit Anhang nicht, und die Wiederholung wertet ihn nicht auf.
+    await neu();
+    await page.getByRole("button", { name: "Hinzufügen" }).click();
+    await page.getByRole("menuitem", { name: /Dateien anhängen/ }).click();
+    await expect(page.getByText("Protokoll.pdf")).toBeVisible();
+    await send(page, "Fasse das zusammen");
+    const mitDatei = await anfrage(3);
+    expect(mitDatei.text).toContain("Fasse das zusammen");
+    expect(mitDatei.anzahl).toBe(0);
+    await frist();
+    await nochmal();
+    expect((await anfrage(4)).anzahl).toBe(0);
+    await frist();
+
+    // Geschichte: Der Auftrag kommt aus der App und nennt die Stimmen, wie die Person sie benannt hat.
+    await neu();
+    await page.evaluate(async () => {
+      const t = (window as any).__TAURI_INTERNALS__;
+      const invoke = t.invoke;
+      t.invoke = (cmd: string, ...rest: unknown[]) =>
+        cmd === "tts_provider_speakers"
+          ? Promise.resolve(
+              ["Oma Beispiel", "Käpt’n Muster"].map((name, i) => ({
+                id: `s${i}`,
+                name,
+                provider: "phonon",
+                language: "de",
+                gender: null,
+              })),
+            )
+          : invoke(cmd, ...rest);
+      const m = await import("/src/stores/introTourStore.ts" as string);
+      m.useIntroTourStore.getState().setChatGuidePending(true);
+    });
+    const guide = page.getByTestId("chat-guide");
+    const los = guide.getByRole("button", { name: "Geschichte erzählen" });
+    while (!(await los.isVisible()))
+      await guide.getByRole("button", { name: "Weiter" }).click();
+    await los.click();
+    const geschichte = await anfrage(5);
+    expect(geschichte.text).toContain("Oma Beispiel");
+    expect(geschichte.anzahl).toBe(0);
+    await expect
+      .poll(async () =>
+        (await calls(page, "conversation_append_entry"))
+          .map((c) => c.args.entry)
+          .filter((e) => e.role === "user")
+          .map((e) => e.untrusted === true),
+      )
+      .toContain(true);
+    await frist();
+    await nochmal();
+    expect((await anfrage(6)).anzahl).toBe(0);
+    await frist();
+
+    // Danach selbst Getipptes ist wieder selbst, die Geschichte davor bleibt es nicht.
+    await send(page, "Und jetzt etwas anderes");
+    expect(await anfrage(7)).toEqual({
+      text: "Und jetzt etwas anderes",
+      selbst: true,
+      anzahl: 1,
+    });
   });
 
   test("Modell je Funktion: der Sprecher folgt function_models.voice_speaker", async ({
@@ -6412,6 +6873,471 @@ test.describe("Seite Assistenten Abnahmebilder @screenshots", () => {
   });
 });
 
+/** Zwei Abos und lokale Modelle, absichtlich unsortiert und mehr, als in ein niedriges Fenster passen. */
+const VIELE_MODELLE = {
+  llm_connections: [
+    { id: "ollama", kind: "local", label: "Lokal", base_url: "", enabled: true },
+    { id: "codex", kind: "codex_cli", label: "ChatGPT (Abo)", base_url: "", enabled: true },
+    { id: "cli", kind: "claude_cli", label: "Claude (Abo)", base_url: "", enabled: true },
+  ],
+  llm_models: [
+    ["ollama", "qwen3:14b", "Qwen3 14B"],
+    ["codex", "gpt-6-luna", ""],
+    ["cli", "claude-sonnet-5-6", ""],
+    ["codex", "gpt-6.2-sol", ""],
+    ["cli", "claude-fable-5-2", ""],
+    ["ollama", "gemma4-turbo", "Gemma4-turbo"],
+    ["codex", "gpt-6.3-astra", ""],
+    ["cli", "claude-opus-5-6", ""],
+    ["codex", "gpt-6-sol", ""],
+    ["cli", "claude-haiku-5-5", ""],
+    ["codex", "gpt-6.1-terra", ""],
+    ["cli", "claude-opus-5-5", ""],
+  ].map(([c, r, label]) => ({
+    id: `${c}:${r}`,
+    connection_id: c,
+    remote_id: r,
+    label,
+    enabled: true,
+    tags: [],
+  })),
+  llm_active_model_id: "cli:claude-opus-5-6",
+};
+
+/** Antworten des Kerns auf `llm_abo_nutzung`; Zeiten relativ zu jetzt. */
+const NUTZUNG = (sitzung: number) => {
+  const jetzt = Math.floor(Date.now() / 1000);
+  return {
+    cli: {
+      anbieter: "claude",
+      status: "ok",
+      stand: jetzt,
+      fenster: [
+        { art: "woche", fuer: null, prozent: 41.7, zurueck_um: jetzt + 6 * 86400, dauer_min: 10080 },
+        { art: "sitzung", fuer: null, prozent: sitzung, zurueck_um: jetzt + 60, dauer_min: 300 },
+      ],
+    },
+    codex: {
+      anbieter: "codex",
+      status: "ok",
+      stand: jetzt,
+      fenster: [
+        { art: "woche", fuer: null, prozent: 12, zurueck_um: jetzt + 5 * 86400, dauer_min: 10080 },
+      ],
+    },
+  };
+};
+
+/** Wie beide Anbieter am 30.12.2026 antworteten: kein Sitzungsfenster, Claude auch je Modell. */
+const NUR_WOCHE = (woche: number) => {
+  const n = NUTZUNG(0);
+  const [w] = n.cli.fenster;
+  return {
+    ...n,
+    cli: {
+      ...n.cli,
+      fenster: [
+        { ...w, prozent: woche, dauer_min: null },
+        { ...w, art: "woche_modell", fuer: "Fable", prozent: 7, dauer_min: null },
+      ],
+    },
+  };
+};
+
+test.describe("Modellmenü, Schnellmodus und Abo-Nutzung (lva#1345)", () => {
+  const menue = (page: Page) => page.getByTestId("model-menu");
+
+  test("Gruppiert und sortiert; im niedrigen Fenster ist jeder Eintrag erreichbar", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1000, height: 480 });
+    await install(page, "light", { settings: VIELE_MODELLE });
+    await page.addInitScript((n) => ((window as any).__nutzung = n), NUTZUNG(63));
+    await openPage(page);
+    await page.getByTestId("model-picker").click();
+    await expect(menue(page).getByTestId("abo-nutzung")).toContainText("63 % genutzt");
+    expect(
+      await menue(page).locator('[role="menuitemradio"]').allInnerTexts(),
+    ).toEqual([
+      "Claude Fable 5.2",
+      "Claude Haiku 5.5",
+      "Claude Opus 5.6",
+      "Claude Opus 5.5",
+      "Claude Sonnet 5.6",
+      "GPT-6.3-Astra",
+      "GPT-6-Luna",
+      "GPT-6.2-Sol",
+      "GPT-6-Sol",
+      "GPT-6.1-Terra",
+      "Gemma4-turbo",
+      "Qwen3 14B",
+      "niedrig",
+      "mittel",
+      "hoch",
+    ]);
+    const box = (await menue(page).boundingBox())!;
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height).toBeLessThanOrEqual(480);
+    expect(
+      await menue(page).evaluate((e) => e.scrollWidth - e.clientWidth),
+    ).toBeLessThanOrEqual(0);
+    // Auch die Liste darin rollt nur senkrecht.
+    await expect(menue(page).getByRole("menu")).toHaveCSS("overflow-x", "hidden");
+    const letzter = page.getByRole("menuitem", { name: "Alle Modelle …" });
+    await letzter.scrollIntoViewIfNeeded();
+    await expect(letzter).toBeInViewport({ ratio: 0.98 });
+  });
+
+  test("Schnellmodus: nur wo angeboten, speichert am Modell und nennt den Mehrverbrauch", async ({
+    page,
+  }) => {
+    await install(page, "light", { settings: VIELE_MODELLE });
+    await page.addInitScript(() => ((window as any).__schnell = true));
+    await openPage(page);
+    const picker = page.getByTestId("model-picker");
+    await picker.click();
+    const schalter = page.getByRole("menuitemcheckbox", { name: /Schnellmodus/ });
+    await expect(schalter).toHaveCount(0);
+    await page.getByRole("menuitemradio", { name: "GPT-6.3-Astra" }).click();
+    await expect(picker).toContainText("GPT-6.3-Astra");
+    await picker.click();
+    await expect(schalter).toHaveAttribute("aria-checked", "false");
+    await expect(schalter).toContainText("2- bis 2,5-Fache");
+    await schalter.click();
+    await expect(schalter).toHaveAttribute("aria-checked", "true");
+    // Das Menü bleibt offen und springt nicht an den Anfang.
+    await expect(schalter).toBeInViewport({ ratio: 0.9 });
+    expect((await calls(page, "llm_upsert_model")).at(-1)!.args.model).toMatchObject({
+      id: "codex:gpt-6.3-astra",
+      fast: true,
+    });
+  });
+
+  test("Nutzung: ohne Antwort des Kerns erscheint nichts, bei „Nur lokal“ wird nicht gefragt", async ({
+    page,
+  }) => {
+    await install(page, "light", { settings: VIELE_MODELLE });
+    await openPage(page);
+    await page.getByTestId("model-picker").click();
+    await expect.poll(async () => (await calls(page, "llm_abo_nutzung")).length).toBeGreaterThan(1);
+    await expect(menue(page).getByTestId("abo-nutzung")).toHaveCount(0);
+    const vorher = (await calls(page, "llm_abo_nutzung")).length;
+    await page.keyboard.press("Escape");
+    await permissionChip(page).click();
+    await page.getByRole("menuitemradio", { name: "Nur lokal" }).click();
+    await page.keyboard.press("Escape");
+    await page.getByTestId("model-picker").click();
+    await expect(menue(page)).toBeVisible();
+    expect(await calls(page, "llm_abo_nutzung")).toHaveLength(vorher);
+  });
+
+  test("Limit erreicht: die Fehlerleiste nennt nur das beteiligte Abo und den Zeitpunkt", async ({
+    page,
+  }) => {
+    await install(page, "light", { settings: VIELE_MODELLE });
+    await page.addInitScript((n) => ((window as any).__nutzung = n), NUTZUNG(100));
+    await openPage(page);
+    await message(page).fill("Synthetische Frage");
+    await message(page).press("Enter");
+    await expect.poll(() => page.evaluate(() => !!(window as any).__chat)).toBe(true);
+    await page.evaluate(() => (window as any).__chat.reject("voiceCall.fehler.cli_limit"));
+    const leiste = page.getByTestId("projekt-hinweis");
+    const sitzung = leiste.locator('[data-abo-fenster="sitzung"]');
+    await expect(sitzung).toContainText("Limit erreicht");
+    await expect(sitzung).toContainText(/Wird zurückgesetzt: .*\d{2}:\d{2}/);
+    await expect(leiste).toContainText("41 % genutzt");
+    await expect(leiste).not.toContainText("ChatGPT");
+    await expect(leiste.getByTestId("limit-modell-waehlen")).toBeVisible();
+    expect((await calls(page, "llm_abo_nutzung")).at(-1)!.args).toEqual({
+      connectionId: "cli",
+      frisch: true,
+    });
+    // Ein anderes Modell zu wählen ordnet den alten Fehler keinem anderen Abo zu.
+    await page.getByTestId("model-picker").click();
+    await page.getByRole("menuitemradio", { name: "GPT-6.3-Astra" }).click();
+    await expect(page.getByTestId("model-picker")).toContainText("GPT-6.3-Astra");
+    await expect(sitzung).toContainText("Limit erreicht");
+    await expect(leiste).toContainText("41 % genutzt");
+    await expect(leiste).not.toContainText("ChatGPT");
+  });
+
+  test("Limit erreicht: ein Modellwechsel während der Anfrage ändert das genannte Abo nicht", async ({
+    page,
+  }) => {
+    await install(page, "light", { settings: VIELE_MODELLE });
+    await page.addInitScript((n) => ((window as any).__nutzung = n), NUTZUNG(100));
+    await openPage(page);
+    await page.evaluate(() => ((window as any).__zielStumm = true));
+    await message(page).fill("Synthetische Frage");
+    await message(page).press("Enter");
+    await expect.poll(() => page.evaluate(() => !!(window as any).__chat)).toBe(true);
+    await page.getByTestId("model-picker").click();
+    await page.getByRole("menuitemradio", { name: "GPT-6.3-Astra" }).click();
+    await expect(page.getByTestId("model-picker")).toContainText("GPT-6.3-Astra");
+    // Der Fehler kommt vor der Antwort des Kerns, wohin die Anfrage ging: bis dahin keine Nutzung.
+    await page.evaluate(() => {
+      (window as any).__chat.reject("voiceCall.fehler.cli_limit");
+    });
+    const leiste = page.getByTestId("projekt-hinweis");
+    await expect(leiste).toBeVisible();
+    await expect.poll(() => page.evaluate(() => !!(window as any).__zielAntwort)).toBe(true);
+    await expect(leiste.getByTestId("abo-nutzung")).toHaveCount(0);
+    await page.evaluate(() => (window as any).__zielAntwort());
+    await expect(leiste.locator('[data-abo="cli"]')).toContainText("Limit erreicht");
+    await expect(leiste.locator('[data-abo="codex"]')).toHaveCount(0);
+    const gesendet = (await calls(page, "voice_call_chat")).at(-1)!.args as { requestId: string };
+    expect((await calls(page, "voice_call_versandziel")).map((c) => c.args)).toEqual([
+      { requestId: gesendet.requestId },
+    ]);
+  });
+
+  test("Limit erreicht: beim nächsten Limitfehler bleibt das vorige Abo auch kurz nicht stehen", async ({
+    page,
+  }) => {
+    await install(page, "light", { settings: VIELE_MODELLE });
+    await page.addInitScript((n) => ((window as any).__nutzung = n), NUTZUNG(100));
+    await openPage(page);
+    const melden = (art: string) =>
+      page.evaluate(async (ziel) => {
+        const pfad = "/src/stores/voiceCallStore.ts";
+        const { useVoiceCallStore } = await import(pfad);
+        useVoiceCallStore.setState({
+          projektHinweis: {
+            code: "voiceCall.fehler.cli_limit",
+            turnId: ziel,
+            versandziel: Promise.resolve(ziel),
+          },
+        });
+      }, art);
+    const leiste = page.getByTestId("projekt-hinweis");
+    await melden("claude_cli");
+    await expect(leiste.locator('[data-abo="cli"]')).toContainText("Limit erreicht");
+    // Das zweite Abo antwortet verzögert; ab dem zweiten Fehler zählt jedes Bild mit dem ersten.
+    await page.evaluate(() => {
+      const w = window as any;
+      const echt = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any, o: unknown) => {
+        if (cmd === "llm_abo_nutzung" && args.connectionId === "codex")
+          await new Promise((r) => (w.__aboLos = r));
+        return echt(cmd, args, o);
+      };
+    });
+    await melden("codex_cli");
+    await expect.poll(() => page.evaluate(() => !!(window as any).__aboLos)).toBe(true);
+    await expect(leiste).toBeVisible();
+    expect(await leiste.locator('[data-abo="cli"]').count()).toBe(0);
+    await expect(leiste.getByTestId("abo-nutzung")).toHaveAttribute("aria-busy", "true");
+    await page.evaluate(() => (window as any).__aboLos());
+    await expect(leiste.locator('[data-abo="codex"]')).toContainText("12 % genutzt");
+    await expect(leiste.locator('[data-abo="cli"]')).toHaveCount(0);
+  });
+
+  test("Limit erreicht: kennt der Kern das Ziel der Anfrage nicht, erscheint keine Nutzung", async ({
+    page,
+  }) => {
+    await install(page, "light", { settings: VIELE_MODELLE });
+    await page.addInitScript((n) => {
+      (window as any).__nutzung = n;
+      (window as any).__zielUnbekannt = true;
+    }, NUTZUNG(100));
+    await openPage(page);
+    await message(page).fill("Synthetische Frage");
+    await message(page).press("Enter");
+    await expect.poll(() => page.evaluate(() => !!(window as any).__chat)).toBe(true);
+    await page.evaluate(() => (window as any).__chat.reject("voiceCall.fehler.cli_limit"));
+    await expect(page.getByTestId("projekt-hinweis")).toBeVisible();
+    await expect.poll(async () => (await calls(page, "voice_call_versandziel")).length).toBe(1);
+    await page.waitForTimeout(500);
+    await expect(page.getByTestId("projekt-hinweis").getByTestId("abo-nutzung")).toHaveCount(0);
+    expect(await calls(page, "llm_abo_nutzung")).toHaveLength(0);
+  });
+
+  test("Anbieterwechsel bei gleicher Kennung und gleichem Namen verwirft die Nutzung", async ({
+    page,
+  }) => {
+    await install(page, "light", { settings: VIELE_MODELLE });
+    await page.addInitScript((n) => ((window as any).__nutzung = n), NUTZUNG(63));
+    await openPage(page);
+    await page.getByTestId("model-picker").click();
+    const abo = menue(page).locator('[data-abo="cli"]');
+    await expect(abo).toContainText("63 % genutzt");
+    await page.evaluate(async () => {
+      const w = window as any;
+      const echt = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any, o: unknown) => {
+        if (cmd === "llm_abo_nutzung" && args.connectionId === "cli") {
+          await new Promise((resolve) => (w.__nutzungLos = resolve));
+          return w.__nutzung.codex;
+        }
+        return echt(cmd, args, o);
+      };
+      const pfad = "/src/stores/settingsStore.ts";
+      const { useSettingsStore } = await import(pfad);
+      const store = useSettingsStore.getState();
+      store.setSettings({
+        ...store.settings,
+        llm_connections: store.settings.llm_connections.map((c: any) =>
+          c.id === "cli" ? { ...c, kind: "codex_cli" } : c,
+        ),
+      });
+    });
+    await expect.poll(() => page.evaluate(() => !!(window as any).__nutzungLos)).toBe(true);
+    await expect(abo).toHaveCount(0);
+    await page.evaluate(() => (window as any).__nutzungLos());
+    await expect(abo).toContainText("12 % genutzt");
+  });
+
+  test("Nutzung: läuft ein Fenster bei offenem Menü ab, verschwindet es und der Kern wird neu gefragt", async ({
+    page,
+  }) => {
+    await install(page, "light", { settings: VIELE_MODELLE });
+    await page.addInitScript((n) => {
+      n.cli.fenster[1].zurueck_um = Math.floor(Date.now() / 1000) + 8;
+      (window as any).__nutzung = n;
+    }, NUTZUNG(100));
+    await openPage(page);
+    await page.getByTestId("model-picker").click();
+    const sitzung = menue(page).locator('[data-abo="cli"] [data-abo-fenster="sitzung"]');
+    await expect(sitzung).toContainText("Limit erreicht");
+    const frisch = async () =>
+      (await calls(page, "llm_abo_nutzung")).filter((c) => (c.args as { frisch: boolean }).frisch).length;
+    expect(await frisch()).toBe(0);
+    await expect(sitzung).toHaveCount(0, { timeout: 12_000 });
+    await expect(menue(page)).toContainText("41 % genutzt");
+    // Je Abo eine neue Abfrage, keine Schleife.
+    await expect.poll(frisch).toBe(2);
+    await page.waitForTimeout(1_500);
+    expect(await frisch()).toBe(2);
+  });
+
+  test("Nutzung: ohne Rücksetzzeit steht der Messzeitpunkt, ein zu altes Programm wird benannt", async ({
+    page,
+  }) => {
+    await install(page, "light", { settings: VIELE_MODELLE });
+    await page.addInitScript((n) => {
+      n.cli.fenster = [{ ...n.cli.fenster[0], zurueck_um: null as never }];
+      n.codex.status = "veraltet";
+      n.codex.fenster = [];
+      (window as any).__nutzung = n;
+    }, NUTZUNG(10));
+    await openPage(page);
+    await page.getByTestId("model-picker").click();
+    await expect(menue(page).locator('[data-abo="cli"]')).toContainText(/41 % genutzt.*Gemessen: \d{2}:\d{2}/s);
+    await expect(menue(page).locator('[data-abo="codex"]')).toContainText(
+      "Das Programm des Anbieters ist zu alt, um die Nutzung zu melden.",
+    );
+  });
+
+  test("Sofort-Sprecher lässt sich ausschalten und sein Modell wählen", async ({
+    page,
+  }) => {
+    await install(page, "light", { settings: VIELE_MODELLE });
+    await openPage(page);
+    await openKnowledge(page);
+    const panel = page.getByRole("complementary", { name: "Gesprächseinstellungen" });
+    await panel.getByRole("tab", { name: "Modelle" }).click();
+    await expect(panel).toContainText("Wählst du oben links in der Kopfzeile");
+    const gespeichert = () =>
+      page.evaluate(
+        () => JSON.parse(localStorage.getItem("voice-call.config") ?? "{}").orchestration,
+      );
+    const wahl = panel.getByRole("combobox", { name: "Modell des Sofort-Sprechers" });
+    await wahl.click();
+    await page.getByRole("option", { name: "Gemma4-turbo", exact: true }).click();
+    await expect.poll(gespeichert).toMatchObject({ sofortModellId: "ollama:gemma4-turbo" });
+    await panel.getByRole("switch", { name: "Sofort-Sprecher" }).click();
+    await expect.poll(gespeichert).toMatchObject({ sofort: false });
+    await expect(wahl).toHaveCount(0);
+  });
+
+  test("Nutzung: ohne Meldung eines Sitzungsfensters stehen nur die gemeldeten Fenster da", async ({
+    page,
+  }) => {
+    await install(page, "light", { settings: VIELE_MODELLE });
+    await page.addInitScript((n) => ((window as any).__nutzung = n), NUR_WOCHE(41.7));
+    await openPage(page);
+    await page.getByTestId("model-picker").click();
+    const fenster = (abo: string) =>
+      menue(page)
+        .locator(`[data-abo="${abo}"] [data-abo-fenster]`)
+        .evaluateAll((l) => l.map((e) => e.getAttribute("data-abo-fenster")));
+    await expect.poll(() => fenster("cli")).toEqual(["woche", "woche_modell"]);
+    expect(await fenster("codex")).toEqual(["woche"]);
+    const anzeige = menue(page).getByTestId("abo-nutzung");
+    await expect(anzeige).toContainText("Diese Woche, Fable");
+    await expect(anzeige).not.toContainText("Aktuelle Sitzung");
+    await expect(anzeige).not.toContainText(/(^|\D)0 % genutzt/);
+    await expect(anzeige.getByText(/Wird zurückgesetzt: /)).toHaveCount(3);
+  });
+
+  test("Limit erreicht: auch ein erschöpftes Wochenfenster ohne Sitzungsfenster wird genannt", async ({
+    page,
+  }) => {
+    await install(page, "light", { settings: VIELE_MODELLE });
+    await page.addInitScript((n) => ((window as any).__nutzung = n), NUR_WOCHE(100));
+    await openPage(page);
+    await message(page).fill("Synthetische Frage");
+    await message(page).press("Enter");
+    await expect.poll(() => page.evaluate(() => !!(window as any).__chat)).toBe(true);
+    await page.evaluate(() => (window as any).__chat.reject("voiceCall.fehler.cli_limit"));
+    const leiste = page.getByTestId("projekt-hinweis");
+    await expect(leiste.locator('[data-abo-fenster="woche"]')).toContainText(
+      /Limit erreicht.*Wird zurückgesetzt: .*\d{2}:\d{2}/s,
+    );
+    await expect(leiste.locator('[data-abo-fenster="sitzung"]')).toHaveCount(0);
+  });
+
+  test("Vorschaubilder", async ({ browser }) => {
+    test.skip(!process.env.SCREENS_DIR, "nur mit SCREENS_DIR");
+    for (const [theme, hoehe] of [["light", 900], ["dark", 900], ["light", 520]] as const) {
+      const ctx = await browser.newContext({
+        viewport: { width: 1180, height: hoehe },
+        deviceScaleFactor: 2,
+        baseURL: test.info().project.use.baseURL,
+      });
+      const page = await ctx.newPage();
+      const bild = async (n: string) => {
+        await settled(page);
+        await page.screenshot({ path: `${process.env.SCREENS_DIR}/${n}-${theme}-${hoehe}.png` });
+      };
+      await install(page, theme, {
+        settings: VIELE_MODELLE,
+      });
+      await page.addInitScript((n) => {
+        (window as any).__nutzung = n;
+        (window as any).__schnell = true;
+      }, NUR_WOCHE(100));
+      await openPage(page);
+      await page.getByTestId("model-picker").click();
+      await expect(menue(page).getByTestId("abo-nutzung")).toContainText("Limit erreicht");
+      await bild("menue");
+      if (hoehe === 900) {
+        await page.getByRole("menuitemradio", { name: "GPT-6.3-Astra" }).click();
+        await page.getByTestId("model-picker").click();
+        await page.getByRole("menuitemcheckbox", { name: /Schnellmodus/ }).click();
+        await bild("menue-unten");
+        await page.keyboard.press("Escape");
+        await openKnowledge(page);
+        await page
+          .getByRole("complementary", { name: "Gesprächseinstellungen" })
+          .getByRole("tab", { name: "Modelle" })
+          .click();
+        await bild("einstellungen");
+        await page.getByRole("button", { name: "Einstellungen schließen" }).click();
+        await page.getByTestId("model-picker").click();
+        await page.getByRole("menuitemradio", { name: "Claude Opus 5.6" }).click();
+        await message(page).fill("Fasse die Woche zusammen.");
+        await message(page).press("Enter");
+        await expect.poll(() => page.evaluate(() => !!(window as any).__chat)).toBe(true);
+        await page.evaluate(() => (window as any).__chat.reject("voiceCall.fehler.cli_limit"));
+        await expect(page.getByTestId("projekt-hinweis")).toContainText("Limit erreicht");
+        await bild("limit");
+      }
+      await ctx.close();
+    }
+  });
+});
+
 test.describe("Sichern vor dem Ende der App (lva#1367)", () => {
   /** Stellt die Frage, wie `entsperren` sie nach einer gescheiterten Erkennung stellt. */
   const frage = (page: Page, anzahl: number) =>
@@ -6563,4 +7489,270 @@ test.describe("Sichern vor dem Ende der App (lva#1367)", () => {
     await page.keyboard.press("Enter");
     expect(await page.evaluate(() => (window as any).__klicks)).toBe(1);
   });
+});
+
+// Frage von Patrick (30.12.2026): „warum ist die Leiste oben zweizeilig?“
+test.describe("Kopfzeile: eine Zeile in jeder Breite", () => {
+  const NUR_LOKAL = {
+    settings: LOCAL_SPEAKER,
+    config: { orchestration: { souveraenitaet: "nur_lokal" } },
+  };
+  const verlaufZu = (page: Page) =>
+    page.addInitScript(() => localStorage.setItem("voice-call.history-open", "0"));
+  const lage = (page: Page) =>
+    page.evaluate(() => {
+      const box = (el: Element | null) => {
+        const r = el!.getBoundingClientRect();
+        return {
+          l: r.left,
+          r: r.right,
+          mitte: (r.top + r.bottom) / 2,
+          w: r.width,
+          h: r.height,
+        };
+      };
+      const kopf = document.querySelector('[data-testid="chat-kopfzeile"]')!;
+      return {
+        kopf: box(kopf),
+        chip: box(kopf.querySelector('[data-testid="permission-chip"]')),
+        modell: box(kopf.querySelector('[data-testid="model-picker"]')),
+        mehr: box(kopf.querySelector('[aria-label="Gesprächsoptionen"]')),
+      };
+    });
+
+  for (const verlauf of ["zu", "offen"] as const) {
+    test(`Datenschutzstufe steht lesbar neben „Mehr“, Verlauf ${verlauf}`, async ({
+      page,
+    }) => {
+      await install(page, "light", NUR_LOKAL);
+      if (verlauf === "zu") await verlaufZu(page);
+      await openPage(page);
+      const chip = permissionChip(page);
+      const breiten =
+        verlauf === "zu" ? [390, 480, 640, 819, 900, 1440] : [820, 1024, 1440];
+      for (const width of breiten) {
+        await page.setViewportSize({ width, height: 760 });
+        await expect(chip).toHaveCount(1);
+        await expect(chip.getByText("Nur lokal")).toBeVisible();
+        await expect(chip).toHaveAttribute(
+          "aria-label",
+          /Nur lokal · kein Wissen/,
+        );
+        const { kopf, chip: c, modell, mehr } = await lage(page);
+        // Gegen die Modellwahl links gemessen: Schild und „Mehr“ brechen nur gemeinsam um.
+        expect(
+          Math.abs(c.mitte - modell.mitte),
+          `${width}: Zeile`,
+        ).toBeLessThan(2);
+        expect(kopf.h, `${width}: Höhe`).toBeLessThanOrEqual(45);
+        expect(c.r, `${width}: vor „Mehr“`).toBeLessThanOrEqual(mehr.l);
+        expect(mehr.r, `${width}: nicht abgeschnitten`).toBeLessThanOrEqual(
+          kopf.r,
+        );
+        expect(modell.w, `${width}: Modellwahl`).toBeGreaterThanOrEqual(56);
+        expect(modell.r, `${width}: keine Überlappung`).toBeLessThanOrEqual(
+          c.l,
+        );
+      }
+    });
+  }
+
+  test("Schmal: per Tastatur bedienbar, Zahl der Bereiche bleibt sichtbar", async ({
+    page,
+  }) => {
+    await install(page, "light", NUR_LOKAL);
+    await page.setViewportSize({ width: 480, height: 760 });
+    await openPage(page);
+    const chip = permissionChip(page);
+    await chip.focus();
+    await page.keyboard.press("Enter");
+    await expect(
+      page.getByRole("menuitemradio", { name: "Nur lokal" }),
+    ).toBeVisible();
+    await page.getByRole("menuitemcheckbox", { name: "Diktate" }).click();
+    await page.keyboard.press("Escape");
+    await expect(chip).toBeFocused();
+    await expect(chip.locator("[data-kurz]")).toHaveAttribute(
+      "data-kurz",
+      " · 1",
+    );
+    await expect(chip).toHaveAttribute("aria-label", /Nur lokal · 1 Bereich/);
+    // Nicht nur das Attribut: Die Zahl wird wirklich gemalt.
+    expect(
+      await chip
+        .locator("[data-kurz]")
+        .evaluate((el) => getComputedStyle(el, "::after").content),
+    ).toBe('" · 1"');
+  });
+
+  /** Ist das Wort der Stufe von Anfang bis Ende zu sehen (nicht nur im Baum, sondern getroffen)? */
+  const wortSichtbar = (page: Page, wort: string) =>
+    page.evaluate((wort) => {
+      const chip = document.querySelector('[data-testid="permission-chip"]')!;
+      const lauf = document.createTreeWalker(chip, NodeFilter.SHOW_TEXT);
+      let knoten = lauf.nextNode();
+      while (knoten && !knoten.textContent!.includes(wort))
+        knoten = lauf.nextNode();
+      if (!knoten) return "Wort fehlt";
+      const range = document.createRange();
+      const ab = knoten.textContent!.indexOf(wort);
+      range.setStart(knoten, ab);
+      range.setEnd(knoten, ab + wort.length);
+      const r = range.getBoundingClientRect();
+      const y = (r.top + r.bottom) / 2;
+      for (const x of [r.left + 1, (r.left + r.right) / 2, r.right - 1]) {
+        const el = document.elementFromPoint(x, y);
+        if (!el || !chip.contains(el))
+          return `verdeckt bei ${Math.round(x)} von ${Math.round(r.left)}–${Math.round(r.right)}`;
+      }
+      return "sichtbar";
+    }, wort);
+
+  for (const [stufe, wort] of [
+    ["nur_lokal", "Nur lokal"],
+    ["eu", "EU"],
+    ["frei", "Frei"],
+  ] as const)
+    test(`Große Schrift: „${wort}“ bleibt sichtbar, notfalls mit Umbruch`, async ({
+      page,
+    }) => {
+      await install(page, stufe === "eu" ? "dark" : "light", {
+        settings: LOCAL_SPEAKER,
+        config: { orchestration: { souveraenitaet: stufe } },
+      });
+      await verlaufZu(page);
+      await openPage(page);
+      for (const width of [390, 480, 640, 820])
+        for (const schrift of [15, 20, 24, 32, 40]) {
+          await page.setViewportSize({ width, height: 760 });
+          await page.evaluate((px) => {
+            document.documentElement.style.fontSize = `${px}px`;
+          }, schrift);
+          await expect
+            .poll(() => wortSichtbar(page, wort), {
+              message: `${width} px, Schrift ${schrift}`,
+              timeout: 3000,
+            })
+            .toBe("sichtbar");
+          const { kopf, chip: c, modell, mehr } = await lage(page);
+          // 15 px ist die Grundschrift der App (App.css).
+          if (schrift === 15)
+            expect(
+              Math.abs(c.mitte - modell.mitte),
+              `${width}: normale Schrift einzeilig`,
+            ).toBeLessThan(2);
+          expect(c.r, `${width}/${schrift}: Schild`).toBeLessThanOrEqual(mehr.l);
+          expect(mehr.r, `${width}/${schrift}: „Mehr“`).toBeLessThanOrEqual(
+            kopf.r,
+          );
+        }
+    });
+
+  const setze = (page: Page, stand: Record<string, unknown>) =>
+    page.evaluate(async (stand) => {
+      const pfad = "/src/stores/voiceCallStore.ts";
+      const { useVoiceCallStore } = await import(/* @vite-ignore */ pfad);
+      useVoiceCallStore.setState(stand);
+    }, stand);
+
+  test("Schmal: „Hört zu“ und „Hört Sie“ sehen verschieden aus", async ({
+    page,
+  }) => {
+    await install(page, "light", NUR_LOKAL);
+    await verlaufZu(page);
+    await page.setViewportSize({ width: 480, height: 760 });
+    await openPage(page);
+    const punkt = page.getByTestId("status-punkt");
+    const form = () =>
+      punkt.evaluate((el) => getComputedStyle(el).boxShadow.includes("4px"));
+    await setze(page, { state: "listening" });
+    await expect.poll(form).toBe(false);
+    await setze(page, { state: "hearing" });
+    await expect.poll(form).toBe(true);
+  });
+
+  test("Info-Menü nennt die Zeit bis zum ersten Ton, aber kein Antwortmodell vom Gesprächsbeginn", async ({
+    page,
+  }) => {
+    await install(page, "light", NUR_LOKAL);
+    await verlaufZu(page);
+    await page.setViewportSize({ width: 480, height: 760 });
+    await openPage(page);
+    const lang = "anbieter/ein-sehr-langer-modellname-mit-vielen-teilen-27b-it";
+    await setze(page, {
+      ready: { llm: lang, llm_local: false, warnings: [], warmup_ms: 0 },
+      metrics: [900, 1500, 1200].map((firstSoundMs, turnId) => ({
+        turnId,
+        firstSoundMs,
+        sttMs: 100,
+        llmFirstMs: 200,
+        ttsFirstMs: 300,
+      })),
+    });
+    expect(await wortSichtbar(page, "Nur lokal")).toBe("sichtbar");
+    await page
+      .getByRole("button", { name: "Informationen zum Chat" })
+      .click();
+    const tabelle = page.getByRole("table", {
+      name: "Verbrauch dieses Gesprächs",
+    });
+    // `ready` ist der Stand vom Gesprächsbeginn, nicht das Modell der letzten Antwort.
+    await expect(tabelle).not.toContainText(lang);
+    await expect(
+      tabelle.getByRole("row", { name: /Zeit bis zum ersten Ton/ }),
+    ).toContainText("1,2 s · Median 1,2 s");
+    expect(
+      await tabelle.evaluate(
+        (el) =>
+          el.scrollWidth <= el.parentElement!.clientWidth &&
+          el.getBoundingClientRect().right <= innerWidth,
+      ),
+    ).toBe(true);
+  });
+
+  test.describe("Touch", () => {
+    test.use({ hasTouch: true });
+    test("Breites Fenster: Trefferflächen sind 44 px hoch und nicht abgeschnitten", async ({
+      page,
+    }) => {
+      await install(page, "light", NUR_LOKAL);
+      await page.setViewportSize({ width: 1280, height: 760 });
+      await openPage(page);
+      const treffer = await page
+        .getByTestId("chat-kopfzeile")
+        .evaluate((kopf) =>
+          [...kopf.querySelectorAll("button")].map((b) => {
+            const r = b.getBoundingClientRect();
+            const x = (r.left + r.right) / 2;
+            const trifft = (y: number) =>
+              b.contains(document.elementFromPoint(x, y));
+            return {
+              name: b.getAttribute("aria-label"),
+              hoch: r.height >= 43.5,
+              oben: trifft(r.top + 1),
+              unten: trifft(r.bottom - 1),
+            };
+          }),
+        );
+      expect(treffer.length).toBeGreaterThanOrEqual(4);
+      for (const t of treffer)
+        expect(t).toEqual({ ...t, hoch: true, oben: true, unten: true });
+    });
+  });
+
+  // Bilder für die Sichtprüfung (nur mit LV_KOPF_SHOTS=<Ordner>).
+  for (const theme of ["light", "dark"] as const)
+    for (const width of [390, 480, 810, 1280]) {
+      test(`Bild ${width} ${theme}`, async ({ page }) => {
+        const dir = process.env.LV_KOPF_SHOTS ?? "";
+        test.skip(!dir, "Nur mit LV_KOPF_SHOTS");
+        await install(page, theme, NUR_LOKAL);
+        await verlaufZu(page);
+        await page.setViewportSize({ width, height: 760 });
+        await openPage(page);
+        await page.screenshot({
+          path: join(dir, `kopfzeile-${width}-${theme}.png`),
+        });
+      });
+    }
 });

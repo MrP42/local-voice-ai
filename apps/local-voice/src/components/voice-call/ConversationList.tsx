@@ -20,6 +20,8 @@ import {
   SquarePen,
   Trash2,
 } from "lucide-react";
+import { kurzDatum } from "@/lib/kurzDatum";
+import type { Darstellung } from "@/hooks/useLeistenDarstellung";
 
 /**
  * Verlaufsliste der Gespräche: Suche, Gruppen nach Alter, Menü je Eintrag.
@@ -99,6 +101,10 @@ export interface ConversationListProps {
   now?: number;
   /** Inhalt über den Gruppen im scrollenden Teil (z. B. der Abschnitt „Projekte“, lva#826). */
   oben?: React.ReactNode;
+  /** Kompakt (Vorgabe): Titel und Datum; sonst dazu der Anfang des jüngsten Beitrags. */
+  darstellung?: Darstellung;
+  /** Weitere Knöpfe im Spaltenkopf neben der Suche. */
+  kopfAktionen?: React.ReactNode;
 }
 
 export type ConversationGroupId = "pinned" | "today" | "week" | "older";
@@ -151,20 +157,6 @@ export function matchesQuery(item: ConversationListItem, query: string) {
   );
 }
 
-function formatWhen(at: number, now: number, locale: string): string {
-  const midnight = new Date(now);
-  midnight.setHours(0, 0, 0, 0);
-  const today = midnight.getTime();
-  const date = new Date(at);
-  const options: Intl.DateTimeFormatOptions =
-    at >= today
-      ? { hour: "2-digit", minute: "2-digit" }
-      : at >= today - 6 * DAY_MS
-        ? { weekday: "short" }
-        : { day: "2-digit", month: "2-digit", year: "2-digit" };
-  return date.toLocaleString(locale, options);
-}
-
 interface MenuState {
   id: string;
   top: number;
@@ -189,6 +181,8 @@ export const ConversationList: React.FC<ConversationListProps> = ({
   locale,
   now,
   oben,
+  darstellung = "kompakt",
+  kopfAktionen,
 }) => {
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -364,16 +358,19 @@ export const ConversationList: React.FC<ConversationListProps> = ({
           >
             <PanelLeftClose className="w-4 h-4" aria-hidden="true" />
           </button>
-          <button
-            type="button"
-            aria-label={labels.search}
-            title={`${labels.search} (${labels.searchKey})`}
-            data-testid="history-search-open"
-            onClick={onSearch}
-            className={iconButton}
-          >
-            <Search className="w-4 h-4" aria-hidden="true" />
-          </button>
+          <div className="flex items-center">
+            {kopfAktionen}
+            <button
+              type="button"
+              aria-label={labels.search}
+              title={`${labels.search} (${labels.searchKey})`}
+              data-testid="history-search-open"
+              onClick={onSearch}
+              className={iconButton}
+            >
+              <Search className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
         </div>
         <button
           type="button"
@@ -500,8 +497,26 @@ export const ConversationList: React.FC<ConversationListProps> = ({
                               aria-hidden="true"
                             />
                           )}
-                          <span className="flex-1 min-w-0 truncate">
-                            {item.title}
+                          <span
+                            className={`flex-1 min-w-0 ${darstellung === "kompakt" ? "truncate" : "py-1.5"}`}
+                          >
+                            {darstellung === "kompakt" ? (
+                              item.title
+                            ) : (
+                              <>
+                                <span className="block truncate">
+                                  {item.title}
+                                </span>
+                                {item.lastText && (
+                                  <span
+                                    data-testid="history-text"
+                                    className={`text-xs text-text-muted ${darstellung === "standard" ? "block truncate" : "line-clamp-3"}`}
+                                  >
+                                    {item.lastText}
+                                  </span>
+                                )}
+                              </>
+                            )}
                           </span>
                           {item.main && (
                             <Phone
@@ -521,7 +536,7 @@ export const ConversationList: React.FC<ConversationListProps> = ({
                             dateTime={new Date(item.updatedAt).toISOString()}
                             className="shrink-0 text-xs text-text-muted"
                           >
-                            {formatWhen(item.updatedAt, current, locale)}
+                            {kurzDatum(item.updatedAt, current, locale)}
                           </time>
                         </button>
                       )}

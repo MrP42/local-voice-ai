@@ -648,3 +648,125 @@ fn list_traegt_projekt_kennung_nur_als_text() {
         .iter()
         .all(|c| c.project_id.is_none()));
 }
+
+/// Der Freigabevermerk entsteht nur beim Anlegen ohne Projekt und kommt nie zurück (lva#1414).
+#[test]
+fn freigabevermerk_nur_ohne_projekt_und_endgueltig_entzogen() {
+    let dir = tempfile::tempdir().unwrap();
+    let pfad = dir.path().join("gespraeche.db");
+    let s = ConversationStore::open(&pfad).unwrap();
+    let stand = |s: &ConversationStore, id: &str| s.versandbereich(id).unwrap().unwrap().1;
+    let frei = s.create(None).unwrap();
+    assert_eq!(stand(&s, &frei.id), Versandstand::Frei);
+    assert_eq!(s.get(&frei.id).unwrap().conversation, frei);
+    let projekt = s.create_in_project(None, "projekt_x").unwrap().id;
+    assert_eq!(stand(&s, &projekt), Versandstand::Fehlt);
+
+    // Der Zusatz eines Beitrags gibt nichts frei, ein Anhang entzieht die Freigabe.
+    let mut beitrag = entry("user", "Siehe Datei");
+    beitrag.attachments = vec![ConversationAttachment {
+        id: "att-1".to_string(),
+        name: "notiz.txt".to_string(),
+        mime: "text/plain".to_string(),
+        size_bytes: None,
+        reference: None,
+    }];
+    s.append_entry(&frei.id, beitrag).unwrap();
+    assert_eq!(stand(&s, &frei.id), Versandstand::AppBezug);
+    s.append_entry(&frei.id, entry("user", "Weiter")).unwrap();
+    s.update(&frei.id, Some("Neu".into()), Some(true), Some(true))
+        .unwrap();
+    drop(s);
+    let s = ConversationStore::open(&pfad).unwrap();
+    assert_eq!(stand(&s, &frei.id), Versandstand::AppBezug);
+    s.app_bezug_setzen(&projekt).unwrap();
+    assert_eq!(stand(&s, &projekt), Versandstand::Fehlt);
+
+    // Fehlend und beschädigt sind verschieden.
+    let c = s.create(None).unwrap().id;
+    for (ext, soll) in [
+        (None, Versandstand::Fehlt),
+        (Some("{}"), Versandstand::Fehlt),
+        (Some("{\"local-voice-ai\":{}}"), Versandstand::Fehlt),
+        (Some("{"), Versandstand::Ungueltig),
+        (Some("[]"), Versandstand::Ungueltig),
+        (
+            Some("{\"local-voice-ai\":{\"versand\":{\"version\":2,\"stand\":\"frei\"}}}"),
+            Versandstand::Ungueltig,
+        ),
+        (
+            Some("{\"local-voice-ai\":{\"versand\":{\"version\":1,\"stand\":\"offen\"}}}"),
+            Versandstand::Ungueltig,
+        ),
+        (
+            Some("{\"local-voice-ai\":{\"versand\":{\"version\":1,\"stand\":\"gesperrt\"}}}"),
+            Versandstand::Gesperrt { app_bezug: false },
+        ),
+    ] {
+        s.vermerk_fuer_test(&c, ext);
+        assert_eq!(stand(&s, &c), soll, "{ext:?}");
+    }
+    assert!(s.app_bezug_setzen("gibt_es_nicht").is_err());
+}
+
+/// Die Sperre steht am Gespräch und in einer Liste neben der Datenbank, die nur Kennungen enthält. Jede der
+/// beiden trägt allein, auch nach einem Neustart.
+#[test]
+fn sperre_ueberlebt_neustart_verlust_und_beschaedigung_der_liste() {
+    let dir = tempfile::tempdir().unwrap();
+    let pfad = dir.path().join("gespraeche.db");
+    let liste = dir.path().join("gespraeche.versandsperren.json");
+    let s = ConversationStore::open(&pfad).unwrap();
+    let frei = s.create(None).unwrap().id;
+    assert!(s.unfreie_sperren().unwrap());
+    assert!(!liste.exists());
+    let alt = s.create(Some("GEHEIMER TITEL".into())).unwrap().id;
+    s.vermerk_fuer_test(&alt, None);
+    let app = s.create(None).unwrap().id;
+    s.app_bezug_setzen(&app).unwrap();
+    let projekt = s.create_in_project(None, "projekt_x").unwrap().id;
+    assert!(s.unfreie_sperren().unwrap());
+    let roh = std::fs::read_to_string(&liste).unwrap();
+    assert!(roh.contains(&alt) && !roh.contains("GEHEIM"));
+    assert!(!roh.contains(&frei) && !roh.contains(&projekt));
+
+    // Auch ein nachträglich gefälschter Vermerk hebt die Sperre nicht auf.
+    s.vermerk_fuer_test(
+        &alt,
+        Some("{\"local-voice-ai\":{\"versand\":{\"version\":1,\"stand\":\"frei\"}}}"),
+    );
+    drop(s);
+    let s = ConversationStore::open(&pfad).unwrap();
+    let stand = |id: &str| s.versandbereich(id).map(|b| b.unwrap().1);
+    assert_eq!(
+        stand(&alt).unwrap(),
+        Versandstand::Gesperrt { app_bezug: false }
+    );
+    assert_eq!(stand(&frei).unwrap(), Versandstand::Frei);
+
+    // Ohne Liste trägt der Vermerk am Gespräch.
+    std::fs::remove_file(&liste).unwrap();
+    assert_eq!(
+        stand(&app).unwrap(),
+        Versandstand::Gesperrt { app_bezug: true }
+    );
+    // Beschädigt: Nur nachweislich freie Gespräche bleiben frei, auch neue. Am Gespräch lässt sich weiter
+    // sperren, die Liste bleibt, wie sie ist, und die Sicherung gilt als unvollständig.
+    for kaputt in ["{", "{\"version\":2,\"gesperrt\":[]}"] {
+        std::fs::write(&liste, kaputt).unwrap();
+        let neu = s.create(None).unwrap().id;
+        for id in [&frei, &neu] {
+            assert_eq!(stand(id).unwrap(), Versandstand::Frei);
+        }
+        let [fehlt, bezug] = [(); 2].map(|_| s.create(None).unwrap().id);
+        s.vermerk_fuer_test(&fehlt, None);
+        s.app_bezug_setzen(&bezug).unwrap();
+        for _ in 0..2 {
+            for (id, app_bezug) in [(&app, true), (&bezug, true), (&fehlt, false)] {
+                assert_eq!(stand(id).unwrap(), Versandstand::Gesperrt { app_bezug });
+            }
+            assert!(!s.unfreie_sperren().unwrap());
+        }
+        assert_eq!(std::fs::read_to_string(&liste).unwrap(), kaputt);
+    }
+}

@@ -287,7 +287,7 @@ test("Textweg (ohne Anruf): Widerruf mitten im Stream, Nachläufer erscheinen ni
   const t = neu({ imGespraech: false });
   stream(t.kern, [S1, S2], [SPAET1, SPAET2]);
   const lauf = t.engine
-    .sendText(FRAGE)
+    .sendText(FRAGE, true)
     .catch((e) => t.log.errors.push(String(e)));
   await settle(40);
   assert.equal(t.kern.chat.length, 1);

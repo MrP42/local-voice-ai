@@ -293,18 +293,79 @@ test("Projekt wählen zeigt seine Besprechungen, n:m: eine Besprechung steht in 
     (await callsOf(page, "meetings_search")).at(-1)!.args.filter,
   ).toMatchObject({ unfiled: true, folder_id: null });
 
-  // Y6: Auch ein zweiter Klick zeigt die Übersicht dieses Projekts.
+  // Patrick 31.12.2026 (ersetzt Y6): Steht die Übersicht schon da, klappt ein
+  // zweiter Klick die Liste zu, die Übersicht bleibt.
   await row(page, "Ohne Projekt").click();
   await expect(page.getByTestId("meeting-overview").getByTestId("meeting-row")).toHaveCount(1);
   await expect(row(page, "Ohne Projekt")).toHaveAttribute(
     "aria-expanded",
-    "true",
+    "false",
   );
 
   // Eine Besprechung oeffnet die Arbeitsflaeche.
   await row(page, "Geschäftlich").click();
   await meetingRow(page, "m2").click();
   await expect(page.getByText(TITLE_M2).first()).toBeVisible();
+});
+
+const toggle = (page: Page, name: string) =>
+  sessions(page).getByRole("button", {
+    name: new RegExp(`^${name} (auf|zu)klappen$`),
+  });
+
+test("Ordner zuklappen: auch der aktive, die offene Besprechung bleibt, der Stand übersteht Neuladen", async ({
+  page,
+}) => {
+  await openRecordings(page, 1366, 768);
+  await row(page, "Geschäftlich").click();
+  const nested = page.getByTestId("project-meeting-row");
+  await expect(nested).toHaveCount(2);
+  await meetingRow(page, "m2").click();
+  await expect(page.getByTestId("meeting-overview")).toBeHidden();
+
+  // Der Pfeil schließt den aktiven Ordner; rechts bleibt die Besprechung offen.
+  await expect(toggle(page, "Geschäftlich")).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  await toggle(page, "Geschäftlich").click();
+  await expect(nested).toHaveCount(0);
+  await expect(row(page, "Geschäftlich")).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  await expect(page.getByTestId("meeting-overview")).toBeHidden();
+
+  // Der gemerkte Stand gilt nach einem Neustart weiter.
+  await page.reload();
+  await page
+    .getByRole("navigation")
+    .getByRole("button", { name: "Gespräche", exact: true })
+    .click();
+  await expect(toggle(page, "Geschäftlich")).toHaveAttribute(
+    "aria-expanded",
+    "false",
+  );
+  await expect(nested).toHaveCount(0);
+
+  // Ein anderer Ordner öffnet sich über seinen Pfeil.
+  await toggle(page, "Kunde Stadtwerke").click();
+  await expect(nested).toHaveCount(1);
+});
+
+test("Ordner per Tastatur: Pfeil links schließt, Pfeil rechts öffnet", async ({
+  page,
+}) => {
+  await openRecordings(page, 1366, 768);
+  await row(page, "Geschäftlich").click();
+  const nested = page.getByTestId("project-meeting-row");
+  await expect(nested).toHaveCount(2);
+  await row(page, "Geschäftlich").press("ArrowLeft");
+  await expect(nested).toHaveCount(0);
+  await row(page, "Geschäftlich").press("ArrowLeft");
+  await expect(nested).toHaveCount(0);
+  await row(page, "Geschäftlich").press("ArrowRight");
+  await expect(nested).toHaveCount(2);
 });
 
 test("Anlegen: Plus, Name, Enter; doppelter Name bleibt in der Eingabe", async ({

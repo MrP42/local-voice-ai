@@ -295,9 +295,8 @@ pub async fn voice_tools_list(
     Ok(voice::list(bridge.server().bridge().registry(), opts))
 }
 
-/// Die Werkzeuge, die der Orchestrator jetzt aufrufen darf, samt Schema (fuer das Ausgabetor:
-/// nur ein Aufruf eines hier genannten Werkzeugs mit gueltigen Argumenten geht roh durch).
-pub fn werkzeug_register(app: &AppHandle) -> Vec<crate::assistent::tor::Werkzeug> {
+/// Die lesenden Werkzeuge der freigegebenen Bereiche, wie die Oberfläche sie dem Modell anbietet.
+pub(crate) fn werkzeug_infos(app: &AppHandle) -> Vec<VoiceToolInfo> {
     let opts = options(app);
     if opts.areas.is_empty() {
         return Vec::new();
@@ -306,6 +305,29 @@ pub fn werkzeug_register(app: &AppHandle) -> Vec<crate::assistent::tor::Werkzeug
         return Vec::new();
     };
     voice::list(bridge.server().bridge().registry(), opts)
+}
+
+/// Alle lesenden Werkzeuge, gleich welche Bereiche gerade frei sind. Nur zum Erkennen der Werkzeugliste im
+/// Systemtext: Zwischen Aufbau und Prüfung kann sich die Freigabe geändert haben, aufrufen lässt sich
+/// damit nichts.
+pub(crate) fn werkzeug_katalog(app: &AppHandle) -> Vec<VoiceToolInfo> {
+    let Ok((bridge, _)) = parts(app) else {
+        return Vec::new();
+    };
+    voice::list(bridge.server().bridge().registry(), alle_bereiche())
+}
+
+pub(crate) fn alle_bereiche() -> VoiceOptions {
+    let alle = crate::agent_bridge::voice::areas::Area::ALL.map(|a| a.key().to_owned());
+    VoiceOptions {
+        areas: Areas::from_settings(&alle, true),
+    }
+}
+
+/// Die Werkzeuge, die der Orchestrator jetzt aufrufen darf, samt Schema (fuer das Ausgabetor:
+/// nur ein Aufruf eines hier genannten Werkzeugs mit gueltigen Argumenten geht roh durch).
+pub fn werkzeug_register(app: &AppHandle) -> Vec<crate::assistent::tor::Werkzeug> {
+    werkzeug_infos(app)
         .into_iter()
         .filter_map(|i| {
             serde_json::from_str(&i.parameters_json).ok().map(|schema| {
@@ -317,6 +339,9 @@ pub fn werkzeug_register(app: &AppHandle) -> Vec<crate::assistent::tor::Werkzeug
         })
         .collect()
 }
+
+/// Meldung, wenn sich das Ergebnis keinem gespeicherten Gespräch zuordnen lässt.
+const OHNE_VERMERK: &str = "Das Ergebnis ließ sich keinem gespeicherten Gespräch zuordnen. Zur Sicherheit wurde nichts ausgeliefert.";
 
 /// Ruft ein lesendes Werkzeug (Bereich frei, Audit über das Tor). `args` ist ein JSON-Objekt als
 /// Text, `conversation_id` das laufende Gespräch (es bleibt den Gesprächswerkzeugen verborgen). Die
@@ -372,6 +397,16 @@ pub async fn voice_tool_call(
             if schutz::notizbuch_ergebnis_merken(text, &freigabe, gespraech.as_deref()).is_err() {
                 return Err(schutz::UNGESICHERT.to_string());
             }
+        }
+        // App-Inhalte verlassen Rust erst, wenn das Gespräch sie dauerhaft vermerkt hat (lva#1414).
+        let gemerkt = match (&gespraech, app.try_state::<Arc<ConversationStore>>()) {
+            (Some(id), Some(store)) => {
+                crate::voice_call::freigabe::app_bezug_merken(store.inner(), id).await
+            }
+            _ => Err(String::new()),
+        };
+        if gemerkt.is_err() {
+            return Err(OHNE_VERMERK.to_string());
         }
         crate::assistent::tor::werkzeugergebnis_merken(text);
     }

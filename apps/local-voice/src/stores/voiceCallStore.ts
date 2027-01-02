@@ -116,6 +116,12 @@ export interface VoiceSource {
   jump: Jump;
 }
 
+/**
+ * Woher eine Eingabe stammt (lva#1414): selbst getippt, eingefügt oder diktiert; von der App gestellt
+ * (z. B. ein Geschichtenauftrag); oder aus dem Projektraum, dort entscheidet das Projekt.
+ */
+export type Herkunft = "selbst" | "app" | "projekt";
+
 export interface VoiceLine {
   id: number;
   role: "user" | "assistant";
@@ -142,6 +148,8 @@ export interface VoiceLine {
   persisted?: boolean;
   /** Dateien, die der Nutzer mitgeschickt hat (nur Name, Typ, Größe; kein Inhalt). */
   attachments?: HistoryAttachment[];
+  /** Woher der Text einer Nutzerzeile stammt; fehlt nur bei Antworten. */
+  herkunft?: Herkunft;
   /** Denkprozess vor dieser Antwort (nur in der laufenden Sitzung, nicht gespeichert). */
   denken?: Denkprozess;
   /**
@@ -213,8 +221,6 @@ export interface CallUsage {
   calls: { subscription: number; local: number; api: number };
   providerId: string | null;
   local: boolean;
-  /** Mindestens ein Aufruf lief nicht lokal (Cloud oder Abo): „lokal“ zeigt die Infozeile dann nicht. */
-  anyCloud: boolean;
 }
 
 const EMPTY_USAGE: CallUsage = {
@@ -225,7 +231,6 @@ const EMPTY_USAGE: CallUsage = {
   calls: { subscription: 0, local: 0, api: 0 },
   providerId: null,
   local: false,
-  anyCloud: false,
 };
 
 /** Mikrofon offen (Anruf läuft oder startet gerade)? */
@@ -252,7 +257,6 @@ function addUsage(usage: CallUsage, u: CallUsageEvent): CallUsage {
     },
     providerId: u.provider_id ?? usage.providerId,
     local: u.local ?? usage.local,
-    anyCloud: usage.anyCloud || u.local !== true,
   };
 }
 
@@ -277,6 +281,9 @@ function lineFromEntry(e: StoredEntry, id: number): VoiceLine {
     turnId: `entry-${e.id}`,
     stimme: { conversationId: e.conversation_id, requestId: `entry-${e.id}` },
     recognized: e.role === "user" ? e.text : undefined,
+    ...(e.role === "user"
+      ? { herkunft: e.untrusted || e.attachments?.length ? "app" : "selbst" }
+      : {}),
   };
 }
 
@@ -315,9 +322,12 @@ function entryFromLine(
     author_id: line.role === "user" ? LOCAL_USER_ID : VOICEBOT_ID,
   };
   if (line.role === "user")
-    return line.attachments?.length
-      ? { ...base, attachments: line.attachments }
-      : base;
+    return {
+      ...base,
+      ...(line.attachments?.length ? { attachments: line.attachments } : {}),
+      // Rust vermerkt damit dauerhaft am Gespräch, dass es Text der App enthält.
+      ...(line.herkunft === "app" ? { untrusted: true } : {}),
+    };
   return {
     ...base,
     triggered_by: LOCAL_USER_ID,
@@ -339,6 +349,10 @@ function normalizeOrchestration(
       typeof stored?.useTools === "boolean"
         ? stored.useTools
         : DEFAULT_ORCHESTRATION.useTools,
+    ...(stored?.sofort === false ? { sofort: false } : {}),
+    ...(typeof stored?.sofortModellId === "string" && stored.sofortModellId
+      ? { sofortModellId: stored.sofortModellId }
+      : {}),
   };
 }
 
@@ -453,6 +467,7 @@ interface VoiceCallStore {
    */
   sendText: (
     text: string,
+    herkunft: Herkunft,
     display?: string,
     attachments?: HistoryAttachment[],
     ersetzt?: string,
@@ -583,6 +598,8 @@ let pendingUsage: CallUsageEvent | null = null;
 let typedNext = false;
 /** Dateien der nächsten Nutzerzeile (wie `typedNext`). */
 let attachmentsNext: HistoryAttachment[] | undefined;
+/** Herkunft der nächsten Nutzerzeile (wie `typedNext`); Gesprochenes ist selbst eingegeben. */
+let herkunftNext: Herkunft = "selbst";
 /** Kennung des gespeicherten Beitrags je Zeile, für spätere Änderungen (Unterbrechen). */
 const entryIds = new Map<number, string>();
 /** Zählt Wechsel des Gesprächs: ein spätes Laden eines alten Wechsels wird verworfen. */
@@ -721,8 +738,10 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
         onUser: (text, turnId, ersetzt) => {
           const mode = typedNext ? "typed" : "spoken";
           const attachments = attachmentsNext;
+          const herkunft = herkunftNext;
           typedNext = false;
           attachmentsNext = undefined;
+          herkunftNext = "selbst";
           set({ notice: null, toolStatus: null, projektHinweis: null });
           const kept = [...get().lines];
           while (
@@ -751,6 +770,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
               at: zeilenZeit(),
               mode,
               attachments,
+              herkunft,
               turnId,
               recognized: text,
             });
@@ -1234,7 +1254,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
   /** Ein Beitrag ohne Antwort, in dem Gespräch, zu dem er gehört, auch wenn ein anderes offen ist. */
   const beitragOhneAntwort = (
     t: Target,
-    zeile: Pick<VoiceLine, "text" | "at" | "mode" | "attachments">,
+    zeile: Pick<VoiceLine, "text" | "at" | "mode" | "attachments" | "herkunft">,
   ): void => {
     const line: VoiceLine = { ...zeile, id: lineId++, role: "user" };
     if (gleich(t, target)) {
@@ -1305,7 +1325,12 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       return;
     }
     if (!zeile || zeile.text !== alt.text) {
-      beitragOhneAntwort(a.t, { text, at: a.at, mode: "spoken" });
+      beitragOhneAntwort(a.t, {
+        text,
+        at: a.at,
+        mode: "spoken",
+        herkunft: "selbst",
+      });
       return;
     }
     set((s) => ({
@@ -1473,6 +1498,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
     pendingUsage = null;
     typedNext = false;
     attachmentsNext = undefined;
+    herkunftNext = "selbst";
     target = next;
     engine?.setHistoryLimit(next.main ? MAIN_HISTORY_LIMIT : undefined);
     // lva#826: Jeder Gesprächswechsel schließt den Projektraum, auch wenn die Chatseite gerade nicht
@@ -1638,7 +1664,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       await persistChain;
     },
 
-    sendText: async (text, display, attachments, ersetzt) => {
+    sendText: async (text, herkunft, display, attachments, ersetzt) => {
       const clean = text.trim();
       if (!clean) return;
       const t = target;
@@ -1667,29 +1693,34 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
           at: zeilenZeit(),
           mode: "typed",
           attachments,
+          herkunft,
         });
         return;
       }
       const e = getEngine();
+      const selbst = herkunft === "selbst" && !attachments?.length;
       set({ error: null });
       typedNext = true;
       attachmentsNext = attachments?.length ? attachments : undefined;
+      herkunftNext = herkunft;
       if (e.inCall) {
         try {
-          await e.sendText(clean, display, ersetzt);
+          await e.sendText(clean, selbst, display, ersetzt);
         } finally {
           typedNext = false;
           attachmentsNext = undefined;
+          herkunftNext = "selbst";
         }
         return;
       }
       const run = ++textRun;
       set({ textBusy: true });
       try {
-        await e.sendText(clean, display, ersetzt);
+        await e.sendText(clean, selbst, display, ersetzt);
       } finally {
         typedNext = false;
         attachmentsNext = undefined;
+        herkunftNext = "selbst";
         // Eine abgebrochene, ältere Anfrage darf die neue nicht „fertig“ melden.
         if (run === textRun) set({ textBusy: false, denken: null });
       }
@@ -1703,7 +1734,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       if (!get().sichert) return false;
       beitragOhneAntwort(
         { id: null, titled: false, projectId },
-        { text: frage, at: zeilenZeit(), mode: "typed" },
+        { text: frage, at: zeilenZeit(), mode: "typed", herkunft: "projekt" },
       );
       return true;
     },

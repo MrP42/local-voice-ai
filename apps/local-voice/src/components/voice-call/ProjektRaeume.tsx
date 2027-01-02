@@ -4,6 +4,8 @@ import { ChevronRight, FolderOpen, MessageSquare, Plus } from "lucide-react";
 import { commands, type ConversationSummary } from "@/bindings";
 import { auspacken, fehlerText } from "@/lib/projekte";
 import { meldeProjekte, oeffneProjekt } from "@/lib/projekteBus";
+import { gueltigeZeit, kurzDatum } from "@/lib/kurzDatum";
+import type { Darstellung } from "@/hooks/useLeistenDarstellung";
 import { useProjektRaum } from "@/lib/projektRaum";
 import { anzahlVon, useProjekteStand } from "../projekte/useProjekte";
 import { Dialog } from "../ui/Dialog";
@@ -30,8 +32,15 @@ export const ProjektRaeume: React.FC<{
   onGespraech: (id: string) => void;
   /** Nach jeder Wahl (z. B. Schublade der schmalen Ansicht schließen). */
   onGewaehlt?: () => void;
-}> = ({ gespraeche, aktivesGespraech, onGespraech, onGewaehlt }) => {
-  const { t } = useTranslation();
+  darstellung?: Darstellung;
+}> = ({
+  gespraeche,
+  aktivesGespraech,
+  onGespraech,
+  onGewaehlt,
+  darstellung = "kompakt",
+}) => {
+  const { t, i18n } = useTranslation();
   const stand = useProjekteStand();
   const raumId = useProjektRaum((s) => s.raumId);
   const [offen, setOffen] = useState<ReadonlySet<string>>(new Set());
@@ -187,9 +196,32 @@ export const ProjektRaeume: React.FC<{
                           className="w-3.5 h-3.5 shrink-0 text-text/60"
                           aria-hidden="true"
                         />
-                        <span className="truncate">
-                          {g.title || t("projektRaum.ohneTitel")}
+                        <span
+                          className={`min-w-0 flex-1 ${darstellung === "kompakt" ? "" : "py-1.5"}`}
+                        >
+                          <span className="block truncate">
+                            {g.title || t("projektRaum.ohneTitel")}
+                          </span>
+                          {darstellung !== "kompakt" && g.last_text && (
+                            <span
+                              className={`text-xs text-text-muted ${darstellung === "standard" ? "block truncate" : "line-clamp-3"}`}
+                            >
+                              {g.last_text}
+                            </span>
+                          )}
                         </span>
+                        {gueltigeZeit(Date.parse(g.updated_at)) && (
+                          <time
+                            dateTime={g.updated_at}
+                            className="shrink-0 text-xs text-text-muted"
+                          >
+                            {kurzDatum(
+                              Date.parse(g.updated_at),
+                              Date.now(),
+                              i18n.language,
+                            )}
+                          </time>
+                        )}
                       </button>
                     </li>
                   ))}

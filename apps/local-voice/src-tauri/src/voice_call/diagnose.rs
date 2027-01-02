@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use crate::llm_versand::fehler::grund;
 use once_cell::sync::Lazy;
 
 mod protokoll;
@@ -38,6 +39,12 @@ pub(super) enum Code {
     Abgebrochen,
     TorVerworfen,
     SchutzGesperrt,
+    SchutzHerkunft,
+    SchutzLesefehler,
+    SchutzZeit,
+    SchutzAltbestand,
+    SchutzAppBezug,
+    SchutzAnweisung,
     NurLokal,
     Einstufung,
     AnbieterFehlt,
@@ -56,6 +63,12 @@ impl Code {
             Self::Abgebrochen => "abgebrochen",
             Self::TorVerworfen => "tor_verworfen",
             Self::SchutzGesperrt => "schutz_gesperrt",
+            Self::SchutzHerkunft => "schutz_herkunft",
+            Self::SchutzLesefehler => "schutz_lesefehler",
+            Self::SchutzZeit => "schutz_zeit",
+            Self::SchutzAltbestand => "schutz_altbestand",
+            Self::SchutzAppBezug => "schutz_app_bezug",
+            Self::SchutzAnweisung => "schutz_anweisung",
             Self::NurLokal => "nur_lokal",
             Self::Einstufung => "einstufung",
             Self::AnbieterFehlt => "anbieter_fehlt",
@@ -75,13 +88,28 @@ pub(super) fn code(roh: &str) -> Code {
     let text = roh.strip_prefix("voiceCall.fehler.").unwrap_or(roh);
     let kopf = text.split(':').next().unwrap_or_default();
     match kopf {
+        "schutz_herkunft" => Code::SchutzHerkunft,
+        "schutz_lesefehler" => Code::SchutzLesefehler,
+        "schutz_zeit" => Code::SchutzZeit,
+        "schutz_altbestand" => Code::SchutzAltbestand,
+        "schutz_app_bezug" => Code::SchutzAppBezug,
+        "schutz_anweisung" => Code::SchutzAnweisung,
+        "besprechung_cloud_gesperrt" => match crate::llm_versand::fehler::sperrgrund_aus_text(text) {
+            Some(grund::UNBESTIMMT) => Code::SchutzHerkunft,
+            Some(grund::LESEFEHLER) => Code::SchutzLesefehler,
+            Some(grund::PRUEFZEIT) => Code::SchutzZeit,
+            Some(grund::ALTBESTAND) => Code::SchutzAltbestand,
+            Some(grund::APP_BEZUG) => Code::SchutzAppBezug,
+            Some(grund::ANWEISUNG) => Code::SchutzAnweisung,
+            _ => Code::SchutzGesperrt,
+        },
         "cli_missing" | "claude_not_native" => Code::CliMissing,
         "cli_login" | "cli_not_logged_in" => Code::CliLogin,
         "cli_limit" | "cli_limit_reached" => Code::CliLimit,
         "zeitueberschreitung" | "cli_timeout" => Code::Zeitueberschreitung,
         "abgebrochen" | "cli_cancelled" => Code::Abgebrochen,
         "tor_verworfen" => Code::TorVerworfen,
-        "schutz_gesperrt" | "besprechung_cloud_gesperrt" | "projekt.ki_gesperrt" |
+        "schutz_gesperrt" | "projekt.ki_gesperrt" |
         "projekt.bindung" | "projekt.register" | "projekt.fremdkontext" |
         "projekt.ablage" | "projekt.stand_veraltet" => Code::SchutzGesperrt,
         "nur_lokal" | "projekt.ziel_lokal" | "projekt.ziel_compliance" => Code::NurLokal,
@@ -112,8 +140,13 @@ struct Lauf {
 type Geteilt = Arc<Mutex<Lauf>>;
 static LAEUFE: Lazy<Mutex<HashMap<String, Geteilt>>> = Lazy::new(Default::default);
 static FRISTEN: Lazy<Mutex<super::Vorgemerkt>> = Lazy::new(Default::default);
+/// Anbieterart des letzten Versands je Anfrage, nur für den Fehlerhinweis. Älteste zuerst.
+type Versandziele = std::collections::VecDeque<(String, String)>;
+static VERSANDZIELE: Lazy<Mutex<Versandziele>> = Lazy::new(Default::default);
+const VERSANDZIELE_MAX: usize = 64;
 tokio::task_local! {
     static LAUF: Geteilt;
+    static ANFRAGE: String;
     static WEG: std::cell::Cell<Weg>;
 }
 
@@ -142,7 +175,29 @@ pub(super) fn ende(id: &str) {
     }
 }
 
+fn versandziel_merken(ziele: &mut Versandziele, id: &str, art: &str) {
+    ziele.retain(|(alt, _)| alt != id);
+    if ziele.len() >= VERSANDZIELE_MAX {
+        ziele.pop_front();
+    }
+    ziele.push_back((id.to_owned(), art.to_owned()));
+}
+
+/// An welche Anbieterart (`claude_cli`, `codex_cli`, …) die Anfrage zuletzt ging. `None`, solange
+/// sie nichts versandt hat. Die Einstellungen können inzwischen etwas anderes sagen.
+pub(super) fn versandziel(id: &str) -> Option<String> {
+    let ziele = VERSANDZIELE.lock().unwrap_or_else(|e| e.into_inner());
+    ziele
+        .iter()
+        .find(|(i, _)| i == id)
+        .map(|(_, art)| art.clone())
+}
+
 pub(super) fn versand(provider: &crate::settings::PostProcessProvider) {
+    let _ = ANFRAGE.try_with(|id| {
+        let mut ziele = VERSANDZIELE.lock().unwrap_or_else(|e| e.into_inner());
+        versandziel_merken(&mut ziele, id, &provider.id);
+    });
     let weg = if crate::managers::llm::cli::Cli::from_base_url(&provider.base_url).is_some() {
         Weg::Cli
     } else if super::receiver_is_local(provider) { Weg::Lokal } else { Weg::Http };
@@ -208,10 +263,14 @@ pub(super) async fn beobachten(
     if abgelaufen {
         return Err(Code::Zeitueberschreitung.fehler());
     }
-    let (result, weg) = WEG.scope(std::cell::Cell::new(Weg::VorVersand), async {
-        let result = LAUF.scope(lauf.clone(), turn).await;
-        (result, WEG.with(std::cell::Cell::get))
-    }).await;
+    let (result, weg) = WEG
+        .scope(std::cell::Cell::new(Weg::VorVersand), async {
+            let result = ANFRAGE
+                .scope(id.to_owned(), LAUF.scope(lauf.clone(), turn))
+                .await;
+            (result, WEG.with(std::cell::Cell::get))
+        })
+        .await;
     let mut l = lauf.lock().unwrap_or_else(|e| e.into_inner());
     l.weg = weg;
     if l.frist { return Err(Code::Zeitueberschreitung.fehler()); }
@@ -244,6 +303,75 @@ pub(super) async fn beobachten(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn versandziel_gehoert_zur_anfrage_nicht_zu_den_einstellungen() {
+        let anbieter = |art: &str| {
+            let mut p = crate::settings::get_default_settings()
+                .post_process_providers
+                .remove(0);
+            p.id = art.to_owned();
+            p
+        };
+        let limit = |id: &'static str, art: &'static str| {
+            let p = anbieter(art);
+            beobachten(id, async move {
+                versand(&p);
+                Err("cli_limit_reached:".to_owned())
+            })
+        };
+        // Zwei Anfragen überlappen, dazwischen wechselt die Wahl.
+        let (a, b) = tokio::join!(limit("ziel-a", "claude_cli"), limit("ziel-b", "codex_cli"));
+        assert!(a.is_err() && b.is_err());
+        assert_eq!(versandziel("ziel-a").as_deref(), Some("claude_cli"));
+        assert_eq!(versandziel("ziel-b").as_deref(), Some("codex_cli"));
+        let vorher = beobachten("ziel-c", async { Err("cli_missing:".to_owned()) }).await;
+        assert!(vorher.is_err());
+        assert_eq!(versandziel("ziel-c"), None);
+    }
+
+    #[tokio::test]
+    async fn versandziel_je_durchgang_auch_nach_dem_ende() {
+        let mut p = crate::settings::get_default_settings()
+            .post_process_providers
+            .remove(0);
+        for (id, art) in [("ziel-d~1", "claude_cli"), ("ziel-d~2", "codex_cli")] {
+            p.id = art.to_owned();
+            let p = p.clone();
+            let ergebnis = beobachten(id, async move {
+                versand(&p);
+                Err("cli_limit_reached:".to_owned())
+            })
+            .await;
+            assert!(ergebnis.is_err());
+        }
+        ende("ziel-d");
+        assert_eq!(versandziel("ziel-d~1").as_deref(), Some("claude_cli"));
+        assert_eq!(versandziel("ziel-d~2").as_deref(), Some("codex_cli"));
+        assert_eq!(versandziel("ziel-d"), None);
+    }
+
+    #[test]
+    fn versandziele_bleiben_begrenzt() {
+        let mut ziele = Versandziele::new();
+        for i in 0..VERSANDZIELE_MAX + 3 {
+            versandziel_merken(&mut ziele, &i.to_string(), "x");
+        }
+        versandziel_merken(&mut ziele, "10", "y");
+        assert_eq!(ziele.len(), VERSANDZIELE_MAX);
+        assert_eq!(ziele.front().unwrap().0, "3");
+        assert_eq!(ziele.back().unwrap().1, "y");
+    }
+
+    #[test]
+    fn claude_limit_vom_json_bis_zum_gespraechsfehler() {
+        let json = r#"{"is_error":true,"result":"You’ve hit your weekly limit · resets Mon 12:00am GEHEIM"}"#;
+        let roh = crate::managers::llm::cli::parse_claude(json).unwrap_err();
+        let versand = crate::llm_versand::claude_fehler_fuer_diagnosetest(&roh);
+        assert!(versand.starts_with("cli_limit_reached:"));
+        assert!(!versand.contains("GEHEIM"));
+        assert_eq!(code(&versand).fehler(), "voiceCall.fehler.cli_limit");
+    }
+
     #[test]
     fn abbildung_und_logzeile_enthalten_keinen_rohtext() {
         for (roh, erwartet) in [
@@ -256,6 +384,14 @@ mod tests {
             ("HTTP request failed: GEHEIM", Code::Netz),
             ("voiceCall.fehler.tor_verworfen", Code::TorVerworfen),
             ("voiceCall.fehler.schutz_gesperrt", Code::SchutzGesperrt),
+            ("besprechung_cloud_gesperrt:nur_lokal", Code::SchutzGesperrt),
+            ("besprechung_cloud_gesperrt:unbestimmt", Code::SchutzHerkunft),
+            ("besprechung_cloud_gesperrt:lesefehler", Code::SchutzLesefehler),
+            ("besprechung_cloud_gesperrt:pruefzeit", Code::SchutzZeit),
+            ("besprechung_cloud_gesperrt:altbestand", Code::SchutzAltbestand),
+            ("besprechung_cloud_gesperrt:app_bezug", Code::SchutzAppBezug),
+            ("besprechung_cloud_gesperrt:anweisung", Code::SchutzAnweisung),
+            ("voiceCall.fehler.schutz_herkunft", Code::SchutzHerkunft),
             ("voiceCall.fehler.nur_lokal", Code::NurLokal),
             ("voiceCall.fehler.einstufung", Code::Einstufung),
             ("voiceCall.fehler.anbieter_fehlt", Code::AnbieterFehlt),

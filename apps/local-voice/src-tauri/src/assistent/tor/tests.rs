@@ -200,6 +200,7 @@ fn msg(rolle: &str, inhalt: &str) -> VoiceCallMessage {
         role: rolle.into(),
         content: inhalt.into(),
         derived: false,
+        selbst: false,
     }
 }
 

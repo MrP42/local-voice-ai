@@ -22,6 +22,7 @@
 
 pub mod assistenten;
 mod diagnose;
+pub(crate) mod freigabe;
 pub mod projekt;
 pub(crate) mod schnittstellen;
 pub mod sentences;
@@ -249,6 +250,10 @@ pub struct VoiceCallMessage {
     /// Auszügen): geht nur an einen lokalen Empfänger (Codex M6).
     #[serde(default)]
     pub derived: bool,
+    /// Von der Person selbst getippt, eingefügt oder diktiert, ohne Anhang (lva#1414). Gilt nur für die
+    /// letzte Nutzernachricht; der Verlauf wird am gespeicherten Gespräch geprüft.
+    #[serde(default)]
+    pub selbst: bool,
 }
 
 fn pcm16_b64_to_f32(b64: &str) -> Result<Vec<f32>, String> {
@@ -453,6 +458,7 @@ fn with_context_message(
             role: "user".into(),
             content: context,
             derived: true,
+            selbst: false,
         }),
     }
     messages
@@ -603,11 +609,14 @@ pub async fn voice_call_chat(
     let sprache = assistent::sprache_der_app(&app);
     // Notizbuchdaten (Codex lva#414): auch der alte Weg ersetzt entzogene Inhalte und schickt
     // geschützte nur an einen lokalen Empfänger.
-    let nachweis = crate::projekte::versandschutz::Nachweis::gespraech(
+    let nachweis = freigabe::nachweis(
         &app,
         conversation_id.as_deref(),
         &messages,
-    );
+        context.is_some(),
+        false,
+    )
+    .await?;
     let pruefung =
         crate::commands::voice_tools::schutz_pruefen(&app, messages, conversation_id.as_deref());
     if pruefung.gesperrt {
@@ -857,6 +866,7 @@ pub async fn voice_call_chat(
                 lauf.text_freigeben(&freigegeben, projekt::StimmText::Zeile);
             }
             tor::ausgabe_merken(conversation_id.as_deref(), &freigegeben);
+            freigabe::ausgabe_merken(conversation_id.as_deref(), &freigegeben);
             let _ = app.emit(
                 EVENT,
                 serde_json::json!({
@@ -904,6 +914,14 @@ pub fn voice_call_aeusserung_verworfen(grund: diagnose::Verwerfgrund, dauer_ms: 
 pub fn voice_call_frist(request_id: String) {
     diagnose::frist(&request_id);
     voice_call_cancel(request_id);
+}
+
+/// Anbieterart, an die diese Anfrage wirklich ging (`claude_cli`, `codex_cli`, …), für die Nutzung im
+/// Fehlerhinweis. `null`, wenn sie vor dem Versand endete oder zu lange her ist.
+#[tauri::command]
+#[specta::specta]
+pub fn voice_call_versandziel(request_id: String) -> Option<String> {
+    diagnose::versandziel(&request_id)
 }
 
 /// Bricht eine laufende Antwort ab (Unterbrechen durch den Sprecher).
@@ -1234,6 +1252,7 @@ mod tests {
             role: r.into(),
             content: c.into(),
             derived: false,
+            selbst: false,
         };
         let msgs = vec![
             m("system", "S"),
@@ -1277,6 +1296,7 @@ mod tests {
             role: role.into(),
             content: content.into(),
             derived,
+            selbst: false,
         }
     }
 
