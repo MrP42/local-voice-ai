@@ -277,7 +277,13 @@ function App() {
   useEffect(() => {
     if (!meldenMoeglich) return;
     const warnen = (grund: unknown) => {
-      if (grund !== "ordner" && grund !== "gesamt" && grund !== "lauf") return;
+      if (
+        grund !== "ordner" &&
+        grund !== "gesamt" &&
+        grund !== "lauf" &&
+        grund !== "aufraeumen"
+      )
+        return;
       toast.warning(t(`errors.protokoll.${grund}`), {
         id: "protokoll-stoerung",
         duration: 15000,

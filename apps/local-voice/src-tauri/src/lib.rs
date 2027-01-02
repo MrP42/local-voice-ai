@@ -73,6 +73,9 @@ mod text_aufbereiten; // lva#658: Struktur und Format von Text
 pub fn lva_extrakt_main(args: &[String]) -> i32 {
     ablage::extrakt::haupt(args)
 }
+#[cfg(windows)]
+mod sitzungsende; // lva#1356: Protokoll beim Abmelden abschließen
+mod protokolle_aufraeumen; // lva#1356: eigene Protokolle, je fünf bleiben
 mod protokolldatei; // Protokoll: was darin steht, eine Datei je Lauf
 mod projekte; // ADR-0026 PR-7: Suite-Projekte und Recherche
 pub mod provision;
@@ -3187,9 +3190,15 @@ pub fn run(cli_args: CliArgs) {
         // Vor dem Log-Plugin: Plugins starten in dieser Reihenfolge, der Schreiber braucht den Ordner.
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("protokollordner")
-                .setup(|app, _| {
+                .setup(move |app, _| {
                     let fenster = app.clone();
-                    protokolldatei::einrichten(portable::app_log_dir(app).ok(), move |stoerung| {
+                    let umfeld = managers::calendar::secret::secrets_dir_for(app)
+                        .ok()
+                        .map(|geheim| protokolle_aufraeumen::Umfeld {
+                            geheim,
+                            oberflaeche: !headless_mode,
+                        });
+                    protokolldatei::einrichten(portable::app_log_dir(app).ok(), umfeld, move |stoerung| {
                         let fenster = fenster.clone();
                         // Nicht aus dem Schreiber heraus senden: Der hält gerade die Sperre des Protokolls.
                         tauri::async_runtime::spawn(async move {
@@ -3828,6 +3837,13 @@ pub fn run(cli_args: CliArgs) {
             let hauptfenster = win_builder.build()?;
             #[cfg(windows)]
             beenden::kanal_beobachten(&hauptfenster);
+            #[cfg(windows)]
+            if !hauptfenster
+                .hwnd()
+                .is_ok_and(|h| sitzungsende::beobachten(h, protokolldatei::abschliessen))
+            {
+                log::warn!("Cannot watch for the end of the Windows session");
+            }
 
             let mut settings = get_settings(app.handle());
 
@@ -4003,6 +4019,7 @@ pub fn run(cli_args: CliArgs) {
                 if let Some(tts) = app.try_state::<Arc<managers::tts::TtsManager>>() {
                     tts.stop_server();
                 }
+                protokolldatei::abschliessen();
             }
             _ => {}
         });

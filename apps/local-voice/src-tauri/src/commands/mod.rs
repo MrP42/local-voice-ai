@@ -114,6 +114,7 @@ pub fn get_log_dir_path(app: AppHandle) -> Result<String, String> {
 }
 
 /// Warum dieser Lauf nicht (weiter) protokolliert: `ordner`, `gesamt`, `lauf` oder nichts.
+/// `aufraeumen`: Es läuft, aber frühere Protokolle blieben liegen.
 #[specta::specta]
 #[tauri::command]
 pub fn protokoll_stoerung() -> Option<String> {

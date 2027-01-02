@@ -103,7 +103,8 @@ Protokoll (enthält **keine** Diktatinhalte):
 %LOCALAPPDATA%\de.wolffappliedai.localvoiceai\logs\local-voice-<Zeit>-<Prozess>.log
 ```
 
-Jeder Programmstart schreibt eine eigene Datei, höchstens 5 MB. Belegen alle zusammen 50 MB, meldet die App das und
+Jeder Programmstart schreibt eine eigene Datei, höchstens 4 MB. Unter Windows behält die App fünf abgeschlossene und fünf
+unvollständige und löscht ältere selbst. Belegen alle zusammen 50 MB, meldet die App das und
 protokolliert nichts mehr, bis Sie alte Dateien entfernen. Das Protokoll früherer Versionen (`handy.log`) kann Diktate
 enthalten; die App schreibt nicht mehr hinein und fragt beim Start, ob sie es löschen soll (lva#1412). Später geht das unter
 „Einstellungen ▸ Allgemein“ beim Log-Verzeichnis.

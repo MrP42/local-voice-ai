@@ -565,6 +565,33 @@ pub fn untersuchen(ordner: &Path, name: &str, art: Art) -> Option<Fund> {
     }
 }
 
+/// Öffnet die Datei allein für diese App. Scheitert, solange irgendjemand sie offen hat, und folgt keinem Verweis.
+pub fn allein_oeffnen(pfad: &Path) -> Result<File, Grund> {
+    match std::fs::symlink_metadata(pfad) {
+        Ok(m) if m.file_type().is_symlink() => return Err(Grund::Verweis),
+        Ok(m) if system::nur_in_der_cloud(&m) => return Err(Grund::Cloud),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(Grund::Geaendert),
+        Err(_) => return Err(Grund::Unlesbar),
+    }
+    system::oeffnen(pfad, true)
+}
+
+/// Volume und Dateinummer der offenen Datei. `Err`: Sie ist nicht eindeutig diese eine gewöhnliche Datei.
+pub fn kennung(datei: &File, pfad: &Path) -> Result<(String, String), Grund> {
+    let m = system::merkmale(datei, pfad).map_err(|_| Grund::Unlesbar)?;
+    m.hindernis.map_or(Ok((m.volume, m.datei)), Err)
+}
+
+/// Entfernt die offene Datei.
+pub fn entfernen(datei: File, pfad: &Path) -> Result<(), Grund> {
+    system::entfernen(datei, pfad)?;
+    match std::fs::symlink_metadata(pfad) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        _ => Err(Grund::Datei),
+    }
+}
+
 /// Löscht die Datei nur, wenn sie noch genau die bestätigte Fassung ist. Im Zweifel bleibt sie.
 pub fn loeschen(fund: &Fund) -> Result<(), Grund> {
     if !KANN_LOESCHEN || fund.hindernis.is_some() {
@@ -579,14 +606,7 @@ pub fn loeschen(fund: &Fund) -> Result<(), Grund> {
         Err(_) => return Err(Grund::Geaendert),
     }
     let pfad = fund.pfad();
-    match std::fs::symlink_metadata(&pfad) {
-        Ok(m) if m.file_type().is_symlink() => return Err(Grund::Verweis),
-        Ok(m) if system::nur_in_der_cloud(&m) => return Err(Grund::Cloud),
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(Grund::Geaendert),
-        Err(_) => return Err(Grund::Unlesbar),
-    }
-    let mut datei = system::oeffnen(&pfad, true)?;
+    let mut datei = allein_oeffnen(&pfad)?;
     let pruefen = |datei: &File| {
         let m = system::merkmale(datei, &pfad).map_err(|_| Grund::Unlesbar)?;
         m.hindernis.map_or(Ok(m), Err)
@@ -601,9 +621,5 @@ pub fn loeschen(fund: &Fund) -> Result<(), Grund> {
     }
     // Nach dem Lesen noch einmal: Zusatzströme und weitere Namen können inzwischen dazugekommen sein.
     pruefen(&datei)?;
-    system::entfernen(datei, &pfad)?;
-    match std::fs::symlink_metadata(&pfad) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        _ => Err(Grund::Datei),
-    }
+    entfernen(datei, &pfad)
 }

@@ -13,11 +13,12 @@
 mod datei;
 mod nachweis;
 
-pub use datei::umleitung;
+pub use datei::{allein_oeffnen, entfernen, kennung, umleitung, KANN_LOESCHEN};
 
 use crate::beenden::systemdialog::{self, Frage};
 use chrono::Utc;
-use datei::{Fund, Quelle, KANN_LOESCHEN};
+use datei::{Fund, Quelle};
+pub use nachweis::Sperre;
 use nachweis::{Eintrag, Nachweis, Stand as Nachweisstand, Vorgang};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -148,6 +149,11 @@ struct Verwaltung {
     listen: Mutex<VecDeque<Liste>>,
     /// Es fragt immer nur ein Fenster.
     fragt: Mutex<()>,
+}
+
+/// Sperrt einen Ordner über Fenster und Prozesse hinweg. Scheitert auch, wenn er umgeleitet ist.
+pub fn sperren(ordner: &std::path::Path) -> Result<Sperre, Grund> {
+    Nachweis::neu(ordner.to_path_buf()).sperren()
 }
 
 fn kennwort() -> String {

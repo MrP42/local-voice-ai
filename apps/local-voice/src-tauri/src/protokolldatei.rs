@@ -6,8 +6,13 @@
 //!
 //! Jeder Programmlauf legt eine eigene, neue Datei `local-voice-<Zeit>-<Prozess>.log` an. Zwei Läufe
 //! teilen sich nie eine Datei, also braucht es weder Sperre noch Rotation, und ein vorhandener
-//! Verweis oder Hardlink wird nie beschrieben. Dieses Modul löscht, leert und benennt nichts um;
-//! über alte Protokolle (`handy.log`) entscheidet `altprotokolle`.
+//! Verweis oder Hardlink wird nie beschrieben. Dieses Modul löscht, leert und benennt nichts um:
+//! Frühere Läufe räumt `protokolle_aufraeumen` auf, über alte Protokolle (`handy.log`) entscheidet `altprotokolle`.
+//!
+//! Die Datei bleibt bis zum Ende des Prozesses offen, auch wenn nichts mehr hineingeschrieben wird. Daran erkennt das
+//! Aufräumen einen laufenden Prozess.
+use crate::altprotokolle::KANN_LOESCHEN;
+use crate::protokolle_aufraeumen::{anlegen, laeuft, Angelegt, Siegel, Umfeld};
 use log::{LevelFilter, Metadata};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -19,10 +24,10 @@ use std::time::Duration;
 
 const PRAEFIX: &str = "local-voice-";
 const ENDUNG: &str = ".log";
-/// So viel schreibt ein Lauf höchstens.
-const MAX_JE_LAUF: u64 = 5_000_000;
+/// So viel schreibt ein Lauf höchstens. Zehn aufbewahrte Läufe lassen damit Platz für zwei neue.
+pub const MAX_JE_LAUF: u64 = 4_000_000;
 /// So viel dürfen alle eigenen Protokolle zusammen belegen, danach schreibt kein neuer Lauf mehr.
-const MAX_GESAMT: u64 = 50_000_000;
+pub const MAX_GESAMT: u64 = 50_000_000;
 /// Mit weniger Platz lohnt kein neuer Lauf.
 const MINDESTENS: u64 = 100_000;
 /// So lange wartet ein Eintrag höchstens auf den Datenträger. Danach wartet keiner mehr, bis der aufgeholt hat.
@@ -31,6 +36,9 @@ const MAX_WARTEN: Duration = Duration::from_millis(250);
 const MAX_ABSCHLUSS: Duration = Duration::from_secs(3);
 /// So viele Einträge dürfen sich bei einem stockenden Datenträger stauen, weitere entfallen.
 const MAX_STAU: usize = 2_000;
+
+/// Letzte Zeile eines regulär beendeten Laufs, der nicht im Register steht.
+const SCHLUSS: &str = "[Ende des Protokolls]\n";
 
 /// Eigene Crates; alles andere gilt als fremd, auch künftige Abhängigkeiten.
 const EIGENE: [&str; 5] = [
@@ -74,6 +82,8 @@ pub enum Stoerung {
     Gesamt,
     /// Dieser Lauf hat `MAX_JE_LAUF` erreicht.
     Lauf,
+    /// Frühere Protokolle blieben liegen, weil sie sich nicht sicher zuordnen oder nicht entfernen ließen.
+    Aufraeumen,
 }
 
 impl Stoerung {
@@ -82,6 +92,7 @@ impl Stoerung {
             Self::Ordner => "ordner",
             Self::Gesamt => "gesamt",
             Self::Lauf => "lauf",
+            Self::Aufraeumen => "aufraeumen",
         }
     }
 }
@@ -89,11 +100,19 @@ impl Stoerung {
 type Melder = Box<dyn Fn(Stoerung) + Send + Sync>;
 
 static ORDNER: OnceLock<PathBuf> = OnceLock::new();
+static UMFELD: OnceLock<Umfeld> = OnceLock::new();
 static MELDER: OnceLock<Melder> = OnceLock::new();
 static STOERUNG: Mutex<Option<Stoerung>> = Mutex::new(None);
 
 /// Muss vor dem ersten Eintrag laufen. `melder` darf nicht selbst protokollieren.
-pub fn einrichten(ordner: Option<PathBuf>, melder: impl Fn(Stoerung) + Send + Sync + 'static) {
+pub fn einrichten(
+    ordner: Option<PathBuf>,
+    umfeld: Option<Umfeld>,
+    melder: impl Fn(Stoerung) + Send + Sync + 'static,
+) {
+    if let Some(umfeld) = umfeld {
+        let _ = UMFELD.set(umfeld);
+    }
     let _ = MELDER.set(Box::new(melder));
     match ordner {
         Some(ordner) => {
@@ -109,7 +128,14 @@ pub fn stoerung() -> Option<Stoerung> {
 }
 
 fn melden(stoerung: Stoerung) {
-    *STOERUNG.lock().unwrap_or_else(|e| e.into_inner()) = Some(stoerung);
+    {
+        let mut bisher = STOERUNG.lock().unwrap_or_else(|e| e.into_inner());
+        // Dass nicht mehr protokolliert wird, wiegt schwerer als liegen gebliebene Dateien.
+        if stoerung == Stoerung::Aufraeumen && bisher.is_some() {
+            return;
+        }
+        *bisher = Some(stoerung);
+    }
     if let Some(melder) = MELDER.get() {
         melder(stoerung);
     }
@@ -135,7 +161,7 @@ fn ordner_pruefen(ordner: &Path) -> io::Result<()> {
 }
 
 /// `local-voice-<14 Ziffern>-<Prozess>[-<Nr>].log`, nichts anderes.
-fn ist_eigene(name: &str) -> bool {
+pub fn ist_eigene(name: &str) -> bool {
     let Some(rest) = name
         .strip_prefix(PRAEFIX)
         .and_then(|r| r.strip_suffix(ENDUNG))
@@ -155,14 +181,17 @@ fn belegt(ordner: &Path) -> io::Result<u64> {
     for eintrag in std::fs::read_dir(ordner)? {
         let eintrag = eintrag?;
         if ist_eigene(&eintrag.file_name().to_string_lossy()) {
-            summe += eintrag.metadata()?.len();
+            let laenge = eintrag.metadata()?.len();
+            // Ein laufender Prozess darf seine Datei noch füllen: Dieser Platz ist vergeben.
+            let waechst = KANN_LOESCHEN && laenge < MAX_JE_LAUF && laeuft(&eintrag.path());
+            summe += if waechst { MAX_JE_LAUF } else { laenge };
         }
     }
     Ok(summe)
 }
 
-/// Neue Datei und wie viel dieser Lauf hineinschreiben darf.
-fn oeffnen(ordner: &Path, zeit: &str, prozess: u32) -> Result<(File, u64), Stoerung> {
+/// Neue Datei, ihr Name und wie viel dieser Lauf hineinschreiben darf.
+pub fn oeffnen(ordner: &Path, zeit: &str, prozess: u32) -> Result<(File, String, u64), Stoerung> {
     ordner_pruefen(ordner).map_err(|_| Stoerung::Ordner)?;
     let frei = MAX_GESAMT.saturating_sub(belegt(ordner).map_err(|_| Stoerung::Ordner)?);
     if frei < MINDESTENS {
@@ -177,14 +206,19 @@ fn oeffnen(ordner: &Path, zeit: &str, prozess: u32) -> Result<(File, u64), Stoer
         let name = format!("{PRAEFIX}{zeit}-{prozess}{zusatz}{ENDUNG}");
         // `create_new` nimmt nur einen freien Namen: nichts Vorhandenes wird geöffnet, kein Verweis verfolgt.
         match OpenOptions::new()
+            .read(true)
             .append(true)
             .create_new(true)
-            .open(ordner.join(name))
+            .open(ordner.join(&name))
         {
             // Wurde der Ordner zwischen Prüfung und Anlegen ausgetauscht, bleibt nur eine leere Datei zurück.
             Ok(datei) => {
                 ordner_pruefen(ordner).map_err(|_| Stoerung::Ordner)?;
-                return Ok((datei, frei.min(MAX_JE_LAUF)));
+                // Unter Windows genügt die offene Datei, eine Sperre hielte dort auch Leser ab.
+                if cfg!(not(windows)) {
+                    let _ = datei.try_lock();
+                }
+                return Ok((datei, name, frei.min(MAX_JE_LAUF)));
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(_) => break,
@@ -198,8 +232,17 @@ enum Stand {
     Offen {
         datei: Box<dyn Write + Send>,
         rest: u64,
+        siegel: Option<Box<Siegel>>,
     },
-    Aus,
+    /// Hält die Datei weiter offen: Der Prozess läuft noch.
+    Aus {
+        _datei: Option<Box<dyn Write + Send>>,
+    },
+}
+
+enum Auftrag {
+    Eintrag(Vec<u8>),
+    Ende,
 }
 
 /// Schreibt auf den Datenträger. Läuft nur im eigenen Faden, siehe `Schreiber`.
@@ -211,8 +254,30 @@ struct Ablage {
 
 impl Ablage {
     fn aus(&mut self, grund: Stoerung) {
-        self.stand = Stand::Aus;
+        self.anhalten();
         (self.melden)(grund);
+    }
+
+    fn anhalten(&mut self) {
+        let datei = match std::mem::replace(&mut self.stand, Stand::Wartet) {
+            Stand::Offen { datei, .. } => Some(datei),
+            Stand::Aus { _datei } => _datei,
+            Stand::Wartet => None,
+        };
+        self.stand = Stand::Aus { _datei: datei };
+    }
+
+    /// Der Prozess endet regulär. Danach kommt kein Eintrag mehr dazu.
+    fn abschliessen(&mut self, vollstaendig: bool) {
+        if let (Stand::Offen { datei, siegel, .. }, true) = (&mut self.stand, vollstaendig) {
+            let schluss = siegel
+                .as_ref()
+                .map_or_else(|| SCHLUSS.to_string(), |s| s.schluss());
+            let _ = datei
+                .write_all(schluss.as_bytes())
+                .and_then(|()| datei.flush());
+        }
+        self.anhalten();
     }
 
     /// `eintrag` ist ein ganzer Eintrag. An der Grenze entfällt er ganz; scheitert das Schreiben (Platte voll), kann
@@ -223,17 +288,31 @@ impl Ablage {
                 return;
             };
             let zeit = chrono::Local::now().format("%Y%m%d%H%M%S").to_string();
-            match oeffnen(&ordner, &zeit, std::process::id()) {
-                Ok((datei, rest)) => {
+            match anlegen(&ordner, UMFELD.get(), &zeit, std::process::id()) {
+                Ok(Angelegt {
+                    datei,
+                    rest,
+                    siegel,
+                    hinweisen,
+                }) => {
                     self.stand = Stand::Offen {
                         datei: Box::new(datei),
                         rest,
+                        siegel,
+                    };
+                    if hinweisen {
+                        (self.melden)(Stoerung::Aufraeumen);
                     }
                 }
                 Err(grund) => self.aus(grund),
             }
         }
-        if let Stand::Offen { datei, rest } = &mut self.stand {
+        if let Stand::Offen {
+            datei,
+            rest,
+            siegel,
+        } = &mut self.stand
+        {
             let laenge = eintrag.len() as u64;
             if laenge > *rest {
                 self.aus(Stoerung::Lauf);
@@ -245,6 +324,9 @@ impl Ablage {
                 self.aus(Stoerung::Ordner);
             } else {
                 *rest -= laenge;
+                if let Some(siegel) = siegel {
+                    siegel.dazu(eintrag);
+                }
             }
         }
     }
@@ -258,6 +340,7 @@ struct Erledigt {
     abgegeben: AtomicU64,
     /// Mindestens ein Eintrag kam wegen des Staus nicht an.
     verloren: AtomicBool,
+    faden: OnceLock<SyncSender<Auftrag>>,
 }
 
 impl Erledigt {
@@ -273,11 +356,30 @@ impl Erledigt {
     }
 }
 
+impl Erledigt {
+    /// Schließt die Datei dieses Laufs inhaltlich ab. `true`, wenn binnen `frist` alles angekommen ist.
+    fn abschliessen(&self, frist: Duration) -> bool {
+        if let Some(faden) = self.faden.get() {
+            if faden.try_send(Auftrag::Ende).is_ok() {
+                self.abgegeben.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        self.abwarten(frist) && !self.verloren.load(Ordering::SeqCst)
+    }
+}
+
 static LAUF: OnceLock<Arc<Erledigt>> = OnceLock::new();
+
+/// Als Letztes vor dem Ende der Oberfläche oder der Windows-Sitzung aufrufen. Spätere Einträge entfallen.
+pub fn abschliessen() {
+    if let Some(lauf) = LAUF.get() {
+        lauf.abschliessen(MAX_WARTEN);
+    }
+}
 
 /// Beendet einen Kommandozeilenlauf und lässt dem Protokoll vorher höchstens `MAX_ABSCHLUSS` Zeit.
 pub fn beenden(code: i32) -> ! {
-    let fehlt = |l: &Arc<Erledigt>| !l.abwarten(MAX_ABSCHLUSS) || l.verloren.load(Ordering::SeqCst);
+    let fehlt = |l: &Arc<Erledigt>| !l.abschliessen(MAX_ABSCHLUSS);
     if LAUF.get().is_some_and(fehlt) || stoerung().is_some() {
         eprintln!("Das Protokoll dieses Laufs ist unvollständig.");
     }
@@ -292,7 +394,7 @@ pub fn beenden(code: i32) -> ! {
 pub struct Schreiber {
     /// Bis zum ersten Eintrag mit bekanntem Ordner.
     ablage: Option<Ablage>,
-    faden: Option<SyncSender<Vec<u8>>>,
+    faden: Option<SyncSender<Auftrag>>,
     erledigt: Arc<Erledigt>,
     /// Seit dem letzten angenommenen Eintrag entfallen.
     entfallen: u64,
@@ -330,18 +432,26 @@ impl Schreiber {
         };
         let melden = ablage.melden;
         let erledigt = self.erledigt.clone();
-        let (faden, eingang): (_, Receiver<Vec<u8>>) = sync_channel(MAX_STAU);
+        let (faden, eingang): (_, Receiver<Auftrag>) = sync_channel(MAX_STAU);
         let gestartet = std::thread::Builder::new()
             .name("protokoll".into())
             .spawn(move || {
-                for eintrag in eingang {
-                    ablage.schreiben(&eintrag);
+                for auftrag in eingang {
+                    match auftrag {
+                        Auftrag::Eintrag(eintrag) => ablage.schreiben(&eintrag),
+                        Auftrag::Ende => {
+                            ablage.abschliessen(!erledigt.verloren.load(Ordering::SeqCst))
+                        }
+                    }
                     *erledigt.zahl.lock().unwrap_or_else(|e| e.into_inner()) += 1;
                     erledigt.neu.notify_all();
                 }
             });
         match gestartet {
-            Ok(_) => self.faden = Some(faden),
+            Ok(_) => {
+                let _ = self.erledigt.faden.set(faden.clone());
+                self.faden = Some(faden);
+            }
             Err(_) => melden(Stoerung::Ordner),
         }
     }
@@ -350,7 +460,7 @@ impl Schreiber {
         let angenommen = self
             .faden
             .as_ref()
-            .is_some_and(|f| f.try_send(eintrag).is_ok());
+            .is_some_and(|f| f.try_send(Auftrag::Eintrag(eintrag)).is_ok());
         self.erledigt
             .abgegeben
             .fetch_add(u64::from(angenommen), Ordering::SeqCst);
@@ -513,7 +623,7 @@ mod tests {
         }
         // Zwei Läufe zur selben Sekunde mit gleicher Prozessnummer, dazu ein zweiter Prozess.
         for (prozess, text) in [(7, "eins"), (7, "zwei"), (8, "drei")] {
-            let (mut datei, _) = oeffnen(&ordner, ZEIT, prozess).unwrap();
+            let (mut datei, ..) = oeffnen(&ordner, ZEIT, prozess).unwrap();
             datei.write_all(text.as_bytes()).unwrap();
         }
         for name in alt {
@@ -558,7 +668,7 @@ mod tests {
             .unwrap()
             .set_len(MAX_GESAMT - MINDESTENS)
             .unwrap();
-        let (_, frei) = oeffnen(temp.path(), ZEIT, 2).unwrap();
+        let (.., frei) = oeffnen(temp.path(), ZEIT, 2).unwrap();
         assert_eq!(frei, MINDESTENS);
         File::options()
             .write(true)
@@ -574,11 +684,12 @@ mod tests {
     fn am_limit_endet_der_lauf_mit_ganzem_eintrag_und_einer_meldung() {
         static GEMELDET: Mutex<Vec<Stoerung>> = Mutex::new(Vec::new());
         let temp = tempfile::tempdir().unwrap();
-        let (datei, _) = oeffnen(temp.path(), ZEIT, 1).unwrap();
+        let (datei, ..) = oeffnen(temp.path(), ZEIT, 1).unwrap();
         let mut schreiber = Schreiber::mit(Ablage {
             stand: Stand::Offen {
                 datei: Box::new(datei),
                 rest: 10,
+                siegel: None,
             },
             ordner: || None,
             melden: |s| GEMELDET.lock().unwrap().push(s),
@@ -590,6 +701,42 @@ mod tests {
         let datei = temp.path().join(format!("local-voice-{ZEIT}-1.log"));
         assert_eq!(std::fs::read_to_string(datei).unwrap(), "sechs.");
         assert_eq!(*GEMELDET.lock().unwrap(), [Stoerung::Lauf]);
+    }
+
+    #[test]
+    fn nur_ein_regulaeres_ende_ohne_verlust_bekommt_die_schlusszeile() {
+        let faelle = [(100, false, true), (3, false, false), (100, true, false)];
+        for (rest, verloren, vollstaendig) in faelle {
+            let temp = tempfile::tempdir().unwrap();
+            let (datei, name, _) = oeffnen(temp.path(), ZEIT, 1).unwrap();
+            let pfad = temp.path().join(name);
+            let mut schreiber = Schreiber::mit(Ablage {
+                stand: Stand::Offen {
+                    datei: Box::new(datei),
+                    rest,
+                    siegel: None,
+                },
+                ordner: || None,
+                melden: |_| {},
+            });
+            write!(schreiber, "sechs.").unwrap();
+            schreiber
+                .erledigt
+                .verloren
+                .store(verloren, Ordering::SeqCst);
+            let angekommen = schreiber.erledigt.abschliessen(Duration::from_secs(20));
+            assert_eq!(angekommen, !verloren);
+            // Danach kommt nichts mehr dazu, und der laufende Prozess hält seine Datei weiter fest.
+            write!(schreiber, "spät").unwrap();
+            assert!(schreiber.erledigt.abwarten(Duration::from_secs(20)));
+            let text = std::fs::read_to_string(&pfad).unwrap();
+            assert_eq!(text.ends_with(SCHLUSS), vollstaendig, "{text}");
+            assert!(!text.contains("spät"));
+            #[cfg(not(windows))]
+            assert!(File::open(&pfad).unwrap().try_lock().is_err());
+            #[cfg(windows)]
+            assert!(crate::altprotokolle::allein_oeffnen(&pfad).is_err());
+        }
     }
 
     /// Ein Datenträger, der erst weitermacht, wenn der Test es erlaubt.
@@ -620,6 +767,7 @@ mod tests {
                     geschrieben: geschrieben.clone(),
                 }),
                 rest: MAX_JE_LAUF,
+                siegel: None,
             },
             ordner: || None,
             melden: |_| {},
@@ -687,7 +835,7 @@ mod tests {
         let name = |zusatz: &str| logs.join(format!("local-voice-{ZEIT}-1{zusatz}.log"));
         symlink(&ziel, name("")).unwrap();
         std::fs::hard_link(&ziel, name("-1")).unwrap();
-        let (mut datei, _) = oeffnen(&logs, ZEIT, 1).unwrap();
+        let (mut datei, ..) = oeffnen(&logs, ZEIT, 1).unwrap();
         datei.write_all(b"neu").unwrap();
         assert_eq!(std::fs::read_to_string(&ziel).unwrap(), "fremd");
         assert_eq!(std::fs::read_to_string(name("-2")).unwrap(), "neu");
@@ -713,11 +861,12 @@ mod tests {
         ];
         for (fall, filter) in faelle {
             let temp = tempfile::tempdir().unwrap();
-            let (datei, rest) = oeffnen(temp.path(), ZEIT, 1).unwrap();
+            let (datei, _, rest) = oeffnen(temp.path(), ZEIT, 1).unwrap();
             let schreiber = Schreiber::mit(Ablage {
                 stand: Stand::Offen {
                     datei: Box::new(datei),
                     rest,
+                    siegel: None,
                 },
                 ordner: || None,
                 melden: |_| {},

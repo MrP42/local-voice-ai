@@ -2879,6 +2879,7 @@ async getLogDirPath() : Promise<Result<string, string>> {
 },
 /**
  * Warum dieser Lauf nicht (weiter) protokolliert: `ordner`, `gesamt`, `lauf` oder nichts.
+ * `aufraeumen`: Es läuft, aber frühere Protokolle blieben liegen.
  */
 async protokollStoerung() : Promise<string | null> {
     return await TAURI_INVOKE("protokoll_stoerung");
