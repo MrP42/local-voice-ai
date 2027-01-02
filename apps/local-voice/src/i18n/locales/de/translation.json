@@ -4525,12 +4525,13 @@
     "protokoll": {
       "altbestand": {
         "title": "Alte Protokolle können diktierten Text enthalten",
-        "text": "Frühere Versionen haben getippte Diktate unverschlüsselt mitgeschrieben. Diese Version schreibt sie nicht mehr mit und lässt die alten Dateien unverändert liegen. Du kannst sie selbst löschen.",
+        "text": "Frühere Versionen haben getippte Diktate unverschlüsselt mitgeschrieben. Diese Version schreibt sie nicht mehr mit und lässt die alten Dateien unverändert liegen. Du kannst sie selbst löschen. Mehr Platz für das neue Protokoll schafft das nicht.",
+        "incomplete": "Nicht jeder Protokollordner war lesbar. Dort können weitere alte Protokolle liegen.",
         "open": "Ordner öffnen",
         "files": "Diese Dateien:"
       },
       "ordner": "Das Protokoll kann nicht geschrieben werden: Der Ordner ist umgeleitet oder nicht beschreibbar. Die App läuft weiter.",
-      "gesamt": "Die Protokolle belegen 50 MB. Es wird nichts mehr protokolliert, bis du alte Dateien im Protokollordner entfernst.",
+      "gesamt": "Die Protokolle belegen 50 MB. Es wird nichts mehr protokolliert, bis du im Protokollordner Dateien löschst, deren Name mit „local-voice-“ beginnt. Ältere Dateien wie handy.log zählen nicht mit.",
       "lauf": "Das Protokoll dieser Sitzung hat 5 MB erreicht. Nach einem Neustart der App wird wieder protokolliert."
     },
     "loadDirectory": "Fehler beim Laden des Verzeichnisses: {{error}}",

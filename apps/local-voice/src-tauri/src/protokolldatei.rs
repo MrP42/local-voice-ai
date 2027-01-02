@@ -12,6 +12,7 @@ use log::{LevelFilter, Metadata};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
@@ -26,6 +27,8 @@ const MAX_GESAMT: u64 = 50_000_000;
 const MINDESTENS: u64 = 100_000;
 /// So lange wartet ein Eintrag höchstens auf den Datenträger. Danach wartet keiner mehr, bis der aufgeholt hat.
 const MAX_WARTEN: Duration = Duration::from_millis(250);
+/// So lange wartet das Ende eines Kommandozeilenlaufs höchstens auf gestaute Einträge.
+const MAX_ABSCHLUSS: Duration = Duration::from_secs(3);
 /// So viele Einträge dürfen sich bei einem stockenden Datenträger stauen, weitere entfallen.
 const MAX_STAU: usize = 2_000;
 
@@ -139,9 +142,17 @@ fn ist_altname(name: &str) -> bool {
         .is_some_and(|rest| rest.starts_with(['.', '_', ' ', '-', '(']) && rest.contains(".log"))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, specta::Type)]
+pub struct Altbestand {
+    /// Ganze Pfade, sortiert.
+    pub dateien: Vec<String>,
+    /// `false`: Ein Ordner war nicht ganz lesbar, dort können weitere liegen.
+    pub vollstaendig: bool,
+}
+
 /// Alte Protokolle, die getippten Text enthalten können: im eigenen Ordner und in dem der früheren App-Kennung
 /// „Sprechstift“. Liest nur Verzeichnisse, öffnet keine Datei und ändert nichts.
-pub fn altbestand(eigener: &Path, portabel: bool) -> Vec<PathBuf> {
+pub fn altbestand(eigener: &Path, portabel: bool) -> Altbestand {
     use crate::appdata_migration::{NEW_IDENTIFIER, OLD_IDENTIFIER};
     let mut ordner = vec![eigener.to_path_buf()];
     if !portabel {
@@ -160,17 +171,34 @@ pub fn altbestand(eigener: &Path, portabel: bool) -> Vec<PathBuf> {
             ordner.push(frueher);
         }
     }
-    let mut dateien: Vec<PathBuf> = ordner
-        .iter()
-        .filter_map(|o| std::fs::read_dir(o).ok())
-        .flatten()
-        .flatten()
-        .filter(|e| ist_altname(&e.file_name().to_string_lossy()))
-        .filter(|e| e.file_type().is_ok_and(|t| !t.is_dir()))
-        .map(|e| e.path())
-        .collect();
+    let mut dateien = Vec::new();
+    let mut vollstaendig = true;
+    for ordner in ordner {
+        let eintraege = match std::fs::read_dir(ordner) {
+            Ok(eintraege) => eintraege,
+            Err(e) => {
+                vollstaendig &= e.kind() == io::ErrorKind::NotFound;
+                continue;
+            }
+        };
+        for eintrag in eintraege {
+            let Ok(eintrag) = eintrag else {
+                vollstaendig = false;
+                continue;
+            };
+            // Lässt sich die Art nicht bestimmen, zählt der Eintrag mit.
+            if ist_altname(&eintrag.file_name().to_string_lossy())
+                && !eintrag.file_type().is_ok_and(|t| t.is_dir())
+            {
+                dateien.push(eintrag.path().to_string_lossy().into_owned());
+            }
+        }
+    }
     dateien.sort();
-    dateien
+    Altbestand {
+        dateien,
+        vollstaendig,
+    }
 }
 
 /// `local-voice-<14 Ziffern>-<Prozess>[-<Nr>].log`, nichts anderes.
@@ -254,7 +282,8 @@ impl Ablage {
         (self.melden)(grund);
     }
 
-    /// `eintrag` ist ein ganzer Eintrag, er wird ganz oder gar nicht geschrieben.
+    /// `eintrag` ist ein ganzer Eintrag. An der Grenze entfällt er ganz; scheitert das Schreiben (Platte voll), kann
+    /// ein Teil stehen bleiben, danach kommt nichts mehr.
     fn schreiben(&mut self, eintrag: &[u8]) {
         if matches!(self.stand, Stand::Wartet) {
             let Some(ordner) = (self.ordner)() else {
@@ -288,11 +317,38 @@ impl Ablage {
     }
 }
 
-/// So viele Einträge hat der Faden erledigt.
+/// So viele Einträge hat der Faden erledigt, von so vielen abgegebenen.
 #[derive(Default)]
 struct Erledigt {
     zahl: Mutex<u64>,
     neu: Condvar,
+    abgegeben: AtomicU64,
+    /// Mindestens ein Eintrag kam wegen des Staus nicht an.
+    verloren: AtomicBool,
+}
+
+impl Erledigt {
+    /// `true`, wenn nach höchstens `frist` alles bis hierher Abgegebene erledigt ist.
+    fn abwarten(&self, frist: Duration) -> bool {
+        let ziel = self.abgegeben.load(Ordering::SeqCst);
+        let zahl = self.zahl.lock().unwrap_or_else(|e| e.into_inner());
+        let (zahl, _) = self
+            .neu
+            .wait_timeout_while(zahl, frist, |zahl| *zahl < ziel)
+            .unwrap_or_else(|e| e.into_inner());
+        *zahl >= ziel
+    }
+}
+
+static LAUF: OnceLock<Arc<Erledigt>> = OnceLock::new();
+
+/// Beendet einen Kommandozeilenlauf und lässt dem Protokoll vorher höchstens `MAX_ABSCHLUSS` Zeit.
+pub fn beenden(code: i32) -> ! {
+    let fehlt = |l: &Arc<Erledigt>| !l.abwarten(MAX_ABSCHLUSS) || l.verloren.load(Ordering::SeqCst);
+    if LAUF.get().is_some_and(fehlt) || stoerung().is_some() {
+        eprintln!("Das Protokoll dieses Laufs ist unvollständig.");
+    }
+    std::process::exit(code)
 }
 
 /// Ziel des Log-Plugins. Meldet nie einen Fehler zurück: Ohne Protokoll läuft die App weiter und warnt.
@@ -305,7 +361,6 @@ pub struct Schreiber {
     ablage: Option<Ablage>,
     faden: Option<SyncSender<Vec<u8>>>,
     erledigt: Arc<Erledigt>,
-    abgegeben: u64,
     /// Seit dem letzten angenommenen Eintrag entfallen.
     entfallen: u64,
     stockt: bool,
@@ -313,11 +368,13 @@ pub struct Schreiber {
 
 impl Schreiber {
     pub fn neu() -> Self {
-        Self::mit(Ablage {
+        let schreiber = Self::mit(Ablage {
             stand: Stand::Wartet,
             ordner: || ORDNER.get().cloned(),
             melden,
-        })
+        });
+        let _ = LAUF.set(schreiber.erledigt.clone());
+        schreiber
     }
 
     fn mit(ablage: Ablage) -> Self {
@@ -325,7 +382,6 @@ impl Schreiber {
             ablage: Some(ablage),
             faden: None,
             erledigt: Arc::default(),
-            abgegeben: 0,
             entfallen: 0,
             stockt: false,
         }
@@ -362,24 +418,20 @@ impl Schreiber {
             .faden
             .as_ref()
             .is_some_and(|f| f.try_send(eintrag).is_ok());
-        self.abgegeben += u64::from(angenommen);
+        self.erledigt
+            .abgegeben
+            .fetch_add(u64::from(angenommen), Ordering::SeqCst);
         angenommen
     }
 
     /// Wartet, bis alles Abgegebene geschrieben ist, höchstens `MAX_WARTEN` je Stockung.
     fn warten(&mut self) {
-        let ziel = self.abgegeben;
-        let zahl = self.erledigt.zahl.lock().unwrap_or_else(|e| e.into_inner());
-        if self.stockt {
-            self.stockt = *zahl < ziel;
-            return;
-        }
-        let (zahl, _) = self
-            .erledigt
-            .neu
-            .wait_timeout_while(zahl, MAX_WARTEN, |zahl| *zahl < ziel)
-            .unwrap_or_else(|e| e.into_inner());
-        self.stockt = *zahl < ziel;
+        let frist = if self.stockt {
+            Duration::ZERO
+        } else {
+            MAX_WARTEN
+        };
+        self.stockt = !self.erledigt.abwarten(frist);
     }
 }
 
@@ -402,6 +454,7 @@ impl Write for Schreiber {
         }
         if !self.abgeben(buf.to_vec()) && self.faden.is_some() {
             self.entfallen += 1;
+            self.erledigt.verloren.store(true, Ordering::SeqCst);
         }
         Ok(())
     }
@@ -560,12 +613,21 @@ mod tests {
                 std::fs::write(ordner.join(name), "Merkwort-Zimtstern").unwrap();
             }
         }
-        let erwartet = |o: &Path| [o.join("handy.log"), o.join("handy_2026-08-17.log.bak")];
+        let erwartet = |o: &Path| {
+            ["handy.log", "handy_2026-08-17.log.bak"]
+                .map(|n| o.join(n).to_string_lossy().into_owned())
+        };
         let mut beide = [erwartet(&neu), erwartet(&alt)].concat();
         beide.sort();
-        assert_eq!(altbestand(&neu, false), beide);
-        assert_eq!(altbestand(&neu, true), erwartet(&neu));
-        assert!(altbestand(&temp.path().join("fehlt"), false).is_empty());
+        let alle = altbestand(&neu, false);
+        assert!(alle.vollstaendig);
+        assert_eq!(alle.dateien, beide);
+        assert_eq!(altbestand(&neu, true).dateien, erwartet(&neu));
+        // Ein fehlender Ordner enthält nichts, ein unlesbarer (hier: eine Datei) vielleicht doch.
+        let fehlt = altbestand(&temp.path().join("fehlt"), false);
+        assert_eq!((fehlt.dateien.len(), fehlt.vollstaendig), (0, true));
+        let unlesbar = altbestand(&neu.join("handynotizen.log"), false);
+        assert_eq!((unlesbar.dateien.len(), unlesbar.vollstaendig), (0, false));
         for pfad in beide {
             assert_eq!(std::fs::read_to_string(pfad).unwrap(), "Merkwort-Zimtstern");
         }
@@ -674,19 +736,16 @@ mod tests {
         }
         assert!(beginn.elapsed() < MAX_WARTEN * 20, "{:?}", beginn.elapsed());
         assert!(schreiber.stockt && schreiber.entfallen > 0);
+        // Das Ende eines Laufs wartet begrenzt und weiß, dass etwas fehlt.
+        assert!(!schreiber.erledigt.abwarten(Duration::from_millis(20)));
+        assert!(schreiber.erledigt.verloren.load(Ordering::SeqCst));
 
         // Der Datenträger antwortet wieder: Alles Angenommene kommt an, die Lücke ist benannt.
         drop(freigeben);
-        let bis = std::time::Instant::now() + Duration::from_secs(20);
-        while *schreiber.erledigt.zahl.lock().unwrap() < schreiber.abgegeben {
-            assert!(std::time::Instant::now() < bis);
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        let bis = Duration::from_secs(20);
+        assert!(schreiber.erledigt.abwarten(bis));
         write!(schreiber, "danach\n").unwrap();
-        while *schreiber.erledigt.zahl.lock().unwrap() < schreiber.abgegeben {
-            assert!(std::time::Instant::now() < bis);
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        assert!(schreiber.erledigt.abwarten(bis));
         let text = String::from_utf8(geschrieben.lock().unwrap().clone()).unwrap();
         assert!(text.starts_with("0\n1\n2\n"));
         assert!(text.ends_with(" Einträge entfallen]\ndanach\n"), "{text}");

@@ -4528,12 +4528,13 @@
     "protokoll": {
       "altbestand": {
         "title": "Old logs may contain dictated text",
-        "text": "Earlier versions also wrote typed dictations to the log, unencrypted. This version no longer does and leaves the old files unchanged. You can delete them yourself.",
+        "text": "Earlier versions also wrote typed dictations to the log, unencrypted. This version no longer does and leaves the old files unchanged. You can delete them yourself. That does not free space for the new log.",
+        "incomplete": "Not every log folder could be read. There may be more old logs in it.",
         "open": "Open folder",
         "files": "These files:"
       },
       "ordner": "The log cannot be written: its folder is redirected or not writable. The app keeps running.",
-      "gesamt": "The logs take up 50 MB. Nothing more is logged until you remove old files from the log folder.",
+      "gesamt": "The logs take up 50 MB. Nothing more is logged until you delete files in the log folder whose names start with “local-voice-”. Older files such as handy.log do not count.",
       "lauf": "This session's log has reached 5 MB. Logging resumes after you restart the app."
     },
     "loadDirectory": "Error loading directory: {{error}}",

@@ -2886,8 +2886,13 @@ async protokollStoerung() : Promise<string | null> {
 /**
  * Pfade alter Protokolle, die getippten Text enthalten können. Nur lesend; eigener Faden, der Ordner kann im Netz liegen.
  */
-async protokollAltbestand() : Promise<string[]> {
-    return await TAURI_INVOKE("protokoll_altbestand");
+async protokollAltbestand() : Promise<Result<Altbestand, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("protokoll_altbestand") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 },
 async setLogLevel(level: LogLevel) : Promise<Result<null, string>> {
     try {
@@ -10865,6 +10870,15 @@ export type AlignGroup = { a: number[]; b: number[]; confirmed: boolean }
  * Kapitelzuordnung zweier Fassungen, lückenlos in Gruppen.
  */
 export type Alignment = { a: string; b: string; updated: number; device?: string; groups: AlignGroup[] }
+export type Altbestand = { 
+/**
+ * Ganze Pfade, sortiert.
+ */
+dateien: string[]; 
+/**
+ * `false`: Ein Ordner war nicht ganz lesbar, dort können weitere liegen.
+ */
+vollstaendig: boolean }
 export type AnmeldeErgebnis = { status: SyncStatus; 
 /**
  * `Some`: das Modal zeigen; `None`: ohne Rückfrage freigegeben.

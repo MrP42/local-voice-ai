@@ -54,6 +54,7 @@ pub mod voice_tools; // Sprachgespraech Stufe 2
 pub mod workflows; // B7
 pub mod youtube; // A2
 
+use crate::protokolldatei::Altbestand;
 use crate::settings::{get_settings, write_settings, AppSettings, LogLevel};
 use crate::utils::cancel_current_operation;
 use tauri::{AppHandle, Manager};
@@ -123,17 +124,12 @@ pub fn protokoll_stoerung() -> Option<String> {
 /// Pfade alter Protokolle, die getippten Text enthalten können. Nur lesend; eigener Faden, der Ordner kann im Netz liegen.
 #[specta::specta]
 #[tauri::command]
-pub async fn protokoll_altbestand(app: AppHandle) -> Vec<String> {
-    let Ok(ordner) = crate::portable::app_log_dir(&app) else {
-        return Vec::new();
-    };
+pub async fn protokoll_altbestand(app: AppHandle) -> Result<Altbestand, String> {
+    let ordner = crate::portable::app_log_dir(&app).map_err(|e| e.to_string())?;
     let suche = move || crate::protokolldatei::altbestand(&ordner, crate::portable::is_portable());
-    let dateien = tauri::async_runtime::spawn_blocking(suche).await;
-    dateien
-        .unwrap_or_default()
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect()
+    tauri::async_runtime::spawn_blocking(suche)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[specta::specta]

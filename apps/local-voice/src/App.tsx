@@ -51,6 +51,7 @@ import { useSettings } from "./hooks/useSettings";
 import { usePersistentState } from "./hooks/usePersistentState";
 import { useSettingsStore } from "./stores/settingsStore";
 import { commands } from "@/bindings";
+import { altbestandLesen } from "@/lib/altbestand";
 import { initializeShortcutsWithNotice } from "@/lib/initializeShortcuts";
 import { installMainCallBridge } from "./components/voice-call/mainCall";
 import { installQuitGuard } from "@/lib/quitGuard";
@@ -293,14 +294,22 @@ function App() {
 
   // Alte Protokolle mit möglichem Klartext: einmal melden, dauerhaft steht es bei „Log-Verzeichnis“ (lva#1356).
   useEffect(() => {
-    if (!meldenMoeglich || localStorage.getItem(ALTBESTAND_GEMELDET)) return;
-    commands.protokollAltbestand().then(
-      (dateien) => {
-        if (!Array.isArray(dateien) || dateien.length === 0) return;
-        const gemeldet = () => localStorage.setItem(ALTBESTAND_GEMELDET, "1");
+    if (!meldenMoeglich) return;
+    void altbestandLesen().then(
+      (bestand) => {
+        if (bestand.dateien.length === 0 && bestand.vollstaendig) return;
+        // Kommt etwas dazu oder wird ein Ordner unlesbar, meldet die App erneut.
+        const stand = JSON.stringify(bestand);
+        if (localStorage.getItem(ALTBESTAND_GEMELDET) === stand) return;
+        const gemeldet = () =>
+          localStorage.setItem(ALTBESTAND_GEMELDET, stand);
         toast.warning(t("errors.protokoll.altbestand.title"), {
           id: "protokoll-altbestand",
-          description: t("errors.protokoll.altbestand.text"),
+          description: t(
+            bestand.vollstaendig
+              ? "errors.protokoll.altbestand.text"
+              : "errors.protokoll.altbestand.incomplete",
+          ),
           duration: Infinity,
           closeButton: true,
           onDismiss: gemeldet,
@@ -313,7 +322,6 @@ function App() {
           },
         });
       },
-      () => undefined,
     );
   }, [t, meldenMoeglich]);
 
