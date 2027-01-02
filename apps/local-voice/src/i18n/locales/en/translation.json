@@ -4577,9 +4577,10 @@
   "errors": {
     "protokoll": {
       "ordner": "The log cannot be written: its folder is redirected or not writable. The app keeps running.",
+      "gesperrt": "This session is not logged: another start of the app kept the log folder busy for 30 seconds. Logging resumes after you restart the app.",
       "gesamt": "The logs take up 50 MB. Nothing more is logged until you delete files in the log folder whose names start with “local-voice-”. Older files such as handy.log do not count.",
       "lauf": "This session's log has reached 4 MB. Logging resumes after you restart the app.",
-      "aufraeumen": "Some older logs could not be deleted. The app tries again at the next start. You find them in the log folder, their names start with “local-voice-”."
+      "aufraeumen": "Some earlier logs could not be checked or deleted, perhaps because another program has them open. The app tries again at the next start. You find them in the log folder, their names start with “local-voice-”."
     },
     "loadDirectory": "Error loading directory: {{error}}",
     "micPermissionDeniedTitle": "Microphone Access Denied",

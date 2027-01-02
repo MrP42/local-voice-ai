@@ -1,6 +1,6 @@
 //! Alle Dateien sind erfunden und liegen in eigenen Testordnern.
 use super::*;
-use crate::protokolldatei::{oeffnen, Neu, Stoerung, MAX_GESAMT, MAX_JE_LAUF};
+use crate::protokolldatei::{belegt, oeffnen, Neu, Stoerung, MAX_GESAMT, MAX_JE_LAUF};
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
@@ -85,6 +85,27 @@ fn fuenf_vollstaendige_bleiben_samt_kurzstarts_und_laufende_zaehlen_nicht() {
     let eigener = ort.start(10);
     assert_eq!(ort.da(), namen([1, 5, 6, 7, 8, 9, 10]));
     drop((laufend, eigener));
+}
+
+/// Gleiche Sekunde, fallende Prozessnummern, und einmal geht die Uhr nach.
+#[test]
+fn der_spaetere_start_gilt_als_juenger_egal_was_der_name_sagt() {
+    let ort = Ort::neu();
+    let start = |zeit: &str, prozess| {
+        Prozess(oeffnen(&ort.logs, zeit, prozess).unwrap()).endet();
+    };
+    (1..=7).for_each(|nr| start("20270102000000", 100 - nr));
+    start("20270101000000", 5);
+    let jung = |zeit: &str, prozess: u32| format!("local-voice-{zeit}-{prozess}.log");
+    let mut erwartet: Vec<String> = (3..=7).map(|nr| jung("20270102000000", 100 - nr)).collect();
+    erwartet.push(jung("20270101000000", 5));
+    erwartet.sort();
+    assert_eq!(ort.da(), erwartet);
+    // Auch nach einem Lauf aus der Zukunft beginnt der nächste später.
+    let zukunft = u64::MAX / 2;
+    let pfad = ort.logs.join(&erwartet[0]);
+    let kopf = kopf(&File::open(&pfad).unwrap(), &pfad, &erwartet[0], zukunft).unwrap();
+    assert!(kopf.contains(&format!(" {:016x}", zukunft + 1)));
 }
 
 #[test]
@@ -238,6 +259,33 @@ fn ohne_sperre_entsteht_keine_datei() {
     assert!(ort.da().is_empty());
 }
 
+/// Was sich nicht öffnen lässt, wird gemeldet und verhindert weder Aufräumen noch Start.
+#[cfg(unix)]
+#[test]
+fn unlesbares_wird_gemeldet() {
+    use std::os::unix::fs::PermissionsExt;
+    let ort = Ort::neu();
+    ort.voll(1..=6);
+    fs::set_permissions(ort.pfad(4), fs::Permissions::from_mode(0)).unwrap();
+    if File::open(ort.pfad(4)).is_ok() {
+        // Der Administrator darf alles lesen.
+        return;
+    }
+    assert!(ort.versuch(7).unwrap().0.geblieben);
+    assert!(ort.pfad(4).exists());
+}
+
+/// Endet ein Lauf, zählt sofort seine wirkliche Größe statt der reservierten.
+#[test]
+fn nach_dem_ende_zaehlt_die_wirkliche_groesse() {
+    let ort = Ort::neu();
+    let lauf = ort.start(1).schreibt("Zeile\n");
+    assert_eq!(belegt(&ort.logs).unwrap(), MAX_JE_LAUF);
+    lauf.endet();
+    let laenge = fs::metadata(ort.pfad(1)).unwrap().len();
+    assert_eq!(belegt(&ort.logs).unwrap(), laenge);
+}
+
 #[cfg(unix)]
 #[test]
 fn verweise_bleiben_unberuehrt() {
@@ -271,7 +319,7 @@ fn zusatzstrom_bleibt_und_umgeleiteter_ordner_wird_nicht_angefasst() {
     let vorher = ort.da();
     let lauf = oeffnen(&umweg, "20270102000050", 7);
     assert_eq!(lauf.err(), Some(Stoerung::Ordner));
-    assert_eq!(aufraeumen(&umweg), 0);
+    assert_eq!(aufraeumen(&umweg), Geraeumt::default());
     assert_eq!(ort.da(), vorher);
 }
 
@@ -282,7 +330,14 @@ fn geoeffnete_datei_bleibt_bis_zum_naechsten_start() {
     let ort = Ort::neu();
     ort.voll(1..=5);
     let leser = File::open(ort.pfad(1)).unwrap();
-    ort.voll(6..=8);
+    // Ein fremder Leser ist kein laufender Prozess, und die App sagt, dass sie nicht löschen konnte.
+    assert!(!laeuft(&ort.pfad(1)));
+    ort.voll([6]);
+    (7..=8).for_each(|nr| {
+        let lauf = ort.versuch(nr).unwrap();
+        assert!(lauf.0.geblieben);
+        lauf.endet();
+    });
     assert_eq!(ort.da(), namen([1].into_iter().chain(3..=8)));
     drop(leser);
     ort.voll([9]);

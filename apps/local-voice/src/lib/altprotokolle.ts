@@ -61,6 +61,13 @@ export function altprotokolleLesen(): Promise<void> {
   return laeuft;
 }
 
+/** Der Kern hat den Platz dieses Laufs vergeben. Ein Blick, der schon läuft,
+ *  kann davor begonnen haben und zählt deshalb nicht. */
+export const altprotokolleNeuLesen = async () => {
+  await laeuft;
+  await altprotokolleLesen();
+};
+
 type Antwort<T> =
   { status: "ok"; data: T } | { status: "error"; error: AltprotokollGrund };
 

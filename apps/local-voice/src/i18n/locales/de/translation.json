@@ -4574,9 +4574,10 @@
   "errors": {
     "protokoll": {
       "ordner": "Das Protokoll kann nicht geschrieben werden: Der Ordner ist umgeleitet oder nicht beschreibbar. Die App läuft weiter.",
+      "gesperrt": "Dieser Start wird nicht protokolliert: Ein anderer Start der App hat den Protokollordner 30 Sekunden lang belegt. Nach einem Neustart der App wird wieder protokolliert.",
       "gesamt": "Die Protokolle belegen 50 MB. Es wird nichts mehr protokolliert, bis du im Protokollordner Dateien löschst, deren Name mit „local-voice-“ beginnt. Ältere Dateien wie handy.log zählen nicht mit.",
       "lauf": "Das Protokoll dieser Sitzung hat 4 MB erreicht. Nach einem Neustart der App wird wieder protokolliert.",
-      "aufraeumen": "Einige ältere Protokolle ließen sich nicht löschen. Die App versucht es beim nächsten Start erneut. Du findest sie im Protokollordner, ihr Name beginnt mit „local-voice-“."
+      "aufraeumen": "Einige frühere Protokolle ließen sich nicht prüfen oder nicht löschen, vielleicht hält ein anderes Programm sie offen. Die App versucht es beim nächsten Start erneut. Du findest sie im Protokollordner, ihr Name beginnt mit „local-voice-“."
     },
     "loadDirectory": "Fehler beim Laden des Verzeichnisses: {{error}}",
     "micPermissionDeniedTitle": "Mikrofonzugriff verweigert",

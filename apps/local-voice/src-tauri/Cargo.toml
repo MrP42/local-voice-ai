@@ -286,6 +286,8 @@ windows = { version = "0.61.3", features = [
   # Sync: curl-Arbeitsverzeichnis atomar mit DACL anlegen (CreateDirectoryW).
   # Abo-Vorschau: GetDriveTypeW (nur lokale feste Laufwerke fuer die CLI).
   "Win32_Storage_FileSystem",
+  # lva#1356: Laufsperre am eigenen Protokoll (LockFileEx).
+  "Win32_System_IO",
   # Vorlesen: Bildschirm wach halten (SetThreadExecutionState).
   "Win32_System_Power",
   "Win32_System_Variant",

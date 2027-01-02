@@ -210,6 +210,8 @@ Prüfsumme).
   davon oder ab 40 MB für alle Protokolle zusammen fragt sie. Vorher stehen sie unter „Protokolle verwalten …“.
 - **Kopierte, umbenannte, ausgetauschte oder geänderte Dateien** und solche mit zweitem Namen oder Zusatzstrom löscht die App
   auch auf Wunsch nicht. Sie zeigt sie an, bis jemand „Bewusst behalten“ wählt.
+- **Letzte Einträge:** Beim Beenden oder Abmelden schließt die App das Protokoll ab. Was sie danach noch meldet, steht nicht
+  mehr darin.
 - Protokolle aus Versionen ohne diese erste Zeile bleiben liegen. Sie stehen nur in der Verwaltung.
 - Schreibt ein anderes Programm im selben Benutzerkonto absichtlich eine passende Datei, erkennt die App das nicht.
 - Auf macOS und Linux löscht die App nichts. Dort gilt nur die Grenze von 50 MB.

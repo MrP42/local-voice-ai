@@ -279,6 +279,7 @@ function App() {
     const warnen = (grund: unknown) => {
       if (
         grund !== "ordner" &&
+        grund !== "gesperrt" &&
         grund !== "gesamt" &&
         grund !== "lauf" &&
         grund !== "aufraeumen"

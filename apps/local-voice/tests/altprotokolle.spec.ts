@@ -60,6 +60,7 @@ async function start(page: Page, lage: Lage) {
       nr: 0,
     };
     const merken = () => sessionStorage.setItem(KEY, JSON.stringify(kern));
+    w.__draengt = () => kern.dateien.forEach((d: any) => (d.draengt = true));
     const stand = () => {
       kern.nr += 1;
       merken();
@@ -394,4 +395,18 @@ test("Eigene Protokolle: neben alten bleibt die Warnung vor Diktat", async ({
     "Protokoll eines früheren Starts, ohne diktierten Text.",
   );
   await expect(hinweis(page)).toContainText("können diktierten Text");
+});
+
+test("Eigene Protokolle: nach der Platzvergabe sieht die App sofort noch einmal nach", async ({
+  page,
+}) => {
+  await start(page, { dateien: [lauf(0, { draengt: false })] });
+  await geheZu(page, "Einstellungen");
+  await expect(laeufeFrage(page)).toHaveCount(0);
+  // Der Kern hat jetzt aufgeräumt und reserviert: Ab hier ist die Schwelle überschritten.
+  await page.evaluate(() => {
+    (window as any).__draengt();
+    (window as any).__emit("protokoll-angelegt", null);
+  });
+  await expect(laeufeFrage(page)).toBeVisible();
 });

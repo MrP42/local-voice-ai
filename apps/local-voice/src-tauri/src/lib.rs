@@ -3191,14 +3191,23 @@ pub fn run(cli_args: CliArgs) {
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("protokollordner")
                 .setup(|app, _| {
-                    let fenster = app.clone();
-                    protokolldatei::einrichten(portable::app_log_dir(app).ok(), move |stoerung| {
-                        let fenster = fenster.clone();
-                        // Nicht aus dem Schreiber heraus senden: Der hält gerade die Sperre des Protokolls.
-                        tauri::async_runtime::spawn(async move {
-                            let _ = fenster.emit("protokoll-stoerung", stoerung.kuerzel());
-                        });
-                    });
+                    // Nicht aus dem Schreiber heraus senden: Der hält gerade die Sperre des Protokolls.
+                    let (fenster, angelegt) = (app.clone(), app.clone());
+                    protokolldatei::einrichten(
+                        portable::app_log_dir(app).ok(),
+                        move |stoerung| {
+                            let fenster = fenster.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let _ = fenster.emit("protokoll-stoerung", stoerung.kuerzel());
+                            });
+                        },
+                        move || {
+                            let fenster = angelegt.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let _ = fenster.emit("protokoll-angelegt", ());
+                            });
+                        },
+                    );
                     Ok(())
                 })
                 .build(),

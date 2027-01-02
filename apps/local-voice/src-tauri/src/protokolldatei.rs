@@ -11,7 +11,7 @@
 //!
 //! Die Datei bleibt bis zum Ende des Prozesses offen, auch wenn nichts mehr hineingeschrieben wird. Daran erkennt das
 //! Aufräumen einen laufenden Prozess.
-use crate::altprotokolle::Sperre;
+use crate::altprotokolle::{lauf_sperren, Grund, Sperre};
 use crate::protokolle_aufraeumen::{aufraeumen, kopf, laeuft, Zaehler, SCHLUSS_LAENGE};
 use log::{LevelFilter, Metadata};
 use std::fs::{File, OpenOptions};
@@ -80,11 +80,13 @@ pub fn erlaubt(metadata: &Metadata, eingestellt: LevelFilter) -> bool {
 pub enum Stoerung {
     /// Der Ordner fehlt, ist umgeleitet oder nicht beschreibbar.
     Ordner,
+    /// Ein anderer Start hielt den Ordner länger als `MAX_SPERRE` gesperrt.
+    Gesperrt,
     /// Die eigenen Protokolle belegen zusammen `MAX_GESAMT`.
     Gesamt,
     /// Dieser Lauf hat `MAX_JE_LAUF` erreicht.
     Lauf,
-    /// Ältere vollständige Protokolle ließen sich nicht löschen.
+    /// Frühere Protokolle ließen sich nicht prüfen oder nicht löschen.
     Aufraeumen,
 }
 
@@ -92,6 +94,7 @@ impl Stoerung {
     pub fn kuerzel(self) -> &'static str {
         match self {
             Self::Ordner => "ordner",
+            Self::Gesperrt => "gesperrt",
             Self::Gesamt => "gesamt",
             Self::Lauf => "lauf",
             Self::Aufraeumen => "aufraeumen",
@@ -103,11 +106,20 @@ type Melder = Box<dyn Fn(Stoerung) + Send + Sync>;
 
 static ORDNER: OnceLock<PathBuf> = OnceLock::new();
 static MELDER: OnceLock<Melder> = OnceLock::new();
+static ANGELEGT: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 static STOERUNG: Mutex<Option<Stoerung>> = Mutex::new(None);
 
-/// Muss vor dem ersten Eintrag laufen. `melder` darf nicht selbst protokollieren.
-pub fn einrichten(ordner: Option<PathBuf>, melder: impl Fn(Stoerung) + Send + Sync + 'static) {
+/// Muss vor dem ersten Eintrag laufen. `melder` und `angelegt` dürfen nicht selbst protokollieren.
+///
+/// `angelegt` kommt einmal, sobald aufgeräumt und der Platz dieses Laufs vergeben ist oder feststeht, dass es keinen
+/// gibt. Erst danach stimmt die Belegung, nach der die App fragt.
+pub fn einrichten(
+    ordner: Option<PathBuf>,
+    melder: impl Fn(Stoerung) + Send + Sync + 'static,
+    angelegt: impl Fn() + Send + Sync + 'static,
+) {
     let _ = MELDER.set(Box::new(melder));
+    let _ = ANGELEGT.set(Box::new(angelegt));
     match ordner {
         Some(ordner) => {
             let _ = ORDNER.set(ordner);
@@ -176,15 +188,22 @@ pub fn belegt(ordner: &Path) -> io::Result<u64> {
     for eintrag in std::fs::read_dir(ordner)? {
         let eintrag = eintrag?;
         if ist_eigene(&eintrag.file_name().to_string_lossy()) {
-            let laenge = match eintrag.metadata() {
+            let pfad = eintrag.path();
+            // Erst die Laufsperre, dann die Größe: Endet der Prozess dazwischen, zählt seine letzte.
+            let waechst = laeuft(&pfad);
+            // Nicht aus dem Verzeichnis, dort steht unter Windows oft ein alter Wert.
+            let laenge = match std::fs::symlink_metadata(&pfad) {
                 Ok(meta) => meta.len(),
                 // Gerade gelöscht.
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e),
+                Err(_) => eintrag.metadata()?.len(),
             };
             // Ein laufender Prozess darf seine Datei noch füllen: Dieser Platz ist vergeben.
-            let waechst = laenge < MAX_JE_LAUF && laeuft(&eintrag.path());
-            summe += if waechst { MAX_JE_LAUF } else { laenge };
+            summe += if waechst {
+                laenge.max(MAX_JE_LAUF)
+            } else {
+                laenge
+            };
         }
     }
     Ok(summe)
@@ -200,7 +219,7 @@ pub struct Neu {
     pub rest: u64,
     /// Ließ sich die Datei nicht ausweisen, bekommt sie keinen Abschluss und wird nie von selbst gelöscht.
     pub zaehler: Option<Zaehler>,
-    /// Ältere Protokolle ließen sich nicht löschen.
+    /// Frühere Protokolle ließen sich nicht prüfen oder nicht löschen.
     pub geblieben: bool,
 }
 
@@ -208,12 +227,15 @@ pub struct Neu {
 /// vergeben. Ohne Sperre entsteht keine Datei.
 pub fn oeffnen(ordner: &Path, zeit: &str, prozess: u32) -> Result<Neu, Stoerung> {
     ordner_pruefen(ordner).map_err(|_| Stoerung::Ordner)?;
-    let _sperre = Sperre::nehmen(ordner, MAX_SPERRE).map_err(|_| Stoerung::Ordner)?;
-    let geblieben = aufraeumen(ordner) > 0;
+    let _sperre = Sperre::nehmen(ordner, MAX_SPERRE).map_err(|grund| match grund {
+        Grund::Benutzt => Stoerung::Gesperrt,
+        _ => Stoerung::Ordner,
+    })?;
+    let geraeumt = aufraeumen(ordner);
     let (mut datei, name, frei) = anlegen(ordner, zeit, prozess)?;
     let mut rest = frei.min(MAX_JE_LAUF);
     let mut zaehler = None;
-    if let Some(kopf) = kopf(&datei, &ordner.join(&name), &name) {
+    if let Some(kopf) = kopf(&datei, &ordner.join(&name), &name, geraeumt.juengster) {
         datei
             .write_all(kopf.as_bytes())
             .map_err(|_| Stoerung::Ordner)?;
@@ -228,7 +250,7 @@ pub fn oeffnen(ordner: &Path, zeit: &str, prozess: u32) -> Result<Neu, Stoerung>
         name,
         rest,
         zaehler,
-        geblieben,
+        geblieben: geraeumt.gescheitert > 0,
     })
 }
 
@@ -256,10 +278,7 @@ fn anlegen(ordner: &Path, zeit: &str, prozess: u32) -> Result<(File, String, u64
             // Wurde der Ordner zwischen Prüfung und Anlegen ausgetauscht, bleibt nur eine leere Datei zurück.
             Ok(datei) => {
                 ordner_pruefen(ordner).map_err(|_| Stoerung::Ordner)?;
-                // Unter Windows genügt die offene Datei, eine Sperre hielte dort auch Leser ab.
-                if cfg!(not(windows)) {
-                    let _ = datei.try_lock();
-                }
+                lauf_sperren(&datei).map_err(|_| Stoerung::Ordner)?;
                 return Ok((datei, name, frei));
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
@@ -292,6 +311,7 @@ struct Ablage {
     stand: Stand,
     ordner: fn() -> Option<PathBuf>,
     melden: fn(Stoerung),
+    angelegt: fn(),
 }
 
 impl Ablage {
@@ -349,6 +369,7 @@ impl Ablage {
                 }
                 Err(grund) => self.aus(grund),
             }
+            (self.angelegt)();
         }
         if let Stand::Offen {
             datei,
@@ -465,6 +486,11 @@ impl Schreiber {
             stand: Stand::Wartet,
             ordner: || ORDNER.get().cloned(),
             melden,
+            angelegt: || {
+                if let Some(angelegt) = ANGELEGT.get() {
+                    angelegt();
+                }
+            },
         });
         let _ = LAUF.set(schreiber.erledigt.clone());
         schreiber
@@ -764,6 +790,7 @@ mod tests {
             },
             ordner: || None,
             melden: |s| GEMELDET.lock().unwrap().push(s),
+            angelegt: || {},
         });
         for text in ["sechs.", "sieben.", "vier"] {
             write!(schreiber, "{text}").unwrap();
@@ -789,6 +816,7 @@ mod tests {
                 },
                 ordner: || None,
                 melden: |_| {},
+                angelegt: || {},
             });
             writeln!(schreiber, "sechs").unwrap();
             schreiber
@@ -803,10 +831,7 @@ mod tests {
             let text = std::fs::read_to_string(&pfad).unwrap();
             assert_eq!(text.contains("\n[Ende des"), vollstaendig, "{text}");
             assert!(!text.contains("spät"));
-            #[cfg(not(windows))]
-            assert!(File::open(&pfad).unwrap().try_lock().is_err());
-            #[cfg(windows)]
-            assert!(crate::altprotokolle::allein_oeffnen(&pfad).is_err());
+            assert!(laeuft(&pfad));
         }
     }
 
@@ -825,6 +850,7 @@ mod tests {
                 },
                 ordner: || None,
                 melden: |_| {},
+                angelegt: || {},
             });
             let erledigt = schreiber.erledigt.clone();
             let schreiber = Arc::new(Mutex::new(schreiber));
@@ -885,6 +911,7 @@ mod tests {
             },
             ordner: || None,
             melden: |_| {},
+            angelegt: || {},
         });
         let beginn = std::time::Instant::now();
         // Mehr Einträge, als sich stauen dürfen; jeder einzeln abgewartet wäre das über acht Minuten.
@@ -984,6 +1011,7 @@ mod tests {
                 },
                 ordner: || None,
                 melden: |_| {},
+                angelegt: || {},
             });
             let (_, logger) = fern::Dispatch::new()
                 .level(LevelFilter::Trace)
@@ -1025,19 +1053,35 @@ mod prozesstests {
 
     const ART: &str = "LVA_TEST_PROTOKOLL_ART";
     const ORT: &str = "LVA_TEST_PROTOKOLL_ORT";
+    const ELTERN: &str = "LVA_TEST_PROTOKOLL_AUSWEIS";
+    const AUSWEIS: &str = "ausweis";
 
     fn zeile(text: &str) -> String {
         format!("[2027-01-02][00:00:00][local_voice_ai_lib][INFO] {text}\n")
     }
 
+    /// Der Ordner aus der Umgebung, aber nur, wenn ihn ein Elternprozess gerade für dieses Kind angelegt hat: direkt im
+    /// Ordner des Systems für Vorläufiges und mit dem Ausweis darin, den der Elternprozess dafür ausgestellt hat.
+    fn eigener_ort() -> Option<PathBuf> {
+        let ort = std::fs::canonicalize(std::env::var_os(ORT)?).ok()?;
+        let vorlaeufig = std::fs::canonicalize(std::env::temp_dir()).ok()?;
+        let ausweis = std::fs::read_to_string(ort.join(AUSWEIS)).ok()?;
+        (ort.parent() == Some(&vorlaeufig) && Some(ausweis) == std::env::var(ELTERN).ok())
+            .then(|| PathBuf::from(ort.to_str().unwrap().trim_start_matches(r"\\?\")))
+    }
+
     /// Kein eigener Test: der Rumpf des Kindes. Ohne die Umgebung des Elternprozesses tut er nichts.
     #[test]
     fn kind() {
-        let (Ok(art), Some(ort)) = (std::env::var(ART), std::env::var_os(ORT)) else {
+        let Ok(art) = std::env::var(ART) else {
             return;
         };
-        let ort = PathBuf::from(ort);
-        einrichten(Some(ort.join("logs")), |_| {});
+        let ort = eigener_ort().expect("nur im Testordner des Elternprozesses");
+        einrichten(
+            Some(ort.join("logs")),
+            |_| {},
+            || std::fs::write(eigener_ort().unwrap().join("angelegt"), "").unwrap(),
+        );
         let mut schreiber = Schreiber::neu();
         for nr in 0..50 {
             schreiber
@@ -1072,14 +1116,14 @@ mod prozesstests {
     impl Lauf {
         fn neu(art: &str) -> Self {
             let temp = tempfile::tempdir().unwrap();
-            // Auf dem Mac liegt der Testordner selbst hinter einem Verweis.
-            let ort = std::fs::canonicalize(temp.path()).unwrap();
-            let ort = ort.to_str().unwrap();
+            let ausweis = format!("{:032x}", rand::random::<u128>());
+            std::fs::write(temp.path().join(AUSWEIS), &ausweis).unwrap();
             let modul = module_path!().split_once("::").unwrap().1;
             let kind = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", &format!("{modul}::kind"), "--nocapture"])
                 .env(ART, art)
-                .env(ORT, ort.trim_start_matches(r"\\?\"))
+                .env(ORT, temp.path())
+                .env(ELTERN, ausweis)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
@@ -1148,6 +1192,7 @@ mod prozesstests {
         lauf.bereit();
         // Solange das Kind lebt, rührt niemand die Datei an, und ihr Platz ist vergeben.
         assert!(laeuft(&lauf.pfad()));
+        assert!(lauf.temp.path().join("angelegt").exists());
         assert_eq!(belegt(lauf.pfad().parent().unwrap()).unwrap(), MAX_JE_LAUF);
         lauf.toeten();
         assert!(!lauf.vollstaendig());

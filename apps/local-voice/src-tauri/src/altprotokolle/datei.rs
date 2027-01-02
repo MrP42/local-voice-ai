@@ -275,10 +275,12 @@ mod system {
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Storage::FileSystem::{
         FileDispositionInfo, FileIdInfo, FileStreamInfo, GetFileInformationByHandle,
-        GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetLongPathNameW,
+        GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetLongPathNameW, LockFileEx,
         SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_DISPOSITION_INFO,
-        FILE_ID_INFO, GETFINALPATHNAMEBYHANDLE_FLAGS,
+        FILE_ID_INFO, GETFINALPATHNAMEBYHANDLE_FLAGS, LOCKFILE_EXCLUSIVE_LOCK,
+        LOCKFILE_FAIL_IMMEDIATELY, LOCK_FILE_FLAGS,
     };
+    use windows::Win32::System::IO::OVERLAPPED;
 
     pub const KANN_LOESCHEN: bool = true;
 
@@ -324,6 +326,23 @@ mod system {
 
     fn handle(datei: &File) -> HANDLE {
         HANDLE(datei.as_raw_handle())
+    }
+
+    /// Sperrt ein Byte weit hinter jedem möglichen Ende. Anders als eine Sperre der ganzen Datei hält das keinen
+    /// Leser ab.
+    fn marke_sperren(datei: &File, art: LOCK_FILE_FLAGS) -> io::Result<()> {
+        let mut ab = OVERLAPPED::default();
+        ab.Anonymous.Anonymous.OffsetHigh = 0x4000_0000;
+        // SAFETY: gültiges, synchrones Handle, `ab` lebt über den Aufruf hinaus.
+        unsafe { LockFileEx(handle(datei), art, None, 1, 0, &mut ab) }.map_err(io::Error::other)
+    }
+
+    pub fn lauf_sperren(datei: &File) -> io::Result<()> {
+        marke_sperren(datei, LOCKFILE_EXCLUSIVE_LOCK)
+    }
+
+    pub fn lauf_endete(datei: &File) -> bool {
+        marke_sperren(datei, LOCKFILE_FAIL_IMMEDIATELY).is_ok()
     }
 
     fn breit(pfad: &Path) -> Vec<u16> {
@@ -468,6 +487,14 @@ mod system {
             .map_err(|e| grund_von(&e))
     }
 
+    pub fn lauf_sperren(datei: &File) -> io::Result<()> {
+        datei.lock()
+    }
+
+    pub fn lauf_endete(datei: &File) -> bool {
+        datei.try_lock_shared().is_ok()
+    }
+
     pub fn merkmale(datei: &File, _pfad: &Path) -> io::Result<Merkmale> {
         let m = datei.metadata()?;
         Ok(Merkmale {
@@ -576,14 +603,15 @@ fn lesen(
 pub fn untersuchen(ordner: &Path, name: &str, art: Art) -> Option<Fund> {
     let einordnung = name_einordnen(name, art)?;
     let pfad = ordner.join(name);
+    // Vor der Größe: Endet der Lauf danach, steht sie fest.
+    if art == Art::Lauf && laeuft(&pfad) {
+        return None;
+    }
     let meta = match std::fs::symlink_metadata(&pfad) {
         Ok(meta) if meta.is_dir() || (meta.is_file() && meta.len() == 0) => return None,
         Ok(meta) => meta,
         Err(_) => return None,
     };
-    if art == Art::Lauf && laeuft(&pfad) {
-        return None;
-    }
     let fund = |fassung, hindernis, inhalt, auffaellig| {
         Some(Fund {
             name: name.to_string(),
@@ -636,16 +664,31 @@ pub fn untersuchen(ordner: &Path, name: &str, art: Art) -> Option<Fund> {
                 auffaellig,
             )
         }
-        (Err(grund), _) => {
-            // Ein Protokoll, mit dem gerade jemand arbeitet, ist beim nächsten Blick wieder lesbar.
-            let auffaellig = art != Art::Lauf || grund != Grund::Benutzt;
-            fund(ungelesen, Some(grund), None, auffaellig)
-        }
+        (Err(grund), _) => fund(ungelesen, Some(grund), None, true),
     }
+}
+
+/// Merkt an der offenen Datei, dass dieser Prozess sie schreibt. Endet mit dem Prozess, auch nach einem Absturz.
+pub fn lauf_sperren(datei: &File) -> io::Result<()> {
+    system::lauf_sperren(datei)
+}
+
+/// Schreibt kein Prozess dieser App mehr in die Datei? Wer sie nur liest, zählt nicht.
+pub fn lauf_endete(datei: &File) -> bool {
+    system::lauf_endete(datei)
 }
 
 /// Öffnet die Datei allein für diese App. Scheitert, solange irgendjemand sie offen hat, und folgt keinem Verweis.
 pub fn allein_oeffnen(pfad: &Path) -> Result<File, Grund> {
+    oeffnen(pfad, true)
+}
+
+/// Öffnet die Datei neben anderen Programmen und folgt keinem Verweis.
+pub fn lesend_oeffnen(pfad: &Path) -> Result<File, Grund> {
+    oeffnen(pfad, false)
+}
+
+fn oeffnen(pfad: &Path, allein: bool) -> Result<File, Grund> {
     match std::fs::symlink_metadata(pfad) {
         Ok(m) if m.file_type().is_symlink() => return Err(Grund::Verweis),
         Ok(m) if system::nur_in_der_cloud(&m) => return Err(Grund::Cloud),
@@ -653,7 +696,7 @@ pub fn allein_oeffnen(pfad: &Path) -> Result<File, Grund> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(Grund::Geaendert),
         Err(_) => return Err(Grund::Unlesbar),
     }
-    system::oeffnen(pfad, true)
+    system::oeffnen(pfad, allein)
 }
 
 /// Volume und Dateinummer der offenen Datei. `Err`: Sie ist nicht eindeutig diese eine gewöhnliche Datei.

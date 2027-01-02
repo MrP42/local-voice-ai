@@ -17,7 +17,10 @@
 mod datei;
 mod nachweis;
 
-pub use datei::{allein_oeffnen, entfernen, kennung, umleitung, KANN_LOESCHEN};
+pub use datei::{
+    allein_oeffnen, entfernen, kennung, lauf_endete, lauf_sperren, lesend_oeffnen, umleitung,
+    KANN_LOESCHEN,
+};
 
 use crate::beenden::systemdialog::{self, Frage};
 use crate::protokolldatei::{belegt, NACHFRAGE_AB};

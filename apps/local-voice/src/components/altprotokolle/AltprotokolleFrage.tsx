@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
 import {
   commands,
@@ -8,6 +9,7 @@ import {
 } from "@/bindings";
 import {
   altprotokolleLesen,
+  altprotokolleNeuLesen,
   altprotokolleVerwalten,
   ausfuehren,
   nurLaeufe,
@@ -45,7 +47,17 @@ export const AltprotokolleFrage: React.FC = () => {
     gezeigt.length > 0 && (verwalten || (!!stand?.fragen && !geschlossen));
 
   useEffect(() => {
-    void altprotokolleLesen();
+    const melden = listen("protokoll-angelegt", () => {
+      void altprotokolleNeuLesen();
+    });
+    // Erst zuhören, dann nachsehen: Was davor vergeben war, zeigt schon dieser Blick.
+    void melden.then(altprotokolleLesen, altprotokolleLesen);
+    return () => {
+      void melden.then(
+        (fn) => fn(),
+        () => undefined,
+      );
+    };
   }, []);
   // Nichts mehr zu verwalten: Sonst ginge der Dialog bei der nächsten Datei ungefragt auf.
   const leer = stand?.dateien.length === 0;
