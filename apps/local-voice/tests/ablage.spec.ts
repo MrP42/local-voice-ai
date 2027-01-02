@@ -1125,6 +1125,14 @@ for (const theme of THEMEN) {
     await expect(knopf).toBeFocused();
     // Wahl per Tastatur: Ordner öffnet, Blatt schließt.
     await page.keyboard.press("Enter");
+    // Das Fenster setzt seinen Anfangsfokus kurz nach dem Einblenden; erst danach wählen.
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => !!document.activeElement?.closest('[role="dialog"]'),
+        ),
+      )
+      .toBe(true);
     await dlg.getByTestId("ablage-ordner-o_vert").focus();
     await page.keyboard.press("Enter");
     await expect(page.getByRole("dialog")).toHaveCount(0);

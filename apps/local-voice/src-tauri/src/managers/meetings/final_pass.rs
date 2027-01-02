@@ -564,23 +564,20 @@ fn segment_wav(
     vad: Option<&VadFactory>,
     strict: bool,
     on_segment: &mut dyn FnMut(Chunk, Option<SegmentMeta>) -> bool,
-) -> Result<TrackRun, String> {
-    let mut reader =
-        hound::WavReader::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+) -> Result<TrackRun, &'static str> {
+    let mut reader = hound::WavReader::open(path).map_err(|_| "wav_open_failed")?;
     let spec = reader.spec();
     if (spec.sample_rate, spec.channels, spec.bits_per_sample) != (16_000, 1, 16)
         || spec.sample_format != hound::SampleFormat::Int
     {
-        return Err(format!("{}: not 16 kHz mono PCM16", path.display()));
+        return Err("wav_format_invalid");
     }
     let file_total = reader.duration() as u64;
     let total = end_ms.map_or(file_total, |e| {
         e.saturating_mul(SAMPLES_PER_MS).min(file_total)
     });
     let start = from_ms.saturating_mul(SAMPLES_PER_MS).min(total);
-    reader
-        .seek(start as u32)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    reader.seek(start as u32).map_err(|_| "wav_seek_failed")?;
     let mut left = total - start;
 
     let mut cutter = Cutter::new(vad, max_segment_ms);
@@ -599,18 +596,12 @@ fn segment_wav(
             // streng gelesen ist er ein Fehler.
             match s {
                 Ok(v) => block.push(v),
-                Err(e) if strict => {
-                    return Err(format!("{}: unreadable audio data: {e}", path.display()));
-                }
+                Err(_) if strict => return Err("wav_read_failed"),
                 Err(_) => break,
             }
         }
         if strict && block.len() < want {
-            return Err(format!(
-                "{}: audio data ends early ({} of {want} samples)",
-                path.display(),
-                block.len()
-            ));
+            return Err("wav_truncated");
         }
         left = left.saturating_sub(block.len() as u64);
         // Letzter Block: kuerzer als angefragt (Dateiende, Defekt) oder der Bereich ist gelesen.
