@@ -1352,7 +1352,7 @@ pub fn cache_clear() {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::managers::calendar::model::Attendee;
     use crate::managers::meetings::notes::model::{
@@ -1368,7 +1368,7 @@ mod tests {
     /// Der Zwischenspeicher ist global: die Tests, die ihn fuellen oder leeren, laufen nacheinander.
     static CACHE_TESTS: Mutex<()> = Mutex::new(());
 
-    fn cache_guard() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn cache_guard() -> std::sync::MutexGuard<'static, ()> {
         CACHE_TESTS.lock().unwrap_or_else(|e| e.into_inner())
     }
 
