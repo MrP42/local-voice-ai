@@ -767,15 +767,8 @@ where
 {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation)) {
         Ok(code) => code,
-        Err(payload) => {
-            let message = if let Some(message) = payload.downcast_ref::<&str>() {
-                (*message).to_string()
-            } else if let Some(message) = payload.downcast_ref::<String>() {
-                message.clone()
-            } else {
-                "unknown panic".to_string()
-            };
-            eprintln!("error: headless transcription panicked: {message}");
+        Err(_) => {
+            eprintln!("error: headless transcription panicked");
             1
         }
     }
@@ -1227,7 +1220,10 @@ fn run_headless_meetings(app: &AppHandle, args: &CliArgs) -> i32 {
                 }
             }
             Err(e) => {
-                eprintln!("error: import failed: {e}");
+                eprintln!(
+                    "error: import failed: {}",
+                    managers::meetings::import::import_error_class(&e)
+                );
                 return 1;
             }
         }
@@ -3271,7 +3267,7 @@ pub fn run(cli_args: CliArgs) {
                                 log::error!("--read-file play failed: {e}");
                             }
                         }
-                        Err(e) => log::error!("--read-file open failed: {e}"),
+                        Err(_) => log::error!("--read-file open failed: document_read_failed"),
                     }
                 }
             } else {
@@ -3867,7 +3863,7 @@ pub fn run(cli_args: CliArgs) {
                                 log::error!("--read-file play failed: {e}");
                             }
                         }
-                        Err(e) => log::error!("--read-file open failed: {e}"),
+                        Err(_) => log::error!("--read-file open failed: document_read_failed"),
                     }
                 });
             }

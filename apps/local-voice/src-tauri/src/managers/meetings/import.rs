@@ -57,6 +57,22 @@ const IMPORT_CHUNK_TARGET_MS: u64 = 60_000;
 const CHUNK_FEED_SLICE_SAMPLES: usize = 16_000;
 const SUBTITLE_EXTENSIONS: [&str; 2] = ["vtt", "srt"];
 
+pub(crate) fn import_error_class(reason: &str) -> &'static str {
+    match reason {
+        "job_busy" => "job_busy",
+        "store_failed" => "store_failed",
+        "no_audio" => "no_audio",
+        "audiobook_control_unreadable" => "audiobook_control_unreadable",
+        "audiobook_queue_unreadable" => "audiobook_queue_unreadable",
+        "audiobook_engine_reload_failed" => "audiobook_engine_reload_failed",
+        "audiobook_cursor_out_of_range" => "audiobook_cursor_out_of_range",
+        "audiobook_cursor_mismatch" => "audiobook_cursor_mismatch",
+        "stale_audiobook_block" => "stale_audiobook_block",
+        "stale_audiobook_completion" => "stale_audiobook_completion",
+        _ => "sonstiger Fehler",
+    }
+}
+
 fn extension_of(path: &Path) -> String {
     path.extension()
         .and_then(|e| e.to_str())
@@ -491,8 +507,7 @@ pub(super) fn run_import(
         }
         Err(e) if e == super::audiobook::YIELDED => Err(e),
         Err(e) => {
-            error!("meetings: imports failed: 1");
-            mark_import_failed(store, meeting_id);
+            let e = fail_import(store, meeting_id, e);
             // Same branch as the status write right above — see
             // `mark_import_failed`'s doc comment for why this call itself
             // isn't covered by a test. The state event keeps the list's
@@ -690,6 +705,16 @@ fn mark_import_ready(store: &Arc<MeetingStore>, meeting_id: &str) -> Result<(), 
     store
         .set_status(meeting_id, MeetingStatus::Ready)
         .map_err(|e| format!("status_ready_failed: {e}"))
+}
+
+/// Der Aufrufer bekommt den Originalfehler, das Protokoll nur die feste Klasse.
+pub(super) fn fail_import(store: &Arc<MeetingStore>, meeting_id: &str, reason: String) -> String {
+    error!(
+        "meetings: imports failed: 1 ({})",
+        import_error_class(&reason)
+    );
+    mark_import_failed(store, meeting_id);
+    reason
 }
 
 /// Failure half: whatever went wrong on the audio path, the meeting must

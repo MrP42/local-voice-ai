@@ -401,10 +401,24 @@ async fn unauthorized_has_no_body_and_disable_closes_even_with_pending_client() 
     let status = state.status().await;
     assert_eq!(status.requests, 2);
     assert_eq!(status.recent_ms.len(), 2);
-    let _idle = TcpStream::connect(addr).await.unwrap();
-    state.disable().await;
+    // Die Sitzung und der Server halten beide diese Zugangsdaten. Ein neuer
+    // Dienst auf demselben Port hat eine eigene Instanz.
+    let credential = Arc::downgrade(&state.0.as_ref().unwrap().credential);
+    let mut idle = TcpStream::connect(addr).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), state.disable())
+        .await
+        .unwrap();
     assert!(!state.status().await.enabled);
-    assert!(TcpStream::connect(addr).await.is_err());
+    assert!(credential.upgrade().is_none());
+    let mut byte = [0];
+    match tokio::time::timeout(Duration::from_secs(10), idle.read(&mut byte))
+        .await
+        .unwrap()
+    {
+        Ok(0) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        result => panic!("Wartende Verbindung nicht geschlossen: {result:?}"),
+    }
 }
 
 #[test]
