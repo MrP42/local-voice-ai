@@ -728,3 +728,19 @@ test("Selbsttest: Ausnahmen gelten nur für Datei und Aufruf, höchstens einmal"
     1,
   );
 });
+
+// Die Einstellungen enthalten Wörter aus Diktatkorrekturen und eigene Prompts.
+test("Der Kern schreibt die Einstellungen nicht ins Protokoll", () => {
+  const wurzel = new URL("../src-tauri/src/", import.meta.url);
+  const treffer = readdirSync(wurzel, { recursive: true })
+    .map(String)
+    .filter((datei) => datei.endsWith(".rs"))
+    .flatMap((datei) =>
+      [
+        ...readFileSync(new URL(datei.replaceAll("\\", "/"), wurzel), "utf8").matchAll(
+          /\b(?:trace|debug|info|warn|error|println|eprintln)!\(\s*(?:"[^"\n]*\{:#?\?\}[^"\n]*"\s*,\s*&?(?:\w*settings|config)\s*[,)]|"[^"\n]*\{\w*settings:#?\?\})/g,
+        ),
+      ].map((m) => `${datei}: ${m[0]}`),
+    );
+  assert.deepEqual(treffer, []);
+});
