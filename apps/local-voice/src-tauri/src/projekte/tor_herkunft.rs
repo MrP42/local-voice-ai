@@ -27,7 +27,7 @@ use hmac::{Hmac, Mac};
 use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use wai_projekte::Klasse;
@@ -42,6 +42,24 @@ static SPERRE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn sperren() -> std::sync::MutexGuard<'static, ()> {
     SPERRE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// Unter SPERRE vor dem Schreiben erhöhen. Die Übergabe braucht nur diese kurze Sperre.
+pub(super) type Generationen = BTreeMap<PathBuf, u64>;
+static GENERATIONEN: std::sync::Mutex<Generationen> = std::sync::Mutex::new(BTreeMap::new());
+
+fn generationen() -> std::sync::MutexGuard<'static, Generationen> {
+    GENERATIONEN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Generation(PathBuf, u64);
+
+impl Generation {
+    pub(super) fn sperren(&self) -> Option<std::sync::MutexGuard<'static, Generationen>> {
+        let g = generationen();
+        (g.get(&self.0).copied().unwrap_or(0) == self.1).then_some(g)
+    }
 }
 
 /// Herkunft eines Texts. Alte Einträge bezeichnen ausschließlich Antworten.
@@ -109,6 +127,7 @@ pub enum Lage {
 #[derive(Debug, Clone)]
 pub struct Bestand {
     pub lage: Lage,
+    pub(super) generation: Generation,
     salz: String,
     eintraege: Vec<Eintrag>,
 }
@@ -157,9 +176,10 @@ fn vereinigt(a: Vec<String>, b: Vec<String>) -> Vec<String> {
 }
 
 impl Bestand {
-    fn leer(lage: Lage) -> Self {
+    fn leer(lage: Lage, generation: Generation) -> Self {
         Self {
             lage,
+            generation,
             salz: String::new(),
             eintraege: Vec::new(),
         }
@@ -281,19 +301,27 @@ impl Register {
     /// gemeldet. Ein Lesefehler ist ein `Err`: nichts wird umbenannt, der Turn muss abbrechen.
     pub fn laden(&self) -> Result<Bestand, String> {
         let _g = sperren();
+        let nr = generationen().get(&self.ordner).copied().unwrap_or(0);
+        let generation = Generation(self.ordner.clone(), nr);
         match lesen_roh(&self.ordner) {
             Roh::Gelesen(d) => Ok(Bestand {
                 lage: Lage::Gelesen,
+                generation,
                 salz: d.salz,
                 eintraege: d.eintraege,
             }),
-            Roh::Fehlt => Ok(Bestand::leer(Lage::Fehlt)),
+            Roh::Fehlt => Ok(Bestand::leer(Lage::Fehlt, generation)),
             Roh::Kaputt => {
+                self.generation_erhoehen();
                 beiseitelegen(&self.ordner);
-                Ok(Bestand::leer(Lage::Defekt))
+                Ok(Bestand::leer(Lage::Defekt, generation))
             }
             Roh::Unlesbar => Err(UNLESBAR.into()),
         }
+    }
+
+    fn generation_erhoehen(&self) {
+        *generationen().entry(self.ordner.clone()).or_default() += 1;
     }
 
     /// Liest zum Ändern; fehlt die Datei oder ist ihr Inhalt defekt (dann beiseitegelegt), beginnt ein
@@ -334,6 +362,7 @@ impl Register {
 
     fn eintragen_als(&self, n: Neu, ist_frage: bool) -> Result<(), String> {
         let _g = sperren();
+        self.generation_erhoehen();
         let mut d = self.zum_aendern()?;
         let m = merkmal(&d.salz, &n.antwort);
         let (alt, rest): (Vec<Eintrag>, Vec<Eintrag>) = d
@@ -398,6 +427,7 @@ impl Register {
             e.frage
         });
         if entfernt > 0 {
+            self.generation_erhoehen();
             schreiben(&self.ordner, &d)?;
         }
         Ok(entfernt)
@@ -421,6 +451,7 @@ impl Register {
         d.eintraege.retain(|e| !weg(e));
         let entfernt = vorher - d.eintraege.len();
         if entfernt > 0 {
+            self.generation_erhoehen();
             schreiben(&self.ordner, &d)?;
         }
         Ok(entfernt)

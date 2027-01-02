@@ -233,7 +233,7 @@ pub struct ProjektDienst {
     pub(super) ablage: Option<PathBuf>,
     /// Dokumentenablage (`<Datenordner>/ablage`): Leserecht und Klasse der Verweisart `ablage`
     /// (Spec Ablage §11, D3-Vorbau).
-    dokumentenablage: Option<PathBuf>,
+    pub(super) dokumentenablage: Option<PathBuf>,
     /// Widerruf nach jeder Änderung, die den Kontext eines Projekts betrifft (P4c-1).
     widerruf: Option<Widerruf>,
     /// Buchfassungen derselben Bibliotheksversion. Nur unter der Versandsperre verwenden.
@@ -1535,25 +1535,38 @@ impl ProjektDienst {
         self.kontext_lesen(suite_id).await
     }
 
-    pub(super) async fn stand_frei(&self, id: &str, stand: &str) -> bool {
-        PROJEKT_KI_FREIGEGEBEN
-            && self.kontext_lesen(id).await.is_ok_and(|kontext| {
-                kontext.uebersicht.stand == stand
-                    && kontext.texte.iter().all(|t| t.klasse <= Klasse::Internal)
-            })
+    pub(super) async fn stand_frei(
+        &self,
+        id: &str,
+        stand: &str,
+        klassen: &super::versandschutz::Klassen,
+    ) -> Option<Vec<String>> {
+        if !PROJEKT_KI_FREIGEGEBEN {
+            return None;
+        }
+        let kontext = self.kontext_mit_klassen(id, Some(klassen)).await.ok()?;
+        (kontext.uebersicht.stand == stand
+            && kontext.texte.iter().all(|t| t.klasse <= Klasse::Internal))
+        .then_some(kontext.ablage)
     }
 
     pub(super) async fn kontext_lesen(&self, suite_id: &str) -> Res<Kontext> {
+        let ablage = self.ablage()?;
+        let klassen = self.versandklassen(ablage.parent().unwrap_or(ablage), None).await;
+        self.kontext_mit_klassen(suite_id, klassen.as_ref()).await
+    }
+
+    async fn kontext_mit_klassen(
+        &self,
+        suite_id: &str,
+        klassen: Option<&super::versandschutz::Klassen>,
+    ) -> Res<Kontext> {
         Self::projekt_pruefen(suite_id)?;
         let ablage = self.ablage()?.to_path_buf();
         let liste = self.eintraege_lesen(suite_id).await?;
         let mut mitglieder = Self::mitglieder(&liste);
-        let klassen = self
-            .versandklassen(ablage.parent().unwrap_or(&ablage), None)
-            .await;
         for m in &mut mitglieder {
             let klasse = klassen
-                .as_ref()
                 .map_or(Klasse::Restricted, |k| k.klasse(&m.link));
             m.klasse = m.klasse.max(klasse);
         }
