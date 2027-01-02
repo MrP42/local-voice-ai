@@ -98,6 +98,7 @@ pub(super) struct FakeWeg {
     aufrufe: Mutex<Vec<Aufruf>>,
     modus: Mutex<Modus>,
     hook: Mutex<Option<WegHook>>,
+    http: Mutex<Option<String>>,
     text: Mutex<String>,
 }
 
@@ -107,6 +108,7 @@ impl FakeWeg {
             aufrufe: Mutex::new(Vec::new()),
             modus: Mutex::new(Modus::Normal),
             hook: Mutex::new(None),
+            http: Mutex::new(None),
             text: Mutex::new(ENTWURF_TEXT.to_string()),
         })
     }
@@ -167,6 +169,18 @@ impl FakeWeg {
         let modus = *self.modus.lock().unwrap();
         if let Some(h) = self.hook.lock().unwrap().as_ref() {
             h(nr);
+        }
+        let http = self.http.lock().unwrap().clone();
+        if let Some(url) = http {
+            use super::versandschutz::{senden, Nachweis};
+            assert!(!a.lokal);
+            let schutz = Nachweis::auftrag().cloud().await.map_err(|_| "gesperrt")?;
+            let req = crate::llm_client::lokaler_client()
+                .build()
+                .unwrap()
+                .post(url)
+                .body(a.user.clone());
+            senden(req, Some(schutz), |_| "transport", "frist", "gesperrt").await?;
         }
         tokio::task::yield_now().await;
         match modus {
@@ -2328,8 +2342,13 @@ async fn web_freigabe_und_weiterleitung_pruefen_jede_anfrage() {
         }
     }
 
-    for sperren in ["vorher", "nachher", "weiterleitung"] {
-        let mut r = aufbau(Klasse::Internal).await;
+    let _test = super::versandschutz::ONLINE_TESTS.lock().await;
+    for sperren in ["vorher", "nachher", "weiterleitung", "ki_lokal", "cloud", "http", "http_ki", "http_cloud"] {
+        let mut r = if matches!(sperren, "ki_lokal" | "cloud") || sperren.starts_with("http") {
+            bauen(env_mit_ablage().await, Klasse::Internal, true, true).await
+        } else {
+            aufbau(Klasse::Internal).await
+        };
         let signal = Arc::new(tokio::sync::Notify::new());
         let eingang = signal.clone();
         let server = FakeServer::start(move |req| {
@@ -2341,6 +2360,9 @@ async fn web_freigabe_und_weiterleitung_pruefen_jede_anfrage() {
                         "title": "Treffer", "url": format!("http://{host}/a")
                     }]}),
                 );
+            }
+            if req.path == "/chat" {
+                return Reply::text(200, "ok");
             }
             if req.path == "/a" {
                 eingang.notify_one();
@@ -2355,7 +2377,7 @@ async fn web_freigabe_und_weiterleitung_pruefen_jede_anfrage() {
             basis: server.root.clone(),
             abruf: Arc::new(SichererAbruf::mit(IpPruefer::loopback_erlaubt(), konfig)),
         };
-        r.dienst = Arc::new(
+        let dienst = Arc::new(
             RechercheDienst::open(
                 r.e.rstore.clone(),
                 r.e.dienst.clone(),
@@ -2367,6 +2389,9 @@ async fn web_freigabe_und_weiterleitung_pruefen_jede_anfrage() {
             .unwrap()
             .with_projekt_ki(r.e.tor.clone(), r.weg.clone()),
         );
+        if !sperren.starts_with("http") {
+            r.dienst = dienst;
+        }
         let data = r.e.ordner.parent().unwrap().to_owned();
         let lauf = TESTBESTAND.scope((r.e.dienst.clone(), data), async {
             let privat =
@@ -2383,6 +2408,55 @@ async fn web_freigabe_und_weiterleitung_pruefen_jede_anfrage() {
                     .await;
                 assert_eq!(a.code.as_deref(), Some(CODE_KLASSE));
                 assert!(server.requests().is_empty());
+                return;
+            }
+            if matches!(sperren, "ki_lokal" | "cloud") || sperren.starts_with("http") {
+                use crate::ablage::{freigabe::KiStufe, speicher::AblageEinstellungen};
+                let ordner = super::tests_p4c::probe_zuordnen(
+                    &r.e, &r.p, true, "Amsel zur kommunalen Waermeplanung",
+                ).await;
+                let id = r.halt().await;
+                assert!(r.weg.aufruf(0).lokal && r.weg.alles().contains("Amsel"));
+                let a = Ablage::neu(r.e.ablage_dir.clone());
+                let mut cloud = ziel(false);
+                let anbieter = cloud.anbieter.id.clone();
+                if sperren != "ki_lokal" {
+                    a.ordner_einstellungen(&ordner, &AblageEinstellungen {
+                        datenklasse: Some("confidential".into()),
+                        ..Default::default()
+                    }).unwrap();
+                    cloud.anbieter.datenklasse_max = AblageKlasse::Confidential;
+                    a.cloud_ausnahme_setzen(&ordner, &anbieter, true).unwrap();
+                    r.e.ziele.setzen(cloud);
+                }
+                let entzug = move || match sperren {
+                    "cloud" | "http_cloud" => a.cloud_ausnahme_setzen(&ordner, &anbieter, false).unwrap(),
+                    "ki_lokal" | "http_ki" => a.ki_setzen(&ordner, Some(KiStufe::Gesperrt)).unwrap(),
+                    _ => {}
+                };
+                if sperren.starts_with("http") {
+                    *r.weg.http.lock().unwrap() = Some(format!("{}/chat", server.root));
+                    r.weg.hook(move |nr| {
+                        if nr == 2 {
+                            entzug();
+                        }
+                    });
+                } else {
+                    r.e.ziele.hook_setzen(Some(Box::new(entzug)));
+                }
+                let antwort = r.senden(&id, &["a1"]).await.unwrap();
+                if sperren.starts_with("http") {
+                    assert!(!r.weg.aufruf(1).lokal);
+                    if sperren == "http" {
+                        assert_eq!(antwort.status, "fertig", "{antwort:?}");
+                        assert_eq!(server.requests()[0].body, r.weg.aufruf(1).user.as_bytes());
+                    } else {
+                        assert_eq!(server.connections.load(Ordering::SeqCst), 0);
+                    }
+                } else {
+                    assert!(antwort.code.is_some(), "{antwort:?}");
+                    assert!(server.requests().is_empty());
+                }
                 return;
             }
             let id = r.halt().await;

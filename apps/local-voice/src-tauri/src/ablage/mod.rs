@@ -55,6 +55,18 @@ mod tests_index_paritaet;
 #[cfg(test)]
 mod tests_mac_platzhalter;
 
+#[cfg(test)]
+pub(crate) fn test_textfassungen(a: &speicher::Ablage) {
+    textfassung::lauf(
+        a,
+        &tests_d2::kind(None),
+        tests_d2::TEST_GRENZEN,
+        &std::sync::atomic::AtomicBool::new(false),
+        &|| {},
+    )
+    .unwrap();
+}
+
 use serde::Serialize;
 use std::fmt;
 use std::fs;
