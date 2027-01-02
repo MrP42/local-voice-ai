@@ -54,7 +54,12 @@ import type { BriefInfo } from "@/bindings";
 import { ProjectRow } from "./projects/ProjectRow";
 import { ProjectFilter, activeFilterCount } from "./projects/ProjectFilter";
 import { NextUp } from "./projects/NextUp";
-import { groupByDay, projectColor, relativeDay } from "./projects/overviewModel";
+import {
+  aussehenVon,
+  bearbeiteAussehen,
+  ordnerRueckfall,
+} from "@/lib/projektAussehen";
+import { groupByDay, relativeDay } from "./projects/overviewModel";
 import type { ProjectsApi } from "./projects/useProjects";
 import type { useMeetingDrag } from "./projects/useMeetingDrag";
 import { ALL_PROJECTS, NO_PROJECT } from "./projects/projectModel";
@@ -1280,7 +1285,9 @@ export const MeetingList: React.FC<MeetingListProps> = ({
                   kind="project"
                   name={folder.name}
                   count={folder.meeting_count}
-                  color={projectColor(folder.id, folder.color)}
+                  projektId={folder.projekt_id}
+                  aussehen={aussehenVon(folder)}
+                  color={ordnerRueckfall(folder)}
                   selected={selection === folder.id}
                   open={listOpen}
                   dropTarget
@@ -1467,6 +1474,21 @@ export const MeetingList: React.FC<MeetingListProps> = ({
                   {
                     label: t("projekte.menu.suiteProjekt"),
                     onSelect: () => onOpenSuiteProject(projectMenuTarget.id),
+                  },
+                ]
+              : []),
+            ...(projectMenuTarget.projekt_id
+              ? [
+                  {
+                    label: t("projektAussehen.menue"),
+                    onSelect: () =>
+                      bearbeiteAussehen(
+                        {
+                          id: projectMenuTarget.projekt_id!,
+                          title: projectMenuTarget.name,
+                        },
+                        aussehenVon(projectMenuTarget),
+                      ),
                   },
                 ]
               : []),
