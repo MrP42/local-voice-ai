@@ -57,6 +57,25 @@ const IMPORT_CHUNK_TARGET_MS: u64 = 60_000;
 const CHUNK_FEED_SLICE_SAMPLES: usize = 16_000;
 const SUBTITLE_EXTENSIONS: [&str; 2] = ["vtt", "srt"];
 
+/// Nur feste Klassen zurückgeben, auch wenn der Fehler einen Pfad oder Servertext enthält.
+pub(crate) fn import_error_class(reason: &str) -> &'static str {
+    match reason {
+        _ if reason.starts_with("ffmpeg konnte ") => "decode_failed",
+        _ if reason.starts_with("ffmpeg nicht gefunden (") => "decoder_unavailable",
+        "job_busy" => "job_busy",
+        "store_failed" => "store_failed",
+        "no_audio" => "no_audio",
+        "audiobook_control_unreadable" => "audiobook_control_unreadable",
+        "audiobook_queue_unreadable" => "audiobook_queue_unreadable",
+        "audiobook_engine_reload_failed" => "audiobook_engine_reload_failed",
+        "audiobook_cursor_out_of_range" => "audiobook_cursor_out_of_range",
+        "audiobook_cursor_mismatch" => "audiobook_cursor_mismatch",
+        "stale_audiobook_block" => "stale_audiobook_block",
+        "stale_audiobook_completion" => "stale_audiobook_completion",
+        _ => "sonstiger Fehler",
+    }
+}
+
 fn extension_of(path: &Path) -> String {
     path.extension()
         .and_then(|e| e.to_str())
@@ -142,7 +161,10 @@ pub fn import_subtitle_file_into(
     };
     if let Some(source) = path.to_str() {
         if let Err(e) = store.set_source_path(&meeting.id, source) {
-            log::warn!("meetings: source_path not stored for subtitle import: {e}");
+            log::warn!(
+                "meetings: source_path not stored for subtitle import: {}",
+                super::queue::database_error_class(&e)
+            );
         }
     }
 
@@ -167,7 +189,7 @@ pub fn import_subtitle_file_into(
             .unwrap_or("Untertitel"),
         segment_count,
     );
-    info!("meetings: subtitle import ready ({})", meeting.id);
+    info!("meetings: subtitle import ready");
     Ok(meeting.id)
 }
 
@@ -190,7 +212,10 @@ async fn import_audio_file(
     // so the file it came from is recorded separately (store.rs `source_path`).
     if let Some(source) = path.to_str() {
         if let Err(e) = store.set_source_path(&meeting_id, source) {
-            log::warn!("meetings: source_path not stored for import: {e}");
+            log::warn!(
+                "meetings: source_path not stored for import: {}",
+                super::queue::database_error_class(&e)
+            );
         }
     }
     // P8a: Fortschritt, Pause und Stopp fuer diese Verarbeitung. Fuer eine
@@ -445,15 +470,21 @@ pub(super) fn run_import(
             // document exists yet.
             let now = chrono::Utc::now().timestamp();
             if let Err(e) = store.set_ended_at(meeting_id, now) {
-                log::warn!("meetings: ended_at not stored after import: {e}");
+                log::warn!(
+                    "meetings: ended_at not stored after import: {}",
+                    super::queue::database_error_class(&e)
+                );
             }
             let policy = crate::settings::get_meeting_audio_retention(app);
             let until = super::retention::retention_until(&policy, now, now, false);
             if let Err(e) = store.set_retention_until(meeting_id, until) {
-                log::warn!("meetings: retention_until not stored after import: {e}");
+                log::warn!(
+                    "meetings: retention_until not stored after import: {}",
+                    super::queue::database_error_class(&e)
+                );
             }
             emit_state(app, meeting_id, "ready");
-            info!("meetings: import ready ({meeting_id}, {duration_ms} ms)");
+            info!("meetings: import ready ({duration_ms} ms)");
             Ok(())
         }
         Ok(ImportEnd::Stopped) => {
@@ -461,14 +492,14 @@ pub(super) fn run_import(
             match mark_stopped(store, meeting_id, chrono::Utc::now().timestamp(), &policy) {
                 Ok(()) => {
                     emit_state(app, meeting_id, "cancelled");
-                    info!("meetings: import stopped by the user ({meeting_id})");
+                    info!("meetings: import stopped by the user");
                     Ok(())
                 }
                 // Der Endzustand liess sich nicht schreiben (Platte voll, Datei
                 // gesperrt): wie jeder andere Fehler `failed` statt `processing`,
                 // und das Diktatmodell kommt trotzdem zurueck.
                 Err(e) => {
-                    error!("meetings: stop not stored ({meeting_id}): {e}");
+                    error!("meetings: stop not stored");
                     mark_import_failed(store, meeting_id);
                     emit_state(app, meeting_id, "failed");
                     emit_error(app, meeting_id, "import_failed");
@@ -480,7 +511,7 @@ pub(super) fn run_import(
         // oder beim Speichern). Kein Fehler der Verarbeitung: was gespeichert ist, bleibt, es
         // gibt keine Luecke, und mit eingetragener Audiodatei endet die Besprechung fortsetzbar.
         Err(e) if crate::managers::planning::ist_ablehnung(&e) => {
-            info!("meetings: import ended by the consent gate ({meeting_id}): {e}");
+            info!("meetings: import ended by the consent gate");
             let policy = crate::settings::get_meeting_audio_retention(app);
             let status = mark_refused(store, meeting_id, chrono::Utc::now().timestamp(), &policy);
             emit_state(app, meeting_id, status);
@@ -489,8 +520,7 @@ pub(super) fn run_import(
         }
         Err(e) if e == super::audiobook::YIELDED => Err(e),
         Err(e) => {
-            error!("meetings: import failed ({meeting_id}): {e}");
-            mark_import_failed(store, meeting_id);
+            let e = fail_import(store, meeting_id, e);
             // Same branch as the status write right above — see
             // `mark_import_failed`'s doc comment for why this call itself
             // isn't covered by a test. The state event keeps the list's
@@ -584,11 +614,17 @@ pub(super) fn mark_stopped(
         .set_status(meeting_id, MeetingStatus::Cancelled)
         .map_err(|e| format!("status_cancelled_failed: {e}"))?;
     if let Err(e) = store.set_ended_at(meeting_id, now) {
-        log::warn!("meetings: ended_at not stored after stop: {e}");
+        log::warn!(
+            "meetings: ended_at not stored after stop: {}",
+            super::queue::database_error_class(&e)
+        );
     }
     let until = super::retention::retention_until(policy, now, now, false);
     if let Err(e) = store.set_retention_until(meeting_id, until) {
-        log::warn!("meetings: retention_until not stored after stop: {e}");
+        log::warn!(
+            "meetings: retention_until not stored after stop: {}",
+            super::queue::database_error_class(&e)
+        );
     }
     Ok(())
 }
@@ -648,7 +684,7 @@ pub(super) fn run_speaker_step(
     let (report, outcome) = match step {
         Ok(done) => done,
         Err(_) => {
-            error!("meetings: speaker step panicked ({meeting_id}) - transcript without speakers");
+            error!("meetings: speaker step panicked - transcript without speakers");
             return;
         }
     };
@@ -658,7 +694,7 @@ pub(super) fn run_speaker_step(
             epoch_bumped,
         } => {
             info!(
-                "meetings: speakers applied ({meeting_id}): {} assigned, {} split, epoch {epoch}{}",
+                "meetings: speakers applied: {} assigned, {} split, epoch {epoch}{}",
                 report.assigned,
                 report.split_added,
                 if epoch_bumped { " (new)" } else { "" }
@@ -677,9 +713,9 @@ pub(super) fn run_speaker_step(
         }
         ApplyOutcome::Unchanged => {}
         ApplyOutcome::Conflict => {
-            log::warn!("meetings: speakers not applied ({meeting_id}): transcript kept changing")
+            log::warn!("meetings: speakers not applied: transcript kept changing")
         }
-        ApplyOutcome::Failed(e) => log::warn!("meetings: speakers not applied ({meeting_id}): {e}"),
+        ApplyOutcome::Failed(_) => log::warn!("meetings: speakers not applied"),
     }
 }
 
@@ -688,6 +724,16 @@ fn mark_import_ready(store: &Arc<MeetingStore>, meeting_id: &str) -> Result<(), 
     store
         .set_status(meeting_id, MeetingStatus::Ready)
         .map_err(|e| format!("status_ready_failed: {e}"))
+}
+
+/// Der Aufrufer bekommt den Originalfehler, das Protokoll nur die feste Klasse.
+pub(super) fn fail_import(store: &Arc<MeetingStore>, meeting_id: &str, reason: String) -> String {
+    error!(
+        "meetings: imports failed: 1 ({})",
+        import_error_class(&reason)
+    );
+    mark_import_failed(store, meeting_id);
+    reason
 }
 
 /// Failure half: whatever went wrong on the audio path, the meeting must
@@ -830,7 +876,6 @@ pub(super) fn block_mit_wiederholung(
     einmal: &mut EinVersuch<'_>,
     vor_wiederholung: &mut dyn FnMut(),
 ) -> Result<Vec<crate::managers::transcription::TimedSegment>, String> {
-    let mut last_error = String::new();
     for attempt in 1..=CHUNK_ATTEMPTS {
         use crate::managers::planning::LaufFehler;
         let lauf = crate::managers::planning::modell_versuch(store, meeting_id, |frei| {
@@ -839,10 +884,9 @@ pub(super) fn block_mit_wiederholung(
         match lauf {
             Ok(timed) => return Ok(timed),
             Err(LaufFehler::Tor(tor)) => return Err(tor.code()),
-            Err(LaufFehler::Aufruf(e)) => {
-                last_error = e;
+            Err(LaufFehler::Aufruf(_)) => {
                 log::warn!(
-                    "meetings: Block bei {} ms nicht transkribiert (Versuch {attempt} von {CHUNK_ATTEMPTS}): {last_error}",
+                    "meetings: Block bei {} ms nicht transkribiert (Versuch {attempt} von {CHUNK_ATTEMPTS})",
                     chunk.offset_ms
                 );
                 if attempt < CHUNK_ATTEMPTS {
@@ -854,7 +898,7 @@ pub(super) fn block_mit_wiederholung(
     let chunk_ms = (chunk.samples.len() as u64 * 1_000) / 16_000;
     let (start_ms, end_ms) = (chunk.offset_ms, chunk.offset_ms + chunk_ms);
     error!(
-        "meetings: Block {}–{} endgültig nicht transkribiert ({last_error}) — als Lücke gespeichert",
+        "meetings: Block {}–{} endgültig nicht transkribiert — als Lücke gespeichert",
         mm_ss(start_ms),
         mm_ss(end_ms)
     );

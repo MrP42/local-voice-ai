@@ -148,10 +148,10 @@ impl RecordingControl for AppRecording {
             .ok_or_else(|| "meetings_unavailable".to_string())?;
         let plan = match plan_start(&store, req.event_key.as_deref(), Some(&req.title)) {
             Ok(p) => p,
-            Err(e) => {
+            Err(_) => {
                 // Der Termin ist aus dem Cache verschwunden: die Aufnahme laeuft trotzdem,
                 // nur ohne Terminbezug.
-                log::warn!("workflows: Termin fuer die Aufnahme nicht gefunden ({e})");
+                log::warn!("workflows: Termin fuer die Aufnahme nicht gefunden");
                 plan_start(&store, None, Some(&req.title))?
             }
         };
@@ -169,8 +169,8 @@ impl RecordingControl for AppRecording {
             None,
         )?;
         let now = chrono::Utc::now().timestamp_millis();
-        for problem in finish_start(&store, &meeting.id, &plan, "auto", now) {
-            log::warn!("workflows: Aufnahme gestartet, aber: {problem}");
+        for _ in finish_start(&store, &meeting.id, &plan, "auto", now) {
+            log::warn!("workflows: Aufnahme gestartet, Nachbereitung unvollständig");
         }
         crate::meeting_prompt::close(&self.app);
         Ok(StartedRecording {
@@ -218,9 +218,9 @@ impl WorkflowHub {
             Ok(conn) => match recording::ensure_carrier(&conn, now) {
                 Ok(true) => log::info!("workflows: Integration „Automationen“ angelegt"),
                 Ok(false) => {}
-                Err(e) => log::warn!("workflows: Integration „Automationen“ nicht angelegt: {e}"),
+                Err(_) => log::warn!("workflows: Integration „Automationen“ nicht angelegt"),
             },
-            Err(e) => log::warn!("workflows: Register nicht geoeffnet: {e}"),
+            Err(_) => log::warn!("workflows: Register nicht geoeffnet"),
         }
         let stops = Arc::new(StopSchedule::default());
         let recording: Arc<dyn RecordingControl> = Arc::new(AppRecording { app: app.clone() });
@@ -377,8 +377,8 @@ impl WorkflowHub {
         let Some(conn) = self.conn() else { return };
         let pending = match consent::pending(&conn, now_ms) {
             Ok(p) => p,
-            Err(e) => {
-                log::warn!("workflows: offene Bitten nicht gelesen: {e}");
+            Err(_) => {
+                log::warn!("workflows: offene Bitten nicht gelesen");
                 return;
             }
         };
@@ -436,11 +436,11 @@ impl WorkflowHub {
 /// Startet `work` auf einem benannten Thread; ein Fehler beim Start ist nur ein Logeintrag (der
 /// naechste Takt versucht es wieder).
 fn spawn_scan(name: &str, work: impl FnOnce() + Send + 'static) {
-    if let Err(e) = std::thread::Builder::new()
+    if let Err(_) = std::thread::Builder::new()
         .name(name.to_string())
         .spawn(work)
     {
-        log::warn!("workflows: Thread {name} nicht gestartet: {e}");
+        log::warn!("workflows: Thread nicht gestartet");
     }
 }
 
@@ -455,9 +455,6 @@ fn log_report(what: &str, report: &super::trigger::TickReport) {
         report.skipped.len(),
         report.errors.len()
     );
-    for line in report.skipped.iter().chain(report.errors.iter()) {
-        log::info!("workflows: {what}: {line}");
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -518,8 +515,7 @@ fn on_meeting(app: &AppHandle, stage: Stage, meeting_id: String) {
         );
         if !report.is_empty() {
             log::info!(
-                "workflows: Besprechung {} ({}): {} Laeufe gestartet, {} bekannt, {} Fehler",
-                meeting_id,
+                "workflows: Besprechung ({}): {} Laeufe gestartet, {} bekannt, {} Fehler",
                 stage.as_str(),
                 report.started.len(),
                 report.duplicates,

@@ -369,8 +369,8 @@ pub fn pages_import(app: AppHandle, path: String, import_voices: bool) -> Result
             std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
             let result = portable::import_voice(&fish_dir, &tmp, Some(&voice.display_name));
             let _ = std::fs::remove_file(&tmp);
-            if let Err(e) = result {
-                log::warn!("page import: voice {} not imported: {e}", voice.id);
+            if result.is_err() {
+                log::warn!("page import: voice not imported");
             }
         }
     }

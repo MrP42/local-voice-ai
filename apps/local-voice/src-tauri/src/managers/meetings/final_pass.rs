@@ -505,7 +505,7 @@ impl Cutter {
                     };
                     return Cutter::Vad(Box::new(VadSegmenter::new(detector, cfg)));
                 }
-                Ok(Err(e)) => warn!("meetings: final pass VAD not loaded ({e}) - fixed blocks"),
+                Ok(Err(_)) => warn!("meetings: final pass VAD not loaded - fixed blocks"),
                 Err(_) => error!("meetings: final pass VAD load panicked - fixed blocks"),
             }
         }
@@ -564,23 +564,20 @@ fn segment_wav(
     vad: Option<&VadFactory>,
     strict: bool,
     on_segment: &mut dyn FnMut(Chunk, Option<SegmentMeta>) -> bool,
-) -> Result<TrackRun, String> {
-    let mut reader =
-        hound::WavReader::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+) -> Result<TrackRun, &'static str> {
+    let mut reader = hound::WavReader::open(path).map_err(|_| "wav_open_failed")?;
     let spec = reader.spec();
     if (spec.sample_rate, spec.channels, spec.bits_per_sample) != (16_000, 1, 16)
         || spec.sample_format != hound::SampleFormat::Int
     {
-        return Err(format!("{}: not 16 kHz mono PCM16", path.display()));
+        return Err("wav_format_invalid");
     }
     let file_total = reader.duration() as u64;
     let total = end_ms.map_or(file_total, |e| {
         e.saturating_mul(SAMPLES_PER_MS).min(file_total)
     });
     let start = from_ms.saturating_mul(SAMPLES_PER_MS).min(total);
-    reader
-        .seek(start as u32)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    reader.seek(start as u32).map_err(|_| "wav_seek_failed")?;
     let mut left = total - start;
 
     let mut cutter = Cutter::new(vad, max_segment_ms);
@@ -599,18 +596,12 @@ fn segment_wav(
             // streng gelesen ist er ein Fehler.
             match s {
                 Ok(v) => block.push(v),
-                Err(e) if strict => {
-                    return Err(format!("{}: unreadable audio data: {e}", path.display()));
-                }
+                Err(_) if strict => return Err("wav_read_failed"),
                 Err(_) => break,
             }
         }
         if strict && block.len() < want {
-            return Err(format!(
-                "{}: audio data ends early ({} of {want} samples)",
-                path.display(),
-                block.len()
-            ));
+            return Err("wav_truncated");
         }
         left = left.saturating_sub(block.len() as u64);
         // Letzter Block: kuerzer als angefragt (Dateiende, Defekt) oder der Bereich ist gelesen.
@@ -842,8 +833,8 @@ fn catch_up(
     let _arbeit = crate::managers::planning::Modellarbeit::beginnen(&meeting.id);
     let segments = match store.get_segments(&meeting.id) {
         Ok(s) => s,
-        Err(e) => {
-            warn!("meetings: catch-up could not read the transcript: {e}");
+        Err(_) => {
+            warn!("meetings: catch-up could not read the transcript");
             return if strict {
                 CatchUp::Failed
             } else {
@@ -872,10 +863,7 @@ fn catch_up(
             .count();
         // Ohne jede Spur gaebe es nichts nachzuholen: das ist kein Nachweis.
         if expected == 0 || readable != expected {
-            warn!(
-                "meetings: catch-up track missing or unreadable ({})",
-                meeting.id
-            );
+            warn!("meetings: catch-up track missing or unreadable");
             return CatchUp::Failed;
         }
     }
@@ -945,10 +933,7 @@ fn catch_up(
                 let timed = match gated_transcribe(store, &meeting.id, env, model_id, &chunk) {
                     Ok(t) => t,
                     Err(e) => {
-                        warn!(
-                            "meetings: catch-up block at {} ms failed: {e}",
-                            chunk.offset_ms
-                        );
+                        warn!("meetings: catch-up block at {} ms failed", chunk.offset_ms);
                         rejected = crate::managers::planning::ist_ablehnung(&e);
                         return false;
                     }
@@ -965,7 +950,10 @@ fn catch_up(
                         new_segments: appended.clone(),
                     },
                 ) {
-                    warn!("meetings: catch-up delta not stored: {e}");
+                    warn!(
+                        "meetings: catch-up delta not stored: {}",
+                        super::queue::database_error_class(&e)
+                    );
                     // Der Schreibschutz des Tors hat den Block verworfen (Widerruf zwischen
                     // Modell und Speichern).
                     rejected = crate::managers::planning::ist_ablehnung(&e.to_string());
@@ -1039,7 +1027,7 @@ fn catch_up(
                 warn!("meetings: catch-up gap marker refused by the consent gate");
                 return CatchUp::Rejected;
             }
-            Err(e) => warn!("meetings: catch-up gap marker not stored: {e}"),
+            Err(_) => warn!("meetings: catch-up gap marker not stored"),
         }
         done_before += remaining;
         env.progress(done_before);
@@ -1095,11 +1083,8 @@ fn final_pass(
     // `audio_incomplete` steht. Ohne ihn zu kennen, ersetzt der Enddurchlauf nichts.
     let metadata = match store.metadata_json(&meeting.id) {
         Ok(metadata) => metadata,
-        Err(e) => {
-            warn!(
-                "meetings: metadata of {} not readable ({e}) - live transcript kept",
-                meeting.id
-            );
+        Err(_) => {
+            warn!("meetings: metadata not readable - live transcript kept");
             return Err(KeepReason::StoreFailed);
         }
     };
@@ -1131,10 +1116,7 @@ fn final_pass(
     // lva#538: auch ohne Marker (Absturz, bevor er geschrieben war): kuerzer als das, was
     // das Live-Transkript schon abdeckt, heisst, dass die WAV nicht vollstaendig ist.
     if audio_shorter_than_transcript(&tracks, &snapshot.segments) {
-        warn!(
-            "meetings: recording of {} is shorter than its live transcript - live transcript kept",
-            meeting.id
-        );
+        warn!("meetings: recording is shorter than its live transcript - live transcript kept");
         return Err(KeepReason::AudioIncomplete);
     }
     if env.cancelled() {
@@ -1178,7 +1160,7 @@ fn final_pass(
                 Ok(t) => t,
                 Err(e) => {
                     warn!(
-                        "meetings: final pass block at {} ms failed ({} ms audio): {e}",
+                        "meetings: final pass block at {} ms failed ({} ms audio)",
                         chunk.offset_ms,
                         chunk.samples.len() as u64 / SAMPLES_PER_MS
                     );
@@ -1262,8 +1244,8 @@ fn final_pass(
         written_at: chrono::Utc::now().timestamp(),
         segments: snapshot.segments,
     };
-    if let Err(e) = write_live_copy(&dir, &copy) {
-        warn!("meetings: {LIVE_TRANSCRIPT_FILE} not written ({e}) - live transcript kept");
+    if write_live_copy(&dir, &copy).is_err() {
+        warn!("meetings: {LIVE_TRANSCRIPT_FILE} not written - live transcript kept");
         return Err(KeepReason::BackupFailed);
     }
 
@@ -1290,7 +1272,7 @@ fn final_pass(
         ),
     };
     let epoch = replaced.map_err(|e| {
-        warn!("meetings: final transcript not stored ({e}) - live transcript kept");
+        warn!("meetings: final transcript not stored - live transcript kept");
         match e {
             ReplaceError::Conflict { .. } => KeepReason::Conflict,
             // lva#544: der Schreibschutz des Tors hat das Ersetzen verworfen (Widerruf nach dem
@@ -1399,10 +1381,7 @@ fn turns_before_stt(
         Ok(Ok(set)) => set,
         Ok(Err(speakers::Cancelled)) => None,
         Err(_) => {
-            error!(
-                "meetings: speaker step panicked ({}) - transcript without speakers",
-                meeting.id
-            );
+            error!("meetings: speaker step panicked - transcript without speakers");
             step.state = "aborted".into();
             None
         }
@@ -1440,12 +1419,9 @@ fn apply_speakers_to_live(
         }
         ApplyOutcome::Unchanged => {}
         ApplyOutcome::Conflict => {
-            warn!(
-                "meetings: speakers not applied ({}): transcript kept changing",
-                meeting.id
-            )
+            warn!("meetings: speakers not applied: transcript kept changing")
         }
-        ApplyOutcome::Failed(e) => warn!("meetings: speakers not applied ({}): {e}", meeting.id),
+        ApplyOutcome::Failed(_) => warn!("meetings: speakers not applied"),
     }
 }
 
@@ -1508,7 +1484,7 @@ pub fn run_job(store: &MeetingStore, job: &JobSpec, env: &mut dyn FinalEnv) -> J
     // lva#523: ohne Reservierung keine Verarbeitung: ein anderer Auftrag besitzt die
     // Besprechung und bringt sie selbst zu Ende.
     if !env.job_begin(&job.meeting_id) {
-        warn!("meetings: job busy, nothing processed ({})", job.meeting_id);
+        warn!("meetings: job busy, nothing processed");
         return JobOutcome {
             report,
             epoch: store.segment_epoch(&job.meeting_id).unwrap_or(0),
@@ -1531,10 +1507,7 @@ pub fn run_job(store: &MeetingStore, job: &JobSpec, env: &mut dyn FinalEnv) -> J
         }) {
             Ok(p) => prepared = Some(p),
             Err(code) => {
-                info!(
-                    "meetings: keine weitere Transkription fuer {} ({code})",
-                    job.meeting_id
-                );
+                info!("meetings: keine weitere Transkription ({code})");
                 refused = true;
             }
         }
@@ -1552,10 +1525,7 @@ pub fn run_job(store: &MeetingStore, job: &JobSpec, env: &mut dyn FinalEnv) -> J
                 .flatten()
                 .is_some())
     {
-        info!(
-            "meetings: no consent - nothing continued, state kept ({})",
-            job.meeting_id
-        );
+        info!("meetings: no consent - nothing continued, state kept");
         env.job_end();
         return JobOutcome {
             report,
@@ -1587,8 +1557,8 @@ pub fn run_job(store: &MeetingStore, job: &JobSpec, env: &mut dyn FinalEnv) -> J
     // lva#523: Recovery-Aenderungen (WAV-Kopf, Dauer, `processing`) erst unter der
     // Reservierung, und nur auf dem Stand, der beim Planen galt.
     if let Some(prepared) = orphan {
-        if let Err(e) = prepared {
-            warn!("meetings: nothing recovered ({}): {e}", job.meeting_id);
+        if prepared.is_err() {
+            warn!("meetings: nothing recovered");
             env.job_end();
             return JobOutcome {
                 report,
@@ -1651,7 +1621,7 @@ pub fn run_job(store: &MeetingStore, job: &JobSpec, env: &mut dyn FinalEnv) -> J
         }
         Err(e) => {
             // Nichts veraendert; abgebrochen und erneut fortsetzbar, mit Hinweis.
-            warn!("meetings: rerun not settled ({}): {e}", job.meeting_id);
+            warn!("meetings: rerun not settled");
             let _ = store.set_status(&job.meeting_id, MeetingStatus::Cancelled);
             // lva#522: ein beschaedigter Bereich hat einen eigenen Text.
             let message = if e == "partial_rerun_range_damaged" {
@@ -1745,10 +1715,7 @@ pub fn run_job(store: &MeetingStore, job: &JobSpec, env: &mut dyn FinalEnv) -> J
         outcome
     }));
     let result = result.unwrap_or_else(|_| {
-        error!(
-            "meetings: final pass panicked ({}) - live transcript kept",
-            job.meeting_id
-        );
+        error!("meetings: final pass panicked - live transcript kept");
         Err(KeepReason::Panic)
     });
     report.wall_ms = started.elapsed().as_millis() as u64;
@@ -1799,10 +1766,7 @@ pub fn run_job(store: &MeetingStore, job: &JobSpec, env: &mut dyn FinalEnv) -> J
                 .then(|| job.live_model.clone())
                 .flatten();
             if !reason.is_by_design() {
-                warn!(
-                    "meetings: final pass skipped for {} ({reason:?}) - live transcript stays",
-                    job.meeting_id
-                );
+                warn!("meetings: final pass skipped ({reason:?}) - live transcript stays");
                 env.emit(MeetingEvent::Error {
                     meeting_id: job.meeting_id.clone(),
                     message: if reason == KeepReason::UserStopped {
@@ -1822,8 +1786,11 @@ pub fn run_job(store: &MeetingStore, job: &JobSpec, env: &mut dyn FinalEnv) -> J
         speakers::write_report(store, &job.meeting_id, step);
     }
     if let Ok(value) = serde_json::to_value(&report) {
-        if let Err(e) = store.set_metadata_key(&job.meeting_id, REPORT_KEY, value) {
-            warn!("meetings: final pass report not stored: {e}");
+        if store
+            .set_metadata_key(&job.meeting_id, REPORT_KEY, value)
+            .is_err()
+        {
+            warn!("meetings: final pass report not stored");
         }
     }
     // G5: Sprache aus dem Text des Transkripts (eine gewaehlte Sprache bleibt).
@@ -1834,15 +1801,18 @@ pub fn run_job(store: &MeetingStore, job: &JobSpec, env: &mut dyn FinalEnv) -> J
     } else {
         store
             .set_status(&job.meeting_id, MeetingStatus::Ready)
-            .map_err(|e| e.to_string())
+            .map_err(|e| {
+                error!(
+                    "meetings: status change failed: {}",
+                    super::queue::database_error_class(&e)
+                );
+                e.to_string()
+            })
     };
-    if let Err(e) = ready {
+    if ready.is_err() {
         // lva#523: ohne gespeicherten Abschluss weder `ready` noch `TranscriptFinal`
         // (danach starteten Folgeauftraege auf einem nicht gespeicherten Stand).
-        error!(
-            "meetings: status 'ready' not stored ({}): {e}",
-            job.meeting_id
-        );
+        error!("meetings: status 'ready' not stored");
         env.emit(MeetingEvent::Error {
             meeting_id: job.meeting_id.clone(),
             message: if strict {
@@ -1880,8 +1850,7 @@ pub fn run_job(store: &MeetingStore, job: &JobSpec, env: &mut dyn FinalEnv) -> J
         model.clone(),
     ));
     info!(
-        "meetings: final pass done ({}): kept={:?} epoch={} segments={} blocks={} audio_ms={} load_ms={} transcribe_ms={} wall_ms={} catch_up={}/{}",
-        job.meeting_id,
+        "meetings: final pass done: kept={:?} epoch={} segments={} blocks={} audio_ms={} load_ms={} transcribe_ms={} wall_ms={} catch_up={}/{}",
         report.kept,
         report.epoch,
         report.segments,
@@ -1920,8 +1889,11 @@ fn finish_stopped(
     let epoch = store.segment_epoch(&job.meeting_id).unwrap_or(0);
     report.epoch = epoch;
     if let Ok(value) = serde_json::to_value(&report) {
-        if let Err(e) = store.set_metadata_key(&job.meeting_id, REPORT_KEY, value) {
-            warn!("meetings: final pass report not stored: {e}");
+        if store
+            .set_metadata_key(&job.meeting_id, REPORT_KEY, value)
+            .is_err()
+        {
+            warn!("meetings: final pass report not stored");
         }
     }
     let status = match super::import::mark_stopped(
@@ -1931,8 +1903,8 @@ fn finish_stopped(
         &env.retention_policy(),
     ) {
         Ok(()) => "cancelled",
-        Err(e) => {
-            error!("meetings: stop not stored for {}: {e}", job.meeting_id);
+        Err(_) => {
+            error!("meetings: stop not stored");
             let _ = store.set_status(&job.meeting_id, MeetingStatus::Failed);
             "failed"
         }
@@ -1943,8 +1915,8 @@ fn finish_stopped(
         paused: false,
     });
     info!(
-        "meetings: processing stopped by the user ({}): catch_up={}/{}",
-        job.meeting_id, report.catch_up_segments, report.catch_up_gaps
+        "meetings: processing stopped by the user: catch_up={}/{}",
+        report.catch_up_segments, report.catch_up_gaps
     );
     env.job_end();
     JobOutcome {
@@ -2029,7 +2001,7 @@ pub fn prepare_orphan(store: &MeetingStore, meeting: &Meeting) -> Result<Option<
         match repair_orphan_wav(Path::new(&path)) {
             Ok(Some(ms)) => log::debug!("meetings: repaired orphan wav ({ms} ms)"),
             Ok(None) => {}
-            Err(e) => warn!("meetings: orphan wav repair failed: {e}"),
+            Err(_) => warn!("meetings: orphan wav repair failed"),
         }
     }
     let duration_ms = [&meeting.mic_audio_path, &meeting.system_audio_path]
@@ -2039,13 +2011,13 @@ pub fn prepare_orphan(store: &MeetingStore, meeting: &Meeting) -> Result<Option<
         .max()
         .filter(|ms| *ms > 0);
     if duration_ms.is_some() {
-        if let Err(e) = store.set_audio_paths(
+        if let Err(_) = store.set_audio_paths(
             &meeting.id,
             meeting.mic_audio_path.as_deref(),
             meeting.system_audio_path.as_deref(),
             duration_ms,
         ) {
-            warn!("meetings: orphan duration not stored: {e}");
+            warn!("meetings: orphan duration not stored");
         }
     }
     // #15: auch die Endzeit (Liste: sonst `--:--`; Aufbewahrung: ein echter Anker).
@@ -2057,8 +2029,8 @@ pub fn prepare_orphan(store: &MeetingStore, meeting: &Meeting) -> Result<Option<
             meeting.created_at,
             duration_ms,
         );
-        if let Err(e) = store.set_ended_at(&meeting.id, ended_at) {
-            warn!("meetings: orphan end time not stored: {e}");
+        if store.set_ended_at(&meeting.id, ended_at).is_err() {
+            warn!("meetings: orphan end time not stored");
         }
     }
     store
@@ -2317,10 +2289,10 @@ impl FinalEnv for AppEnv {
         if self.cancelled() {
             return Err(KeepReason::Cancelled);
         }
-        if let Err(e) =
+        if let Err(_) =
             crate::process_guard::check_ram_for_start(ram_need_mb(self.size_mb(model_id)))
         {
-            warn!("meetings: final model not loaded, RAM gate: {e}");
+            warn!("meetings: final model not loaded, RAM gate");
             return Err(KeepReason::LowRam);
         }
         let guard = loop {
@@ -2358,8 +2330,8 @@ impl FinalEnv for AppEnv {
                 Ok(started.elapsed().as_millis() as u64)
             }
             Ok(()) => Err(KeepReason::LoadFailed),
-            Err(e) => {
-                warn!("meetings: final model '{model_id}' not loaded: {e}");
+            Err(_) => {
+                warn!("meetings: final model '{model_id}' not loaded");
                 Err(KeepReason::LoadFailed)
             }
         }
@@ -2415,8 +2387,8 @@ impl FinalEnv for AppEnv {
             }
             // Laeuft schon ein Auftrag fuer die Besprechung, besitzt er sie und
             // bringt sie zu Ende; `run_job` verarbeitet dann nichts (lva#523).
-            Err(e) => {
-                warn!("meetings: no job control for {meeting_id} ({e})");
+            Err(_) => {
+                warn!("meetings: no job control");
                 false
             }
         }

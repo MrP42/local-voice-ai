@@ -148,6 +148,25 @@ pub fn apply_parsed(
         warnings: parsed.warnings.len(),
     })
 }
+fn record_sync_failure(store: &MeetingStore, source: &CalendarSource, now: i64, msg: &str) {
+    match source.kind {
+        CalendarKind::Ics => log::warn!("calendar: ICS sync failed"),
+        CalendarKind::Graph => log::warn!("calendar: graph sync failed"),
+    }
+    if store
+        .calendar_source_mark_sync(&source.id, now, SyncMark::Failed(msg))
+        .is_err()
+    {
+        log::warn!("calendar: could not record the failure");
+    }
+}
+
+/// Nur die Zahl: Die Hinweise nennen Terminbetreffs.
+fn log_graph_warnings(warnings: &[String]) {
+    if !warnings.is_empty() {
+        log::warn!("calendar: graph: {} warnings", warnings.len());
+    }
+}
 
 /// Parsen und Speichern in einem Schritt (blockierend).
 pub fn apply_body(
@@ -358,7 +377,7 @@ impl CalendarService {
     pub fn spawn(app: AppHandle, store: Arc<MeetingStore>) -> Arc<Self> {
         match secret::secrets_dir_for(&app) {
             Ok(dir) => secret::init_dir(dir),
-            Err(e) => log::error!("calendar: secrets directory unavailable: {e}"),
+            Err(_) => log::error!("calendar: secrets directory unavailable"),
         }
         let service = Arc::new(Self {
             app,
@@ -435,16 +454,20 @@ impl CalendarService {
             settings.meeting_reminder_all_events,
         ) {
             Ok(due) => due,
-            Err(e) => {
-                log::warn!("calendar: reminder check failed: {e}");
+            Err(_) => {
+                log::warn!("calendar: reminder check failed");
                 return;
             }
         };
         let Some(event) = due.into_iter().next() else {
             return;
         };
-        if let Err(e) = self.store.calendar_mark_reminded(&event.key, now_ms) {
-            log::warn!("calendar: could not mark reminder: {e}");
+        if self
+            .store
+            .calendar_mark_reminded(&event.key, now_ms)
+            .is_err()
+        {
+            log::warn!("calendar: could not mark reminder");
             return; // ohne Merker wuerde der Hinweis alle 15 s wiederkommen
         }
         crate::meeting_prompt::show_event(&self.app, event);
@@ -455,8 +478,8 @@ impl CalendarService {
         let _gate = self.gate.lock().await;
         let sources = match self.store.calendar_sources() {
             Ok(s) => s,
-            Err(e) => {
-                log::warn!("calendar: sources unreadable: {e}");
+            Err(_) => {
+                log::warn!("calendar: sources unreadable");
                 return Vec::new();
             }
         };
@@ -483,13 +506,7 @@ impl CalendarService {
                 (true, report.count)
             }
             Err(msg) => {
-                log::warn!("calendar: sync of {} failed: {msg}", source.id);
-                if let Err(e) =
-                    self.store
-                        .calendar_source_mark_sync(&source.id, now, SyncMark::Failed(&msg))
-                {
-                    log::warn!("calendar: could not record the failure: {e}");
-                }
+                record_sync_failure(&self.store, source, now, &msg);
                 (false, source.event_count)
             }
         };
@@ -524,8 +541,8 @@ impl CalendarService {
                     log::warn!("planning: plan {} not synced: {}", f.plan_id, f.code);
                 }
             }
-            Ok(Err(e)) => log::warn!("planning: sync run failed: {e}"),
-            Err(e) => log::warn!("planning: sync run aborted: {e}"),
+            Ok(Err(_)) => log::warn!("planning: sync run failed"),
+            Err(_) => log::warn!("planning: sync run aborted"),
         }
     }
 
@@ -556,9 +573,7 @@ impl CalendarService {
             e.to_string()
         })?;
         let warnings = fetched.warnings.len();
-        for w in fetched.warnings.iter().take(5) {
-            log::warn!("calendar: graph: {w}");
-        }
+        log_graph_warnings(&fetched.warnings);
         let store = self.store.clone();
         let id = source.id.clone();
         let events = fetched.events;
@@ -975,6 +990,37 @@ mod tests {
         assert_eq!(source.last_error, None);
         let (etag, _) = s.calendar_source_validators("src").unwrap().unwrap();
         assert_eq!(etag.as_deref(), Some("\"v1\""));
+    }
+
+    #[test]
+    fn sync_log_keeps_ics_lines_and_graph_subjects_private() {
+        crate::testlog::installieren();
+        let marker = format!("Kranichspur_{}", ulid::Ulid::new());
+        let before = crate::testlog::zeilen_dieses_threads().len();
+        let store = store();
+        add_source(&store, "src");
+        let source = store.calendar_source("src").unwrap().unwrap();
+        // So meldet der Parser eine unlesbare Zeile, mit ihrem Wortlaut.
+        let err = CalendarError::Parse(format!("ungültige Zeile „{marker}“")).to_string();
+        assert!(err.contains(&marker));
+        record_sync_failure(&store, &source, 0, &err);
+        let saved = store.calendar_source("src").unwrap().unwrap();
+        assert_eq!(saved.last_error.as_deref(), Some(err.as_str()));
+
+        let item = serde_json::json!({"subject": &marker});
+        let warning = graph::parse_event(&item, "src", None).unwrap_err();
+        assert!(warning.contains(&marker));
+        log_graph_warnings(&[warning]);
+        let lines = crate::testlog::zeilen_dieses_threads();
+        assert!(lines[before..]
+            .iter()
+            .any(|line| line.ends_with("calendar: ICS sync failed")));
+        assert!(lines[before..]
+            .iter()
+            .any(|line| line.ends_with("calendar: graph: 1 warnings")));
+        assert!(!crate::testlog::zeilen()
+            .iter()
+            .any(|line| line.contains(&marker)));
     }
 
     #[test]

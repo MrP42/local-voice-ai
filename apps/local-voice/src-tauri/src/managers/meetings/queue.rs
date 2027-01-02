@@ -478,6 +478,22 @@ pub fn source_problem(source: Option<&str>) -> Option<&'static str> {
     }
 }
 
+/// Feste Klasse fürs Protokoll, auch aus der Ursachenkette: nie Text oder Pfad.
+pub(crate) fn database_error_class(error: &anyhow::Error) -> String {
+    for cause in error.chain() {
+        if let Some(e) = cause.downcast_ref::<rusqlite::Error>() {
+            return match e {
+                rusqlite::Error::SqliteFailure(code, _) => format!("SQLite {}", code.extended_code),
+                _ => "SQLite".into(),
+            };
+        }
+        if let Some(e) = cause.downcast_ref::<std::io::Error>() {
+            return format!("Datei {:?}", e.kind());
+        }
+    }
+    "Datenbankfehler".into()
+}
+
 // ---------------------------------------------------------------------------
 // Ablauf
 // ---------------------------------------------------------------------------
@@ -731,10 +747,10 @@ impl ImportQueue {
         let spawned = std::thread::Builder::new()
             .name("meeting-import-queue".to_string())
             .spawn(move || dispatcher.dispatch_loop());
-        if let Err(e) = spawned {
+        if spawned.is_err() {
             // Ohne Verteiler laeuft nichts von selbst; die Dateien bleiben
             // wartend (und beim naechsten Start dran). Sichtbar im Log.
-            error!("meetings: queue dispatcher not started: {e}");
+            error!("meetings: queue dispatcher not started");
         }
         Self { inner }
     }
@@ -1003,24 +1019,11 @@ impl Inner {
     }
 
     fn dispatch_loop(self: Arc<Self>) {
-        /// Text einer Panik (lva#675): nur die Nachricht, hoechstens 200 Zeichen.
-        fn panic_text(panik: &(dyn std::any::Any + Send)) -> String {
-            let text = panik
-                .downcast_ref::<&str>()
-                .map(|s| (*s).to_string())
-                .or_else(|| panik.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "unbekannte Panik".to_string());
-            text.chars().take(200).collect()
-        }
-
         while !self.shutdown.load(Ordering::Acquire) {
             // Eine Panik im Takt (z. B. in einer Closure) darf den Verteiler
             // nicht beenden: sonst stuende die Warteschlange fuer immer.
-            if let Err(panik) = catch_unwind(AssertUnwindSafe(|| self.tick())) {
-                error!(
-                    "meetings: queue tick panicked ({}) - continuing",
-                    panic_text(&*panik)
-                );
+            if catch_unwind(AssertUnwindSafe(|| self.tick())).is_err() {
+                error!("meetings: queue tick panicked - continuing");
             }
             self.ticks.fetch_add(1, Ordering::Release);
             let mut dirty = self.dirty.lock().unwrap_or_else(|e| e.into_inner());
@@ -1086,7 +1089,7 @@ impl Inner {
         // beendet diesen Takt; der naechste liest den dauerhaften Stand neu.
         let store = self.deps.store.nonblocking();
         if let Err(e) = store.queue_prune() {
-            warn!("meetings: queue prune failed: {e}");
+            warn!("meetings: queue prune failed: {}", database_error_class(&e));
         }
         let recording = (self.deps.recording)();
         let limit = (self.deps.limit)().clamp(1, MAX_PARALLEL);
@@ -1114,7 +1117,7 @@ impl Inner {
             let rows = match store.queue_rows() {
                 Ok(rows) => rows,
                 Err(e) => {
-                    warn!("meetings: queue not readable: {e}");
+                    warn!("meetings: queue not readable: {}", database_error_class(&e));
                     return;
                 }
             };
@@ -1191,7 +1194,10 @@ impl Inner {
                             // Inzwischen entfernt oder geloescht: die naechste.
                             Ok(false) => continue,
                             Err(e) => {
-                                warn!("meetings: queue could not claim {}: {e}", row.meeting_id);
+                                warn!(
+                                    "meetings: queue could not claim: {}",
+                                    database_error_class(&e)
+                                );
                                 break;
                             }
                         }
@@ -1243,9 +1249,9 @@ impl Inner {
             let id = id.clone();
             move || inner.run_thread(id, slot, engines, stop_requested)
         });
-        if let Err(e) = spawned {
+        if spawned.is_err() {
             // Kein Thread: die Datei wartet wieder, der naechste Takt versucht es.
-            warn!("meetings: import thread not started ({id}): {e}");
+            warn!("meetings: import thread not started");
             st.running.remove(&id);
             st.loading.remove(&id);
             let _ = self.deps.store.nonblocking().queue_mark_waiting(&id);
@@ -1272,7 +1278,10 @@ impl Inner {
         let (kind, range) = match deps.store.queue_part(&meeting_id) {
             Ok(part) => part,
             Err(e) => {
-                warn!("meetings: queue part unreadable ({meeting_id}): {e}");
+                warn!(
+                    "meetings: queue part unreadable: {}",
+                    database_error_class(&e)
+                );
                 self.fail(&meeting_id, "queue_part_unreadable");
                 return;
             }
@@ -1292,7 +1301,7 @@ impl Inner {
         {
             // Datei geloescht oder verschoben, bevor sie dran war: kein Import,
             // sondern ein sichtbarer Fehler; die Warteschlange laeuft weiter.
-            warn!("meetings: import source missing ({meeting_id}): {code}");
+            warn!("meetings: import source missing: {code}");
             self.fail(&meeting_id, code);
             return;
         }
@@ -1319,14 +1328,19 @@ impl Inner {
             }
             Ok(RunOutcome::Failed(reason)) => {
                 self.lock().clear_defer(&meeting_id);
-                warn!("meetings: queued import failed ({meeting_id}): {reason}");
+                if !crate::managers::planning::ist_ablehnung(&reason) {
+                    warn!(
+                        "meetings: queued import failed: {}",
+                        super::import::import_error_class(&reason)
+                    );
+                }
                 let _ = deps.store.queue_finish(&meeting_id);
                 // Sicherheitsnetz: nie `processing` zuruecklassen.
                 if deps.store.queue_fail_meeting(&meeting_id).unwrap_or(false) {
                     (deps.state_event)(&meeting_id, "failed");
                 }
             }
-            Ok(RunOutcome::Deferred(why, reason)) => {
+            Ok(RunOutcome::Deferred(why, _)) => {
                 let tries = {
                     let mut st = self.lock();
                     st.defer_reasons.insert(meeting_id.clone(), why);
@@ -1334,11 +1348,12 @@ impl Inner {
                     *n += 1;
                     *n
                 };
-                info!(
-                    "meetings: queued import deferred ({meeting_id}): {reason} (Versuch {tries}/{MAX_DEFERS})"
-                );
+                info!("meetings: queued import deferred ({why:?}, Versuch {tries}/{MAX_DEFERS})");
                 if let Err(e) = deps.store.queue_mark_waiting(&meeting_id) {
-                    warn!("meetings: deferred import not re-queued ({meeting_id}): {e}");
+                    warn!(
+                        "meetings: deferred import not re-queued: {}",
+                        database_error_class(&e)
+                    );
                     self.fail(&meeting_id, "queue_failed");
                 } else {
                     (deps.state_event)(&meeting_id, "queued");
@@ -1346,7 +1361,7 @@ impl Inner {
                 }
             }
             Err(_) => {
-                error!("meetings: queued import panicked ({meeting_id})");
+                error!("meetings: queued import panicked");
                 self.fail(&meeting_id, "import_panicked");
             }
         }
@@ -1756,7 +1771,9 @@ impl ImportQueue {
                 match plan_extra_slot(size_mb, gpu_model, &hw) {
                     Ok(()) => true,
                     Err(block) => {
-                        info!("meetings: weiterer gleichzeitiger Import wartet auf Speicher: {block:?}");
+                        info!(
+                            "meetings: weiterer gleichzeitiger Import wartet auf Speicher: {block:?}"
+                        );
                         false
                     }
                 }
@@ -2190,7 +2207,7 @@ mod tests {
     enum Release {
         Yield,
         Done,
-        Fail,
+        Fail(String),
         Panic,
         Defer,
     }
@@ -2315,7 +2332,7 @@ mod tests {
                         );
                         RunOutcome::Done
                     }
-                    Release::Fail => RunOutcome::Failed("kaputt".into()),
+                    Release::Fail(reason) => RunOutcome::Failed(reason),
                     Release::Panic => panic!("Absturz im Lauf"),
                     Release::Defer => {
                         RunOutcome::Deferred(DeferReason::Memory, "kein Speicher".into())
@@ -3503,11 +3520,89 @@ mod tests {
     }
 
     #[test]
+    fn busy_claim_never_logs_the_meeting_and_retries_after_unlock() {
+        crate::testlog::installieren();
+        let r = rig(RigOptions {
+            manual_ticks: true,
+            ..RigOptions::default()
+        });
+        let id = r.add("busy");
+        let writer = r.store.get_connection().unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+        // Der Takt kehrt erst nach dem Anspruch zurück. Nur dieser Auftrag
+        // steht an, und kein Verteiler kann ihn vor der Sperre übernehmen.
+        let before = crate::testlog::zeilen_dieses_threads().len();
+        r.queue.inner.tick();
+        assert!(r.started().is_empty());
+        assert_eq!(r.status(&id), "queued");
+        assert!(crate::testlog::zeilen_dieses_threads()[before..]
+            .iter()
+            .any(|line| line.ends_with("meetings: queue could not claim: SQLite 5")));
+
+        writer.execute_batch("ROLLBACK").unwrap();
+        r.queue.inner.tick();
+        r.finish(&id, Release::Done);
+        assert!(r.queue.wait_idle(IDLE));
+        assert_eq!(r.status(&id), "ready");
+        assert!(!crate::testlog::zeilen()
+            .iter()
+            .any(|line| line.contains(&id)));
+    }
+
+    #[test]
+    fn unreadable_recording_keeps_its_path_only_in_the_returned_error() {
+        crate::testlog::installieren();
+        let r = rig(RigOptions {
+            manual_ticks: true,
+            ..RigOptions::default()
+        });
+        let marker = format!("Kranichspur_{}", ulid::Ulid::new());
+        let id = r.add_part(&marker, None);
+        r.queue.inner.tick();
+        let path = r.files.path().join(format!("{marker}.mp3"));
+        let error = crate::media::ensure_wav_range_cancellable(
+            &path,
+            16_000,
+            None,
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+        // Ohne ffmpeg scheitert schon der Start, bevor der Decoder den Pfad meldet.
+        let error = if error.starts_with("ffmpeg nicht gefunden (") {
+            format!(
+                "ffmpeg konnte {} nicht dekodieren: ungültige Aufnahme",
+                path.display()
+            )
+        } else {
+            error
+        };
+        let before = crate::testlog::zeilen().len();
+        let original = error.clone();
+        let returned = super::super::import::fail_import(&r.store, &id, error);
+        assert_eq!(returned, original);
+        assert!(returned.contains(&marker));
+        r.finish(&id, Release::Fail(returned));
+        assert!(r.queue.wait_idle(IDLE));
+        assert_eq!(r.status(&id), "failed");
+        let lines = crate::testlog::zeilen();
+        assert!(!lines
+            .iter()
+            .any(|line| line.contains(&marker) || line.contains(&id)));
+        assert!(lines[before..]
+            .iter()
+            .any(|line| { line.ends_with("meetings: imports failed: 1 (decode_failed)") }));
+        assert!(lines[before..]
+            .iter()
+            .any(|line| { line.ends_with("meetings: queued import failed: decode_failed") }));
+    }
+
+    #[test]
     fn a_failing_or_crashing_run_never_stalls_the_queue() {
         let r = rig(RigOptions::default());
         let (a, b, c) = (r.add("a"), r.add("b"), r.add("c"));
         eventually(|| r.started() == vec![a.clone()], "a beginnt");
-        r.finish(&a, Release::Fail);
+        r.finish(&a, Release::Fail("kaputt".into()));
         eventually(|| r.started().len() == 2, "b beginnt nach dem Fehler");
         assert_eq!(r.status(&a), "failed", "nie `processing` zuruecklassen");
         r.finish(&b, Release::Panic);

@@ -7634,13 +7634,22 @@ test.describe("Kopfzeile: eine Zeile in jeder Breite", () => {
               timeout: 3000,
             })
             .toBe("sichtbar");
-          const { kopf, chip: c, modell, mehr } = await lage(page);
-          // 15 px ist die Grundschrift der App (App.css).
+          // 15 px ist die Grundschrift der App (App.css). Warten: Nach dem Wechsel der
+          // Breite ist die Kopfzeile kurz schmal, bis die Seitenleiste eingeklappt ist.
           if (schrift === 15)
-            expect(
-              Math.abs(c.mitte - modell.mitte),
-              `${width}: normale Schrift einzeilig`,
-            ).toBeLessThan(2);
+            await expect
+              .poll(
+                async () => {
+                  const { chip, modell } = await lage(page);
+                  return Math.abs(chip.mitte - modell.mitte);
+                },
+                {
+                  message: `${width}: normale Schrift einzeilig`,
+                  timeout: 3000,
+                },
+              )
+              .toBeLessThan(2);
+          const { kopf, chip: c, mehr } = await lage(page);
           expect(c.r, `${width}/${schrift}: Schild`).toBeLessThanOrEqual(mehr.l);
           expect(mehr.r, `${width}/${schrift}: „Mehr“`).toBeLessThanOrEqual(
             kopf.r,

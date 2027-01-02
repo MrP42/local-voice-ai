@@ -306,8 +306,7 @@ pub fn on_tick(
                 if input.recording {
                     state.skip(wf, &e.key);
                     log::info!(
-                        "workflows: Termin {} startet Ablauf {wf} nicht: es laeuft schon eine Aufnahme",
-                        e.key
+                        "workflows: Termin startet keinen Ablauf: es laeuft schon eine Aufnahme"
                     );
                     report
                         .skipped

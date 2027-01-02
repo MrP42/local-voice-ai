@@ -281,7 +281,7 @@ pub async fn llm_check_new_models(app: AppHandle) -> Result<ModelCheck, String> 
                 continue;
             }
             let Ok(offered) = offered_models(&work, &c).await else {
-                log::debug!("Modellpruefung: {} nicht erreichbar", c.label);
+                log::debug!("Modellpruefung: Verbindung nicht erreichbar");
                 continue;
             };
             // Erste Runde: das Angebot des Anbieters. Sie setzt auch die

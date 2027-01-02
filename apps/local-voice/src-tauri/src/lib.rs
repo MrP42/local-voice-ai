@@ -157,11 +157,9 @@ fn build_console_filter() -> env_filter::Filter {
 
     match std::env::var("RUST_LOG") {
         Ok(spec) if !spec.trim().is_empty() => {
-            if let Err(err) = builder.try_parse(&spec) {
+            if builder.try_parse(&spec).is_err() {
                 log::warn!(
-                    "Ignoring invalid RUST_LOG value '{}': {}. Falling back to info-level console logging",
-                    spec,
-                    err
+                    "Ignoring invalid RUST_LOG value. Falling back to info-level console logging"
                 );
                 builder.filter_level(log::LevelFilter::Info);
             }
@@ -364,12 +362,12 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     let meeting_store = match managers::meetings::store::MeetingStore::new(app_handle) {
         Ok(store) => {
             // G9a-2: Richtlinienspiegel fuer KI-Clients abgleichen (Codex #583 Fixrunde 2).
-            if let Err(e) = store.ki_richtlinie_setzen(
+            if let Err(_) = store.ki_richtlinie_setzen(
                 &managers::meetings::ki_freigabe::Richtlinie::aus_einstellungen(
                     &settings::get_settings(app_handle),
                 ),
             ) {
-                log::error!("Richtlinienspiegel fuer KI-Clients nicht geschrieben: {e}");
+                log::error!("Richtlinienspiegel fuer KI-Clients nicht geschrieben");
             }
             let store = Arc::new(store);
             // lva#601: produktive Freigabequelle fuer den Versandvertrag (ohne sie bleibt jeder
@@ -381,12 +379,15 @@ fn initialize_core_logic(app_handle: &AppHandle) {
                         Arc::clone(&store),
                     ));
                 }
-                Err(e) => log::error!("Freigabequelle fuer den Versand nicht installiert: {e}"),
+                Err(_) => log::error!("Freigabequelle fuer den Versand nicht installiert"),
             }
             Some(store)
         }
         Err(e) => {
-            log::error!("Failed to initialize meetings store: {e}");
+            log::error!(
+                "Failed to initialize meetings store: {}",
+                managers::meetings::queue::database_error_class(&e)
+            );
             None
         }
     };
@@ -423,14 +424,20 @@ fn initialize_core_logic(app_handle: &AppHandle) {
         Ok(store) => {
             app_handle.manage(Arc::new(store));
         }
-        Err(e) => log::error!("Failed to initialize conversations store: {e}"),
+        Err(e) => log::error!(
+            "Failed to initialize conversations store: {}",
+            managers::meetings::queue::database_error_class(&e)
+        ),
     }
     // Stufe 3: Lernspeicher der Spracherkennung. Fehlt er, melden die Befehle „nicht verfügbar“.
     match speech_learning::open_store(app_handle) {
         Ok(store) => {
             app_handle.manage(Arc::new(store));
         }
-        Err(e) => log::error!("Failed to initialize speech learning store: {e}"),
+        Err(e) => log::error!(
+            "Failed to initialize speech learning store: {}",
+            managers::meetings::queue::database_error_class(&e)
+        ),
     }
     app_handle.manage(commands::tts::AutoTagRun::default());
     app_handle.manage(Arc::new(reader_live::LiveState::default()));
@@ -465,8 +472,8 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     let own_name = crate::settings::get_settings(app_handle).meeting_self_name;
     managers::meetings::speakers::set_self_name(own_name.as_deref());
     if let (Some(store), Some(name)) = (&meeting_store, own_name.as_deref()) {
-        if let Err(e) = store.set_self_person(Some(name), Some(name)) {
-            log::warn!("meetings: own person not prepared: {e}");
+        if store.set_self_person(Some(name), Some(name)).is_err() {
+            log::warn!("meetings: own person not prepared");
         }
     }
 
@@ -487,7 +494,7 @@ fn initialize_core_logic(app_handle: &AppHandle) {
                 report.dropped
             ),
             Ok(_) => {}
-            Err(e) => log::warn!("meetings: import queue recovery failed: {e}"),
+            Err(_) => log::warn!("meetings: import queue recovery failed"),
         }
         // A meeting still marked 'recording' means the app died mid recording:
         // repair the WAV headers and hand the meeting back as 'ready'.
@@ -498,10 +505,10 @@ fn initialize_core_logic(app_handle: &AppHandle) {
         // already passed while the app was closed (e.g. a `Days(n)` policy).
         // The `AfterMinutes` fast path also purges inline right after a
         // protocol is generated, so this mainly catches the elapsed-days case.
-        if let Err(e) =
+        if let Err(_) =
             managers::meetings::retention::purge_due_audio(&store, chrono::Utc::now().timestamp())
         {
-            log::warn!("meetings: startup retention purge failed: {e}");
+            log::warn!("meetings: startup retention purge failed");
         }
         let index_store = store.clone(); // M4-P4b
         let calendar_store = store.clone(); // M5-P5b
@@ -772,15 +779,8 @@ where
 {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation)) {
         Ok(code) => code,
-        Err(payload) => {
-            let message = if let Some(message) = payload.downcast_ref::<&str>() {
-                (*message).to_string()
-            } else if let Some(message) = payload.downcast_ref::<String>() {
-                message.clone()
-            } else {
-                "unknown panic".to_string()
-            };
-            eprintln!("error: headless transcription panicked: {message}");
+        Err(_) => {
+            eprintln!("error: headless transcription panicked");
             1
         }
     }
@@ -1232,7 +1232,10 @@ fn run_headless_meetings(app: &AppHandle, args: &CliArgs) -> i32 {
                 }
             }
             Err(e) => {
-                eprintln!("error: import failed: {e}");
+                eprintln!(
+                    "error: import failed: {}",
+                    managers::meetings::import::import_error_class(&e)
+                );
                 return 1;
             }
         }
@@ -3282,11 +3285,11 @@ pub fn run(cli_args: CliArgs) {
                         .clone();
                     match tts.reading_open(&path) {
                         Ok(_) => {
-                            if let Err(e) = tts.reading_play() {
-                                log::error!("--read-file play failed: {e}");
+                            if tts.reading_play().is_err() {
+                                log::error!("--read-file play failed");
                             }
                         }
-                        Err(e) => log::error!("--read-file open failed: {e}"),
+                        Err(_) => log::error!("--read-file open failed: document_read_failed"),
                     }
                 }
             } else {
@@ -3817,7 +3820,7 @@ pub fn run(cli_args: CliArgs) {
             // unbundled binary.
             match Image::from_bytes(include_bytes!("../icons/128x128.png")) {
                 Ok(icon) => win_builder = win_builder.icon(icon).expect("window icon"),
-                Err(error) => log::warn!("Could not load the window icon: {error}"),
+                Err(_) => log::warn!("Could not load the window icon"),
             }
 
             if let Some(data_dir) = portable::data_dir() {
@@ -3864,8 +3867,8 @@ pub fn run(cli_args: CliArgs) {
             // Kontextmenü-Eintrag mit dem Setting synchronisieren (aktualisiert
             // auch den EXE-Pfad, wenn Builds wandern).
             #[cfg(windows)]
-            if let Err(e) = context_menu::sync(settings.tts_context_menu) {
-                log::warn!("context menu sync failed: {e}");
+            if context_menu::sync(settings.tts_context_menu).is_err() {
+                log::warn!("context menu sync failed");
             }
 
             // Kontextmenü-/CLI-Start mit Dokument: öffnen und sofort vorlesen.
@@ -3878,11 +3881,11 @@ pub fn run(cli_args: CliArgs) {
                         .clone();
                     match tts.reading_open(&path.to_string_lossy()) {
                         Ok(_) => {
-                            if let Err(e) = tts.reading_play() {
-                                log::error!("--read-file play failed: {e}");
+                            if tts.reading_play().is_err() {
+                                log::error!("--read-file play failed");
                             }
                         }
-                        Err(e) => log::error!("--read-file open failed: {e}"),
+                        Err(_) => log::error!("--read-file open failed: document_read_failed"),
                     }
                 });
             }

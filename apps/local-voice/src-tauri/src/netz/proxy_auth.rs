@@ -861,9 +861,17 @@ mod tests {
     }
 
     async fn anfrage(proxy: &WeiterleitungsProxy, zeile: &str) -> String {
+        anfrage_mit_frist(proxy, zeile, TEST_FRIST).await
+    }
+
+    async fn anfrage_mit_frist(
+        proxy: &WeiterleitungsProxy,
+        zeile: &str,
+        frist: Duration,
+    ) -> String {
         let mut sock = client(proxy, zeile, Some(&anmeldung(proxy))).await;
         let mut antwort = String::new();
-        timeout(TEST_FRIST, sock.read_to_string(&mut antwort))
+        timeout(frist, sock.read_to_string(&mut antwort))
             .await
             .unwrap()
             .unwrap();
@@ -1097,9 +1105,10 @@ mod tests {
 
     #[tokio::test]
     async fn geschlossener_upstream_port() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        // Den Port bis zur Antwort reservieren, ohne Verbindungen anzunehmen.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let port = socket.local_addr().unwrap().port();
         let (fabrik, aufrufe) = fabrik(None);
         let proxy = WeiterleitungsProxy::starten(
             Upstream {
@@ -1110,7 +1119,14 @@ mod tests {
         )
         .await
         .unwrap();
-        let antwort = anfrage(&proxy, &format!("CONNECT {ZIEL} HTTP/1.1")).await;
+        // Windows kann den Verbindungsversuch wiederholen. Die Testfrist
+        // muss auch den Ablauf der Verbindungsfrist des Proxys abdecken.
+        let antwort = anfrage_mit_frist(
+            &proxy,
+            &format!("CONNECT {ZIEL} HTTP/1.1"),
+            HANDSHAKE_FRIST + TEST_FRIST,
+        )
+        .await;
         assert!(antwort.starts_with("HTTP/1.1 502 "));
         assert!(aufrufe.lock().unwrap().is_empty());
     }

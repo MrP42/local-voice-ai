@@ -4532,7 +4532,7 @@
   },
   "altprotokolle": {
     "titel": "Old logs may contain dictated text",
-    "text": "Earlier versions wrote typed dictations and the output of the AI and voice servers to these files unencrypted. This version no longer does and does not need the files. Deleting is permanent.",
+    "text": "Earlier versions wrote typed dictations, file and appointment names and the output of the AI and voice servers to these files unencrypted. This version no longer does and does not need the files. Deleting is permanent.",
     "hinweis_one": "An old log may contain dictated text in plain text.",
     "hinweis_other": "{{count}} old logs may contain dictated text in plain text.",
     "entscheiden": "Decide now",

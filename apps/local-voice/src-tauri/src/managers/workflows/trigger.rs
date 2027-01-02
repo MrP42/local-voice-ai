@@ -136,9 +136,7 @@ pub(crate) fn fire(
             Some(e.run_id)
         }
         Err(e) => {
-            log::warn!(
-                "workflows: Ausloeser {trigger_key} fuer {workflow_id} nicht eingereiht: {e}"
-            );
+            log::warn!("workflows: Ausloeser nicht eingereiht");
             report.errors.push(format!("{workflow_id}: {e}"));
             None
         }

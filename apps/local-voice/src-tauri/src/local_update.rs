@@ -155,7 +155,7 @@ pub fn local_update_check(app: AppHandle) -> Result<Option<LocalUpdate>, String>
         .filter_map(|dir| find_local_update(dir, &current, &app_name))
         .max_by_key(|u| parse_version(&u.version));
     match &found {
-        Some(u) => log::info!("local update: {} at {}", u.version, u.path),
+        Some(u) => log::info!("local update: {}", u.version),
         None => log::info!("local update: none found"),
     }
     Ok(found)
@@ -204,8 +204,7 @@ pub fn local_update_install(app: AppHandle, path: String) -> Result<String, Stri
     if app.opener().reveal_item_in_dir(&canon_file).is_err() {
         log::warn!("local update: installer folder could not be opened");
     }
-    let file_name = canon_file.file_name().unwrap_or_default().to_string_lossy();
-    log::info!("local update: installer path handed to the user: {file_name}");
+    log::info!("local update: installer path handed to the user");
     Ok(anzeigepfad(&canon_file))
 }
 
