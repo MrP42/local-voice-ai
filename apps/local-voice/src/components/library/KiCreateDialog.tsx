@@ -33,6 +33,7 @@ import {
   kiLangLabel,
   rememberKiLang,
 } from "../settings/tts/kidocs/targetLang";
+import { translateBlockedKey } from "@/lib/reader/translationStream";
 import { kiErrorText } from "../settings/tts/kidocs/kiDocs";
 import {
   TokenEstimateLine,
@@ -68,10 +69,12 @@ export function ensureBookJobToasts() {
         toast(t("library.ki.cancelled", { what }));
         return;
       }
+      const blocked =
+        job.kind === "translation" && error ? translateBlockedKey(error) : null;
       toast.error(
         t("library.ki.failed", {
           what,
-          error: error ? kiErrorText(error, t) : "",
+          error: blocked ? t(blocked) : error ? kiErrorText(error, t) : "",
         }),
       );
       return;

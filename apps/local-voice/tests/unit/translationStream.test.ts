@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   addChunk,
   describeTranslateError,
+  translateBlockedKey,
   sectionChars,
   workerStatus,
   emptyStream,
@@ -127,6 +128,24 @@ test("Fehlermeldung: weitere bekannte Ursachen", () => {
     ).kind,
     "timeout",
   );
+});
+
+test("Fehlermeldung: Sperre durch das Regelwerk (#1485)", () => {
+  const key = (e: string) => translateBlockedKey(e);
+  const vor =
+    "Übersetzung bei Kapitel 1, Abschnitt 1 von 1 abgebrochen: Übersetzung fehlgeschlagen: ";
+  const eigen = "tts.transform.cause.ownInputOnly";
+  const sperre = "tts.transform.cause.blocked";
+  const gruende = "(cloud_processing, facts_unknown, own_input_only)";
+  assert.equal(key(`${vor}compliance_blocked: Ollama ${gruende}`), eigen);
+  // Der Name der Verbindung ist frei wählbar und darf die Ursache nicht bestimmen.
+  assert.equal(key(`${vor}compliance_blocked: Timeout 429 ${gruende}`), eigen);
+  assert.equal(key("compliance_blocked: Ollama (cloud_not_allowed)"), sperre);
+  assert.equal(key("besprechung_cloud_gesperrt:nur_lokal"), sperre);
+  // Andere Sperrgründe und echte Modellfehler bleiben, wie sie sind.
+  assert.equal(key("besprechung_cloud_gesperrt:lesefehler"), null);
+  assert.equal(key(`${vor}cli_timeout after 300s`), null);
+  assert.equal(key("own_input_only"), null);
 });
 
 test("Fehlermeldung: unbekannt und ohne Ort", () => {

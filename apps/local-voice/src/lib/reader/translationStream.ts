@@ -126,7 +126,13 @@ export function progressParts(p: TransformProgress): ProgressParts {
 }
 
 export type TranslateErrorKind =
-  "timeout" | "rateLimit" | "capacity" | "truncated" | "unknown";
+  | "timeout"
+  | "rateLimit"
+  | "capacity"
+  | "truncated"
+  | "ownInputOnly"
+  | "blocked"
+  | "unknown";
 
 export interface TranslateErrorInfo {
   kind: TranslateErrorKind;
@@ -138,7 +144,14 @@ export interface TranslateErrorInfo {
   sections: number | null;
 }
 
+/**
+ * Sperren zuerst: Dahinter steht der frei gewählte Name der Verbindung, der
+ * wie eine andere Ursache klingen kann. `own_input_only` meldet der Kern, weil
+ * die Herkunft eines Seitentexts nicht belegt ist (#1485).
+ */
 const ERROR_KINDS: [RegExp, TranslateErrorKind][] = [
+  [/compliance_blocked:[\s\S]*\bown_input_only\b/, "ownInputOnly"],
+  [/compliance_blocked|besprechung_cloud_gesperrt:nur_lokal/, "blocked"],
   [/cli_timeout|timeout|timed out|zeitüberschreitung/i, "timeout"],
   [/429|rate.?limit|too many requests/i, "rateLimit"],
   [/capacity|overloaded|überlastet/i, "capacity"],
@@ -168,6 +181,14 @@ export function describeTranslateError(raw: string): TranslateErrorInfo {
     section: num(sec, 1),
     sections: num(sec, 2),
   };
+}
+
+/** Textschlüssel, wenn das Regelwerk die Übersetzung gesperrt hat; sonst null. */
+export function translateBlockedKey(raw: string): string | null {
+  const { kind } = describeTranslateError(raw);
+  return kind === "ownInputOnly" || kind === "blocked"
+    ? `tts.transform.cause.${kind}`
+    : null;
 }
 
 /** Mittlere Zeichenzahl je Abschnitt, auf 100 gerundet; null ohne Angaben. */

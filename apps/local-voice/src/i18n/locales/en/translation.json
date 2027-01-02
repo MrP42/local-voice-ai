@@ -1733,6 +1733,8 @@
         "rateLimit": "The model is limiting requests right now.",
         "capacity": "The model is currently overloaded.",
         "truncated": "The model's answer was cut off.",
+        "ownInputOnly": "When reading aloud, we can't reliably tell your own text from automatically added text. Choose a model on this device to translate.",
+        "blocked": "The selected policy doesn't allow this cloud model for this text. Choose a model on this device to translate.",
         "unknown": "The model reported an error."
       }
     },

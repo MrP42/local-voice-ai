@@ -238,6 +238,59 @@ test("Übersetzung zeigt den Fortschritt in Abschnitten und lässt sich abbreche
   await expect(fortschritt).toHaveCount(0);
 });
 
+// Unter einem Regelwerk gesperrte Cloudmodelle: ein Satz mit Ausweg statt des rohen Codes (#1485).
+const SPERRE =
+  "Übersetzung bei Kapitel 1, Abschnitt 1 von 1 abgebrochen: Übersetzung fehlgeschlagen: compliance_blocked: Ollama";
+const EIGENE_TEXTE =
+  "Beim Vorlesen können wir eigene und automatisch ergänzte Texte nicht sicher unterscheiden. Wähle zum Übersetzen ein Modell auf diesem Gerät.";
+const REGELWERK =
+  "Das eingestellte Regelwerk erlaubt das gewählte Cloudmodell für diesen Text nicht. Wähle zum Übersetzen ein Modell auf diesem Gerät.";
+for (const [fall, fehler, satz] of [
+  ["EU", `${SPERRE} (cloud_processing, facts_unknown, own_input_only)`, EIGENE_TEXTE],
+  ["nur lokal", `${SPERRE} (cloud_not_allowed)`, REGELWERK],
+  ["späte Sperre beim Aliasnamen", "besprechung_cloud_gesperrt:nur_lokal", REGELWERK],
+]) {
+  test(`gesperrte Übersetzung nennt den Ausweg: ${fall}`, async ({ page }) => {
+    await open(page);
+    await page.getByRole("tab", { name: "Übersetzung" }).click();
+    await page.getByTestId("tts-action-translate").click();
+    await finish(page, "tts_translate", null, fehler);
+    await expect(page.getByText(satz, { exact: true })).toBeVisible();
+    await expect(page.getByText(/compliance_blocked|cloud_gesperrt/)).toHaveCount(0);
+  });
+}
+
+test("andere Übersetzungsfehler stehen weiter im Wortlaut da", async ({ page }) => {
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  await page.getByTestId("tts-action-translate").click();
+  await finish(page, "tts_translate", null, "Übersetzung fehlgeschlagen: HTTP 500");
+  await expect(page.getByText("Übersetzung fehlgeschlagen: HTTP 500", { exact: true })).toBeVisible();
+});
+
+for (const theme of ["light", "dark"]) {
+  for (const width of [1280, 390]) {
+    test(`Bild: gesperrte Übersetzung (${theme}, ${width})`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme: theme === "dark" ? "dark" : "light" });
+      await page.addInitScript((t) => {
+        (window as unknown as { __theme: string }).__theme = t;
+      }, theme);
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto("/");
+      if (width < 600) await page.getByRole("button", { name: "Menü öffnen" }).click();
+      await page.getByRole("navigation").getByRole("button", { name: "Vorlesen", exact: true }).click();
+      await page.locator("textarea").first().fill(ORIGINAL);
+      await page.getByRole("tab", { name: "Übersetzung" }).click();
+      await page.getByTestId("tts-action-translate").click();
+      await finish(page, "tts_translate", null, `${SPERRE} (cloud_processing, facts_unknown, own_input_only)`);
+      const meldung = page.getByText(EIGENE_TEXTE, { exact: true });
+      await meldung.scrollIntoViewIfNeeded();
+      await expect(meldung).toBeInViewport({ ratio: 1 });
+      await page.screenshot({ path: `docs/vorschau/uebersetzung-gesperrt/${width}-${theme}.png` });
+    });
+  }
+}
+
 test("nach der Übersetzung werden die Sprecher gegen Stimmen der Zielsprache getauscht", async ({ page }) => {
   await open(page);
   await page.getByRole("tab", { name: "Übersetzung" }).click();
