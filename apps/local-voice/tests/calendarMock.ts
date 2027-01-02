@@ -145,6 +145,8 @@ export const installTauriMock = async (
           w.__calls.push({ cmd, args });
           switch (cmd) {
             case "get_app_settings":
+              if (w.__settingsError) throw w.__settingsError;
+              return settings;
             case "get_default_settings":
               return settings;
             case "plugin:os|locale":
@@ -351,7 +353,10 @@ export const installTauriMock = async (
               settings.meeting_prep_enabled = args.enabled;
               return null;
             case "change_meeting_prep_prefetch_setting":
+              if (w.__prefetchError) throw w.__prefetchError;
               settings.meeting_prep_prefetch = args.enabled;
+              // Wie der Kern (lva#1476): Jede Wahl ist auch die Antwort auf die Frage.
+              settings.meeting_prep_prefetch_bestaetigt = true;
               return null;
             // Hinweisfenster
             case "meeting_prompt_current":

@@ -6496,6 +6496,14 @@
       "summarizing": "Summarizing …",
       "summarizeHint": "Sends these points from your notes to your chosen cloud model.",
       "summarizeUnavailable": "The summary is not available right now. The points are shown as written.",
+      "ask": {
+        "title": "May the local model process open notes automatically in advance?",
+        "body": "The app uses this to prepare today’s appointments. It stays paused until you answer. In the settings, the switch is called “Prepare today’s appointments in advance”.",
+        "yes": "Yes, allow",
+        "no": "No, turn off",
+        "later": "Decide later",
+        "failed": "Your answer was not saved. Please try again."
+      },
       "settings": {
         "enabled": "Preparation before appointments",
         "enabledDescription": "Shows two or three open points from your own earlier notes with the same attendees or from the same series, each with its source. Without matching notes nothing is shown.",

@@ -321,8 +321,14 @@ const settingUpdaters: {
   // G4 (#499)
   meeting_prep_enabled: (value) =>
     commands.changeMeetingPrepEnabledSetting(value as boolean),
-  meeting_prep_prefetch: (value) =>
-    commands.changeMeetingPrepPrefetchSetting(value as boolean),
+  // lva#1476: Der Kern setzt dabei auch die Bestätigung, deshalb danach neu lesen.
+  meeting_prep_prefetch: async (value) => {
+    const ergebnis = await commands.changeMeetingPrepPrefetchSetting(
+      value as boolean,
+    );
+    await useSettingsStore.getState().refreshSettings();
+    return ergebnis;
+  },
   // M5-P5f
   calendar_graph_client_id: (value) =>
     commands.changeCalendarGraphClientIdSetting(
