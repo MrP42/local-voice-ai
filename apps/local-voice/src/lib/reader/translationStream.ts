@@ -146,7 +146,7 @@ export interface TranslateErrorInfo {
 
 /**
  * Sperre aus der Meldung des Kerns lesen; null, wenn es keine ist. Die Kennung
- * zählt nur direkt hinter den festen Vorsätzen von `translator.rs`, die Gründe
+ * zählt nur direkt hinter den festen Vorsätzen des Kerns, die Gründe
  * nur in der letzten Klammer: Dazwischen steht der frei gewählte Name der
  * Verbindung. `own_input_only` heißt, dass die Herkunft des Seitentexts nicht
  * belegt ist (#1485).
@@ -157,7 +157,10 @@ function blockedKind(text: string): "ownInputOnly" | "blocked" | null {
       /^Übersetzung bei Kapitel \d+, Abschnitt \d+ von \d+ abgebrochen: /,
       "",
     )
-    .replace(/^Übersetzung fehlgeschlagen: /, "");
+    .replace(
+      /^(Übersetzung|Zusammenfassung|Auto-Tagging|Skript-Erzeugung) fehlgeschlagen: /,
+      "",
+    );
   if (/^besprechung_cloud_gesperrt(:|$)/.test(code)) return "blocked";
   if (!/^compliance_blocked(:|$)/.test(code)) return null;
   const reasons = code.match(/\(([a-z_, ]*)\)$/)?.[1].split(", ") ?? [];
@@ -202,6 +205,11 @@ export function describeTranslateError(raw: string): TranslateErrorInfo {
 export function translateBlockedKey(raw: string): string | null {
   const kind = blockedKind((raw ?? "").trim());
   return kind && `tts.transform.cause.${kind}`;
+}
+
+/** Hat das Regelwerk einen KI-Auftrag gesperrt, gleich welcher Art? (#1487) */
+export function isBlockedError(raw: string): boolean {
+  return blockedKind((raw ?? "").trim()) !== null;
 }
 
 /** Mittlere Zeichenzahl je Abschnitt, auf 100 gerundet; null ohne Angaben. */

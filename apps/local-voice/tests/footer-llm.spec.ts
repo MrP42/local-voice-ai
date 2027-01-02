@@ -60,7 +60,16 @@ test.beforeEach(async ({ page }) => {
           if (cmd === "plugin:os|locale") return "de-DE";
           if (cmd === "plugin:app|version") return "0.16.4";
           if (cmd.includes("permission")) return true;
-          if (cmd === "plugin:event|listen") return ++callback;
+          if (cmd === "plugin:event|listen") {
+            const w = window as unknown as { __emit?: (name: string, payload: unknown) => void };
+            const vorher = w.__emit;
+            w.__emit = (name, payload) => {
+              vorher?.(name, payload);
+              if (name === args?.event)
+                (callbacks.get(Number(args.handler)) as (e: unknown) => void)?.({ event: name, id: 0, payload });
+            };
+            return ++callback;
+          }
           if (cmd === "get_selected_model") return "";
           if (cmd === "meetings_is_recording") return false;
           if (cmd === "tts_server_status") return (window as unknown as { __ttsStatus?: unknown }).__ttsStatus ?? { phase: "stopped", owns_server: false, message: null, server_up: false };
@@ -208,6 +217,37 @@ test("an active Ollama model can be warmed and unloaded from the footer menu", a
   await expect
     .poll(() => page.evaluate(() => (window as unknown as { saved: Record<string, unknown> }).saved.warm))
     .toBe(true);
+});
+
+test("ein gesperrter KI-Auftrag steht im Ollama-Menü und im Hinweis als Satz, nicht als Code (#1487)", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  await oeffneModellwahl(page);
+  await page.locator("[data-llm-selector]").click();
+  await page.locator('[data-llm-option="ol:qwen3.8:27b"]').click();
+  const fertig = (error: string | null) =>
+    page.evaluate(
+      (error) =>
+        (window as unknown as { __emit: (n: string, p: unknown) => void }).__emit("llm-activity", { busy: false, error }),
+      error,
+    );
+  const satz = "Für diesen Text ist das gewählte Modell gesperrt. Wähle dafür ein Modell auf diesem Gerät.";
+  const bereich = page.locator("[data-llm-ollama]");
+  await page.locator("[data-llm-selector]").click();
+  for (const vorsatz of [
+    "Übersetzung bei Kapitel 1, Abschnitt 1 von 1 abgebrochen: Übersetzung fehlgeschlagen: ",
+    "Auto-Tagging fehlgeschlagen: ",
+  ]) {
+    await fertig(null);
+    await expect(bereich).not.toContainText(satz);
+    await fertig(`${vorsatz}compliance_blocked: Ollama (cloud_processing, own_input_only)`);
+    await expect(bereich).toContainText(satz);
+    await expect(page.locator(`[title*="${satz}"]`).first()).toBeVisible();
+    expect(await page.content()).not.toContain("compliance_blocked");
+  }
+  // Andere Fehler bleiben im Wortlaut.
+  await fertig("Übersetzung fehlgeschlagen: HTTP 500");
+  await expect(bereich).toContainText("Übersetzung fehlgeschlagen: HTTP 500");
 });
 
 test("the read-aloud page no longer carries the server and model icons", async ({ page }) => {

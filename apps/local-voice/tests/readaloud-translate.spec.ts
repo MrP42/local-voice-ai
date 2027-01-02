@@ -306,6 +306,150 @@ test("wieder geöffneter Auftrag: Scheitert er vor dem ersten Abschnitt, steht d
   expect((await calls(page)).filter(([c]) => c === "tts_translate")).toEqual([]);
 });
 
+// lva#1487: Die Meldung gehört zu der Seite, auf der die Übersetzung begann.
+const seitenMitAuftrag = async (page: Page, halten?: string) => {
+  await page.addInitScript((halten) => {
+    const w = window as unknown as Record<string, unknown>;
+    if (halten) {
+      w.__jobs = true;
+      w.__holdJobFor = halten;
+      w.__jobSeen = 1;
+    }
+    w.__pages = [
+      { id: "pa", title: "Seite A" },
+      { id: "pb", title: "Seite B" },
+    ];
+    w.__pageStates = {
+      pa: JSON.stringify({ text: "Text auf Seite A.", tab: "translation" }),
+      pb: JSON.stringify({ text: "Text auf Seite B.", tab: "translation" }),
+    };
+  }, halten);
+  await page.goto("/");
+  await page.getByRole("navigation").getByRole("button", { name: "Vorlesen", exact: true }).click();
+  if (halten) await abfrageLaeuft(page);
+  else await expect(page.getByTestId("tts-action-translate")).toBeVisible();
+};
+const abfrageLaeuft = (page: Page) =>
+  expect
+    .poll(() => page.evaluate(() => (window as unknown as { __jobSeen?: number }).__jobSeen ?? 0))
+    .toBeGreaterThan(1);
+const zuSeite = async (page: Page, id: "pa" | "pb") => {
+  const geladen = async () =>
+    (await calls(page)).filter(
+      ([c, a]) => c === "page_state_load" && (a as { id?: string }).id === id,
+    ).length;
+  const vorher = await geladen();
+  await page
+    .locator(".tts-pages__list")
+    .getByText(id === "pa" ? "Seite A" : "Seite B", { exact: true })
+    .first()
+    .click();
+  await expect.poll(geladen).toBeGreaterThan(vorher);
+  await expect(page.getByTestId("page-content")).toBeVisible();
+};
+const GESPERRT = `${SPERRE} (cloud_not_allowed)`;
+const auftrag = (running: boolean, error: string | null = null, partial = "") => ({
+  lang: "English", textKey: "k", done: 0, total: 2, chapters: 1, workers: [], partial, error, running, warnings: [],
+});
+const ende = { textKey: "k", ok: false, lang: "English", error: GESPERRT, warnings: [] };
+
+for (const wann of ["vor", "nach"]) {
+  test(`Seitenwechsel ${wann} dem Fehlschlag: Die Meldung steht nur auf ihrer Seite (#1487)`, async ({ page }) => {
+    await seitenMitAuftrag(page);
+    const meldung = page.getByText(REGELWERK, { exact: true });
+    await page.getByTestId("tts-action-translate").click();
+    if (wann === "vor") {
+      await zuSeite(page, "pb");
+      await finish(page, "tts_translate", null, GESPERRT);
+    } else {
+      await finish(page, "tts_translate", null, GESPERRT);
+      await expect(meldung).toBeVisible();
+      await zuSeite(page, "pb");
+    }
+    await page.waitForTimeout(300);
+    await expect(meldung).toHaveCount(0);
+    await zuSeite(page, "pa");
+    await expect(meldung).toBeVisible();
+    // Ein neuer Versuch räumt sie weg.
+    await page.getByTestId("tts-action-translate").click();
+    await expect(meldung).toHaveCount(0);
+  });
+}
+
+test("wieder geöffneter Auftrag: Nach einem Seitenwechsel wartet die Meldung auf seiner Seite (#1487)", async ({ page }) => {
+  await seitenMitAuftrag(page, "Seite A");
+  await finish(page, "tts_translate_job", auftrag(true));
+  await expect(page.getByTestId("tts-translate-progress")).toBeVisible();
+  await page.evaluate(() => ((window as unknown as { __jobs: boolean }).__jobs = false));
+  await zuSeite(page, "pb");
+  await emit(page, "tts-translate-done", ende);
+  await page.waitForTimeout(300);
+  await expect(page.getByText(REGELWERK, { exact: true })).toHaveCount(0);
+  await zuSeite(page, "pa");
+  await expect(page.getByText(REGELWERK, { exact: true })).toBeVisible();
+});
+
+for (const [fall, zuerstEnde] of [
+  ["während der Nachfrage", true],
+  ["direkt nach der Antwort", false],
+] as const) {
+  test(`wieder geöffneter Auftrag endet ${fall}: Die Meldung fehlt nicht (#1487)`, async ({ page }) => {
+    await seitenMitAuftrag(page, "Seite A");
+    if (zuerstEnde) {
+      await emit(page, "tts-translate-done", ende);
+      await finish(page, "tts_translate_job", auftrag(true));
+    } else {
+      await finish(page, "tts_translate_job", auftrag(false, GESPERRT));
+      await page.waitForTimeout(100);
+      await emit(page, "tts-translate-done", ende);
+    }
+    await expect(page.getByText(REGELWERK, { exact: true })).toBeVisible();
+    await expect(page.getByTestId("tts-translate-progress")).toHaveCount(0);
+  });
+}
+
+test("Das Ende eines Auftrags für einen anderen Text gehört nicht auf die geöffnete Seite (#1487)", async ({ page }) => {
+  await seitenMitAuftrag(page, "Seite A");
+  await finish(page, "tts_translate_job", auftrag(false, GESPERRT, "Good day."));
+  await page.waitForTimeout(100);
+  await emit(page, "tts-translate-done", { ...ende, textKey: "anderer" });
+  await page.waitForTimeout(300);
+  await expect(page.getByText(REGELWERK, { exact: true })).toHaveCount(0);
+  await expect(page.getByTestId("tts-translate-partial")).toHaveCount(0);
+});
+
+test("wieder geöffneter Auftrag endet während der Nachfrage: Ein Teilergebnis bietet „Fortsetzen“ an (#1487)", async ({ page }) => {
+  await seitenMitAuftrag(page, "Seite A");
+  await emit(page, "tts-translate-done", ende);
+  await finish(page, "tts_translate_job", auftrag(true, null, "Good day."));
+  await expect(page.getByTestId("tts-translate-partial")).toContainText(REGELWERK);
+  await expect(page.getByTestId("tts-translate-resume")).toBeVisible();
+});
+
+test("wieder geöffneter Auftrag: Abschnitte einer früheren Übersetzung sind kein Teilergebnis (#1487)", async ({ page }) => {
+  await seitenMitAuftrag(page);
+  await page.getByTestId("tts-action-translate").click();
+  await emit(page, "tts-translate-start", { total: 2, chapters: 1, totalChars: 100 });
+  await emit(page, "tts-translate-chunk", {
+    index: 0, total: 2, chapter: 0, chapters: 1, chapterTitle: null, text: "Good day.", cached: false,
+  });
+  await finish(page, "tts_translate", null, GESPERRT);
+  await expect(page.getByTestId("tts-translate-partial")).toBeVisible();
+  await page.evaluate(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__jobs = true;
+    w.__holdJobFor = "Seite B";
+    w.__jobSeen = 1;
+  });
+  await zuSeite(page, "pb");
+  await abfrageLaeuft(page);
+  await finish(page, "tts_translate_job", auftrag(true));
+  await expect(page.getByTestId("tts-translate-progress")).toBeVisible();
+  await emit(page, "tts-translate-done", ende);
+  await expect(page.getByText(REGELWERK, { exact: true })).toBeVisible();
+  await expect(page.getByTestId("tts-translate-partial")).toHaveCount(0);
+});
+
 test("gesperrte Übersetzung auf Englisch", async ({ page }) => {
   await open(page);
   await page.evaluate(async () => {
