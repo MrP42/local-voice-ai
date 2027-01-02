@@ -59,14 +59,72 @@ fn ablage(app: &AppHandle) -> Antwort<Ablage> {
     Ok(Ablage::neu(dir))
 }
 
-/// Nach einer Änderung, die Freigaben, Klassen oder den Bestand der Ablage verengen kann: laufende
-/// Projektläufe mit Ablage-Inhalten abbrechen (lva#365 P4c-1, Widerruf). Auch nach einem Fehler, weil
-/// eine halb ausgeführte Änderung den Bestand schon verändert haben kann. Welche Befehle das tun
-/// müssen, steht in `ABLAGE_WIDERRUF`; der Quelltest `ablage_aenderungen_widerrufen_laufende_projektlaeufe`
-/// (tests_p4c) prüft, dass jeder davon [`widerrufen`] ruft.
-fn widerrufen<T>(app: &AppHandle, ergebnis: Antwort<T>) -> Antwort<T> {
-    crate::projekte::zustand::ablage_geaendert(app);
-    ergebnis
+enum Nachlauf {
+    Kein,
+    Index,
+    Rueckweg(PathBuf),
+}
+
+/// Widerruf auch nach einem Teilfehler oder einer Panik. Der Leser darf erst
+/// nach dem Widerruf wieder eintreten, der Index läuft außerhalb der Sperre.
+async fn widerrufen<T: Send + 'static>(
+    app: &AppHandle,
+    danach: Nachlauf,
+    f: impl FnOnce(Ablage) -> super::Res<T> + Send + 'static,
+) -> Antwort<T> {
+    let a = ablage(app).inspect_err(|_| crate::projekte::zustand::ablage_geaendert(app))?;
+    let melder = app.clone();
+    let widerruf = app.clone();
+    mit_widerruf(
+        a,
+        f,
+        move || crate::projekte::zustand::ablage_geaendert(&widerruf),
+        move |a, gespeichert| {
+            match danach {
+                Nachlauf::Kein => return,
+                Nachlauf::Rueckweg(projekte) if gespeichert => {
+                    let verweise = super::speicher::ProjektVerweise::neu(projekte);
+                    if let Err(e) = a.rueckweg(&verweise) {
+                        log::warn!("ablage: Rückweg lokal → sync: {}", e.code);
+                    }
+                }
+                _ => {}
+            }
+            nachlauf(&a, melder, false);
+        },
+    )
+    .await
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static SCHREIBSIGNAL: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>;
+}
+
+pub(crate) async fn mit_widerruf<T: Send + 'static>(
+    a: Ablage,
+    f: impl FnOnce(Ablage) -> super::Res<T> + Send + 'static,
+    widerruf: impl FnOnce() + Send + 'static,
+    danach: impl FnOnce(Ablage, bool) + Send + 'static,
+) -> Antwort<T> {
+    let schutz = crate::projekte::versandschutz::ablage_schreiben().await;
+    #[cfg(test)]
+    let _ = SCHREIBSIGNAL.try_with(|signal| {
+        if let Some(tx) = signal.lock().unwrap().take() {
+            let _ = tx.send(());
+        }
+    });
+    tauri::async_runtime::spawn_blocking(move || {
+        let ergebnis = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(a.clone())));
+        widerruf();
+        drop(schutz);
+        let ergebnis = ergebnis.unwrap_or_else(|panik| std::panic::resume_unwind(panik));
+        danach(a, ergebnis.is_ok());
+        ergebnis
+    })
+    .await
+    .map_err(|_| "ablage.speicher: Die Ablage ist gerade nicht verfügbar.".to_string())?
+    .map_err(String::from)
 }
 
 /// Befehle, die nach ihrer Ausführung [`widerrufen`] rufen müssen.
@@ -200,11 +258,10 @@ pub async fn ablage_ordner_verschieben(
     id: String,
     eltern: Option<String>,
 ) -> Antwort<()> {
-    let r = mit_nachlauf(&app, false, move |a| {
+    widerrufen(&app, Nachlauf::Index, move |a| {
         a.ordner_verschieben(&id, eltern.as_deref())
     })
-    .await;
-    widerrufen(&app, r)
+    .await
 }
 
 /// Datenklasse, „Nur dieses Gerät“ und „KI-Entwürfe“ eines Ordners.
@@ -218,24 +275,17 @@ pub async fn ablage_ordner_einstellungen(
     let projekte = crate::portable::app_data_dir(&app)
         .map_err(|e| e.to_string())?
         .join("projekte");
-    let r = mit_nachlauf(&app, false, move |a| {
-        a.ordner_einstellungen(&id, &einstellungen)?;
-        // Wieder synchron (D4): Rückweg lokal → sync sofort; scheitert er, setzt der Sync-Takt fort.
-        if let Err(e) = a.rueckweg(&super::speicher::ProjektVerweise::neu(projekte)) {
-            log::warn!("ablage: Rückweg lokal → sync: {}", e.code);
-        }
-        Ok(())
+    widerrufen(&app, Nachlauf::Rueckweg(projekte), move |a| {
+        a.ordner_einstellungen(&id, &einstellungen)
     })
-    .await;
-    widerrufen(&app, r)
+    .await
 }
 
 /// KI-Freigabe eines Ordners (gerätelokal); `null` = erbt wieder.
 #[tauri::command]
 #[specta::specta]
 pub async fn ablage_ki_setzen(app: AppHandle, id: String, stufe: Option<KiStufe>) -> Antwort<()> {
-    let r = mit_nachlauf(&app, false, move |a| a.ki_setzen(&id, stufe)).await;
-    widerrufen(&app, r)
+    widerrufen(&app, Nachlauf::Index, move |a| a.ki_setzen(&id, stufe)).await
 }
 
 /// Cloud-Ausnahme je (Ordner, Anbieter) für einen vertraulichen Ordner erteilen (`an`) oder entziehen
@@ -254,7 +304,7 @@ pub async fn ablage_cloud_ausnahme_setzen(
         let s = crate::settings::get_settings(&app);
         super::anbieter::zulaessig(&s, &crate::managers::compliance::today(), &anbieter)
     };
-    let r = blockierend(&app, move |a| {
+    widerrufen(&app, Nachlauf::Kein, move |a| {
         if !zulaessig {
             return Err(super::Fehler::neu(
                 "ablage.anbieter_nicht_zugelassen",
@@ -263,8 +313,7 @@ pub async fn ablage_cloud_ausnahme_setzen(
         }
         a.cloud_ausnahme_setzen(&ordner, &anbieter, an)
     })
-    .await;
-    widerrufen(&app, r)
+    .await
 }
 
 /// Anbieterliste für die Cloud-Ausnahme (D7-Rest): konfigurierte Verbindungen, gefiltert nach Regelwerk
@@ -333,8 +382,7 @@ pub(crate) async fn entwurf_fuer_projekt(
 #[tauri::command]
 #[specta::specta]
 pub async fn ablage_freigaben_neu_festlegen(app: AppHandle) -> Antwort<()> {
-    let r = mit_nachlauf(&app, false, |a| a.freigaben_neu_festlegen()).await;
-    widerrufen(&app, r)
+    widerrufen(&app, Nachlauf::Index, |a| a.freigaben_neu_festlegen()).await
 }
 
 /// Legt eine Datei oder einen Ordner (mit Struktur) in einem Ordner der Ablage ab. Bei Namenskollision
@@ -354,8 +402,7 @@ pub async fn ablage_importieren(
 #[tauri::command]
 #[specta::specta]
 pub async fn ablage_in_papierkorb(app: AppHandle, art: AblageArt, id: String) -> Antwort<()> {
-    let r = mit_nachlauf(&app, false, move |a| a.in_papierkorb(art, &id)).await;
-    widerrufen(&app, r)
+    widerrufen(&app, Nachlauf::Index, move |a| a.in_papierkorb(art, &id)).await
 }
 
 #[tauri::command]
@@ -371,15 +418,13 @@ pub async fn ablage_endgueltig_loeschen(
     art: AblageArt,
     id: String,
 ) -> Antwort<AblageLoeschBericht> {
-    let r = mit_nachlauf(&app, false, move |a| a.endgueltig_loeschen(art, &id)).await;
-    widerrufen(&app, r)
+    widerrufen(&app, Nachlauf::Index, move |a| a.endgueltig_loeschen(art, &id)).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn ablage_papierkorb_leeren(app: AppHandle) -> Antwort<AblageLoeschBericht> {
-    let r = mit_nachlauf(&app, false, |a| a.papierkorb_leeren()).await;
-    widerrufen(&app, r)
+    widerrufen(&app, Nachlauf::Index, |a| a.papierkorb_leeren()).await
 }
 
 #[tauri::command]
@@ -397,8 +442,7 @@ pub async fn ablage_datei_umbenennen(app: AppHandle, id: String, name: String) -
 #[tauri::command]
 #[specta::specta]
 pub async fn ablage_datei_verschieben(app: AppHandle, id: String, ordner: String) -> Antwort<()> {
-    let r = mit_nachlauf(&app, false, move |a| a.datei_verschieben(&id, &ordner)).await;
-    widerrufen(&app, r)
+    widerrufen(&app, Nachlauf::Index, move |a| a.datei_verschieben(&id, &ordner)).await
 }
 
 /// „Bestand neu aufbauen“: nur bei fehlendem oder defektem Ablagejournal. Liefert die Zahl der Funde.

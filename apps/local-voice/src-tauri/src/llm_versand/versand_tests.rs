@@ -1488,11 +1488,9 @@ async fn ein_verworfenes_ergebnis_bucht_seinen_verbrauch_als_fehlgeschlagen() {
 #[tokio::test]
 async fn ein_transportfehler_ohne_server_ist_gebucht_und_hat_r3_durchlaufen() {
     let _wache = testhaken::wache();
-    // Der „Proxy“ ist eine Adresse, an der nichts lauscht.
-    let frei = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = frei.local_addr().unwrap().port();
-    drop(frei);
-    testhaken::setze_cloud_proxy(&format!("http://127.0.0.1:{port}"));
+    // Port 0 scheitert sofort. An einem geschlossenen Port versucht es Windows
+    // rund 2 s lang und hielte so lange die gemeinsame Versandsperre.
+    testhaken::setze_cloud_proxy("http://127.0.0.1:0");
     regelwerk(None);
     let (ziel, anbieter) = cloud();
     let quelle = quelle_mit_m1();
