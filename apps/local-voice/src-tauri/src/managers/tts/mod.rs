@@ -2068,6 +2068,8 @@ pub struct TtsManager {
 struct TranslateJobHandle {
     tracker: Arc<crate::translator::JobTracker>,
     done: tokio::sync::watch::Receiver<Option<Result<String, String>>>,
+    /// Abgelegter Stand, den der Auftrag ersetzen darf.
+    vorher: Arc<Mutex<Option<String>>>,
 }
 
 struct TimelineGap {
@@ -3123,6 +3125,32 @@ fn write_translation_in(
         .map_err(|e| format!("could not cache translation: {e}"))
 }
 
+/// Lesen, Vergleichen und Schreiben einer Ablage als ein Schritt (lva#1449).
+static UEBERSETZUNGEN: Mutex<()> = Mutex::new(());
+
+fn ablage_sperren() -> std::sync::MutexGuard<'static, ()> {
+    UEBERSETZUNGEN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Ergebnis eines Auftrags ablegen. Hat die Nutzerin die Übersetzung seit `vorher`
+/// geleert oder korrigiert, gilt ihr Stand und wird zurückgegeben.
+fn ergebnis_ablegen(
+    dir: &std::path::Path,
+    key: &str,
+    vorher: &Mutex<Option<String>>,
+    ergebnis: &str,
+) -> String {
+    let _sperre = ablage_sperren();
+    let jetzt = std::fs::read_to_string(dir.join(format!("{key}.txt"))).ok();
+    if jetzt.is_some() && jetzt != *vorher.lock().unwrap() {
+        return jetzt.unwrap_or_default();
+    }
+    if let Err(e) = write_translation_in(dir, key, ergebnis) {
+        log::warn!("{e}");
+    }
+    ergebnis.to_string()
+}
+
 /// Der Auftrag selbst — eigene Aufgabe, unabhängig vom aufrufenden Command.
 #[allow(clippy::too_many_arguments)]
 async fn run_translate_job(
@@ -3133,6 +3161,7 @@ async fn run_translate_job(
     gpu_busy: bool,
     key: String,
     tracker: Arc<crate::translator::JobTracker>,
+    vorher: Arc<Mutex<Option<String>>>,
     done_tx: tokio::sync::watch::Sender<Option<Result<String, String>>>,
 ) {
     use tauri::Emitter;
@@ -3145,7 +3174,7 @@ async fn run_translate_job(
     // setzt der nächste Aufruf dort fort.
     let dir = translation_base(&app).map(|b| b.join("translations").join("chunks"));
     let cache = crate::translator::DiskSectionCache::new(dir, &target_lang);
-    let outcome = crate::translator::translate_blocks(
+    let mut outcome = crate::translator::translate_blocks(
         &settings,
         &text,
         &target_lang,
@@ -3155,10 +3184,8 @@ async fn run_translate_job(
     )
     .await;
     tracker.finish(&outcome);
-    if let Ok(done) = &outcome {
-        if let Err(e) = write_translation(&app, &key, &done.text) {
-            log::warn!("{e}");
-        }
+    if let (Ok(done), Some(base)) = (&mut outcome, translation_base(&app)) {
+        done.text = ergebnis_ablegen(&base.join("translations"), &key, &vorher, &done.text);
     }
     let _ = app.emit(
         "llm-activity",
@@ -4512,12 +4539,28 @@ impl TtsManager {
     /// Läuft der Fish-Server, weicht die Übersetzung auf die CPU aus: er hält
     /// rund 17 GB Grafikspeicher, und ein zweites Modell daneben bringt beide
     /// zum Straucheln.
-    pub async fn translate_text(&self, text: &str, target_lang: &str) -> Result<String, String> {
+    ///
+    /// Eine geleerte Übersetzung bleibt leer (lva#1449). Nur mit `leer_ersetzen`, dem
+    /// ausdrücklichen Auftrag, entsteht eine frische.
+    pub async fn translate_text(
+        &self,
+        text: &str,
+        target_lang: &str,
+        leer_ersetzen: bool,
+    ) -> Result<String, String> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return Err("kein Text zum Übersetzen".to_string());
         }
-        if let Some(hit) = self.cached_translation(trimmed, target_lang) {
+        let abgelegt = {
+            let _sperre = ablage_sperren();
+            self.cached_translation(trimmed, target_lang)
+        };
+        let leer = abgelegt.as_deref() == Some("");
+        if leer && !leer_ersetzen {
+            return Ok(String::new());
+        }
+        if let Some(hit) = abgelegt.clone().filter(|_| !leer) {
             // Der Ganztext-Cache trifft: die Oberfläche bekommt trotzdem den
             // Ablauf start + ein Abschnitt mit dem ganzen Text.
             use crate::translator::TranslateObserver;
@@ -4552,7 +4595,11 @@ impl TtsManager {
                     if job.text_key != key || job.lang != target_lang {
                         return Err("Es läuft bereits eine Übersetzung für einen anderen Text oder eine andere Sprache.".to_string());
                     }
-                    guard.as_ref().unwrap().done.clone()
+                    let laufend = guard.as_ref().unwrap();
+                    if leer {
+                        *laufend.vorher.lock().unwrap() = abgelegt;
+                    }
+                    laufend.done.clone()
                 }
                 _ => {
                     // Modell der Funktion „Vorlesen“ (Fusszeile), sonst das aktive.
@@ -4561,9 +4608,11 @@ impl TtsManager {
                     let gpu_busy = self.gpu_busy();
                     let tracker = Arc::new(crate::translator::JobTracker::new(target_lang, &key));
                     let (tx, rx) = tokio::sync::watch::channel(None);
+                    let vorher = Arc::new(Mutex::new(abgelegt));
                     *guard = Some(TranslateJobHandle {
                         tracker: tracker.clone(),
                         done: rx.clone(),
+                        vorher: vorher.clone(),
                     });
                     let nachweis = crate::projekte::versandschutz::Nachweis::aktuell(
                         &crate::llm_versand::Quellen::unbestimmt(),
@@ -4576,6 +4625,7 @@ impl TtsManager {
                         gpu_busy,
                         key,
                         tracker.clone(),
+                        vorher,
                         tx,
                     )));
                     // Stirbt der Auftrag durch eine Panik, bliebe er sonst für
@@ -4618,10 +4668,11 @@ impl TtsManager {
             .filter(|job| job.text_key == key && job.lang == target_lang)
     }
 
-    /// Liegt für diesen Text in dieser Sprache schon eine Übersetzung?
+    /// Liegt für diesen Text in dieser Sprache schon eine Übersetzung? Eine leere ist
+    /// ein Treffer: Die Nutzerin hat sie geleert (lva#1449).
     pub fn cached_translation(&self, text: &str, target_lang: &str) -> Option<String> {
         let path = self.translation_path(text, target_lang)?;
-        std::fs::read_to_string(path).ok().filter(|s| !s.is_empty())
+        std::fs::read_to_string(path).ok()
     }
 
     /// Eine vom Nutzer korrigierte Uebersetzung ablegen -- an derselben Stelle wie
@@ -4640,6 +4691,7 @@ impl TtsManager {
         if trimmed.is_empty() {
             return Ok(());
         }
+        let _sperre = ablage_sperren();
         write_translation(
             &self.app,
             &translation_key(trimmed, target_lang),
@@ -7022,6 +7074,26 @@ pub(crate) mod attrappe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ein_laufender_auftrag_ueberschreibt_geleertes_und_korrigiertes_nicht() {
+        let dir = tempfile::tempdir().unwrap();
+        let ablage = dir.path().join("translations");
+        let stand = || std::fs::read_to_string(ablage.join("a.txt")).unwrap();
+        let nichts = Mutex::new(None);
+        assert_eq!(ergebnis_ablegen(&ablage, "a", &nichts, "Neu"), "Neu");
+        assert_eq!(stand(), "Neu");
+        for eigener in ["", "Korrektur"] {
+            write_translation_in(&ablage, "a", eigener).unwrap();
+            assert_eq!(ergebnis_ablegen(&ablage, "a", &nichts, "Spät"), eigener);
+            assert_eq!(stand(), eigener);
+        }
+        // Ausdrücklich nach dem Leeren beauftragt: das Leere wird ersetzt.
+        write_translation_in(&ablage, "a", "").unwrap();
+        let leer = Mutex::new(Some(String::new()));
+        assert_eq!(ergebnis_ablegen(&ablage, "a", &leer, "Frisch"), "Frisch");
+        assert_eq!(stand(), "Frisch");
+    }
 
     #[test]
     fn eine_nicht_ablegbare_uebersetzung_meldet_den_fehler() {

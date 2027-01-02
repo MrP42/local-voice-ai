@@ -7325,10 +7325,12 @@ async ttsServerKill() : Promise<Result<string, string>> {
 /**
  * Text uebersetzen, ohne ihn abzuspielen. Zwischengespeichert je Text und
  * Sprache; laeuft der Fish-Server, rechnet die Uebersetzung auf der CPU.
+ * `leer_ersetzen`: ausdrücklicher Auftrag, auch eine geleerte Übersetzung neu zu
+ * erzeugen; sonst bleibt sie leer (Antwort: leerer Text).
  */
-async ttsTranslate(text: string, targetLang: string, pageId: string | null) : Promise<Result<string, string>> {
+async ttsTranslate(text: string, targetLang: string, pageId: string | null, leerErsetzen: boolean) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_translate", { text, targetLang, pageId }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_translate", { text, targetLang, pageId, leerErsetzen }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -8098,11 +8100,11 @@ async pageStateSave(id: string, state: string) : Promise<Result<null, string>> {
 }
 },
 /**
- * Ist die Seite endgültig gelöscht? Ein Buch im Papierkorb zählt nicht dazu.
+ * Darf ungesicherter Text dieser Seite verworfen werden? Nur bei `geloescht`.
  */
-async pageGeloescht(id: string) : Promise<Result<boolean, string>> {
+async pageLoeschstand(id: string) : Promise<Result<Loeschstand, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("page_geloescht", { id }) };
+    return { status: "ok", data: await TAURI_INVOKE("page_loeschstand", { id }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -14384,6 +14386,22 @@ export type Locality = "local" | "remote"
  * Was beim Loeschen eines Suite-Projekts mitging.
  */
 export type LoeschErgebnis = { eintraegeEntfernt: number; ordnerGeloest: number; recherchenGeloescht: number; externeKopien: number }
+/**
+ * Was über eine Seite bekannt ist, bevor ihr ungesicherter Text verworfen wird (lva#1449).
+ */
+export type Loeschstand = 
+/**
+ * Ordner oder Indexeintrag vorhanden, auch mit dem Buch im Papierkorb.
+ */
+"vorhanden" | 
+/**
+ * In dieser Sitzung endgültig gelöscht.
+ */
+"geloescht" | 
+/**
+ * Weder auffindbar noch als gelöscht belegt, etwa bei beschädigtem Index.
+ */
+"unbekannt"
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error"
 /**
  * Logo eines Profils: Datei im Profilordner (`logo-<ulid>.png|jpg`, aeltere

@@ -13,7 +13,11 @@ import { listen } from "@tauri-apps/api/event";
 import { useSyncExternalStore } from "react";
 import { commands, type KiDocument } from "@/bindings";
 import i18n from "@/i18n";
-import { korrekturAblegen } from "@/lib/uebersetzungAusstand";
+import { ausstandWert } from "@/lib/ausstand";
+import {
+  korrekturAblegen,
+  uebersetzungAusstand,
+} from "@/lib/uebersetzungAusstand";
 import { markTranslated } from "./versions";
 
 export type BookJobKind = "translation" | "kurzbuch" | "kidoc";
@@ -127,6 +131,20 @@ function pump(kind: BookJobKind) {
   });
 }
 
+/** Übersetzungen, die schon beim Anfordern geleert waren: nur sie ersetzt der Auftrag.
+ *  Was danach geleert wird, bleibt leer (lva#1449). */
+const warLeer = new Map<string, Promise<boolean>>();
+
+async function istGeleert(pageId: string, target: string): Promise<boolean> {
+  const state = await commands.pageStateLoad(pageId);
+  const text = state.status === "ok" ? pageText(state.data) : "";
+  if (!text.trim()) return false;
+  const stand =
+    ausstandWert<string>(uebersetzungAusstand(text, target)) ??
+    (await commands.ttsCachedTranslation(text, target));
+  return stand === "";
+}
+
 async function run(job: BookJob): Promise<BookJobResult> {
   try {
     if (job.kind === "translation") {
@@ -134,17 +152,29 @@ async function run(job: BookJob): Promise<BookJobResult> {
       const text = state.status === "ok" ? pageText(state.data) : "";
       if (!text.trim())
         return { job, ok: false, error: "book_ai:page_without_text" };
-      if (!(await korrekturAblegen(text, job.target!)))
-        return { job, ok: false, error: i18n.t("tts.translationNotSaved") };
+      const leerErsetzen = (await warLeer.get(job.id)) ?? false;
       const r = await whenFree(job, async () => {
+        // Je Versuch: Während des Wartens kann eine Korrektur dazukommen.
+        if (!(await korrekturAblegen(text, job.target!)))
+          return {
+            status: "error" as const,
+            error: i18n.t("tts.correctionNotSaved"),
+          };
         ownTranslation = job.id;
         try {
-          return await commands.ttsTranslate(text, job.target!, job.pageId);
+          return await commands.ttsTranslate(
+            text,
+            job.target!,
+            job.pageId,
+            leerErsetzen,
+          );
         } finally {
           ownTranslation = null;
         }
       });
       if (r.status === "error") return { job, ok: false, error: r.error };
+      if (!r.data)
+        return { job, ok: false, error: i18n.t("tts.translationCleared") };
       await markTranslated(job.pageId, job.target!);
       return { job, ok: true };
     }
@@ -171,6 +201,7 @@ async function run(job: BookJob): Promise<BookJobResult> {
     return { job, ok: false, error: String(e) };
   } finally {
     cancelled.delete(job.id);
+    warLeer.delete(job.id);
   }
 }
 
@@ -204,6 +235,11 @@ export function startBookJob(
     ...jobs,
     { ...input, id: `job${++counter}`, status: "queued", done: 0, total: 0 },
   ];
+  if (input.kind === "translation" && input.target)
+    warLeer.set(
+      `job${counter}`,
+      istGeleert(input.pageId, input.target).catch(() => false),
+    );
   emit();
   pump(input.kind);
   return { started: true, queued: busy };
@@ -214,6 +250,7 @@ export function cancelBookJob(id: string) {
   const job = jobs.find((j) => j.id === id);
   if (!job) return;
   if (job.status === "queued") {
+    warLeer.delete(id);
     jobs = jobs.filter((j) => j.id !== id);
     emit();
     return;

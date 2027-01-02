@@ -1544,6 +1544,7 @@ for (const width of [1440, 390]) test(`KI-Dokument zeigt vorher die Token-Progno
 // ---------------------------------------------------------------------------
 test.describe("Beenden sichert Vorlesen und Stimmen-Baukasten (lva#1449)", () => {
   type Fenster = Window & {
+    __bestaetigt: Record<string, unknown>;
     __stoerung: Record<string, string | null>;
     __loesen?: () => void;
     __entwuerfe: Record<string, unknown>[];
@@ -1567,6 +1568,7 @@ test.describe("Beenden sichert Vorlesen und Stimmen-Baukasten (lva#1449)", () =>
     page.evaluate((e) => {
       const w = window as unknown as Fenster;
       w.__stoerung = {};
+      w.__bestaetigt = {};
       w.__entwuerfe = [e];
       const echt = w.__TAURI_INTERNALS__.invoke;
       w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
@@ -1579,6 +1581,7 @@ test.describe("Beenden sichert Vorlesen und Stimmen-Baukasten (lva#1449)", () =>
           return damals;
         }
         const antwort = await echt(cmd, args);
+        w.__bestaetigt[cmd] = args;
         if (cmd === "quit_attempt") return 1;
         if (cmd === "tts_builder_list_drafts") return structuredClone(w.__entwuerfe);
         if (cmd === "tts_builder_update_draft") {
@@ -1609,6 +1612,13 @@ test.describe("Beenden sichert Vorlesen und Stimmen-Baukasten (lva#1449)", () =>
   const geschrieben = async (page: Page, cmd: string) =>
     JSON.stringify((await calls(page)).filter(([c]) => c === cmd).at(-1)?.[1] ?? null);
 
+  /** Der Stand aus `open` ist gesichert; danach läuft kein Speichern aus der Vorbereitung mehr. */
+  const vorbereitet = (page: Page) =>
+    expect.poll(() => geschrieben(page, "page_state_save")).toContain("Hallo zusammen");
+  /** Der Kern hat den Befehl ausgeführt und geantwortet, nicht nur erhalten. */
+  const bestaetigt = async (page: Page, cmd: string) =>
+    JSON.stringify(await page.evaluate((c) => (window as unknown as Fenster).__bestaetigt[c] ?? null, cmd));
+
   const baukasten = async (page: Page, mehr: Record<string, unknown> = {}) => {
     await page.goto("/");
     await geheZu(page, "Einstellungen");
@@ -1638,7 +1648,7 @@ test.describe("Beenden sichert Vorlesen und Stimmen-Baukasten (lva#1449)", () =>
       meldung: "Deine Änderungen in „Vorlesen“ ließen sich nicht sichern",
       feld: async (page: Page) => {
         await open(page);
-        await page.waitForTimeout(800);
+        await vorbereitet(page);
         await kernAnschliessen(page);
         return page.locator("textarea").first();
       },
@@ -1659,7 +1669,7 @@ test.describe("Beenden sichert Vorlesen und Stimmen-Baukasten (lva#1449)", () =>
         await page.getByTestId("tts-action-translate").click();
         await finish(page, "tts_translate", "Good day.");
         await expect(page.locator("textarea").first()).toHaveValue("Good day.");
-        await page.waitForTimeout(800);
+        await vorbereitet(page);
         await kernAnschliessen(page);
         return page.locator("textarea").first();
       },
@@ -1797,7 +1807,7 @@ test.describe("Beenden sichert Vorlesen und Stimmen-Baukasten (lva#1449)", () =>
     await finish(page, "tts_translate", "Good day.");
     const f = page.locator("textarea").first();
     await expect(f).toHaveValue("Good day.");
-    await page.waitForTimeout(800);
+    await vorbereitet(page);
     await kernAnschliessen(page);
     const anzahl = async () => (await calls(page)).filter(([c]) => c === "tts_store_translation").length;
     const vorher = await anzahl();
@@ -1862,7 +1872,7 @@ test.describe("Beenden sichert Vorlesen und Stimmen-Baukasten (lva#1449)", () =>
     await expect(page.getByText("Entwürfe", { exact: false }).first()).toBeVisible();
     await page.evaluate(() => void ((window as unknown as { __frei: boolean }).__frei = true));
     await speichernFertig.evaluate((frei) => frei());
-    await expect.poll(() => geschrieben(page, "tts_builder_update_draft")).toContain("Neue Beschreibung");
+    await expect.poll(() => bestaetigt(page, "tts_builder_update_draft")).toContain("Neue Beschreibung");
     await eintrag.click();
     await expect(f).toHaveValue("Neue Beschreibung");
   });
@@ -1892,7 +1902,7 @@ test.describe("Beenden sichert Vorlesen und Stimmen-Baukasten (lva#1449)", () =>
     await finish(page, "tts_translate", "Good day.");
     const f = page.locator("textarea").first();
     await expect(f).toHaveValue("Good day.");
-    await page.waitForTimeout(800);
+    await vorbereitet(page);
     await kernAnschliessen(page);
     await page.evaluate(() => {
       const w = window as unknown as Fenster;
@@ -1901,6 +1911,8 @@ test.describe("Beenden sichert Vorlesen und Stimmen-Baukasten (lva#1449)", () =>
       w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
         if (cmd === "tts_translate") {
           void davor("gezaehlt_translate", args).catch(() => undefined);
+          // Wie der Kern: Geleertes ersetzt nur der ausdrückliche Auftrag.
+          if (abgelegt === "" && args!.leerErsetzen) abgelegt = "Frisch übersetzt";
           return abgelegt;
         }
         const antwort = await davor(cmd, args);
@@ -1939,6 +1951,104 @@ test.describe("Beenden sichert Vorlesen und Stimmen-Baukasten (lva#1449)", () =>
     expect(await geschrieben(page, "tts_store_translation")).toContain("Meine Korrektur");
   });
 
+  test("Übersetzung: geleert bleibt sie leer, bis ausdrücklich neu übersetzt wird", async ({ page }) => {
+    // Ohne Seitenmarken liegt eine ältere Übersetzung ab, mit Marken die aktuelle.
+    await page.addInitScript(() => {
+      const w = window as unknown as Record<string, unknown>;
+      const text = "Guten Tag.\n\n{{S. 2}}\n\nHallo zusammen.";
+      w.__pages = [{ id: "a", title: "Blatt A" }, { id: "b", title: "Blatt B" }];
+      w.__pageStates = { a: JSON.stringify({ text }), b: JSON.stringify({ text: "Text B" }) };
+      w.__keepSaves = true;
+      const ablage: Record<string, string> = JSON.parse(sessionStorage.getItem("ablage") ?? "null") ?? {
+        [`${text}|English`]: "Good day.",
+        "ohne|English": "Alt, ohne Marken",
+      };
+      const t = (w.__TAURI_INTERNALS__ as Fenster["__TAURI_INTERNALS__"]);
+      const davor = t.invoke;
+      t.invoke = async (cmd, args) => {
+        if (!["tts_cached_translation", "tts_store_translation", "tts_translate"].includes(cmd)) return davor(cmd, args);
+        void davor(`gezaehlt_${cmd}`, args).catch(() => undefined);
+        const roh = args!.text as string;
+        const key = `${!roh.includes("Hallo zusammen") || roh === text ? roh : "ohne"}|${args!.targetLang as string}`;
+        if (cmd === "tts_store_translation") ablage[key] = args!.translation as string;
+        if (cmd === "tts_translate" && !(ablage[key] || (ablage[key] === "" && !args!.leerErsetzen)))
+          ablage[key] = "Frisch übersetzt";
+        sessionStorage.setItem("ablage", JSON.stringify(ablage));
+        return cmd === "tts_store_translation" ? null : (ablage[key] ?? null);
+      };
+    });
+    const bearbeiten = async () => {
+      await page.getByRole("tab", { name: "Übersetzung" }).click();
+      const knopf = page.getByTestId("reader-mode-edit");
+      if (await knopf.count()) await knopf.click();
+    };
+    const oeffnen = async () => {
+      await page.goto("/");
+      await page.getByRole("navigation").getByRole("button", { name: "Vorlesen", exact: true }).click();
+      await expect(page.getByText("Hallo zusammen").first()).toBeVisible();
+      await bearbeiten();
+    };
+    const abgelegt = () =>
+      page.evaluate(() => Object.values(JSON.parse(sessionStorage.getItem("ablage")!) as Record<string, string>));
+    /** Der Stand zur gezeigten Sprache ist gelesen, nicht nur angefragt. */
+    const gelesen = async (lang: string, tun: () => Promise<unknown>) => {
+      const n = async () =>
+        (await calls(page)).filter(
+          ([c, a]) => c === "gezaehlt_tts_cached_translation" && (a as { targetLang: string }).targetLang === lang,
+        ).length;
+      const vorher = await n();
+      await tun();
+      await expect.poll(n).toBeGreaterThan(vorher);
+    };
+    await oeffnen();
+    const f = page.locator("textarea").first();
+    await expect(f).toHaveValue("Good day.");
+    await f.fill("");
+    await expect.poll(abgelegt).toEqual(["", "Alt, ohne Marken"]);
+    const sprache = async (name: string) => {
+      await page.getByRole("group", { name: "Zielsprache" }).getByRole("combobox").click();
+      await page.getByRole("option", { name, exact: true }).click();
+    };
+    await gelesen("French", () => sprache("Français"));
+    await gelesen("English", () => sprache("English"));
+    await expect(f).toHaveValue("");
+    await page.getByText("Blatt B").first().click();
+    await gelesen("English", () => page.getByText("Blatt A").first().click());
+    await bearbeiten();
+    await expect(f).toHaveValue("");
+    await oeffnen();
+    await expect(f).toHaveValue("");
+    expect(await abgelegt()).toEqual(["", "Alt, ohne Marken"]);
+    await page.getByTestId("tts-action-translate").click();
+    await expect(f).toHaveValue("Frisch übersetzt");
+    expect(await abgelegt()).toEqual(["Frisch übersetzt", "Alt, ohne Marken"]);
+  });
+
+  for (const [stand, gesichert] of [
+    ["geloescht", true],
+    ["unbekannt", false],
+  ] as const)
+    test(`Seitentext einer verlassenen Seite: „${stand}“ ${gesichert ? "gibt ihn frei" : "hält ihn fest"}`, async ({ page }) => {
+      const f = await zweiSeiten(page, "Text B");
+      await f.fill("Text A");
+      await expect.poll(() => geschrieben(page, "page_state_save")).toContain("Text A");
+      await kernAnschliessen(page);
+      await page.evaluate((s) => {
+        const w = window as unknown as Fenster;
+        const davor = w.__TAURI_INTERNALS__.invoke;
+        w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+          const antwort = await davor(cmd, args);
+          return cmd === "page_loeschstand" ? s : antwort;
+        };
+      }, stand);
+      await stoeren(page, "page_state_save", "scheitert");
+      await f.fill("Nur im Speicher");
+      await zuB(page);
+      await emit(page, "app-quit-requested", 1);
+      await expect.poll(() => antworten(page)).toEqual([{ nummer: 1, gesichert }]);
+      expect(await bestaetigt(page, "page_loeschstand")).toBe(JSON.stringify({ id: "pa" }));
+    });
+
   test("Seitentext: ohne neue Eingabe gilt der Verzicht, der nächste Versuch sichert", async ({ page }) => {
     const f = await faelle[0].feld(page);
     await stoeren(page, "page_state_save", "scheitert");
@@ -1960,6 +2070,15 @@ test.describe("Beenden sichert Vorlesen und Stimmen-Baukasten (lva#1449)", () =>
     await page.getByTestId("tts-action-translate").click();
     await emit(page, "tts-translate-chunk", { index: 0, total: 2, text: "Good " });
     await finish(page, "tts_translate", null, "Modell weg");
-    await expect(page.locator("textarea").first()).toHaveJSProperty("readOnly", true);
+    const f = page.locator("textarea").first();
+    await expect(f).toHaveJSProperty("readOnly", true);
+    await expect(f).toHaveValue("Good ");
+    // Auch nicht über Rückgängig, weder Knopf noch Taste.
+    await expect(page.getByRole("button", { name: "Rückgängig" })).toHaveCount(0);
+    await f.focus();
+    await page.keyboard.press("Control+z");
+    await page.getByRole("tab", { name: "Original" }).click();
+    await page.getByRole("tab", { name: "Übersetzung" }).click();
+    await expect(f).toHaveValue("Good ");
   });
 });

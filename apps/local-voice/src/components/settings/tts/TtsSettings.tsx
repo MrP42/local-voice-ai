@@ -975,7 +975,7 @@ export const TtsSettings = () => {
                 forLang,
               ));
             if (
-              !final ||
+              final === null ||
               textRef.current !== forText ||
               !giltNochRef.current(stand)
             )
@@ -1236,7 +1236,8 @@ export const TtsSettings = () => {
       // Erst mit Seitenmarken, dann ohne: Übersetzungen vor der Marken-Erhaltung
       // liegen unter dem gestrippten Text im Zwischenspeicher.
       const hit = await commands.ttsCachedTranslation(text, targetLang);
-      if (hit) return hit;
+      // Auch eine geleerte Übersetzung ist ein Treffer (lva#1449).
+      if (hit !== null) return hit;
       const stripped = stripPageMarks(text);
       return stripped !== text
         ? await commands.ttsCachedTranslation(stripped, targetLang)
@@ -1771,10 +1772,10 @@ export const TtsSettings = () => {
           await pendingSave.current?.run();
           await store.retryFailed(async (page) => {
             // Nicht die Seitenliste fragen: dort fehlen auch Bücher im Papierkorb.
-            const weg = await commands.pageGeloescht(page);
-            return weg.status === "ok" && typeof weg.data === "boolean"
-              ? !weg.data
-              : null;
+            const stand = await commands.pageLoeschstand(page);
+            if (stand.status !== "ok") return null;
+            if (stand.data === "vorhanden") return true;
+            return stand.data === "geloescht" ? false : null;
           });
         },
       }),
@@ -2819,6 +2820,9 @@ export const TtsSettings = () => {
   summaryRef.current = summary;
   /** Übersetzung läuft und wird im Reiter gezeigt: der Text ist schreibgeschützt. */
   const streaming = translating && tab === "translation";
+  /** Laufende oder abgebrochene Übersetzung: nicht bearbeitbar, auch nicht über die Historie. */
+  const teilergebnis =
+    tab === "translation" && (streaming || translatePartial !== null);
   const setSpokenText = useCallback(
     (next: string) => {
       if (tab === "original") setText(next);
@@ -3814,6 +3818,7 @@ export const TtsSettings = () => {
     spokenText,
     setSpokenText,
     seiteGesperrt,
+    teilergebnis,
   );
 
   historyRef.current = history;
@@ -4159,6 +4164,7 @@ export const TtsSettings = () => {
       forText,
       forLang,
       textSeite.current ?? null,
+      true,
     );
     setTranslating(false);
     translatingRef.current = false;
@@ -5302,7 +5308,7 @@ export const TtsSettings = () => {
         // etwas rueckgaengig zu machen gibt (ADR-0027 E6). Die Hilfe kommt
         // ueber Profilmenue ▸ Hilfe oder F1 (E4), kein eigener Knopf.
         // Lädt die Seite, ist auch die Historie gesperrt (lva#1250).
-        viewMode === "edit" && !seiteGesperrt ? (
+        viewMode === "edit" && !seiteGesperrt && !teilergebnis ? (
           <HistoryButtons
             past={history.past}
             future={history.future}
@@ -5851,11 +5857,7 @@ export const TtsSettings = () => {
                     if (!streaming && !translatePartial) setTranslation(v);
                   } else setSummary(v);
                 }}
-                readOnly={
-                  (tab === "translation" &&
-                    (streaming || translatePartial !== null)) ||
-                  seiteGesperrt
-                }
+                readOnly={teilergebnis || seiteGesperrt}
                 apiRef={editorApiRef}
                 auftrag={editorAuftrag}
                 inhalt={`${activePage ?? ""}|${textSeite.current ?? ""}#${ladeNr.current}|${tab}`}

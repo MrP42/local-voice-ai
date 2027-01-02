@@ -725,6 +725,58 @@ fn index_laden(data: &Path) -> Result<Option<serde_json::Value>, String> {
         .map_err(|e| format!("Seitenindex unlesbar: {e}"))
 }
 
+/// Was über eine Seite bekannt ist, bevor ihr ungesicherter Text verworfen wird (lva#1449).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum Loeschstand {
+    /// Ordner oder Indexeintrag vorhanden, auch mit dem Buch im Papierkorb.
+    Vorhanden,
+    /// In dieser Sitzung endgültig gelöscht.
+    Geloescht,
+    /// Weder auffindbar noch als gelöscht belegt, etwa bei beschädigtem Index.
+    Unbekannt,
+}
+
+/// In dieser Sitzung endgültig gelöschte Seiten. Ungesicherter Text lebt nur im
+/// Speicher; ältere Löschungen betreffen ihn nicht.
+static GELOESCHT: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+
+pub fn loeschung_vermerken(seite: &str) {
+    GELOESCHT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(seite.to_owned());
+}
+
+/// `auffindbar`: Die Seite hat einen Ordner. Fehlt der Index oder ist er unlesbar,
+/// belegt ein fehlender Eintrag nichts. Der Aufrufer hält die Seitensperre.
+pub fn loeschstand(data: &Path, seite: &str, auffindbar: bool) -> Loeschstand {
+    if auffindbar {
+        return Loeschstand::Vorhanden;
+    }
+    let Ok(Some(index)) = index_laden(data) else {
+        return Loeschstand::Unbekannt;
+    };
+    let Some(seiten) = index.get("pages").and_then(|p| p.as_array()) else {
+        return Loeschstand::Unbekannt;
+    };
+    if seiten
+        .iter()
+        .any(|p| p.get("id").and_then(|i| i.as_str()) == Some(seite))
+    {
+        return Loeschstand::Vorhanden;
+    }
+    let belegt = GELOESCHT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(seite);
+    if belegt {
+        Loeschstand::Geloescht
+    } else {
+        Loeschstand::Unbekannt
+    }
+}
+
 /// Feld `buch` des Index-Eintrags einer Seite (nur gültige Buch-Kennungen).
 fn index_buch_in(index: &serde_json::Value, seite: &str) -> Option<String> {
     index
@@ -4054,6 +4106,9 @@ fn seiten_austragen(
         let bytes = serde_json::to_vec_pretty(&index).map_err(|e| e.to_string())?;
         schreibe_atomar(&index_pfad(data), &bytes)?;
     }
+    for seite in &weg {
+        loeschung_vermerken(seite);
+    }
     Ok(ausgetragen)
 }
 
@@ -6707,6 +6762,45 @@ mod tests {
             buch_endgueltig_loeschen(&data, &korb.join("book_1")).unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn nur_eine_belegte_loeschung_gilt_als_geloescht() {
+        let data = standardlage("loeschstand");
+        // Eigene Kennungen: der Vermerk gilt je Prozess, andere Tests löschen mit.
+        buch_anlegen(&data, "book_77", "page_771", &["page_771"]);
+        seite_anlegen(&data.join(PROJEKTE).join("page_771"), "eins");
+        index_schreiben(&data, &[("page_771", None), ("page_779", None)]);
+        migrieren(&data, &optionen()).unwrap();
+        let korb = data.join(BIBLIOTHEK).join(BIBLIOTHEK_PAPIERKORB);
+        fs::create_dir_all(&korb).unwrap();
+        fs::rename(data.join("library/book_77"), korb.join("book_77")).unwrap();
+        // Im Papierkorb: kein Ordner am Ort, aber ein Eintrag.
+        let stand = |seite| loeschstand(&data, seite, false);
+        assert_eq!(stand("page_771"), Loeschstand::Vorhanden);
+        // Index weg oder beschädigt, auch nach dem Neuaufbau ohne das Buch im Papierkorb.
+        let heil = index_roh(&data);
+        fs::remove_file(index_pfad(&data)).unwrap();
+        assert_eq!(stand("page_771"), Loeschstand::Unbekannt);
+        for kaputt in [&b"{\"pages\": [{"[..], b"{}"] {
+            fs::write(index_pfad(&data), kaputt).unwrap();
+            assert_eq!(stand("page_771"), Loeschstand::Unbekannt);
+        }
+        index_schreiben(&data, &[("page_779", None)]);
+        assert_eq!(stand("page_771"), Loeschstand::Unbekannt);
+        // Nie gespeichert ist nicht gelöscht.
+        assert_eq!(stand("page_778"), Loeschstand::Unbekannt);
+        fs::write(index_pfad(&data), &heil).unwrap();
+        buch_endgueltig_loeschen(&data, &korb.join("book_77")).unwrap();
+        assert_eq!(stand("page_771"), Loeschstand::Geloescht);
+        assert_eq!(stand("page_779"), Loeschstand::Vorhanden);
+        // Kommt die Seite wieder, zählt der alte Vermerk nicht.
+        assert_eq!(
+            loeschstand(&data, "page_771", true),
+            Loeschstand::Vorhanden
+        );
+        fs::write(index_pfad(&data), &heil).unwrap();
+        assert_eq!(stand("page_771"), Loeschstand::Vorhanden);
     }
 
     #[test]

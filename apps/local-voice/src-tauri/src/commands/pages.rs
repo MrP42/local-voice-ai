@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use tauri::AppHandle;
 
-use crate::library_layout::{self, Aufloesung};
+use crate::library_layout::{self, Aufloesung, Loeschstand};
 
 /// Eine Sperre fuer alle Lese-Aendern-Schreib-Zyklen an Index und
 /// Seitenstand: die Oberflaeche (Befehle unten) und der Geraete-Sync
@@ -587,7 +587,9 @@ pub fn pages_delete(app: AppHandle, id: String) -> Result<(), String> {
     }
     let mut index = load_index(&app)?;
     index.pages.retain(|p| p.id != id);
-    store_index(&app, &index)
+    store_index(&app, &index)?;
+    library_layout::loeschung_vermerken(&id);
+    Ok(())
 }
 
 /// Neue Reihenfolge, als vollständige Liste der Kennungen. Unbekannte werden
@@ -641,7 +643,7 @@ pub fn page_state_save(app: AppHandle, id: String, state: String) -> Result<(), 
 /// Ordner einer Seite, bei Bedarf neu angelegt. Ein verspäteter Aufruf legt eine
 /// gelöschte Seite nicht neu an (lva#1449). Nur unter der Seitensperre aufrufen.
 fn ordner_anlegen(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
-    if ist_geloescht(app, id)? {
+    if stand(app, id)? != Loeschstand::Vorhanden {
         return Err(library_layout::meldung_fehlt(id));
     }
     let dir = page_path_or_new(app, id)?;
@@ -649,26 +651,21 @@ fn ordner_anlegen(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn ist_geloescht(app: &AppHandle, id: &str) -> Result<bool, String> {
-    Ok(geloescht(
-        page_lookup(app, id)?.as_deref(),
-        &load_index(app)?,
+fn stand(app: &AppHandle, id: &str) -> Result<Loeschstand, String> {
+    let auffindbar = page_lookup(app, id)?.is_some();
+    Ok(library_layout::loeschstand(
+        &data_root(app)?,
         id,
+        auffindbar,
     ))
 }
 
-/// Weder ein Ordner noch ein Indexeintrag. Ein Buch im Papierkorb behält seinen
-/// Eintrag und lässt sich wiederherstellen.
-fn geloescht(ordner: Option<&Path>, index: &PagesIndex, id: &str) -> bool {
-    ordner.is_none() && !index.pages.iter().any(|p| p.id == id)
-}
-
-/// Ist die Seite endgültig gelöscht? Ein Buch im Papierkorb zählt nicht dazu.
+/// Darf ungesicherter Text dieser Seite verworfen werden? Nur bei `geloescht`.
 #[tauri::command]
 #[specta::specta]
-pub fn page_geloescht(app: AppHandle, id: String) -> Result<bool, String> {
+pub fn page_loeschstand(app: AppHandle, id: String) -> Result<Loeschstand, String> {
     let _guard = lock_lesend()?;
-    ist_geloescht(&app, &id)
+    stand(&app, &id)
 }
 
 #[tauri::command]
@@ -807,20 +804,6 @@ pub fn page_file_open(app: AppHandle, id: String, name: String) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn geloescht_ist_eine_seite_nur_ohne_ordner_und_ohne_eintrag() {
-        let index = PagesIndex {
-            pages: vec![PageInfo {
-                id: "a".into(),
-                ..Default::default()
-            }],
-        };
-        // „a“ kann im Papierkorb liegen: kein Ordner, aber ein Eintrag.
-        assert!(!geloescht(None, &index, "a"));
-        assert!(!geloescht(Some(Path::new("b")), &index, "b"));
-        assert!(geloescht(None, &index, "b"));
-    }
 
     #[test]
     fn nur_eine_fehlende_datei_ist_eine_leere_seite() {
