@@ -120,6 +120,22 @@ pub fn protokoll_stoerung() -> Option<String> {
     crate::protokolldatei::stoerung().map(|s| s.kuerzel().to_string())
 }
 
+/// Pfade alter Protokolle, die getippten Text enthalten können. Nur lesend; eigener Faden, der Ordner kann im Netz liegen.
+#[specta::specta]
+#[tauri::command]
+pub async fn protokoll_altbestand(app: AppHandle) -> Vec<String> {
+    let Ok(ordner) = crate::portable::app_log_dir(&app) else {
+        return Vec::new();
+    };
+    let suche = move || crate::protokolldatei::altbestand(&ordner, crate::portable::is_portable());
+    let dateien = tauri::async_runtime::spawn_blocking(suche).await;
+    dateien
+        .unwrap_or_default()
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
+}
+
 #[specta::specta]
 #[tauri::command]
 pub fn set_log_level(app: AppHandle, level: LogLevel) -> Result<(), String> {

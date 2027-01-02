@@ -37,6 +37,7 @@ mod hoersync_live; // Hörbuch-Sync Stufe 2: Live-Abgleich
 mod input;
 mod isbn; // lva#149: Buchdaten per ISBN aus Open Library
 mod keep_awake; // Vorlesen: Bildschirm wach halten (Sonnen-Knopf)
+mod kindausgabe; // Ausgabe von Hilfsprozessen: nur im Arbeitsspeicher, ins Protokoll nur Kürzel
 mod konto; // ADR-0024 Paket 1: Suite-Profil (lokal)
 mod library; // lva#152: Bibliothek für Bücher und Hörbücher
 mod library_export; // lva#236: Fassungen einzeln exportieren (EPUB, PDF, Word, M4B, MP3)
@@ -2310,6 +2311,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::get_default_settings,
             commands::get_log_dir_path,
             commands::protokoll_stoerung,
+            commands::protokoll_altbestand,
             commands::set_log_level,
             commands::open_recordings_folder,
             commands::open_log_dir,

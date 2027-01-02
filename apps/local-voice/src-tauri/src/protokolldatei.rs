@@ -7,12 +7,14 @@
 //! Jeder Programmlauf legt eine eigene, neue Datei `local-voice-<Zeit>-<Prozess>.log` an. Zwei Läufe
 //! teilen sich nie eine Datei, also braucht es weder Sperre noch Rotation, und ein vorhandener
 //! Verweis oder Hardlink wird nie beschrieben. Dieses Modul löscht, leert und benennt nichts um;
-//! alte Protokolle (`handy.log`) behandelt lva#1412.
+//! alte Protokolle (`handy.log`) nennt `altbestand` nur beim Namen, entschieden wird über sie in lva#1412.
 use log::{LevelFilter, Metadata};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
 
 const PRAEFIX: &str = "local-voice-";
 const ENDUNG: &str = ".log";
@@ -22,6 +24,10 @@ const MAX_JE_LAUF: u64 = 5_000_000;
 const MAX_GESAMT: u64 = 50_000_000;
 /// Mit weniger Platz lohnt kein neuer Lauf.
 const MINDESTENS: u64 = 100_000;
+/// So lange wartet ein Eintrag höchstens auf den Datenträger. Danach wartet keiner mehr, bis der aufgeholt hat.
+const MAX_WARTEN: Duration = Duration::from_millis(250);
+/// So viele Einträge dürfen sich bei einem stockenden Datenträger stauen, weitere entfallen.
+const MAX_STAU: usize = 2_000;
 
 /// Eigene Crates; alles andere gilt als fremd, auch künftige Abhängigkeiten.
 const EIGENE: [&str; 5] = [
@@ -125,6 +131,48 @@ fn ordner_pruefen(ordner: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// `handy.log`, beim Drehen entstandene `handy_<Datum>.log[.bak]` und Kopien davon (`handy.log.vor-m3-2026-08-17`).
+fn ist_altname(name: &str) -> bool {
+    let klein = name.to_lowercase();
+    klein
+        .strip_prefix("handy")
+        .is_some_and(|rest| rest.starts_with(['.', '_', ' ', '-', '(']) && rest.contains(".log"))
+}
+
+/// Alte Protokolle, die getippten Text enthalten können: im eigenen Ordner und in dem der früheren App-Kennung
+/// „Sprechstift“. Liest nur Verzeichnisse, öffnet keine Datei und ändert nichts.
+pub fn altbestand(eigener: &Path, portabel: bool) -> Vec<PathBuf> {
+    use crate::appdata_migration::{NEW_IDENTIFIER, OLD_IDENTIFIER};
+    let mut ordner = vec![eigener.to_path_buf()];
+    if !portabel {
+        // Windows: `<Local>\<Kennung>\logs`, Mac: `~/Library/Logs/<Kennung>`.
+        let frueher: PathBuf = eigener
+            .iter()
+            .map(|teil| {
+                if teil == NEW_IDENTIFIER {
+                    OLD_IDENTIFIER.as_ref()
+                } else {
+                    teil
+                }
+            })
+            .collect();
+        if frueher != eigener {
+            ordner.push(frueher);
+        }
+    }
+    let mut dateien: Vec<PathBuf> = ordner
+        .iter()
+        .filter_map(|o| std::fs::read_dir(o).ok())
+        .flatten()
+        .flatten()
+        .filter(|e| ist_altname(&e.file_name().to_string_lossy()))
+        .filter(|e| e.file_type().is_ok_and(|t| !t.is_dir()))
+        .map(|e| e.path())
+        .collect();
+    dateien.sort();
+    dateien
+}
+
 /// `local-voice-<14 Ziffern>-<Prozess>[-<Nr>].log`, nichts anderes.
 fn ist_eigene(name: &str) -> bool {
     let Some(rest) = name
@@ -186,29 +234,152 @@ fn oeffnen(ordner: &Path, zeit: &str, prozess: u32) -> Result<(File, u64), Stoer
 
 enum Stand {
     Wartet,
-    Offen { datei: File, rest: u64 },
+    Offen {
+        datei: Box<dyn Write + Send>,
+        rest: u64,
+    },
     Aus,
 }
 
-/// Ziel des Log-Plugins. Meldet nie einen Fehler zurück: Ohne Protokoll läuft die App weiter und warnt.
-pub struct Schreiber {
+/// Schreibt auf den Datenträger. Läuft nur im eigenen Faden, siehe `Schreiber`.
+struct Ablage {
     stand: Stand,
     ordner: fn() -> Option<PathBuf>,
     melden: fn(Stoerung),
 }
 
-impl Schreiber {
-    pub fn neu() -> Self {
-        Self {
-            stand: Stand::Wartet,
-            ordner: || ORDNER.get().cloned(),
-            melden,
-        }
-    }
-
+impl Ablage {
     fn aus(&mut self, grund: Stoerung) {
         self.stand = Stand::Aus;
         (self.melden)(grund);
+    }
+
+    /// `eintrag` ist ein ganzer Eintrag, er wird ganz oder gar nicht geschrieben.
+    fn schreiben(&mut self, eintrag: &[u8]) {
+        if matches!(self.stand, Stand::Wartet) {
+            let Some(ordner) = (self.ordner)() else {
+                return;
+            };
+            let zeit = chrono::Local::now().format("%Y%m%d%H%M%S").to_string();
+            match oeffnen(&ordner, &zeit, std::process::id()) {
+                Ok((datei, rest)) => {
+                    self.stand = Stand::Offen {
+                        datei: Box::new(datei),
+                        rest,
+                    }
+                }
+                Err(grund) => self.aus(grund),
+            }
+        }
+        if let Stand::Offen { datei, rest } = &mut self.stand {
+            let laenge = eintrag.len() as u64;
+            if laenge > *rest {
+                self.aus(Stoerung::Lauf);
+            } else if datei
+                .write_all(eintrag)
+                .and_then(|()| datei.flush())
+                .is_err()
+            {
+                self.aus(Stoerung::Ordner);
+            } else {
+                *rest -= laenge;
+            }
+        }
+    }
+}
+
+/// So viele Einträge hat der Faden erledigt.
+#[derive(Default)]
+struct Erledigt {
+    zahl: Mutex<u64>,
+    neu: Condvar,
+}
+
+/// Ziel des Log-Plugins. Meldet nie einen Fehler zurück: Ohne Protokoll läuft die App weiter und warnt.
+///
+/// Ordnersuche und Schreiben laufen in einem eigenen Faden. Ein stockendes Netzlaufwerk hält die App damit einmal
+/// `MAX_WARTEN` auf, nicht jeden Eintrag und nicht das Beenden. Sonst steht ein Eintrag wie bisher auf dem
+/// Datenträger, sobald der Aufruf zurückkehrt, auch vor einem Absturz.
+pub struct Schreiber {
+    /// Bis zum ersten Eintrag mit bekanntem Ordner.
+    ablage: Option<Ablage>,
+    faden: Option<SyncSender<Vec<u8>>>,
+    erledigt: Arc<Erledigt>,
+    abgegeben: u64,
+    /// Seit dem letzten angenommenen Eintrag entfallen.
+    entfallen: u64,
+    stockt: bool,
+}
+
+impl Schreiber {
+    pub fn neu() -> Self {
+        Self::mit(Ablage {
+            stand: Stand::Wartet,
+            ordner: || ORDNER.get().cloned(),
+            melden,
+        })
+    }
+
+    fn mit(ablage: Ablage) -> Self {
+        Self {
+            ablage: Some(ablage),
+            faden: None,
+            erledigt: Arc::default(),
+            abgegeben: 0,
+            entfallen: 0,
+            stockt: false,
+        }
+    }
+
+    fn starten(&mut self) {
+        let bereit = |a: &Ablage| !matches!(a.stand, Stand::Wartet) || (a.ordner)().is_some();
+        if !self.ablage.as_ref().is_some_and(bereit) {
+            return;
+        }
+        let Some(mut ablage) = self.ablage.take() else {
+            return;
+        };
+        let melden = ablage.melden;
+        let erledigt = self.erledigt.clone();
+        let (faden, eingang): (_, Receiver<Vec<u8>>) = sync_channel(MAX_STAU);
+        let gestartet = std::thread::Builder::new()
+            .name("protokoll".into())
+            .spawn(move || {
+                for eintrag in eingang {
+                    ablage.schreiben(&eintrag);
+                    *erledigt.zahl.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+                    erledigt.neu.notify_all();
+                }
+            });
+        match gestartet {
+            Ok(_) => self.faden = Some(faden),
+            Err(_) => melden(Stoerung::Ordner),
+        }
+    }
+
+    fn abgeben(&mut self, eintrag: Vec<u8>) -> bool {
+        let angenommen = self
+            .faden
+            .as_ref()
+            .is_some_and(|f| f.try_send(eintrag).is_ok());
+        self.abgegeben += u64::from(angenommen);
+        angenommen
+    }
+
+    /// Wartet, bis alles Abgegebene geschrieben ist, höchstens `MAX_WARTEN` je Stockung.
+    fn warten(&mut self) {
+        let ziel = self.abgegeben;
+        let zahl = self.erledigt.zahl.lock().unwrap_or_else(|e| e.into_inner());
+        if self.stockt {
+            self.stockt = *zahl < ziel;
+            return;
+        }
+        let (zahl, _) = self
+            .erledigt
+            .neu
+            .wait_timeout_while(zahl, MAX_WARTEN, |zahl| *zahl < ziel)
+            .unwrap_or_else(|e| e.into_inner());
+        self.stockt = *zahl < ziel;
     }
 }
 
@@ -218,27 +389,19 @@ impl Write for Schreiber {
         Ok(buf.len())
     }
 
-    /// Ein Aufruf ist ein ganzer Eintrag, er wird ganz oder gar nicht geschrieben.
+    /// Ein Aufruf ist ein ganzer Eintrag.
     fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
-        if matches!(self.stand, Stand::Wartet) {
-            let Some(ordner) = (self.ordner)() else {
-                return Ok(());
-            };
-            let zeit = chrono::Local::now().format("%Y%m%d%H%M%S").to_string();
-            match oeffnen(&ordner, &zeit, std::process::id()) {
-                Ok((datei, rest)) => self.stand = Stand::Offen { datei, rest },
-                Err(grund) => self.aus(grund),
+        if self.faden.is_none() {
+            self.starten();
+        }
+        if self.entfallen > 0 {
+            let hinweis = format!("[{} Einträge entfallen]\n", self.entfallen);
+            if self.abgeben(hinweis.into_bytes()) {
+                self.entfallen = 0;
             }
         }
-        if let Stand::Offen { datei, rest } = &mut self.stand {
-            let laenge = buf.len() as u64;
-            if laenge > *rest {
-                self.aus(Stoerung::Lauf);
-            } else if datei.write_all(buf).is_err() {
-                self.aus(Stoerung::Ordner);
-            } else {
-                *rest -= laenge;
-            }
+        if !self.abgeben(buf.to_vec()) && self.faden.is_some() {
+            self.entfallen += 1;
         }
         Ok(())
     }
@@ -247,10 +410,9 @@ impl Write for Schreiber {
         self.write_all(args.to_string().as_bytes())
     }
 
+    /// Das Log-Plugin ruft das nach jedem Eintrag auf.
     fn flush(&mut self) -> io::Result<()> {
-        if let Stand::Offen { datei, .. } = &mut self.stand {
-            let _ = datei.flush();
-        }
+        self.warten();
         Ok(())
     }
 }
@@ -382,6 +544,34 @@ mod tests {
     }
 
     #[test]
+    fn altbestand_nennt_alte_protokolle_und_laesst_sie_unveraendert() {
+        use crate::appdata_migration::{NEW_IDENTIFIER, OLD_IDENTIFIER};
+        let temp = tempfile::tempdir().unwrap();
+        let neu = temp.path().join(NEW_IDENTIFIER).join("logs");
+        let alt = temp.path().join(OLD_IDENTIFIER).join("logs");
+        for ordner in [&neu, &alt] {
+            std::fs::create_dir_all(ordner.join("handy.log.d")).unwrap();
+            for name in [
+                "handy.log",
+                "handy_2026-08-17.log.bak",
+                "handynotizen.log",
+                "local-voice-20261230120000-7.log",
+            ] {
+                std::fs::write(ordner.join(name), "Merkwort-Zimtstern").unwrap();
+            }
+        }
+        let erwartet = |o: &Path| [o.join("handy.log"), o.join("handy_2026-08-17.log.bak")];
+        let mut beide = [erwartet(&neu), erwartet(&alt)].concat();
+        beide.sort();
+        assert_eq!(altbestand(&neu, false), beide);
+        assert_eq!(altbestand(&neu, true), erwartet(&neu));
+        assert!(altbestand(&temp.path().join("fehlt"), false).is_empty());
+        for pfad in beide {
+            assert_eq!(std::fs::read_to_string(pfad).unwrap(), "Merkwort-Zimtstern");
+        }
+    }
+
+    #[test]
     fn nur_eigene_namen_zaehlen_zur_grenze() {
         for name in [
             "local-voice-20261230120000-7.log",
@@ -427,17 +617,79 @@ mod tests {
         static GEMELDET: Mutex<Vec<Stoerung>> = Mutex::new(Vec::new());
         let temp = tempfile::tempdir().unwrap();
         let (datei, _) = oeffnen(temp.path(), ZEIT, 1).unwrap();
-        let mut schreiber = Schreiber {
-            stand: Stand::Offen { datei, rest: 10 },
+        let mut schreiber = Schreiber::mit(Ablage {
+            stand: Stand::Offen {
+                datei: Box::new(datei),
+                rest: 10,
+            },
             ordner: || None,
             melden: |s| GEMELDET.lock().unwrap().push(s),
-        };
+        });
         for text in ["sechs.", "sieben.", "vier"] {
             write!(schreiber, "{text}").unwrap();
+            schreiber.flush().unwrap();
         }
         let datei = temp.path().join(format!("local-voice-{ZEIT}-1.log"));
         assert_eq!(std::fs::read_to_string(datei).unwrap(), "sechs.");
         assert_eq!(*GEMELDET.lock().unwrap(), [Stoerung::Lauf]);
+    }
+
+    /// Ein Datenträger, der erst weitermacht, wenn der Test es erlaubt.
+    struct Stockend {
+        frei: Receiver<()>,
+        geschrieben: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl Write for Stockend {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let _ = self.frei.recv();
+            self.geschrieben.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn stockender_datentraeger_haelt_die_app_nur_einmal_kurz_auf() {
+        let (freigeben, frei) = std::sync::mpsc::channel();
+        let geschrieben = Arc::new(Mutex::new(Vec::new()));
+        let mut schreiber = Schreiber::mit(Ablage {
+            stand: Stand::Offen {
+                datei: Box::new(Stockend {
+                    frei,
+                    geschrieben: geschrieben.clone(),
+                }),
+                rest: MAX_JE_LAUF,
+            },
+            ordner: || None,
+            melden: |_| {},
+        });
+        let beginn = std::time::Instant::now();
+        // Mehr Einträge, als sich stauen dürfen; jeder einzeln abgewartet wäre das über acht Minuten.
+        for nr in 0..MAX_STAU + 10 {
+            write!(schreiber, "{nr}\n").unwrap();
+            schreiber.flush().unwrap();
+        }
+        assert!(beginn.elapsed() < MAX_WARTEN * 20, "{:?}", beginn.elapsed());
+        assert!(schreiber.stockt && schreiber.entfallen > 0);
+
+        // Der Datenträger antwortet wieder: Alles Angenommene kommt an, die Lücke ist benannt.
+        drop(freigeben);
+        let bis = std::time::Instant::now() + Duration::from_secs(20);
+        while *schreiber.erledigt.zahl.lock().unwrap() < schreiber.abgegeben {
+            assert!(std::time::Instant::now() < bis);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        write!(schreiber, "danach\n").unwrap();
+        while *schreiber.erledigt.zahl.lock().unwrap() < schreiber.abgegeben {
+            assert!(std::time::Instant::now() < bis);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let text = String::from_utf8(geschrieben.lock().unwrap().clone()).unwrap();
+        assert!(text.starts_with("0\n1\n2\n"));
+        assert!(text.ends_with(" Einträge entfallen]\ndanach\n"), "{text}");
     }
 
     #[test]
@@ -507,11 +759,14 @@ mod tests {
         for (fall, filter) in faelle {
             let temp = tempfile::tempdir().unwrap();
             let (datei, rest) = oeffnen(temp.path(), ZEIT, 1).unwrap();
-            let schreiber = Schreiber {
-                stand: Stand::Offen { datei, rest },
+            let schreiber = Schreiber::mit(Ablage {
+                stand: Stand::Offen {
+                    datei: Box::new(datei),
+                    rest,
+                },
                 ordner: || None,
                 melden: |_| {},
-            };
+            });
             let (_, logger) = fern::Dispatch::new()
                 .level(LevelFilter::Trace)
                 .filter(filter)

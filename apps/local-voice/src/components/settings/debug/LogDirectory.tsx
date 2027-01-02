@@ -17,6 +17,14 @@ export const LogDirectory: React.FC<LogDirectoryProps> = ({
   const [logDir, setLogDir] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [altbestand, setAltbestand] = useState<string[]>([]);
+
+  useEffect(() => {
+    commands.protokollAltbestand().then(
+      (dateien) => setAltbestand(Array.isArray(dateien) ? dateien : []),
+      () => undefined,
+    );
+  }, []);
 
   useEffect(() => {
     const loadLogDirectory = async () => {
@@ -68,6 +76,25 @@ export const LogDirectory: React.FC<LogDirectoryProps> = ({
         </div>
       ) : (
         <PathDisplay path={logDir} onOpen={handleOpen} disabled={!logDir} />
+      )}
+      {altbestand.length > 0 && (
+        <div
+          data-testid="protokoll-altbestand"
+          className="mt-2 rounded-lg bg-yellow-500/10 p-3 text-sm"
+        >
+          <p className="font-medium">
+            {t("errors.protokoll.altbestand.title")}
+          </p>
+          <p>{t("errors.protokoll.altbestand.text")}</p>
+          <p className="mt-2">{t("errors.protokoll.altbestand.files")}</p>
+          <ul className="list-disc ps-5">
+            {altbestand.map((pfad) => (
+              <li key={pfad} className="break-all">
+                {pfad}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
     </SettingContainer>
   );

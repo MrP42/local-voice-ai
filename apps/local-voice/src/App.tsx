@@ -78,6 +78,8 @@ const renderSettingsContent = (section: SidebarSection) => {
   return <ActiveComponent />;
 };
 
+const ALTBESTAND_GEMELDET = "lva-protokoll-altbestand-gemeldet";
+
 function App() {
   useEffect(() => connectDeepLinks(listen, () => invoke("deep_link_ready")), []);
   const { t, i18n } = useTranslation();
@@ -267,8 +269,12 @@ function App() {
     };
   }, []);
 
+  // Vorher gibt es keinen Toaster, und sonner verwirft frühere Meldungen.
+  const meldenMoeglich = onboardingStep !== null;
+
   // Das Protokoll wird nicht (weiter) geschrieben: Ordner unbrauchbar oder Grenze erreicht (lva#1356).
   useEffect(() => {
+    if (!meldenMoeglich) return;
     const warnen = (grund: unknown) => {
       if (grund !== "ordner" && grund !== "gesamt" && grund !== "lauf") return;
       toast.warning(t(`errors.protokoll.${grund}`), {
@@ -283,7 +289,33 @@ function App() {
     return () => {
       unlisten.then((fn) => fn());
     };
-  }, [t]);
+  }, [t, meldenMoeglich]);
+
+  // Alte Protokolle mit möglichem Klartext: einmal melden, dauerhaft steht es bei „Log-Verzeichnis“ (lva#1356).
+  useEffect(() => {
+    if (!meldenMoeglich || localStorage.getItem(ALTBESTAND_GEMELDET)) return;
+    commands.protokollAltbestand().then(
+      (dateien) => {
+        if (!Array.isArray(dateien) || dateien.length === 0) return;
+        const gemeldet = () => localStorage.setItem(ALTBESTAND_GEMELDET, "1");
+        toast.warning(t("errors.protokoll.altbestand.title"), {
+          id: "protokoll-altbestand",
+          description: t("errors.protokoll.altbestand.text"),
+          duration: Infinity,
+          closeButton: true,
+          onDismiss: gemeldet,
+          action: {
+            label: t("errors.protokoll.altbestand.open"),
+            onClick: () => {
+              gemeldet();
+              void commands.openLogDir();
+            },
+          },
+        });
+      },
+      () => undefined,
+    );
+  }, [t, meldenMoeglich]);
 
   // Geschützter Inhalt: Der Kern liest mit einer lokalen Stimme weiter statt über das Netz.
   // Der Grund für den Stimmwechsel gilt für jeden Vorleseweg, deshalb hier und nur einmal.

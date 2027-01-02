@@ -4523,6 +4523,12 @@
   },
   "errors": {
     "protokoll": {
+      "altbestand": {
+        "title": "Alte Protokolle können diktierten Text enthalten",
+        "text": "Frühere Versionen haben getippte Diktate unverschlüsselt mitgeschrieben. Diese Version schreibt sie nicht mehr mit und lässt die alten Dateien unverändert liegen. Du kannst sie selbst löschen.",
+        "open": "Ordner öffnen",
+        "files": "Diese Dateien:"
+      },
       "ordner": "Das Protokoll kann nicht geschrieben werden: Der Ordner ist umgeleitet oder nicht beschreibbar. Die App läuft weiter.",
       "gesamt": "Die Protokolle belegen 50 MB. Es wird nichts mehr protokolliert, bis du alte Dateien im Protokollordner entfernst.",
       "lauf": "Das Protokoll dieser Sitzung hat 5 MB erreicht. Nach einem Neustart der App wird wieder protokolliert."

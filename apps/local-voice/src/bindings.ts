@@ -2883,6 +2883,12 @@ async getLogDirPath() : Promise<Result<string, string>> {
 async protokollStoerung() : Promise<string | null> {
     return await TAURI_INVOKE("protokoll_stoerung");
 },
+/**
+ * Pfade alter Protokolle, die getippten Text enthalten können. Nur lesend; eigener Faden, der Ordner kann im Netz liegen.
+ */
+async protokollAltbestand() : Promise<string[]> {
+    return await TAURI_INVOKE("protokoll_altbestand");
+},
 async setLogLevel(level: LogLevel) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("set_log_level", { level }) };

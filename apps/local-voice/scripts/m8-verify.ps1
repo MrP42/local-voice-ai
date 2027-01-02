@@ -50,6 +50,7 @@ param(
 
 # Hilfsfunktionen (Remove-Segments, Test-EmbeddedFrontend), getrennt testbar.
 . (Join-Path $PSScriptRoot 'lib\m8-harness.ps1')
+. (Join-Path $PSScriptRoot 'lib\app-log.ps1')
 
 # Continue, not Stop: a failing scenario must become a FAIL row, not a dead
 # script. Individual risky calls are guarded explicitly.
@@ -111,7 +112,7 @@ function Invoke-Scenario {
 # Start-Process because `& $exe` returns immediately for a GUI-subsystem
 # binary; a result FILE because its stdout cannot be piped back here.
 function Invoke-App {
-    param([string[]]$CliArgs, [int]$Timeout = $TimeoutSeconds)
+    param([string[]]$CliArgs, [int]$Timeout = $TimeoutSeconds, [string]$Exe = $AppExe)
     $outFile = Join-Path $env:TEMP ("m8-{0}.json" -f [guid]::NewGuid().ToString('N').Substring(0, 8))
     $errFile = "$outFile.err"
     $soFile  = "$outFile.stdout"
@@ -123,7 +124,8 @@ function Invoke-App {
     $quoted += @('--out', ($q + $outFile + $q))
 
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    $proc = Start-Process -FilePath $AppExe -ArgumentList $quoted -PassThru `
+    $startedAt = Get-Date
+    $proc = Start-Process -FilePath $Exe -ArgumentList $quoted -PassThru `
                           -WindowStyle Hidden -RedirectStandardError $errFile `
                           -RedirectStandardOutput $soFile
     if (-not $proc.WaitForExit($Timeout * 1000)) {
@@ -159,6 +161,8 @@ function Invoke-App {
     return [pscustomobject]@{
         Payload  = $payload
         ExitCode = $proc.ExitCode
+        ProcessId = $proc.Id
+        StartedAt = $startedAt
         Stdout   = $stdout
         Stderr   = $stderr
         WallMs   = [int]$sw.ElapsedMilliseconds
@@ -166,10 +170,10 @@ function Invoke-App {
 }
 
 function Import-Fixture {
-    param([string]$File)
+    param([string]$File, [string]$Exe = $AppExe)
     $path = Join-Path $FixtureDir $File
     if (-not (Test-Path $path)) { throw "fixture missing: $path (run make-m8-fixtures.ps1)" }
-    $run = Invoke-App @('--import-meeting', $path)
+    $run = Invoke-App @('--import-meeting', $path) -Exe $Exe
     if (-not $run.Payload.meeting_id) { throw "import produced no meeting_id for $File" }
     $script:CreatedMeetings += $run.Payload.meeting_id
     return [pscustomobject]@{
@@ -177,6 +181,8 @@ function Import-Fixture {
         Db       = $run.Payload.db
         ImportMs = [int]$run.Payload.import_ms
         WallMs   = $run.WallMs
+        ProcessId = $run.ProcessId
+        StartedAt = $run.StartedAt
         # The full post-import state, observed inside the importing process.
         # A separate --dump-meeting run cannot see it under a short retention
         # policy: every meetings run purges due audio at startup, so by the
@@ -221,14 +227,10 @@ if (Test-Path $manifestPath) {
 $privacyWords = if ($manifest) { $manifest.privacy_words } else { @('Quartalsbericht', 'Nordlicht') }
 $vttCues = if ($manifest) { $manifest.vtt_cues_ms } else { $null }
 
-$LogDir  = Join-Path $env:LOCALAPPDATA 'de.wolffappliedai.localvoiceai\logs'
-# Each run of the app writes its own file (lva#1356).
-$LogFile = Join-Path $LogDir 'local-voice-*.log'
 $SettingsFile = Join-Path $env:APPDATA 'de.wolffappliedai.localvoiceai\settings_store.json'
 
 Write-Host "app:      $AppExe"
 Write-Host "fixtures: $FixtureDir"
-Write-Host "log:      $LogFile"
 
 # ---------------------------------------------------------------- 1. import-wav
 Invoke-Scenario 'import-wav' {
@@ -337,36 +339,31 @@ Invoke-Scenario 'log-privacy' {
     # Reads the real log after a real import instead of auditing the source.
     # An audit missed a leak once already (M3, 2026-08-17: "Transcription
     # result: {}"), so only measurement counts here.
-    if (-not (Test-Path $LogDir)) { throw "log directory not found: $LogDir" }
-
-    $imp = Import-Fixture 'm8_short_de.wav'
-    $d = Get-MeetingDump $imp.Id
-    if ([int]$d.total_text_chars -le 0) {
-        return @{ Pass = $false
-                  Detail = 'INCONCLUSIVE - the import produced no text, so nothing could leak'
-                  Data = $d }
-    }
-
-    # The sweep takes every *.log* in the log directory, including handy.log of
-    # earlier versions - it is just as readable, and just as much a data leak.
-    $logFiles = @(Get-ChildItem -Path $LogDir -Filter '*.log*' -File -ErrorAction SilentlyContinue |
-                  Sort-Object Name)
-    if ($logFiles.Count -eq 0) { throw "no log files found in: $LogDir" }
-
-    $leaks = @()
-    foreach ($w in $privacyWords) {
-        $hits = @(Select-String -Path $logFiles.FullName -Pattern ([regex]::Escape($w)) -ErrorAction SilentlyContinue)
-        if ($hits.Count -gt 0) {
-            $where = ($hits | ForEach-Object { Split-Path -Leaf $_.Path } | Sort-Object -Unique) -join '/'
-            $leaks += ("{0} x{1} in {2}" -f $w, $hits.Count, $where)
+    #
+    # Runs a portable copy of the app in a folder of its own, at log level trace, and
+    # reads exactly the file of the importing process. Logs in the user's profile
+    # (handy.log of earlier versions, files of others) are never opened.
+    $root = Join-Path $script:SandboxDir 'log-privacy'
+    $exe = New-IsolatedApp -Exe $AppExe -Root $root -SourceDataDir (Split-Path -Parent $SettingsFile)
+    try {
+        $imp = Import-Fixture 'm8_short_de.wav' -Exe $exe
+        $d = $imp.State
+        if ([int]$d.total_text_chars -le 0) {
+            return @{ Pass = $false
+                      Detail = 'INCONCLUSIVE - the import produced no text, so nothing could leak'
+                      Data = $d }
         }
+        # No log file, more than one, an unreadable or an empty one: each throws and fails.
+        $log = Get-AppLogFile -LogDir (Get-AppLogDir -Exe $exe) -ProcessId $imp.ProcessId -StartedAt $imp.StartedAt
+        $leaks = Find-SpokenWords -Path $log -Words $privacyWords
+        $kb = [math]::Round((Get-Item -LiteralPath $log).Length / 1KB, 1)
+    } finally {
+        Remove-IsolatedApp -Root $root
     }
-    $totalKb = [math]::Round((($logFiles | Measure-Object Length -Sum).Sum) / 1KB, 1)
-    $fileList = ($logFiles | ForEach-Object { "{0} ({1} KB)" -f $_.Name, [math]::Round($_.Length / 1KB, 1) }) -join ', '
-    $script:Notes += ("log-privacy: geprueft wurden alle {0} Logdatei(en) im Log-Verzeichnis (eine Datei je Start): {1}." -f $logFiles.Count, $fileList)
+    $script:Notes += ("log-privacy: geprueft wurde das Protokoll genau dieses Laufs in einer eigenen portablen Kopie, Stufe trace ({0} KB)." -f $kb)
     $detail = if ($leaks.Count -eq 0) {
-        "no spoken word appears in any log file ({0} words probed, transcript {1} chars, {2} file(s), {3} KB total: {4})" -f `
-            @($privacyWords).Count, $d.total_text_chars, $logFiles.Count, $totalKb, $fileList
+        "no spoken word appears in the log of this run ({0} words probed, transcript {1} chars, {2} KB at level trace)" -f `
+            @($privacyWords).Count, $d.total_text_chars, $kb
     } else {
         "LEAK: " + ($leaks -join ', ')
     }

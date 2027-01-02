@@ -43,6 +43,9 @@ param(
     [string]$ArtifactDir = "$PSScriptRoot\..\..\..\docs\m3-evidence"
 )
 
+# Protokoll des laufenden Programms finden und durchsuchen, getrennt testbar.
+. (Join-Path $PSScriptRoot 'lib\app-log.ps1')
+
 $ErrorActionPreference = 'Stop'
 $script:Results = @()
 $script:ScratchSeq = 0
@@ -231,17 +234,16 @@ function Invoke-Dictation {
 $FixtureDir = "$PSScriptRoot\..\src-tauri\tests\fixtures"
 New-Item -ItemType Directory -Force -Path $ArtifactDir | Out-Null
 
-$app = Get-Process local-voice-ai -ErrorAction SilentlyContinue
-if (-not $app) { throw "local-voice-ai is not running - start it before running this harness" }
+$app = @(Get-Process local-voice-ai -ErrorAction SilentlyContinue)
+if ($app.Count -eq 0) { throw "local-voice-ai is not running - start it before running this harness" }
+if ($app.Count -gt 1) { throw "more than one local-voice-ai is running (PIDs $($app.Id -join ', ')) - which one is meant?" }
+$app = $app[0]
 Write-Host "App PID $($app.Id); harness starting" -ForegroundColor Cyan
 
-# Each run of the app writes its own file (lva#1356); the newest one belongs to the running app.
+# Each run of the app writes its own file (lva#1356). Only the file of THIS process is
+# ever read, never other logs in the profile.
 function Get-AppLog {
-    $dir = Join-Path $env:LOCALAPPDATA 'de.wolffappliedai.localvoiceai\logs'
-    $newest = Get-ChildItem $dir -Filter 'local-voice-*.log' -ErrorAction SilentlyContinue |
-        Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if ($newest) { return $newest.FullName }
-    return (Join-Path $dir 'local-voice-missing.log')
+    Get-AppLogFile -LogDir (Get-AppLogDir -Exe $app.Path) -ProcessId $app.Id -StartedAt $app.StartTime
 }
 
 # Preflight: does the app react to the hotkey at all?
@@ -252,9 +254,8 @@ function Get-AppLog {
 # Measured against the log, because that is the only channel that proves the
 # app itself saw the key.
 function Assert-HotkeyReaches-App {
-    $log = Get-AppLog
-    if (-not (Test-Path $log)) {
-        Write-Host "preflight: no log file yet, skipping hotkey check" -ForegroundColor DarkGray
+    try { $log = Get-AppLog } catch {
+        Write-Host "preflight: $($_.Exception.Message), skipping hotkey check" -ForegroundColor DarkGray
         return
     }
     # The evidence is a growing log, so the app has to be logging at debug
@@ -466,12 +467,8 @@ if ($Scenario -in @('all','log-privacy')) {
 
     # Every word of the dictation that is distinctive enough to prove a leak.
     $words = @('Termin', 'Februar', 'dritten')
-    $leaks = @()
-    foreach ($w in $words) {
-        $hits = @(Select-String -Path $log -Pattern $w -ErrorAction SilentlyContinue)
-        if ($hits.Count -gt 0) { $leaks += "$w x$($hits.Count)" }
-    }
-    if (-not (Test-Path $log)) { throw 'log-privacy: no log file of this app version found' }
+    # An unreadable or empty log throws: nothing found would prove nothing.
+    $leaks = Find-SpokenWords -Path $log -Words $words
     $ok = $spoken.Trim().Length -gt 0 -and $leaks.Count -eq 0
     $detail = if ($spoken.Trim().Length -eq 0) {
         'INCONCLUSIVE - nothing was dictated, so nothing could leak'
