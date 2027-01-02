@@ -64,6 +64,14 @@ class E3(unittest.TestCase):
             with self.subTest(name=name):
                 text = production(self.read(name))
                 self.assertFalse("creation_flags(0x0800_0000)" in text, name)
+                if name == "managers/llm/preview.rs":
+                    version = text.split("pub fn version(&self)", 1)[1].split("pub fn prepare(", 1)[0]
+                    self.has(version, "super::cli::start_und_warten(cmd,")
+                    self.assertNotIn(".spawn(", version)
+                    cli = production(self.read("managers/llm/cli.rs"))
+                    text = cli.split("fn start_und_warten(", 1)[1].split("run_attached(", 1)[0]
+                    self.assertLess(text.index("CREATE_SUSPENDED"), text.index("cmd.spawn()"))
+                    self.assertLess(text.index("cmd.spawn()"), text.index("::attach_suspended("))
                 self.has(text, "CREATE_SUSPENDED")
         self.has(self.read("managers/llm/server.rs"), "CREATE_SUSPENDED")
 

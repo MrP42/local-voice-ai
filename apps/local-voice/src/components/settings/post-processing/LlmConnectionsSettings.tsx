@@ -29,6 +29,11 @@ import {
   Zap,
 } from "lucide-react";
 import { useSettings } from "../../../hooks/useSettings";
+import {
+  erlaubtNetz,
+  netzprofilJetzt,
+  useNetzprofil,
+} from "@/hooks/useNetzprofil";
 import { availabilityKey, useLlmAvailability } from "@/lib/llmAvailability";
 import { modelLabel } from "@/lib/modelNames";
 import {
@@ -99,11 +104,30 @@ const API_INSTEAD_OF: Record<string, string> = {
   codex_cli: "openai",
 };
 
-const CliSignIn: React.FC<{
+interface CliSignInProps {
   kind: string;
   /** Legt eine Verbindung der Vorlage an (Ausweg „mit API-Schlüssel“). */
   onAddConnection?: (kind: string) => void;
-}> = ({ kind, onAddConnection }) => {
+}
+
+/// Unter „Nur lokal“ bleibt das Abo-Programm aus (lva#1405): keine Abfrage, keine Aussage zur Anmeldung.
+const CliNurLokal: React.FC = () => {
+  const { t } = useTranslation();
+  return (
+    <p className="text-xs text-text/80" data-cli-status="local-only">
+      {t("settings.llm.cliStatus.localOnly")}
+    </p>
+  );
+};
+
+/// Jeder Weg zur CLI haengt am Regelwerk; nach dem Rueckwechsel fragt die neu eingehaengte Ansicht frisch.
+const CliSignIn: React.FC<CliSignInProps> = (props) => {
+  const profil = useNetzprofil();
+  if (erlaubtNetz(profil)) return <CliAnmeldung key={props.kind} {...props} />;
+  return profil === "local_only" ? <CliNurLokal /> : null;
+};
+
+const CliAnmeldung: React.FC<CliSignInProps> = ({ kind, onAddConnection }) => {
   const { t } = useTranslation();
   const { getSetting, refreshSettings } = useSettings();
   const policyDisabled = getSetting("cli_download_disabled") ?? false;
@@ -117,6 +141,8 @@ const CliSignIn: React.FC<{
   const [blocked, setBlocked] = useState<CliSperre | null>(null);
   const [checking, setChecking] = useState(false);
   const [waiting, setWaiting] = useState(false);
+  // Der Kern hat das letzte Wort: Er liest das Regelwerk unmittelbar vor jedem Start.
+  const [nurLokal, setNurLokal] = useState(false);
   const latest = useRef(0);
 
   const refresh = useCallback(async () => {
@@ -131,8 +157,12 @@ const CliSignIn: React.FC<{
         return;
       }
     }
+    if (!erlaubtNetz(netzprofilJetzt())) return;
     const result = await commands.llmCliStatus(kind).catch(() => null);
     if (request !== latest.current) return;
+    const gesperrt = result?.status === "error" && result.error === "nur_lokal";
+    setNurLokal(gesperrt);
+    if (gesperrt) return;
     if (result?.status === "ok") {
       setStatus(result.data);
       if (result.data.logged_in === true) setWaiting(false);
@@ -229,6 +259,10 @@ const CliSignIn: React.FC<{
     }
     if (result.error === "cli_program_blocked") {
       setInstallFailure({ code: "blockiert" });
+      return;
+    }
+    if (result.error === "nur_lokal") {
+      setNurLokal(true);
       return;
     }
     const sperre = cliSperre(result.error);
@@ -329,6 +363,7 @@ const CliSignIn: React.FC<{
     </div>
   );
 
+  if (nurLokal) return <CliNurLokal />;
   if (!status) return null;
   if (!status.installed) {
     return (

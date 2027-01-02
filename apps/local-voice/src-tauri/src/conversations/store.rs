@@ -19,7 +19,8 @@ use rusqlite_migration::{Migrations, M};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use tauri::AppHandle;
 use ulid::Ulid;
@@ -456,8 +457,151 @@ fn opt_to_json<T: Serialize>(value: &Option<T>) -> Result<Option<String>> {
     value.as_ref().map(to_json).transpose()
 }
 
+/// Freigabevermerk eines Gesprächs in `ext["local-voice-ai"].versand`. Nur dieser Speicher schreibt
+/// ihn; er steht bewusst nicht im Typ `VoiceExt`, den auch die Oberfläche für Beiträge benutzt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Versandstand {
+    /// Ohne Projekt angelegt, bisher ohne App-Inhalte.
+    Frei,
+    /// Werkzeugdaten, App-Kontext oder Anhänge waren im Spiel.
+    AppBezug,
+    /// Kein Vermerk (älteres Gespräch): nicht frei.
+    Fehlt,
+    /// Beschädigter oder unbekannter Vermerk.
+    Ungueltig,
+    /// Dauerhaft gesperrt, siehe [`ConversationStore::unfreie_sperren`]; der Wert nennt den Grund.
+    Gesperrt { app_bezug: bool },
+}
+
+const VERSAND_VERSION: u64 = 1;
+
+fn versandvermerk(stand: &str) -> String {
+    serde_json::json!({"local-voice-ai": {"versand": {"version": VERSAND_VERSION, "stand": stand}}})
+        .to_string()
+}
+
+/// Derselbe Vermerk als dauerhafte Sperre; anderes im `ext` bleibt stehen.
+fn sperrvermerk(ext: Option<&str>, app_bezug: bool) -> String {
+    use serde_json::{json, Value};
+    let mut ext = ext
+        .and_then(|e| serde_json::from_str::<Value>(e).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    if !ext["local-voice-ai"].is_object() {
+        ext["local-voice-ai"] = json!({});
+    }
+    let warum = if app_bezug { "app_bezug" } else { "altbestand" };
+    ext["local-voice-ai"]["versand"] =
+        json!({"version": VERSAND_VERSION, "stand": "gesperrt", "grund": warum});
+    ext.to_string()
+}
+
+fn versandstand(ext: Option<&str>) -> Versandstand {
+    let Some(ext) = ext else {
+        return Versandstand::Fehlt;
+    };
+    let Ok(ext) = serde_json::from_str::<serde_json::Value>(ext) else {
+        return Versandstand::Ungueltig;
+    };
+    let Some(eigene) = ext.as_object().map(|o| o.get("local-voice-ai")) else {
+        return Versandstand::Ungueltig;
+    };
+    let Some(vermerk) = eigene.and_then(|e| e.get("versand")) else {
+        return Versandstand::Fehlt;
+    };
+    match (vermerk["version"].as_u64(), vermerk["stand"].as_str()) {
+        (Some(VERSAND_VERSION), Some("frei")) => Versandstand::Frei,
+        (Some(VERSAND_VERSION), Some("app_bezug")) => Versandstand::AppBezug,
+        (Some(VERSAND_VERSION), Some("gesperrt")) => Versandstand::Gesperrt {
+            app_bezug: vermerk["grund"] == "app_bezug",
+        },
+        _ => Versandstand::Ungueltig,
+    }
+}
+
+const SPERREN_VERSION: u64 = 1;
+
+/// Dauerhaft gesperrte Gesprächskennungen, zusätzlich zum Vermerk am Gespräch in einer eigenen Datei
+/// neben der Datenbank. Sie enthält nur Kennungen. Geht eine der beiden Sicherungen verloren, trägt die
+/// andere.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sperrdatei {
+    version: u64,
+    gesperrt: BTreeSet<String>,
+}
+
+enum Sperrablage {
+    Datei(PathBuf),
+    /// Speicher ohne Datei (Tests).
+    Fluechtig(Mutex<BTreeSet<String>>),
+}
+
+impl Sperrablage {
+    fn lesen(&self) -> Result<BTreeSet<String>> {
+        let pfad = match self {
+            Self::Fluechtig(menge) => {
+                return Ok(menge.lock().unwrap_or_else(|e| e.into_inner()).clone())
+            }
+            Self::Datei(pfad) => pfad,
+        };
+        let roh = match std::fs::read(pfad) {
+            Ok(roh) => roh,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+            Err(_) => bail!("Die Gesprächssperren sind nicht lesbar."),
+        };
+        match serde_json::from_slice::<Sperrdatei>(&roh) {
+            Ok(d) if d.version == SPERREN_VERSION => Ok(d.gesperrt),
+            _ => bail!("Die Gesprächssperren sind nicht lesbar."),
+        }
+    }
+
+    fn schreiben(&self, gesperrt: BTreeSet<String>) -> Result<()> {
+        match self {
+            Self::Fluechtig(menge) => {
+                *menge.lock().unwrap_or_else(|e| e.into_inner()) = gesperrt;
+                Ok(())
+            }
+            Self::Datei(pfad) => {
+                let inhalt = serde_json::to_vec(&Sperrdatei {
+                    version: SPERREN_VERSION,
+                    gesperrt,
+                })?;
+                crate::library_layout::schreibe_atomar(pfad, &inhalt)
+                    .map_err(|_| anyhow!("Die Gesprächssperren ließen sich nicht sichern."))
+            }
+        }
+    }
+}
+
+/// Entzieht die Freigabe; ein fehlender Vermerk ist schon keine. `false`: kein solches Gespräch.
+fn app_bezug_in(conn: &Connection, id: &str) -> Result<bool> {
+    let ext: Option<Option<String>> = conn
+        .query_row(
+            "SELECT ext FROM conversations WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(ext) = ext else { return Ok(false) };
+    if versandstand(ext.as_deref()) == Versandstand::Frei {
+        conn.execute(
+            "UPDATE conversations SET ext = ?1 WHERE id = ?2",
+            params![versandvermerk("app_bezug"), id],
+        )?;
+    }
+    Ok(true)
+}
+
 fn opt_from_json<T: DeserializeOwned>(text: Option<String>) -> Result<Option<T>> {
     text.as_deref().map(from_json).transpose()
+}
+
+impl NewEntry {
+    /// Bringt der Beitrag Text mit, den die Person nicht selbst eingegeben hat?
+    pub(crate) fn entzieht_freigabe(&self) -> bool {
+        !self.attachments.is_empty() || self.untrusted == Some(true)
+    }
 }
 
 fn validate_entry(entry: &NewEntry) -> Result<()> {
@@ -689,6 +833,7 @@ fn entry_from(raw: RawEntry) -> Result<ConversationEntry> {
 
 pub struct ConversationStore {
     conn: Mutex<Connection>,
+    sperren: Sperrablage,
 }
 
 impl ConversationStore {
@@ -701,13 +846,13 @@ impl ConversationStore {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
-        let store = Self::init(conn)?;
+        let store = Self::init(conn, Some(path))?;
         info!("Gesprächsverlauf geöffnet: {}", path.display());
         Ok(store)
     }
 
     pub fn open_in_memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, None)
     }
 
     /// Nur für Tests: legt zuerst das Schema der ersten Version an, lässt `seed`
@@ -717,10 +862,10 @@ impl ConversationStore {
         let mut conn = Connection::open(path)?;
         Migrations::new(MIGRATIONS[..1].to_vec()).to_latest(&mut conn)?;
         seed(&conn);
-        Self::init(conn)
+        Self::init(conn, Some(path))
     }
 
-    fn init(mut conn: Connection) -> Result<Self> {
+    fn init(mut conn: Connection, pfad: Option<&Path>) -> Result<Self> {
         // SQLite prüft Fremdschlüssel nur, wenn man es je Verbindung einschaltet;
         // ohne das kaskadiert das Löschen nicht.
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
@@ -730,8 +875,13 @@ impl ConversationStore {
             .validate()
             .expect("Invalid conversations migrations");
         migrations.to_latest(&mut conn)?;
+        let sperren = match pfad {
+            Some(p) => Sperrablage::Datei(p.with_extension("versandsperren.json")),
+            None => Sperrablage::Fluechtig(Mutex::default()),
+        };
         Ok(Self {
             conn: Mutex::new(conn),
+            sperren,
         })
     }
 
@@ -885,6 +1035,8 @@ impl ConversationStore {
             Some(t) => clean_title(t)?,
         };
         let now = now_ts();
+        // Nur hier entsteht eine Freigabe: beim Anlegen, ohne Projekt.
+        let ext = project_id.is_none().then(|| versandvermerk("frei"));
         let conversation = Conversation {
             schema_version: SCHEMA_VERSION.to_string(),
             id: new_id("conv"),
@@ -924,7 +1076,7 @@ impl ConversationStore {
             context: Vec::new(),
             pinned: false,
             archived: false,
-            ext: None,
+            ext: opt_from_json(ext.clone())?,
         };
         let conn = self.lock();
         conn.execute(
@@ -946,7 +1098,7 @@ impl ConversationStore {
                 to_json(&conversation.context)?,
                 conversation.pinned as i64,
                 conversation.archived as i64,
-                opt_to_json(&conversation.ext)?,
+                ext,
             ],
         )?;
         Ok(conversation)
@@ -1015,6 +1167,144 @@ impl ConversationStore {
             bereiche.push((row.get(0)?, from_json(&scope)?));
         }
         Ok(bereiche)
+    }
+
+    /// Alle an ein Projekt gebundenen Gespräche mit ihrem Bereich, soweit er lesbar ist. Ist schon die
+    /// Bindung unlesbar, zählt das Gespräch nicht.
+    pub(crate) fn projektgespraeche(
+        &self,
+    ) -> Result<Vec<(String, String, Option<ConversationScope>)>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare("SELECT id, scope FROM conversations")?;
+        let mut rows = stmt.query([])?;
+        let mut gebunden = Vec::new();
+        while let Some(row) = rows.next()? {
+            let scope: String = row.get(1)?;
+            if let Ok(NurBindung {
+                project_id: Some(projekt),
+            }) = from_json(&scope)
+            {
+                gebunden.push((row.get(0)?, projekt, from_json(&scope).ok()));
+            }
+        }
+        Ok(gebunden)
+    }
+
+    /// Versandbereich und Freigabevermerk eines Gesprächs; `None`, wenn es das Gespräch nicht gibt.
+    pub(crate) fn versandbereich(
+        &self,
+        id: &str,
+    ) -> Result<Option<(ConversationScope, Versandstand)>> {
+        let conn = self.lock();
+        let roh: Option<(String, Option<String>)> = conn
+            .query_row(
+                "SELECT scope, ext FROM conversations WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((scope, ext)) = roh else {
+            return Ok(None);
+        };
+        let mut stand = versandstand(ext.as_deref());
+        // Ist die Datei nicht lesbar, könnte jedes Gespräch darin stehen, das nicht nachweislich frei ist.
+        // Den Vermerk „frei“ gibt es nur beim Anlegen, und nichts setzt ihn später wieder.
+        let gesperrt = match self.sperren.lesen() {
+            Ok(gesperrt) => gesperrt.contains(id),
+            Err(_) => matches!(stand, Versandstand::AppBezug | Versandstand::Fehlt),
+        };
+        if gesperrt && !matches!(stand, Versandstand::Gesperrt { .. }) {
+            stand = Versandstand::Gesperrt {
+                app_bezug: stand == Versandstand::AppBezug,
+            };
+        }
+        Ok(Some((from_json(&scope)?, stand)))
+    }
+
+    /// Sperrt alle vorhandenen Gespräche ohne Projekt dauerhaft, die nicht frei sind. Aufzurufen, solange
+    /// es geschützten Bestand gibt und bevor er wegfallen kann. Zuerst am Gespräch, dann in der Datei:
+    /// `Ok(false)` heißt, nur der Vermerk am Gespräch steht. Außer bei `Ok(true)` den Bestand nicht ändern.
+    pub(crate) fn unfreie_sperren(&self) -> Result<bool> {
+        let mut conn = self.lock();
+        let (mut unfrei, mut vermerke) = (Vec::new(), Vec::new());
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare("SELECT id, scope, ext FROM conversations")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let (id, scope, ext): (String, String, Option<String>) =
+                    (row.get(0)?, row.get(1)?, row.get(2)?);
+                let im_projekt =
+                    from_json::<NurBindung>(&scope).is_ok_and(|b| b.project_id.is_some());
+                let stand = versandstand(ext.as_deref());
+                if im_projekt || stand == Versandstand::Frei {
+                    continue;
+                }
+                // Ein beschädigter Vermerk sperrt schon selbst und bleibt, wie er ist.
+                if matches!(stand, Versandstand::AppBezug | Versandstand::Fehlt) {
+                    let neu = sperrvermerk(ext.as_deref(), stand == Versandstand::AppBezug);
+                    vermerke.push((id.clone(), neu));
+                }
+                unfrei.push(id);
+            }
+        }
+        for (id, neu) in vermerke {
+            tx.execute(
+                "UPDATE conversations SET ext = ?1 WHERE id = ?2",
+                params![neu, id],
+            )?;
+        }
+        tx.commit()?;
+        let Ok(mut gesperrt) = self.sperren.lesen() else {
+            return Ok(false);
+        };
+        let vorher = gesperrt.len();
+        gesperrt.extend(unfrei);
+        Ok(gesperrt.len() == vorher || self.sperren.schreiben(gesperrt).is_ok())
+    }
+
+    /// Macht die Gespräche unlesbar oder wieder lesbar.
+    #[cfg(test)]
+    pub(crate) fn lesefehler_fuer_test(&self, an: bool) {
+        let (von, nach) = if an {
+            ("conversations", "weg")
+        } else {
+            ("weg", "conversations")
+        };
+        self.lock()
+            .execute_batch(&format!("ALTER TABLE {von} RENAME TO {nach}"))
+            .unwrap();
+    }
+
+    /// Macht die Beiträge eines Gesprächs unlesbar oder wieder lesbar.
+    #[cfg(test)]
+    pub(crate) fn beitraege_beschaedigen_fuer_test(&self, id: &str, an: bool) {
+        self.lock()
+            .execute(
+                "UPDATE conversation_entries SET attachments = ?1 WHERE conversation_id = ?2",
+                params![if an { "{" } else { "[]" }, id],
+            )
+            .unwrap();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn vermerk_fuer_test(&self, id: &str, ext: Option<&str>) {
+        self.lock()
+            .execute(
+                "UPDATE conversations SET ext = ?1 WHERE id = ?2",
+                params![ext, id],
+            )
+            .unwrap();
+    }
+
+    /// Dem Gespräch wurden App-Inhalte gegeben. Der Vermerk ist endgültig.
+    pub(crate) fn app_bezug_setzen(&self, id: &str) -> Result<()> {
+        let conn = self.lock();
+        if app_bezug_in(&conn, id)? {
+            Ok(())
+        } else {
+            bail!("Das Gespräch gibt es nicht (mehr).")
+        }
     }
 
     pub fn project_binding(&self, id: &str) -> Result<ProjectBinding> {
@@ -1094,6 +1384,7 @@ impl ConversationStore {
     ) -> Result<ConversationEntry> {
         check_id(conversation_id)?;
         validate_entry(&entry)?;
+        let entzieht_freigabe = entry.entzieht_freigabe();
         let now = now_ts();
         let created_at = match &entry.created_at {
             Some(t) => capped_ts(t)?,
@@ -1167,6 +1458,9 @@ impl ConversationStore {
             "UPDATE conversations SET updated_at = ?1 WHERE id = ?2",
             params![now, conversation_id],
         )?;
+        if entzieht_freigabe {
+            app_bezug_in(&tx, conversation_id)?;
+        }
         tx.commit()?;
         Ok(stored)
     }

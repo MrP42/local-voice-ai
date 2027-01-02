@@ -78,7 +78,7 @@ pub struct CliModel {
     pub id: String,
     pub efforts: Vec<String>,
     pub default_effort: Option<String>,
-    /// Bietet den Fast-Modus an (Codex-Katalog: `additional_speed_tiers`).
+    /// Bietet den Fast-Modus an (Codex-Katalog: `service_tiers` oder `additional_speed_tiers`).
     pub fast: bool,
 }
 
@@ -154,7 +154,11 @@ pub(crate) fn codex_catalog(home: &Path) -> Vec<CliModel> {
                 .filter(|e| valid_effort(e))
                 .map(str::to_string)
                 .collect();
-            let fast = m
+            let fast = m["service_tiers"].as_array().is_some_and(|tiers| {
+                tiers
+                    .iter()
+                    .any(|t| matches!(t["id"].as_str(), Some("priority" | "fast")))
+            }) || m
                 .get("additional_speed_tiers")
                 .and_then(|x| x.as_array())
                 .is_some_and(|tiers| tiers.iter().any(|t| t.as_str() == Some("fast")));
@@ -567,39 +571,79 @@ pub(crate) fn parse_auth_kind(cli: Cli, stdout: &str, stderr: &str) -> AuthKind 
     }
 }
 
-/// Ist die CLI da, und ist man angemeldet? Blockiert -- auf einem
-/// Blocking-Thread ausfuehren.
-pub fn status(cli: Cli) -> CliStatus {
-    status_detail(cli).0
+/// Fehlertext, wenn das Profil „Nur lokal“ den Start eines Abo-Programms verbietet (lva#1405).
+pub(crate) const NUR_LOKAL: &str = "nur_lokal";
+
+/// Fruehe Absage, bevor ueberhaupt nach dem Programm gesucht wird. Ersetzt
+/// [`start_wenn_erlaubt`] nicht: das Profil kann bis zum Start noch wechseln.
+pub(crate) fn nur_lokal_pruefen() -> Result<(), String> {
+    if crate::projekte::versandschutz::profil_erlaubt_netz() {
+        Ok(())
+    } else {
+        Err(NUR_LOKAL.to_string())
+    }
+}
+
+/// Jeder Start eines Abo-Programms ausserhalb des Versands laeuft hier durch: Das Profil wird
+/// unmittelbar vor dem Start unter der Sperre gelesen, die auch jeder Profilwechsel haelt.
+/// `start` darf nur starten, nie auf den Prozess warten.
+pub(crate) fn start_wenn_erlaubt<T, E>(
+    gesperrt: E,
+    start: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    let _sperre = crate::app_context::berechtigung::global().sperren_wenn_noetig();
+    if !crate::projekte::versandschutz::profil_erlaubt_netz() {
+        return Err(gesperrt);
+    }
+    #[cfg(test)]
+    STARTS.with(|n| n.set(n.get() + 1));
+    start()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Nur Tests: wie oft dieser Faden wirklich einen Start versucht hat.
+    pub(crate) static STARTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Ist die CLI da, und ist man angemeldet? Unter „Nur lokal“ [`NUR_LOKAL`], ohne die CLI
+/// zu starten. Blockiert -- auf einem Blocking-Thread ausfuehren.
+pub fn status(cli: Cli) -> Result<CliStatus, String> {
+    status_detail(cli).map(|(status, _)| status)
 }
 
 /// Wie [`status`], dazu die Anmeldeart (eine einzige Abfrage der CLI).
-pub fn status_detail(cli: Cli) -> (CliStatus, AuthKind) {
+pub fn status_detail(cli: Cli) -> Result<(CliStatus, AuthKind), String> {
+    // Vor der Suche: „Nur lokal“ ist weder „nicht installiert“ noch „nicht angemeldet“.
+    nur_lokal_pruefen()?;
     let Some(binary) = locate(cli) else {
-        return (
+        return Ok((
             CliStatus {
                 installed: false,
                 logged_in: None,
             },
             AuthKind::Unknown,
-        );
+        ));
     };
-    let (program, mut argv) = launcher(&binary);
+    status_von(cli, &binary)
+}
+
+/// Abfrage der Anmeldung am gefundenen Programm.
+fn status_von(cli: Cli, binary: &Path) -> Result<(CliStatus, AuthKind), String> {
+    let (program, mut argv) = launcher(binary);
     argv.extend(status_args(cli).iter().map(|s| s.to_string()));
     let mut cmd = Command::new(program);
     cmd.args(&argv)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000 | crate::process_guard::CREATE_SUSPENDED);
+    let out = match check_cli_program(cmd.get_program()) {
+        Ok(()) => match start_und_warten(cmd, STATUS_TIMEOUT) {
+            Err(e) if e == NUR_LOKAL => return Err(e),
+            result => result.ok(),
+        },
+        Err(_) => None,
     }
-    let out = check_cli_program(cmd.get_program())
-        .ok()
-        .and_then(|()| cmd.spawn().ok())
-        .and_then(|child| run_with_timeout(child, None, STATUS_TIMEOUT).ok())
         .map(|out| {
             (
                 String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -611,13 +655,13 @@ pub fn status_detail(cli: Cli) -> (CliStatus, AuthKind) {
         .as_ref()
         .map(|(o, e)| parse_auth_kind(cli, o, e))
         .unwrap_or(AuthKind::Unknown);
-    (
+    Ok((
         CliStatus {
             installed: true,
             logged_in,
         },
         kind,
-    )
+    ))
 }
 
 /// Befehlszeile fuer `cmd`: scheitert die Anmeldung, bleibt das Fenster mit
@@ -636,6 +680,7 @@ fn login_command_line(program: &Path, argv: &[String]) -> String {
 #[cfg(windows)]
 pub fn open_login(cli: Cli) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
+    nur_lokal_pruefen()?;
     let binary = locate(cli)
         .ok_or_else(|| "cli_missing: Die CLI des Anbieters ist nicht installiert".to_string())?;
     let (program, mut argv) = launcher(&binary);
@@ -650,9 +695,9 @@ pub fn open_login(cli: Cli) -> Result<(), String> {
     cmd.creation_flags(0x0000_0010); // CREATE_NEW_CONSOLE
                                       // Proxy nur fuer diesen Kindprozess (lva#739): die Anmeldung der CLI geht ueber den Firmenproxy.
     super::cli_netz::anwenden(&mut cmd, cli);
-    cmd.spawn()
-        .map(|_| ())
-        .map_err(login_spawn_error)
+    start_wenn_erlaubt(NUR_LOKAL.to_string(), || {
+        cmd.spawn().map(|_| ()).map_err(login_spawn_error)
+    })
 }
 
 /// Download-Anmeldung startet genau die noch gesperrte EXE, ohne erneute Suche oder Launcher.
@@ -667,11 +712,13 @@ pub fn open_download_login(cli: Cli, binary: &Path, cancel: &super::cli_install:
         let mut cmd = native_login_command(binary, &argv);
         cmd.creation_flags(0x0000_0010); // CREATE_NEW_CONSOLE
         super::cli_netz::anwenden(&mut cmd, cli);
-        cancel.start_login(|| cmd.spawn().map(|_| ()).map_err(|e| {
-            if super::cli_install::io_fehler(e) == InstallFehler::Blockiert {
-                InstallFehler::Blockiert
-            } else { InstallFehler::Anmelden }
-        }))
+        start_wenn_erlaubt(InstallFehler::Richtlinie, || {
+            cancel.start_login(|| cmd.spawn().map(|_| ()).map_err(|e| {
+                if super::cli_install::io_fehler(e) == InstallFehler::Blockiert {
+                    InstallFehler::Blockiert
+                } else { InstallFehler::Anmelden }
+            }))
+        })
     }
     #[cfg(not(windows))]
     {
@@ -698,6 +745,7 @@ fn native_login_command(program: &Path, argv: &[String]) -> Command {
 
 #[cfg(not(windows))]
 pub fn open_login(cli: Cli) -> Result<(), String> {
+    nur_lokal_pruefen()?;
     Err(format!(
         "cli_failed: Bitte im Terminal anmelden: {} {}",
         if cli == Cli::Claude {
@@ -1192,18 +1240,24 @@ pub fn api_key_in(cli: Cli, get: impl Fn(&str) -> Option<String>) -> bool {
 /// Ist die CLI installiert, per Abo angemeldet, ohne API-Schluessel in der
 /// Umgebung und kennt sie alle Isolationsschalter? Blockiert (startet die CLI
 /// mehrfach) -- auf einem Blocking-Thread ausfuehren und das Ergebnis merken.
-pub fn relay_ready(cli: Cli) -> bool {
+/// [`NUR_LOKAL`] ist kein Ergebnis zum Merken: es gilt nur bis zum Profilwechsel.
+pub fn relay_ready(cli: Cli) -> Result<bool, String> {
     if api_key_in_env(cli) {
-        return false;
+        return Ok(false);
     }
-    let (st, kind) = status_detail(cli);
+    let (st, kind) = status_detail(cli)?;
     if !st.installed || st.logged_in != Some(true) || kind != AuthKind::Subscription {
-        return false;
+        return Ok(false);
     }
     let Some(binary) = locate(cli) else {
-        return false;
+        return Ok(false);
     };
-    let (program, mut argv) = launcher(&binary);
+    relay_schalter(cli, &binary)
+}
+
+/// Kennt das gefundene Programm alle Schalter fuers Relay (Hilfetext)?
+fn relay_schalter(cli: Cli, binary: &Path) -> Result<bool, String> {
+    let (program, mut argv) = launcher(binary);
     match cli {
         Cli::Claude => argv.push("--help".into()),
         Cli::Codex => argv.extend(["exec".to_string(), "--help".to_string()]),
@@ -1213,24 +1267,20 @@ pub fn relay_ready(cli: Cli) -> bool {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000 | crate::process_guard::CREATE_SUSPENDED);
+    if check_cli_program(cmd.get_program()).is_err() {
+        return Ok(false);
     }
-    let Some(out) = check_cli_program(cmd.get_program())
-        .ok()
-        .and_then(|()| cmd.spawn().ok())
-        .and_then(|child| run_with_timeout(child, None, STATUS_TIMEOUT).ok())
-    else {
-        return false;
+    let out = match start_und_warten(cmd, STATUS_TIMEOUT) {
+        Err(e) if e == NUR_LOKAL => return Err(e),
+        Err(_) => return Ok(false),
+        Ok(out) => out,
     };
     let help = format!(
         "{}\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    missing_flags(cli, &help).is_empty() && missing_relay_flags(cli, &help).is_empty()
+    Ok(missing_flags(cli, &help).is_empty() && missing_relay_flags(cli, &help).is_empty())
 }
 
 /// Zusaetzlich fuers Relay: der Schalter, ueber den `max_tokens` an die CLI
@@ -1253,9 +1303,34 @@ pub fn missing_relay_flags(cli: Cli, help: &str) -> Vec<&'static str> {
         .collect()
 }
 
+fn claude_abo_limit(text: &str) -> bool {
+    text.split(['.', '!', '?', '\r', '\n', ';']).any(|satz| {
+        let mut woerter = satz
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|wort| !wort.is_empty());
+        while let Some(wort) = woerter.next() {
+            if wort == "hit" && woerter.next() == Some("your") {
+                let mut temporaer = false;
+                for teil in woerter.by_ref() {
+                    match teil {
+                        "limit" => return true,
+                        "request" if temporaer => break,
+                        "context" | "token" | "tokens" | "max_output_tokens" => break,
+                        _ => temporaer = teil == "temporary",
+                    }
+                }
+            }
+        }
+        false
+    })
+}
+
 /// Fehler der CLI in Codes, die die Oberflaeche erklaeren kann.
 pub(crate) fn classify_error(msg: &str) -> String {
     let lower = msg.to_ascii_lowercase();
+    if claude_abo_limit(&lower) {
+        return "cli_limit_reached: Die Nutzungsgrenze der CLI ist erreicht".to_string();
+    }
     if lower.contains("login")
         || lower.contains("not logged in")
         || lower.contains("authenticat")
@@ -1268,7 +1343,11 @@ pub(crate) fn classify_error(msg: &str) -> String {
         format!(
             "cli_model_not_in_plan: Dieses Modell nimmt der Server von der installierten              Codex-CLI nicht an. Meist hilft ein Update: npm i -g @openai/codex@latest, oder den offiziellen Installer erneut ausfuehren ({msg})"
         )
-    } else if lower.contains("usage limit") || lower.contains("rate limit") || lower.contains("429")
+    } else if lower.contains("usage limit")
+        || lower.contains("rate limit")
+        || lower
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|n| n == "429")
     {
         format!("cli_limit_reached: {msg}")
     } else {
@@ -1461,6 +1540,27 @@ pub(crate) fn find_node() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Die Profilsperre umfasst auch die Job-Zuordnung und ResumeThread.
+/// Auf die Ausgabe warten wir erst nach ihrer Freigabe.
+pub(super) fn start_und_warten(
+    cmd: Command,
+    timeout: Duration,
+) -> Result<std::process::Output, String> {
+    let mut cmd = cmd;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000 | crate::process_guard::CREATE_SUSPENDED);
+    }
+    let (child, job) = start_wenn_erlaubt(NUR_LOKAL.to_string(), || {
+        let mut child = cmd.spawn().map_err(|e| format!("cli_missing: {e}"))?;
+        let job = crate::process_guard::ProcessGuard::attach_suspended(&mut child, None, 100)?;
+        Ok((child, job))
+    })?;
+    run_attached(child, job, None, timeout, None, false, None, None)
+}
+
+#[cfg(test)]
 pub(crate) fn wait_with_timeout(
     child: std::process::Child,
     timeout: Duration,
@@ -1476,6 +1576,7 @@ pub(crate) fn wait_with_timeout(
 /// Zuordnung vor dem Fortsetzen des angehalten gestarteten Kindes). Ausserhalb
 /// von Windows nur das Kind selbst. Ein unvollstaendig geschriebener Prompt
 /// ist ein Fehler, nie ein Erfolg.
+#[cfg(test)]
 pub(crate) fn run_with_timeout(
     child: std::process::Child,
     input: Option<Vec<u8>>,
@@ -1486,6 +1587,7 @@ pub(crate) fn run_with_timeout(
 
 /// Wie [`run_with_timeout`]; wird `cancel` gesetzt, wird der Prozessbaum
 /// beendet und der Aufruf endet mit `cli_cancelled`.
+#[cfg(test)]
 pub(crate) fn run_cancellable(
     child: std::process::Child,
     input: Option<Vec<u8>>,
@@ -1499,7 +1601,7 @@ pub(crate) fn run_cancellable(
 /// `-pgid`, nach kurzer Frist `SIGKILL`. Das Kind muss mit `process_group(0)`
 /// gestartet sein (dann ist seine PID die Gruppen-ID).
 #[cfg(unix)]
-fn kill_group(child: &mut std::process::Child) {
+pub(super) fn kill_group(child: &mut std::process::Child) {
     let Ok(pgid) = i32::try_from(child.id()) else {
         return;
     };
@@ -1565,6 +1667,7 @@ fn wait_rx<T>(
 
 /// Wie [`run_cancellable`]; mit `group` wurde das Kind in einer eigenen Unix-
 /// Prozessgruppe gestartet und wird samt Gruppe beendet.
+#[cfg(test)]
 pub(crate) fn run_cancellable_in(
     child: std::process::Child,
     input: Option<Vec<u8>>,
@@ -1577,6 +1680,7 @@ pub(crate) fn run_cancellable_in(
 
 /// Wie [`run_cancellable_in`]; mit `abgriff` geht jede vollstaendige stdout-Zeile schon waehrend
 /// des Laufs an den Abgriff (die gesammelte Ausgabe bleibt gleich).
+#[cfg(test)]
 pub(crate) fn run_mit_abgriff(
     child: std::process::Child,
     input: Option<Vec<u8>>,
@@ -1597,6 +1701,25 @@ pub(crate) fn run_mit_schutz(
     abgriff: Option<&Zeilenabgriff>,
     schutz: Option<crate::projekte::versandschutz::Versandschutz>,
 ) -> Result<std::process::Output, String> {
+    let job = crate::process_guard::ProcessGuard::attach_suspended(&mut child, None, 100)?;
+    run_attached(child, job, input, timeout, cancel, group, abgriff, schutz)
+}
+
+#[cfg(test)]
+thread_local! {
+    static VOR_UEBERGABE: std::cell::Cell<Option<Box<dyn FnOnce() + Send>>> = const { std::cell::Cell::new(None) };
+}
+
+fn run_attached(
+    mut child: std::process::Child,
+    job: Option<crate::process_guard::ProcessGuard>,
+    input: Option<Vec<u8>>,
+    timeout: Duration,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    group: bool,
+    abgriff: Option<&Zeilenabgriff>,
+    schutz: Option<crate::projekte::versandschutz::Versandschutz>,
+) -> Result<std::process::Output, String> {
     #[cfg(not(unix))]
     let _ = group;
     use std::io::Read;
@@ -1605,9 +1728,6 @@ pub(crate) fn run_mit_schutz(
     use std::time::Instant;
 
     let deadline = Instant::now() + timeout;
-    // Alle produktiven Aufrufer starten unter Windows mit CREATE_SUSPENDED.
-    // Anmeldefenster gehen absichtlich nicht durch diesen Weg.
-    let job = crate::process_guard::ProcessGuard::attach_suspended(&mut child, None, 100)?;
     let kill_tree = |child: &mut std::process::Child,
                      job: Option<crate::process_guard::ProcessGuard>| {
         #[cfg(unix)]
@@ -1650,20 +1770,40 @@ pub(crate) fn run_mit_schutz(
     // Schreiben vor der Zeitueberwachung.
     let writer = match (input, stdin, schutz) {
         (Some(data), Some(mut stdin), Some(schutz)) => {
-            // Der Schreibthread prüft erst nach dem Prozessstart. Der Leser
-            // bleibt bis zur Übergabe erhalten, auch bei verzögertem Threadstart.
+            // Nur das erste Byte braucht den Leser. Die volle Pipe darf
+            // danach weder die Profilaenderung noch die Zeitpruefung aufhalten.
+            let frist =
+                deadline.min(Instant::now() + crate::projekte::versandschutz::UEBERGABEFRIST);
             let (bereit, empfang) = mpsc::channel();
+            #[cfg(test)]
+            let hook = VOR_UEBERGABE.with(|h| h.take());
             let writer = spawn_into(move || {
-                let rest = deadline.saturating_duration_since(Instant::now());
-                let pruefung = schutz.vor_prozess(rest);
+                let anfang = data.len().min(1);
+                let rest = frist.saturating_duration_since(Instant::now());
+                let pruefung = schutz.vor_prozess(rest).and_then(|()| {
+                    #[cfg(test)]
+                    if let Some(hook) = hook {
+                        hook();
+                    }
+                    if Instant::now() >= frist {
+                        return Err(
+                            "cli_timeout: Die CLI hat nicht rechtzeitig geantwortet".to_string()
+                        );
+                    }
+                    stdin.write_all(&data[..anfang]).map_err(|e| {
+                        format!(
+                            "cli_failed: Die Eingabe kam nicht vollstaendig bei der CLI an ({e})"
+                        )
+                    })
+                });
                 let frei = pruefung.is_ok();
+                drop(schutz);
                 if bereit.send(pruefung).is_err() || !frei {
                     return Ok(());
                 }
-                drop(schutz);
-                stdin.write_all(&data)
+                stdin.write_all(&data[anfang..])
             });
-            match wait_rx(&empfang, deadline, cancel) {
+            match wait_rx(&empfang, frist, cancel) {
                 Waited::Got(Ok(())) => {}
                 Waited::Got(Err(e)) => {
                     kill_tree(&mut child, job);
@@ -1807,13 +1947,7 @@ pub(crate) fn codex_isolation_args(
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000 | crate::process_guard::CREATE_SUSPENDED);
-        }
-        let child = cmd.spawn().map_err(|e| format!("cli_missing: {e}"))?;
-        let out = wait_with_timeout(child, Duration::from_secs(30))?;
+        let out = start_und_warten(cmd, Duration::from_secs(30))?;
         if !out.status.success() {
             return Err(format!("cli_failed: codex {} scheiterte", args.join(" ")));
         }
@@ -1871,6 +2005,10 @@ pub(crate) fn mcp_disable_args(list_json: &str) -> Result<Vec<String>, String> {
     }
     Ok(out)
 }
+
+#[cfg(test)]
+#[path = "cli_nur_lokal_tests.rs"]
+mod nur_lokal_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -2455,6 +2593,84 @@ pub(crate) mod tests {
         assert_eq!(split_spec("gpt-6-luna~fast"), ("gpt-6-luna", None));
         assert_eq!(split_fast("gpt-6-luna@low~fast"), ("gpt-6-luna@low", true));
         assert_eq!(split_fast("gpt-6-luna@low"), ("gpt-6-luna@low", false));
+    }
+
+    #[test]
+    fn claude_abo_grenzen_mit_beiden_apostrophen() {
+        for grenze in [
+            "session limit · resets 3:45pm",
+            "weekly limit · resets Mon 12:00am",
+            "Opus limit",
+            "Sonnet limit",
+            "monthly spend limit",
+            "individual spend limit",
+            "individual usage limit",
+            "org's monthly spend limit",
+        ] {
+            for apostroph in ["'", "’"] {
+                let meldung = format!("You've hit your {grenze}").replace("'", apostroph);
+                let fehler = classify_error(&meldung);
+                assert!(fehler.starts_with("cli_limit_reached:"), "{meldung}");
+                assert!(!fehler.contains(&meldung));
+            }
+        }
+    }
+
+    #[test]
+    fn nur_eigenstaendige_429_ist_ein_limit() {
+        assert!(classify_error("HTTP 429: busy").starts_with("cli_limit_reached:"));
+        for meldung in ["context length 4290", "1429", "id429"] {
+            assert!(classify_error(meldung).starts_with("cli_failed:"));
+        }
+    }
+
+    #[test]
+    fn temporaeres_anfragelimit_ist_kein_abo_limit() {
+        assert!(
+            classify_error("You've hit your temporary request limit").starts_with("cli_failed:")
+        );
+    }
+
+    #[test]
+    fn andere_grenzen_sind_keine_abo_grenzen() {
+        for meldung in [
+            "Server is temporarily limiting requests",
+            "You've hit your context window limit",
+            "You've hit your context limit",
+            "You've hit your max_output_tokens limit",
+            "max_output_tokens",
+            "You've hit your token limit",
+            "You've hit your target. The limit is higher.",
+            "You've hit your target! Limit changed.",
+            "You've hit your target\nlimit",
+            "You've hit your daily limitation",
+        ] {
+            assert!(
+                classify_error(meldung).starts_with("cli_failed:"),
+                "{meldung}"
+            );
+        }
+    }
+
+    #[test]
+    fn codex_fast_aus_beiden_katalogformen() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("models_cache.json"),
+            r#"{"models":[
+                {"slug":"a","visibility":"list","service_tiers":[{"id":"priority"}]},
+                {"slug":"b","visibility":"list","service_tiers":[{"id":"fast"}]},
+                {"slug":"c","visibility":"list","additional_speed_tiers":["fast"]},
+                {"slug":"d","visibility":"list","service_tiers":[{"id":"other","name":"fast"}],
+                 "additional_speed_tiers":["fast"]},
+                {"slug":"e","visibility":"list","service_tiers":[{"id":"other","name":"fast"}]}
+            ]}"#,
+        )
+        .unwrap();
+        let modelle = codex_catalog(dir.path());
+        assert_eq!(modelle.len(), 5);
+        assert!(modelle[..4].iter().all(|m| m.fast));
+        assert!(!modelle[4].fast);
     }
 
     #[test]

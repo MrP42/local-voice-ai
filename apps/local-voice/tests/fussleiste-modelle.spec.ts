@@ -430,7 +430,8 @@ test("Modellmenü: Pfeiltasten wandern, Escape schließt und gibt den Fokus zur�
   await page.keyboard.press("ArrowDown");
   await expect(menue.locator('[data-function-option=""]')).toBeFocused();
   await page.keyboard.press("ArrowDown");
-  await expect(menue.locator('[data-function-option="m1"]')).toBeFocused();
+  // Nach Namen sortiert steht Opus (m2) vor Sonnet (m1).
+  await expect(menue.locator('[data-function-option="m2"]')).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(menue).toHaveCount(0);
   await expect(knopf).toBeFocused();

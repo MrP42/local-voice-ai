@@ -243,6 +243,8 @@ pub struct ProjektDienst {
     pub(super) versandbestand: tokio::sync::Mutex<Option<super::versandschutz::Bestand>>,
     pub(super) verz_index: tokio::sync::Mutex<Option<Arc<super::versandschutz::Buchindex>>>,
     pub(super) gespraeche: Option<Arc<crate::conversations::store::ConversationStore>>,
+    /// Der Gesprächsspeicher der App ging nicht auf: Seine Sperren lassen sich nicht sichern.
+    pub(super) gespraeche_fehlen: bool,
 }
 
 pub(super) fn proj_aus(p: &Projekt, anzahl: u32) -> SuiteProjekt {
@@ -294,7 +296,16 @@ impl ProjektDienst {
             versandbestand: tokio::sync::Mutex::new(None),
             verz_index: tokio::sync::Mutex::new(None),
             gespraeche: None,
+            gespraeche_fehlen: false,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn gespraeche_fuer_test(
+        &mut self,
+        store: Arc<crate::conversations::store::ConversationStore>,
+    ) {
+        self.gespraeche = Some(store);
     }
 
     /// Projektordner für Kontextauswahl und Projektdateien (lva#365 P4).
@@ -460,7 +471,7 @@ impl ProjektDienst {
         klasse: Klasse,
         besondere_kategorie: bool,
     ) -> Res<SuiteProjekt> {
-        let _g = super::versandschutz::schreiben().await;
+        let _g = self.schreiben_gesichert().await?;
         let titel = titel.trim();
         if titel.is_empty() {
             return Err(Fehler::ungueltig("Der Titel darf nicht leer sein."));
@@ -561,7 +572,7 @@ impl ProjektDienst {
 
     /// Web-Freigabe je Projekt (Opt-in, ADR-0026 Abschnitt 4); jede Aenderung wird protokolliert.
     pub async fn web_freigabe(&self, id: &str, an: bool) -> Res<SuiteProjekt> {
-        let _g = super::versandschutz::schreiben().await;
+        let _g = self.schreiben_gesichert().await?;
         let alt = self.verz.projekt_lesen(&self.principal, id).await?;
         let p = self
             .verz
@@ -609,7 +620,7 @@ impl ProjektDienst {
             return Ok(gemeinsam::Angleich::default());
         };
         let pfad = ordner_app.join(gemeinsam::DATEI);
-        let _g = super::versandschutz::schreiben().await;
+        let _g = self.schreiben_gesichert().await?;
         let mut zettel = gemeinsam::Merkzettel::lesen(&pfad).map_err(quelle)?;
         let mut b = gemeinsam::Angleich::default();
 
@@ -768,7 +779,7 @@ impl ProjektDienst {
     /// Archiviert ein Projekt (nur Tests; die Oberfläche hat dafür keinen Befehl).
     #[cfg(test)]
     pub(crate) async fn archivieren_fuer_test(&self, id: &str) -> Res<()> {
-        let _g = super::versandschutz::schreiben().await;
+        let _g = self.schreiben_gesichert().await?;
         let p = self.verz.projekt_lesen(&self.principal, id).await?;
         self.verz
             .archivieren(&self.principal, id, p.revision, true)
@@ -780,7 +791,7 @@ impl ProjektDienst {
 
     /// Verknuepft den Besprechungsordner mit dem Suite-Projekt und ordnet seine Besprechungen zu.
     pub async fn ordner_verknuepfen(&self, ordner_id: &str, suite_id: &str) -> Res<SyncBericht> {
-        let _g = super::versandschutz::schreiben().await;
+        let _g = self.schreiben_gesichert().await?;
         if !suite_id_gueltig(suite_id) {
             return Err(Fehler::ungueltig("Kennung des Suite-Projekts ungültig."));
         }
@@ -825,7 +836,7 @@ impl ProjektDienst {
 
     /// Gleicht die Besprechungen aller Ordner eines Suite-Projekts mit dessen Projektordner ab.
     pub async fn projekt_abgleichen(&self, suite_id: &str) -> Res<SyncBericht> {
-        let _g = super::versandschutz::schreiben().await;
+        let _g = self.schreiben_gesichert().await?;
         self.verz.projekt_lesen(&self.principal, suite_id).await?;
         self.sync_ohne_sperre(suite_id, true).await
     }
@@ -922,7 +933,7 @@ impl ProjektDienst {
     /// verlassen den Projektordner (die Besprechungen selbst bleiben), soweit kein anderer Ordner
     /// desselben Projekts sie noch traegt; liefert deren Zahl.
     pub async fn ordner_loesen(&self, ordner_id: &str) -> Res<u32> {
-        let _g = super::versandschutz::schreiben().await;
+        let _g = self.schreiben_gesichert().await?;
         let alle = self.quellen.ordner().map_err(quelle)?;
         let ordner = alle
             .iter()
@@ -1092,7 +1103,7 @@ impl ProjektDienst {
 
     /// Ordnet einem Projekt ein Buch der Bibliothek zu (`wai://lva/buch/<id>`). Idempotent.
     pub async fn buch_zuordnen(&self, suite_id: &str, buch_id: &str) -> Res<()> {
-        let _g = super::versandschutz::schreiben().await;
+        let _g = self.schreiben_gesichert().await?;
         if !id_gueltig(buch_id) {
             return Err(Fehler::ungueltig("Kennung des Buchs ungültig."));
         }
@@ -1118,13 +1129,13 @@ impl ProjektDienst {
 
     /// Nimmt ein Buch aus dem Projekt (nie aus der Bibliothek). `true`, wenn es zugeordnet war.
     pub async fn buch_entfernen(&self, suite_id: &str, buch_id: &str) -> Res<bool> {
-        let _g = super::versandschutz::schreiben().await;
+        let _g = self.schreiben_gesichert().await?;
         self.verweis_entfernen(suite_id, &buch_link(buch_id)).await
     }
 
     /// Ordnet einem Projekt eine einzelne Besprechung zu (ohne Ordner). Idempotent.
     pub async fn besprechung_zuordnen(&self, suite_id: &str, meeting_id: &str) -> Res<()> {
-        let _g = super::versandschutz::schreiben().await;
+        let _g = self.schreiben_gesichert().await?;
         if !id_gueltig(meeting_id) {
             return Err(Fehler::ungueltig("Kennung der Besprechung ungültig."));
         }
@@ -1150,7 +1161,7 @@ impl ProjektDienst {
 
     /// Nimmt eine Besprechung aus dem Projekt (nie aus der Aufnahmenliste).
     pub async fn besprechung_entfernen(&self, suite_id: &str, meeting_id: &str) -> Res<bool> {
-        let _g = super::versandschutz::schreiben().await;
+        let _g = self.schreiben_gesichert().await?;
         self.verweis_entfernen(suite_id, &besprechung_link(meeting_id))
             .await
     }
@@ -1164,7 +1175,7 @@ impl ProjektDienst {
         klasse: Klasse,
         durch: ZugeordnetDurch,
     ) -> Res<()> {
-        let _g = super::versandschutz::schreiben().await;
+        let _g = self.schreiben_gesichert().await?;
         let titel = if titel.trim().is_empty() {
             "Recherche"
         } else {
@@ -1194,7 +1205,7 @@ impl ProjektDienst {
         klasse: crate::ablage::zusammenfuehren::Klasse,
         durch: ZugeordnetDurch,
     ) -> Res<()> {
-        let _g = super::versandschutz::schreiben().await;
+        let _g = self.schreiben_gesichert().await?;
         if !crate::ablage::id_gueltig(crate::ablage::PRAEFIX_DATEI, dat_id) {
             return Err(Fehler::ungueltig("Kennung der Datei ungültig."));
         }
@@ -1219,7 +1230,7 @@ impl ProjektDienst {
 
     /// Ordnet einem Projekt eine Vorlesen-Seite zu (`wai://lva/seite/<id>`). Idempotent.
     pub async fn seite_zuordnen(&self, suite_id: &str, seite_id: &str) -> Res<()> {
-        let _g = super::versandschutz::schreiben().await;
+        let _g = self.schreiben_gesichert().await?;
         if !id_gueltig(seite_id) {
             return Err(Fehler::ungueltig("Kennung der Seite ungültig."));
         }
@@ -1251,7 +1262,7 @@ impl ProjektDienst {
 
     /// Nimmt eine Seite aus dem Projekt (nie aus Vorlesen).
     pub async fn seite_entfernen(&self, suite_id: &str, seite_id: &str) -> Res<bool> {
-        let _g = super::versandschutz::schreiben().await;
+        let _g = self.schreiben_gesichert().await?;
         self.verweis_entfernen(suite_id, &seite_link(seite_id))
             .await
     }
@@ -1271,7 +1282,7 @@ impl ProjektDienst {
         suite_id: &str,
         quellen: &[PathBuf],
     ) -> Res<Vec<String>> {
-        let _g = super::versandschutz::schreiben().await;
+        let _g = self.schreiben_gesichert().await?;
         Self::projekt_pruefen(suite_id)?;
         // Das Projekt muss existieren und beschreibbar sein, bevor kopiert wird.
         let p = self.verz.projekt_lesen(&self.principal, suite_id).await?;
@@ -1337,7 +1348,7 @@ impl ProjektDienst {
 
     /// Entfernt eine Projektdatei: Kopie in den Papierkorb des Projekts, dann Mitgliedschaft weg.
     pub async fn datei_entfernen(&self, suite_id: &str, datei_id: &str) -> Res<bool> {
-        let _g = super::versandschutz::schreiben().await;
+        let _g = self.schreiben_gesichert().await?;
         Self::projekt_pruefen(suite_id)?;
         let ablage = self.ablage()?.to_path_buf();
         let begonnen = dateien::entfernen_beginnen(&ablage, suite_id, datei_id).map_err(quelle);
@@ -1397,7 +1408,7 @@ impl ProjektDienst {
     /// Ausdrücklicher Neuaufbau des Dateijournals (nur bei `fehlt`/`defekt`). Dateien werden als
     /// gefunden angeboten, nicht still aufgenommen. Liefert ihre Zahl.
     pub async fn dateien_neu_aufbauen(&self, suite_id: &str) -> Res<u32> {
-        let _g = super::versandschutz::schreiben().await;
+        let _g = self.schreiben_gesichert().await?;
         Self::projekt_pruefen(suite_id)?;
         self.verz.projekt_lesen(&self.principal, suite_id).await?;
         let ablage = self.ablage()?.to_path_buf();
@@ -1408,7 +1419,7 @@ impl ProjektDienst {
 
     /// Bewusst aufnehmen, was der Wiederanlauf im Projektordner gefunden hat.
     pub async fn gefundene_datei_aufnehmen(&self, suite_id: &str, datei_id: &str) -> Res<()> {
-        let _g = super::versandschutz::schreiben().await;
+        let _g = self.schreiben_gesichert().await?;
         Self::projekt_pruefen(suite_id)?;
         let ablage = self.ablage()?.to_path_buf();
         let name = dateien::gefundene_aufnehmen(&ablage, suite_id, datei_id).map_err(quelle)?;
@@ -1420,7 +1431,7 @@ impl ProjektDienst {
     /// fortsetzen, abgelegte Dateien eintragen, verwaiste Kopien als gefunden vermerken. Liefert die
     /// Zahl der Projekte mit Befund.
     pub async fn dateien_wiederanlauf(&self) -> Res<u32> {
-        let _g = super::versandschutz::schreiben().await;
+        let _g = self.schreiben_gesichert().await?;
         let Some(ablage) = self.ablage.clone() else {
             return Ok(0);
         };
@@ -1695,7 +1706,7 @@ impl ProjektDienst {
     ) -> Res<kontext::KontextUebersicht> {
         Self::projekt_pruefen(suite_id)?;
         let ablage = self.ablage()?.to_path_buf();
-        let _g = super::versandschutz::schreiben().await;
+        let _g = self.schreiben_gesichert().await?;
         // Version der Schalterdatei VOR dem Lesen des Stands: ändert jemand dazwischen, scheitert das
         // Schreiben mit Konflikt.
         let version = Schalter::laden(&ablage).version();
@@ -1742,7 +1753,7 @@ impl ProjektDienst {
 
     /// Entfernt Eintraege, deren Herkunft nicht mehr existiert; liefert deren Zahl.
     pub async fn abgleichen(&self) -> Res<usize> {
-        let _g = super::versandschutz::schreiben().await;
+        let _g = self.schreiben_gesichert().await?;
         let h = self.herkunft().await?;
         self.abgleich_ohne_sperre(&h).await
     }
@@ -1760,7 +1771,7 @@ impl ProjektDienst {
     /// Loescht ein Suite-Projekt samt Eintraegen, loest die Verknuepfung aller Ordner und loescht die
     /// Recherche-Dokumente des Projekts (Datenschutzloeschung).
     pub async fn loeschen(&self, suite_id: &str) -> Res<LoeschErgebnis> {
-        let _g = super::versandschutz::schreiben().await;
+        let _g = self.schreiben_gesichert().await?;
         // Erst die Dokumente, dann das Projekt: scheitert das Loeschen des Projekts, bleibt kein
         // verwaistes Dokument zurueck, das niemand mehr erreicht.
         let recherchen_geloescht = self
@@ -1809,7 +1820,7 @@ impl ProjektDienst {
     /// Aufbewahrung: gilt `retention_days` eines Suite-Projekts, gilt sie auch fuer dessen Recherche-
     /// Dokumente (nach Anlage). Liefert die Zahl der geloeschten Dokumente.
     pub async fn aufbewahrung_recherchen(&self) -> Res<u64> {
-        let _g = super::versandschutz::schreiben().await;
+        let _g = self.schreiben_gesichert().await?;
         let jetzt = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
@@ -1835,7 +1846,7 @@ impl ProjektDienst {
     /// Legt Projektordner, deren Suite-Projekt nicht mehr existiert (Absturz mitten im Löschen), in
     /// den Papierkorb. Liefert deren Zahl.
     pub async fn verwaiste_projektordner_raeumen(&self) -> Res<u32> {
-        let _g = super::versandschutz::schreiben().await;
+        let _g = self.schreiben_gesichert().await?;
         let Some(ablage) = self.ablage.clone() else {
             return Ok(0);
         };
@@ -1868,7 +1879,7 @@ impl ProjektDienst {
     /// Absturz mitten in der Loeschung oder einem Lauf, der ein geloeschtes Projekt traf). Liefert die
     /// Zahl der entfernten Dokumente.
     pub async fn verwaiste_recherchen_raeumen(&self) -> Res<u64> {
-        let _g = super::versandschutz::schreiben().await;
+        let _g = self.schreiben_gesichert().await?;
         let bekannt: HashSet<String> = self
             .verz
             .projekte_auflisten(&self.principal, true)

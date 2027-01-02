@@ -93,7 +93,7 @@ export const ProjektRaum: React.FC<{ projektId: string }> = ({ projektId }) => {
         return;
       setText("");
       gesendet = true;
-      const antwort = jetzt.sendText(frage, frage, []);
+      const antwort = jetzt.sendText(frage, "projekt", frage);
       angenommen();
       await antwort;
     } catch (x) {

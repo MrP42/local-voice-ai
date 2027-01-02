@@ -8,12 +8,17 @@ import {
   MessageBarTitle,
 } from "@fluentui/react-components";
 import { FolderOpen, X } from "lucide-react";
-import { commands } from "@/bindings";
+import {
+  commands,
+  type LlmConnection,
+} from "@/bindings";
+import { useSettings } from "@/hooks/useSettings";
 import { auspacken } from "@/lib/projekte";
 import { oeffneProjekt } from "@/lib/projekteBus";
 import { useVoiceCallStore } from "@/stores/voiceCallStore";
 import { fehlerAktion, istInfo, wiederholungsFrage, type ProjektHinweis } from "./projekt";
 import { openSettingsTab } from "@/lib/openSettingsTab";
+import { AboNutzungAnzeige } from "../llm/AboNutzungAnzeige";
 
 /** Namen der Projekte, einmal je Kennung geholt (der Name ändert die Bindung nicht). */
 const NAMEN = new Map<string, string>();
@@ -59,6 +64,41 @@ const STOERUNG: readonly string[] = [
 const zahl = (n: number | undefined, sprache: string): string =>
   (n ?? 0).toLocaleString(sprache);
 
+/**
+ * Bei erreichtem Limit: Nutzung des Abos, an das die gescheiterte Anfrage ging, auch nach einem Modellwechsel.
+ * Kennt der Kern das Ziel nicht, erscheint nichts.
+ */
+const LimitNutzung: React.FC<{ versandziel: Promise<string | null> }> = ({
+  versandziel,
+}) => {
+  const { getSetting } = useSettings();
+  // Mit seinem Hinweis gemerkt: Beim nächsten Limitfehler darf das vorige Abo nicht kurz stehen bleiben.
+  const [ziel, setZiel] = useState<{
+    fuer: Promise<string | null>;
+    art: string | null;
+  } | null>(null);
+  useEffect(() => {
+    let aktuell = true;
+    void versandziel.then((art) => {
+      if (aktuell) setZiel({ fuer: versandziel, art });
+    });
+    return () => {
+      aktuell = false;
+    };
+  }, [versandziel]);
+  const art = ziel?.fuer === versandziel ? ziel.art : null;
+  const connections = (getSetting("llm_connections") ?? []) as LlmConnection[];
+  // Verbindungen derselben Art teilen sich die Anmeldung der CLI: eine genügt.
+  const abo = connections.find((c) => c.enabled !== false && c.kind === art);
+  return (
+    <AboNutzungAnzeige
+      connections={abo ? [abo] : []}
+      frisch
+      className="mt-2 max-w-sm pb-1"
+    />
+  );
+};
+
 /** Hinweisleiste im Stil der Fluent-2-Meldungsleiste (MessageBar) mit Schließen und, wo sinnvoll, Aktion. */
 const Hinweis: React.FC<{ hinweis: ProjektHinweis; projektId: string }> = ({
   hinweis,
@@ -70,6 +110,7 @@ const Hinweis: React.FC<{ hinweis: ProjektHinweis; projektId: string }> = ({
   const [busy, setBusy] = useState(false);
   const turnFehler = hinweis.code.startsWith("voiceCall.fehler.");
   const aktion = fehlerAktion(hinweis.code);
+  const limit = hinweis.code === "voiceCall.fehler.cli_limit";
   const name = hinweis.code.replace(/^projekt\./, "");
   const info = istInfo(hinweis) || name === "widerrufen";
   const intent = info
@@ -120,10 +161,12 @@ const Hinweis: React.FC<{ hinweis: ProjektHinweis; projektId: string }> = ({
     if (aktion === "erneut") {
       const s = useVoiceCallStore.getState();
       const frage = wiederholungsFrage(hinweis, s.conversationId, s.lines);
-      if (frage && !busy) {
+      if (frage?.herkunft && !busy) {
         setBusy(true);
-        void s.sendText(frage, undefined, undefined, hinweis.turnId).finally(() => setBusy(false)).catch(() => undefined);
+        void s.sendText(frage.text, frage.herkunft, undefined, frage.attachments, hinweis.turnId).finally(() => setBusy(false)).catch(() => undefined);
       }
+    } else if (aktion === "neu") {
+      void useVoiceCallStore.getState().newConversation();
     } else {
       // Modellwahl und Verbindungen liegen gemeinsam unter KI-Modelle & Anbieter.
       openSettingsTab("models");
@@ -141,6 +184,9 @@ const Hinweis: React.FC<{ hinweis: ProjektHinweis; projektId: string }> = ({
       <MessageBarBody>
         <MessageBarTitle>{titel}</MessageBarTitle>
         {text}
+        {limit && hinweis.versandziel && (
+          <LimitNutzung versandziel={hinweis.versandziel} />
+        )}
       </MessageBarBody>
       <MessageBarActions
         containerAction={
@@ -156,7 +202,16 @@ const Hinweis: React.FC<{ hinweis: ProjektHinweis; projektId: string }> = ({
       >
         {turnFehler && (
           <FluentButton size="small" disabled={busy} onClick={beheben} data-testid="turn-fehler-aktion">
-            {t(`voiceCall.fehler.aktion.${aktion}`)}
+            {aktion === "neu" ? t("voiceCall.newConversation") : t(`voiceCall.fehler.aktion.${aktion}`)}
+          </FluentButton>
+        )}
+        {limit && (
+          <FluentButton
+            size="small"
+            onClick={() => openSettingsTab("models")}
+            data-testid="limit-modell-waehlen"
+          >
+            {t("voiceCall.fehler.aktion.modell")}
           </FluentButton>
         )}
         {hinweis.code === "projekt.stand_veraltet" && (

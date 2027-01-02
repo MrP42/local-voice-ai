@@ -245,7 +245,7 @@ const WEGE_ANRUF = {
   },
   "Esc während des Denkens": denkendDann((g) => g.engine.interrupt()),
   "neuer getippter Text während des Denkens": denkendDann(async (g) => {
-    void S().sendText("Dazwischen");
+    void S().sendText("Dazwischen", "selbst");
     await settle();
     g.engine.interrupt();
   }),
@@ -380,13 +380,13 @@ for (const [name, weg] of Object.entries(WEGE_TEXT))
     const g = await gespraech();
     try {
       weg.vor?.(g);
-      const lauf = S().sendText(FRAGE);
+      const lauf = S().sendText(FRAGE, "selbst");
       await settle();
       await weg.tun?.(g);
       if (!weg.tun) await lauf;
       await settle();
       await pruefe(g, weg, async (t) => {
-        await S().sendText(t);
+        await S().sendText(t, "selbst");
         await settle();
       });
     } finally {
@@ -403,7 +403,7 @@ for (const art of ["Anruf", "Text"])
       g.ton(1000, 0, 0.01);
       await g.sprich(FRAGE);
     } else {
-      void S().sendText(FRAGE);
+      void S().sendText(FRAGE, "selbst");
       await settle();
     }
     const anderes = `anderes${++lauf}`;
@@ -421,7 +421,7 @@ test("getippt, dann gesprochen, bevor die Antwort kommt: der getippte Text bleib
   g.denkt();
   await S().startCall();
   g.ton(1000, 0, 0.01);
-  void S().sendText("Getippt");
+  void S().sendText("Getippt", "selbst");
   await settle();
   await g.sprich("Gesprochen");
   assert.deepEqual(g.zeilen(), ["Getippt", "Gesprochen"]);
@@ -453,8 +453,8 @@ for (const art of ["Anruf", "Text"])
   test(`${art}: derselbe Text noch einmal ist ein eigener Beitrag`, async () => {
     const g = await gespraech();
     if (art === "Anruf") await S().startCall();
-    await S().sendText("Ja");
-    await S().sendText("Ja");
+    await S().sendText("Ja", "selbst");
+    await S().sendText("Ja", "selbst");
     await settle();
     assert.deepEqual(g.zeilen(), ["Ja", "Ja"]);
     if (art === "Anruf") await S().stopCall();
@@ -466,12 +466,12 @@ for (const art of ["Anruf", "Text"])
   test(`${art}: „Erneut versuchen“ ersetzt genau den gemeinten Beitrag, auch im Speicher`, async () => {
     const g = await gespraech();
     if (art === "Anruf") await S().startCall();
-    await S().sendText("Frage");
+    await S().sendText("Frage", "selbst");
     await settle();
     assert.deepEqual(g.gespeichert(), ["Frage"]);
     const hinweis = S().projektHinweis;
     g.sagt("Gute Antwort.");
-    await S().sendText("Frage", undefined, undefined, hinweis.turnId);
+    await S().sendText("Frage", "selbst", undefined, undefined, hinweis.turnId);
     g.engine.player?.finish();
     await settle();
     if (art === "Anruf") await S().stopCall();
@@ -493,7 +493,7 @@ test("Text: Gespräch gleich nach dem Senden gewechselt: der Beitrag steht im al
     const echt = g.engine.ensureListener;
     if (warten)
       g.engine.ensureListener = () => new Promise((r) => (bereit = r));
-    void S().sendText(FRAGE);
+    void S().sendText(FRAGE, "selbst");
     await S().openConversation(`anderes${++lauf}`);
     delete g.engine.ensureListener;
     assert.equal(g.engine.ensureListener, echt);
@@ -514,7 +514,7 @@ test("Text: gewechselt, während der Assistent noch lädt: der Beitrag steht im 
     bereit: () => new Promise((r) => (geladen = r)),
   });
   try {
-    const senden = S().sendText(FRAGE);
+    const senden = S().sendText(FRAGE, "selbst");
     await S().openConversation(`anderes${++lauf}`);
     geladen();
     await senden;
@@ -548,7 +548,7 @@ test("„Erneut versuchen“ einer gesprochenen Frage: sie bleibt gesprochen, vo
   const zeile = () => S().lines.map((l) => [l.text, l.mode]);
   const vorher = zeile();
   assert.deepEqual(vorher, [[FRAGE, "spoken"]]);
-  await S().sendText(FRAGE, undefined, undefined, S().lines[0].turnId);
+  await S().sendText(FRAGE, "selbst", undefined, undefined, S().lines[0].turnId);
   await settle();
   assert.deepEqual(zeile(), vorher);
   await S().stopCall();
@@ -632,7 +632,7 @@ test("Speichern der neuen Fassung scheitert weiter: der nächste Beitrag löscht
 test("Speichern scheitert, dann gewechselt: der Beitrag kommt nach, ins alte Gespräch", async () => {
   const g = await gespraech();
   const db = gestoert("conversation_append_entry");
-  await S().sendText("Eins");
+  await S().sendText("Eins", "selbst");
   await settle();
   const anderes = `anderes${++lauf}`;
   await S().openConversation(anderes);
@@ -656,7 +656,7 @@ test("der Kern lehnt einen Beitrag dauerhaft ab (51 Anhänge): nach drei Versuch
   const zahl = (cmd) => tauri.calls.filter((c) => c.cmd === cmd).length;
   const anhaenge = Array.from({ length: 51 }, (_, i) => ({ name: `${i}.txt` }));
   try {
-    await S().sendText("Viele", undefined, anhaenge);
+    await S().sendText("Viele", "selbst", undefined, anhaenge);
     await settle();
     const listen = zahl("conversations_list");
     let versuche = 0;
@@ -668,7 +668,7 @@ test("der Kern lehnt einen Beitrag dauerhaft ab (51 Anhänge): nach drei Versuch
     const bisher = zahl("conversation_append_entry");
     assert.equal(zahl("conversations_list"), listen, "Liste nicht neu geladen");
     assert.ok(S().saveError);
-    await S().sendText("Zwei");
+    await S().sendText("Zwei", "selbst");
     await settle();
     assert.deepEqual(g.gespeichert(), ["Zwei"]);
     assert.ok(zahl("conversation_append_entry") >= bisher + 2, "angestoßen");
@@ -684,7 +684,7 @@ test("der Kern lehnt einen Beitrag dauerhaft ab (51 Anhänge): nach drei Versuch
 test("Löschen scheitert: der offene Beitrag geht nicht verloren", async () => {
   const g = await gespraech();
   const db = gestoert("conversation_append_entry");
-  await S().sendText("Eins");
+  await S().sendText("Eins", "selbst");
   await settle();
   tauri.handlers.conversation_delete = ablehnen("db");
   await S().remove(g.id);
@@ -712,7 +712,7 @@ test("gescheiterte Fassung, gewechselt, wieder geöffnet, neu korrigiert: die ne
   await S().editLine(S().lines[0].id, "Neu");
   await settle();
   assert.deepEqual(g.gespeichert(), ["Neu"]);
-  await S().sendText("Danach");
+  await S().sendText("Danach", "selbst");
   await settle();
   assert.deepEqual(g.gespeichert(), ["Neu", "Danach"]);
   assert.equal(S().saveError, null);
@@ -721,13 +721,13 @@ test("gescheiterte Fassung, gewechselt, wieder geöffnet, neu korrigiert: die ne
 test("nie gespeicherter Beitrag, gewechselt, wieder geöffnet: er steht an seinem Platz und wird genau einmal gespeichert", async () => {
   const g = await gespraech();
   const db = gestoert("conversation_append_entry");
-  await S().sendText("Eins");
+  await S().sendText("Eins", "selbst");
   await settle();
   await S().openConversation(`anderes${++lauf}`);
   await S().openConversation(g.id);
   assert.deepEqual(g.zeilen(), ["Eins"]);
   db.heil();
-  await S().sendText("Zwei");
+  await S().sendText("Zwei", "selbst");
   await settle();
   assert.deepEqual(g.zeilen(), ["Eins", "Zwei"]);
   assert.deepEqual(g.gespeichert(), ["Eins", "Zwei"]);
@@ -742,11 +742,11 @@ test("zwei gescheiterte Beiträge: jeder wird von selbst genau dreimal versucht,
         c.cmd === "conversation_append_entry" && c.args.entry.text === text,
     ).length;
   try {
-    await S().sendText("A");
+    await S().sendText("A", "selbst");
     await settle();
     await db.nochmal();
     await db.nochmal();
-    await S().sendText("B");
+    await S().sendText("B", "selbst");
     await settle();
     const vorher = [zahl("A"), zahl("B")];
     for (let i = 0; i < 10 && db.wartet(); i++) await db.nochmal();
@@ -756,7 +756,7 @@ test("zwei gescheiterte Beiträge: jeder wird von selbst genau dreimal versucht,
   } finally {
     db.heil();
   }
-  await S().sendText("C");
+  await S().sendText("C", "selbst");
   await settle();
   assert.deepEqual(g.gespeichert().sort(), ["A", "B", "C"]);
   assert.equal(S().saveError, null);
@@ -765,7 +765,7 @@ test("zwei gescheiterte Beiträge: jeder wird von selbst genau dreimal versucht,
 test("ein Versuch von selbst fällt in das Öffnen des Gesprächs, die Bestätigung kommt spät: eine Zeile, ein Eintrag", async () => {
   const g = await gespraech();
   const db = gestoert("conversation_append_entry");
-  await S().sendText("Eins");
+  await S().sendText("Eins", "selbst");
   await settle();
   await S().openConversation(`anderes${++lauf}`);
   const laden = tauri.handlers.conversation_get;
@@ -788,7 +788,7 @@ test("ein Versuch von selbst fällt in das Öffnen des Gesprächs, die Bestätig
   await settle(100);
   tauri.handlers.conversation_append_entry = anhaengen;
   assert.deepEqual(g.zeilen(), ["Eins"]);
-  await S().sendText("Zwei");
+  await S().sendText("Zwei", "selbst");
   await settle();
   assert.deepEqual(g.zeilen(), ["Eins", "Zwei"]);
   assert.deepEqual(g.gespeichert(), ["Eins", "Zwei"]);
@@ -811,7 +811,7 @@ test("Beitrag und Antwort in derselben Millisekunde, der Beitrag wird nachgeholt
       ereignis({ request_id: requestId, kind: "done" });
       return "Antwort.";
     };
-    await S().sendText("Frage");
+    await S().sendText("Frage", "selbst");
     await settle();
   } finally {
     Date.now = uhr;
@@ -826,7 +826,7 @@ test("Beitrag und Antwort in derselben Millisekunde, der Beitrag wird nachgeholt
 for (const neues of [false, true])
   test(`das Laden eines Gesprächs antwortet nie${neues ? ", dann „Neues Gespräch“" : ""}: nach der Frist speichert die Kette weiter, die späte Antwort ändert nichts`, async () => {
     const g = await gespraech();
-    await S().sendText("Eins");
+    await S().sendText("Eins", "selbst");
     await settle();
     const vorher = S().conversationId;
     const laden = tauri.handlers.conversation_get;
@@ -860,7 +860,7 @@ for (const neues of [false, true])
       assert.equal(fristen.size, 0);
       if (!neues) assert.equal(S().conversationId, vorher);
 
-      await S().sendText("Zwei");
+      await S().sendText("Zwei", "selbst");
       await settle();
       const zeilen = neues ? ["Zwei"] : ["Eins", "Zwei"];
       assert.deepEqual(g.zeilen(), zeilen);
@@ -949,12 +949,12 @@ function beenden(sichern = gespraechSichern) {
 test("App-Ende mit offenem Auftrag, die Datenbank ist wieder erreichbar: nichts geht verloren", async () => {
   const g = await gespraech();
   const db = gestoert("conversation_append_entry");
-  await S().sendText("Eins");
+  await S().sendText("Eins", "selbst");
   await settle();
   const altes = g.id;
   await S().openConversation(`anderes${++lauf}`);
   const neues = S().conversationId;
-  await S().sendText("Zwei");
+  await S().sendText("Zwei", "selbst");
   await settle();
   assert.deepEqual(g.gespeichert(altes), []);
   assert.equal(
@@ -1015,7 +1015,7 @@ test("App-Ende, die Datenbank antwortet nie: nach der Frist gilt es als nicht ge
   let loesen;
   tauri.handlers.conversation_append_entry = () =>
     new Promise((r) => (loesen = r));
-  void S().sendText("Eins");
+  void S().sendText("Eins", "selbst");
   await settle();
   const uhr = beendenFristen();
   try {
@@ -1228,7 +1228,7 @@ test("Während des Sicherns ist alles gesperrt, danach geht alles wieder, das Mi
   S().setMuted(true);
   const ende = beenden();
   const id = S().conversationId;
-  await S().sendText("Zu spät");
+  await S().sendText("Zu spät", "selbst");
   await S().stopCall();
   await S().startCall();
   await S().toggleMainCall();
@@ -1269,7 +1269,7 @@ test("App-Ende, während ein Text noch auf den Assistenten wartet: er wird gespe
     bereit: () => new Promise((r) => (geladen = r)),
   });
   try {
-    void S().sendText("Angenommen");
+    void S().sendText("Angenommen", "selbst");
     const ende = beenden();
     await settle();
     assert.equal(ende.ergebnis, undefined);
@@ -1359,7 +1359,7 @@ test("App-Ende beim Unterbrechen, ein Rückmeldelaut: kein Beitrag, die Antwort 
  * `legtAuf`: das Auflegen wartet auf ihn und fragt nach, wenn seine Erkennung scheitert (lva#1376). */
 const NACH_DEM_ENTSPERREN = {
   "Text gesendet": {
-    tun: () => void S().sendText("Getippt"),
+    tun: () => void S().sendText("Getippt", "selbst"),
     danach: ["Getippt"],
     laeuft: true,
   },
@@ -1377,7 +1377,7 @@ const NACH_DEM_ENTSPERREN = {
   "weitergesprochen, dann Text gesendet": {
     tun: async (g) => {
       g.ton(700, 0.1, 0.9);
-      void S().sendText("Getippt");
+      void S().sendText("Getippt", "selbst");
       await settle();
     },
     danach: ["Getippt"],
@@ -1387,7 +1387,7 @@ const NACH_DEM_ENTSPERREN = {
   aufgelegt: { tun: () => void S().stopCall(), legtAuf: true },
   "Text gesendet, dann aufgelegt": {
     tun: async () => {
-      void S().sendText("Getippt");
+      void S().sendText("Getippt", "selbst");
       await settle();
       void S().stopCall();
     },
@@ -1517,7 +1517,7 @@ test("Offener Satz, Text gesendet, dann das App-Ende: es wartet auf ihn", async 
   const { g, stt } = await entsperrtMitOffenemSatz(
     ERKENNUNGSWEGE["freies Gespräch"],
   );
-  void S().sendText("Getippt");
+  void S().sendText("Getippt", "selbst");
   await settle();
   const ende = beenden();
   await settle();
@@ -1625,7 +1625,7 @@ test("Offener Satz, Text gesendet, dann aufgelegt, die Erkennung hängt: das Auf
   const { g, stt } = await entsperrtMitOffenemSatz(
     ERKENNUNGSWEGE["freies Gespräch"],
   );
-  void S().sendText("Getippt");
+  void S().sendText("Getippt", "selbst");
   await settle();
   const uhr = beendenFristen();
   try {
@@ -1648,7 +1648,7 @@ test("Offener Satz, Text gesendet, dann aufgelegt, die Erkennung kommt erst zur 
   const { g, stt } = await entsperrtMitOffenemSatz(
     ERKENNUNGSWEGE["freies Gespräch"],
   );
-  void S().sendText("Getippt");
+  void S().sendText("Getippt", "selbst");
   await settle();
   const uhr = beendenFristen();
   try {
@@ -1694,7 +1694,7 @@ for (const [was, text] of [
     const { g, stt } = await entsperrtMitOffenemSatz(
       ERKENNUNGSWEGE["Unterbrechen der Antwort"],
     );
-    void S().sendText("Getippt");
+    void S().sendText("Getippt", "selbst");
     await settle();
     const { turn } = g.engine;
     await stt[0].liefern(text);
@@ -1706,7 +1706,7 @@ for (const [was, text] of [
 for (const [was, tun, erwartet] of [
   [
     "Text gesendet",
-    () => void S().sendText("Getippt"),
+    () => void S().sendText("Getippt", "selbst"),
     ["Erst und dann", "Getippt"],
   ],
   [
@@ -1745,7 +1745,7 @@ for (const [was, tun, erwartet] of [
 test("App-Ende während einer Textantwort: sie bricht sofort ab, auch wenn noch auf einen Text gewartet wird", async () => {
   const g = await gespraech();
   antwortet(g);
-  void S().sendText("Frage");
+  void S().sendText("Frage", "selbst");
   await settle();
   assert.equal(S().textBusy, true);
   const fertig = S().annehmen();
@@ -1823,7 +1823,7 @@ for (const [notizen, gespraechStand, hinweis] of [
   test(`App-Ende, beide haben Offenes: KI-Notizen ${notizen}, Gespräch ${gespraechStand}`, async () => {
     const g = await gespraech();
     const db = gestoert("conversation_append_entry");
-    void S().sendText("Eins");
+    void S().sendText("Eins", "selbst");
     await settle();
     db.heil();
     const anhaengen = tauri.handlers.conversation_append_entry;
@@ -2006,7 +2006,7 @@ for (const [name, { tun, bleibt }] of Object.entries(ABGAENGE)) {
 test("Auflegen, nur ein anderes Gespräch hat Offenes: dafür fragt die App nicht", async () => {
   const g = await gespraech();
   const db = gestoert("conversation_append_entry");
-  await S().sendText("Alt");
+  await S().sendText("Alt", "selbst");
   await settle();
   await S().openConversation(`anderes${++lauf}`);
   await S().startCall();
@@ -2049,7 +2049,7 @@ for (const [name, { tun, bleibt }] of Object.entries(ABGAENGE))
     await settle();
     assert.equal(S().sichert, true);
     assert.equal(fertig, false);
-    void S().sendText("Dazwischen");
+    void S().sendText("Dazwischen", "selbst");
     await S().openConversation("überholt");
     await settle();
     assert.equal(S().conversationId, g.id);
@@ -2072,7 +2072,7 @@ async function wartenderText(weiter) {
   });
   const uhr = beendenFristen();
   try {
-    void S().sendText("Angenommen");
+    void S().sendText("Angenommen", "selbst");
     let fertig = false;
     void S()
       .stopCall()
@@ -2203,7 +2203,7 @@ for (const [name, { tun, bleibt }] of Object.entries(ABGAENGE))
       bereit: () => new Promise((r) => (geladen = r)),
     });
     try {
-      void S().sendText("Angenommen");
+      void S().sendText("Angenommen", "selbst");
       let fertig = false;
       void tun().then(() => (fertig = true));
       assert.equal(S().sichert, true);
@@ -2237,7 +2237,7 @@ test("Auflegen, während der Anruf startet, der Assistent lädt zu lange: der Te
   });
   const uhr = beendenFristen();
   try {
-    void S().sendText("Angenommen");
+    void S().sendText("Angenommen", "selbst");
     void S().stopCall();
     await zu();
     assert.equal(S().sichert, true, "gewartet wird auf den Text");
@@ -2504,7 +2504,7 @@ test("Der Kern fragt: genau eine Antwort, mit der Nummer der Frage und erst nach
   frei(4);
   assert.equal(S().sichert, false);
   tauri.handlers.conversation_append_entry = ablehnen("db");
-  await S().sendText("Eins");
+  await S().sendText("Eins", "selbst");
   await settle();
   fragen(5);
   await settle();
@@ -2532,7 +2532,7 @@ test("Der Kern hält: die Sperre ist weg, ein neuer Beitrag entwertet „Ohne Si
   await gespraech();
   const { fragen, haelt, entwertet } = kern(t);
   tauri.handlers.conversation_append_entry = ablehnen("db");
-  await S().sendText("Eins");
+  await S().sendText("Eins", "selbst");
   await settle();
   fragen(1);
   await settle();
@@ -2541,7 +2541,7 @@ test("Der Kern hält: die Sperre ist weg, ein neuer Beitrag entwertet „Ohne Si
   assert.equal(S().sichert, false);
   await settle();
   assert.deepEqual(entwertet(), []);
-  await S().sendText("Zwei");
+  await S().sendText("Zwei", "selbst");
   await settle();
   assert.deepEqual(entwertet(), [{ nummer: 1 }]);
 });
@@ -2550,7 +2550,7 @@ test("Der Kern hält: ein abgeschickter Text, der noch auf den Assistenten warte
   await gespraech();
   const { fragen, haelt, entwertet } = kern(t);
   tauri.handlers.conversation_append_entry = ablehnen("db");
-  await S().sendText("Eins");
+  await S().sendText("Eins", "selbst");
   await settle();
   fragen(1);
   await settle();
@@ -2561,7 +2561,7 @@ test("Der Kern hält: ein abgeschickter Text, der noch auf den Assistenten warte
     bereit: () => new Promise((r) => (geladen = r)),
   });
   try {
-    void S().sendText("Zwei");
+    void S().sendText("Zwei", "selbst");
     assert.deepEqual(entwertet(), [{ nummer: 1 }]);
   } finally {
     useAssistentStore.setState({ bereit: echt });
@@ -2587,11 +2587,11 @@ test("Speichern scheitert: der Beitrag bleibt offen und wird beim nächsten nach
   const g = await gespraech();
   const anhaengen = tauri.handlers.conversation_append_entry;
   tauri.handlers.conversation_append_entry = ablehnen("db");
-  await S().sendText("Eins");
+  await S().sendText("Eins", "selbst");
   await settle();
   assert.deepEqual(g.gespeichert(), []);
   tauri.handlers.conversation_append_entry = anhaengen;
-  await S().sendText("Zwei");
+  await S().sendText("Zwei", "selbst");
   await settle();
   assert.deepEqual(g.gespeichert(), ["Eins", "Zwei"]);
 });

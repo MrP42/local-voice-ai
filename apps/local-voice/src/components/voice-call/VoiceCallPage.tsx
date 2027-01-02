@@ -395,6 +395,7 @@ export const VoiceCallPage: React.FC = () => {
         : undefined;
       void store.getState().sendText(
         body,
+        "selbst",
         display,
         files.map((f) => ({
           id: f.id,
@@ -638,18 +639,13 @@ export const VoiceCallPage: React.FC = () => {
             }
             trailing={
               <>
-                {/* Codex lva#394 F2: Datenbereich bleibt ohne Öffnen sichtbar
-                    (schmal in einer eigenen Zeile darunter, siehe unten). */}
-                {!narrow && !imProjekt && <PermissionChip />}
+                {/* Codex lva#394 F2: Datenbereich bleibt ohne Öffnen sichtbar,
+                    in jeder Breite in dieser einen Zeile. */}
+                {!imProjekt && <PermissionChip />}
                 <ConversationOptions />
               </>
             }
           />
-          {narrow && !imProjekt && (
-            <div className="flex items-center px-2 border-b border-mid-gray/20 min-w-0">
-              <PermissionChip />
-            </div>
-          )}
           {raumId ? (
             <ProjektRaum key={raumId} projektId={raumId} />
           ) : (
@@ -705,7 +701,7 @@ export const VoiceCallPage: React.FC = () => {
                     onStory={(prompt, display) =>
                       void store
                         .getState()
-                        .sendText(prompt, display, [])
+                        .sendText(prompt, "app", display)
                         .catch((e: unknown) =>
                           console.warn("story send failed", e),
                         )

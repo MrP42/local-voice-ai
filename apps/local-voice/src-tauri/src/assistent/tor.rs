@@ -297,6 +297,7 @@ fn mit_regel(mut nachrichten: Vec<VoiceCallMessage>, regel: String) -> Vec<Voice
                 role: "system".into(),
                 content: regel,
                 derived: false,
+                selbst: false,
             },
         ),
     }
