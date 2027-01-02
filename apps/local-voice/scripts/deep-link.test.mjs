@@ -38,7 +38,7 @@ test("Windows: HKCU, portable bleibt frei, Deinstallation prueft Eigentum", () =
 });
 
 test("Neuladen sperrt die Zustellung bis zum neuen Frontend-Handshake", () => {
-  assert.match(read("src-tauri/src/lib.rs"), /\.on_page_load\(deep_link::page_started\)/);
+  assert.match(read("src-tauri/src/lib.rs"), /\.on_page_load\(\|webview, payload\| \{[^}]*deep_link::page_started\(webview, payload\);\s*\}\)/);
   assert.match(read("src-tauri/src/deep_link.rs"), /PageLoadEvent::Started/);
   assert.match(read("src-tauri/src/deep_link.rs"), /inbox.ready = false/);
 });
