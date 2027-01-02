@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { Verwerfgrund } from "@/bindings";
 import { VadFeed } from "./vadFeed";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
@@ -686,6 +687,10 @@ export class VoiceCallEngine {
   private player: SpeechPlayer | null = null;
   private listening: Promise<UnlistenFn> | null = null;
   private taker: TurnTaker;
+  /** Warum die laufende Äußerung keinen Schritt auslöst; gilt bis zum sicheren Satzende. */
+  private verwurf: { grund: Verwerfgrund; ms: number } | null = null;
+  private fruehesEnde = false;
+  private ohneBeginnGemeldet = -Infinity;
   private vadFeed = new VadFeed(
     invoke,
     floatToPcm16Base64,
@@ -1627,10 +1632,29 @@ export class VoiceCallEngine {
           this.onResume();
           break;
         case "end":
+          if (this.verwurf)
+            this.meldeVerworfen(this.verwurf.grund, this.verwurf.ms);
+          else if (this.utt && !this.fruehesEnde)
+            this.meldeVerworfen("hoechstdauer", ev.speechMs);
+          this.verwurf = null;
           this.onEnd(ev.lastSpeechAt);
           break;
       }
     }
+    const ohneBeginn = this.taker.nimmOhneBeginn();
+    // Dauergeräusche dürfen das Protokoll nicht füllen: höchstens eine Zeile je 10 s.
+    if (ohneBeginn !== null && at - this.ohneBeginnGemeldet >= 10_000) {
+      this.ohneBeginnGemeldet = at;
+      this.meldeVerworfen("kein_beginn", ohneBeginn);
+    }
+  }
+
+  /** Nur Grund und Dauer, nie Text oder Audio. */
+  private meldeVerworfen(grund: Verwerfgrund, ms: number): void {
+    void invoke("voice_call_aeusserung_verworfen", {
+      grund,
+      dauerMs: Math.max(0, Math.round(ms)),
+    }).catch(() => undefined);
   }
 
   private wall(streamMs: number): number {
@@ -1638,6 +1662,8 @@ export class VoiceCallEngine {
   }
 
   private onSpeechStart(at: number, aiSpeaking: boolean): void {
+    this.verwurf = null;
+    this.fruehesEnde = false;
     this.beitraegeAbschliessen();
     this.fortsetzung = null;
     this.fortsetzungsTurn = null;
@@ -1699,6 +1725,8 @@ export class VoiceCallEngine {
   private fortsetzungsTurn: Turn | null = null;
 
   private onResume(): void {
+    this.verwurf = null;
+    this.fruehesEnde = false;
     if (this.held) {
       // Der Nutzer spricht noch: die laufende Erkennung ist überholt, die Antwort bleibt angehalten.
       this.holdRun++;
@@ -1782,9 +1810,13 @@ export class VoiceCallEngine {
   private onEarlyEnd(lastSpeechAt: number, speechMs: number): void {
     const utt = this.utt;
     if (!utt) return;
+    this.fruehesEnde = true;
+    const verwerfen = (grund: Verwerfgrund): void => {
+      this.verwurf = { grund, ms: speechMs };
+    };
     if (this.held) {
       // Zu kurz zum Erkennen: das Anhalten endet mit dem sicheren Satzende (`onEnd`).
-      if (speechMs < this.cfg.turn.minUtteranceMs) return;
+      if (speechMs < this.cfg.turn.minUtteranceMs) return verwerfen("zu_kurz");
       const cut = this.sliceUtterance(utt, lastSpeechAt);
       if (cut)
         void this.decideHeld(
@@ -1793,15 +1825,17 @@ export class VoiceCallEngine {
           this.wall(lastSpeechAt),
           speechMs,
         );
+      else verwerfen("kein_ton");
       return;
     }
     // Husten oder Nachhall, während die KI spricht: kein Unterbrechen, kein Turn.
     const aiStillSpeaking =
       (this.player?.active ?? false) || !!this.turn?.audible;
-    if (utt.aiWasSpeaking && !utt.barged && aiStillSpeaking) return;
-    if (speechMs < this.cfg.turn.minUtteranceMs) return;
+    if (utt.aiWasSpeaking && !utt.barged && aiStillSpeaking)
+      return verwerfen("ki_spricht");
+    if (speechMs < this.cfg.turn.minUtteranceMs) return verwerfen("zu_kurz");
     const cut = this.sliceUtterance(utt, lastSpeechAt);
-    if (!cut) return;
+    if (!cut) return verwerfen("kein_ton");
     this.setState("thinking");
     void this.runTurn(
       cut.samples,
@@ -1961,6 +1995,7 @@ export class VoiceCallEngine {
     }
     const text = erg.text;
     if (isPhantom(text, speechMs)) {
+      this.meldeVerworfen("ohne_text", speechMs);
       if (!spaet && this.held === turn) this.releaseHold();
       return;
     }
@@ -2257,6 +2292,7 @@ export class VoiceCallEngine {
       const sttMs = performance.now() - t0;
       if (dead()) return;
       if (isPhantom(erkannt, speechMs)) {
+        this.meldeVerworfen("ohne_text", speechMs);
         // Nur Rauschen nach der Ergänzung: die Äußerung davor gilt allein.
         if (!prefix) {
           this.dropTurn(turn);
@@ -2338,6 +2374,7 @@ export class VoiceCallEngine {
     }
     if (ueberholt()) return;
     if (isPhantom(erkannt, speechMs)) {
+      this.meldeVerworfen("ohne_text", speechMs);
       this.zurueckInsGespraech();
       return;
     }

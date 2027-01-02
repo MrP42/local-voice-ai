@@ -41,6 +41,7 @@ pub mod stretch;
 pub mod timing;
 pub mod voices;
 
+use crate::kindausgabe::Kindausgabe;
 use crate::projekte::versandschutz::Nachweis;
 use crate::voice_call::projekt::StimmPruefung;
 use aussprache::Schutz;
@@ -2032,6 +2033,8 @@ pub struct TtsManager {
     /// Job-Objekt des Kindprozesses (RAM-/CPU-Deckel); lebt genau so lange
     /// wie `child` und nimmt beim Drop den ganzen Prozessbaum mit.
     child_guard: Mutex<Option<crate::process_guard::ProcessGuard>>,
+    /// Ausgabe des letzten Startversuchs, nur im Arbeitsspeicher.
+    startausgabe: Mutex<Kindausgabe>,
     /// Letzte Referenzaufnahme (16 kHz mono), wartet zwischen Stopp und
     /// Speichern auf Namen + bestätigtes Transkript.
     pending_reference: Mutex<Option<Vec<f32>>>,
@@ -2127,7 +2130,7 @@ const DISK_CACHE_LIMIT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Gesucht wird die letzte Zeile, die wie eine Fehlerursache aussieht
 /// (Exception-Zeilen tragen sie in Python am Ende), sonst die letzte nicht
 /// leere Zeile. Bewusst wenige Zeichen: das gehoert in eine Fehlermeldung,
-/// nicht in ein Protokollfenster — der vollstaendige Text steht in der Datei.
+/// nicht in ein Protokollfenster.
 pub fn startup_error_summary(log: &str) -> Option<String> {
     const MARKERS: [&str; 6] = [
         "Error",
@@ -3282,6 +3285,7 @@ impl TtsManager {
                 app: app.clone(),
                 child: Mutex::new(None),
                 child_guard: Mutex::new(None),
+                startausgabe: Mutex::default(),
                 pending_reference: Mutex::new(None),
                 reading: Mutex::new(None),
                 speak_session: Mutex::new(None),
@@ -4101,10 +4105,7 @@ impl TtsManager {
         let Err(error) = first else {
             return Ok(());
         };
-        let log = self
-            .startup_log_path()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .unwrap_or_default();
+        let log = self.startausgabe.lock().unwrap().text();
         if self.core.stop_requested.load(Ordering::Acquire) {
             // Der Nutzer hat den Start abgebrochen. Kein zweiter Anlauf.
             return Err(error);
@@ -4193,15 +4194,7 @@ impl TtsManager {
         // Liegengebliebenen (abgestürzten) eigenen Prozess aufräumen.
         self.kill_owned_child();
 
-        // Ausgabe des Kindprozesses in eine Datei statt ins Nichts. Ohne das
-        // ist ein Startfehler nicht diagnostizierbar: der Nutzer sieht eine
-        // Nummer, die Erklaerung steht in einem Traceback, den niemand liest.
-        let startup_log = self.startup_log_path();
-        let log_handles = startup_log.as_ref().and_then(|path| {
-            let file = std::fs::File::create(path).ok()?;
-            let clone = file.try_clone().ok()?;
-            Some((file, clone))
-        });
+        *self.startausgabe.lock().unwrap() = Kindausgabe::default();
 
         // Start-Gate: ohne genug freien RAM kein Start. Fish Speech s2-pro
         // braucht zum Laden rund 6 GB, mit --compile kurzzeitig mehr.
@@ -4231,16 +4224,8 @@ impl TtsManager {
                 cmd.env("TORCHINDUCTOR_CACHE_DIR", &cache);
             }
         }
-        match log_handles {
-            Some((out, err)) => {
-                cmd.stdout(std::process::Stdio::from(out))
-                    .stderr(std::process::Stdio::from(err));
-            }
-            None => {
-                cmd.stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null());
-            }
-        }
+        // Ohne die Ausgabe waere ein Startfehler nicht diagnostizierbar. Nie in eine Datei, siehe `kindausgabe`.
+        Kindausgabe::umleiten(&mut cmd);
         if settings.tts_compile {
             // 9x schnellere Synthese (RTF ~0,65 statt ~6), kostet ~60 s beim Start.
             cmd.arg("--compile");
@@ -4253,6 +4238,8 @@ impl TtsManager {
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("could not start fish-speech: {e}"))?;
+        let ausgabe = Kindausgabe::mitlesen(&mut child);
+        *self.startausgabe.lock().unwrap() = ausgabe.clone();
         // CPU-Deckel und Prioritaet fuer den ganzen Prozessbaum (Server +
         // Compile-Kinder). KEIN Speicherdeckel: der Job-Deckel zaehlt Commit,
         // und CUDA reserviert beim Laden von s2-pro 48 GB davon — mit Deckel
@@ -4290,23 +4277,20 @@ impl TtsManager {
             // Früher Kindprozess-Tod (falscher Pfad, kaputtes venv) → klarer Fehler.
             if let Some(child) = self.child.lock().unwrap().as_mut() {
                 if let Ok(Some(status)) = child.try_wait() {
-                    // Die Ursache steht im Protokoll des Kindprozesses; ohne
-                    // sie ist "exit code 3" fuer niemanden verwertbar.
-                    let detail = startup_log
-                        .as_ref()
-                        .and_then(|path| std::fs::read_to_string(path).ok())
-                        .as_deref()
-                        .and_then(startup_error_summary)
-                        .map(|line| format!(" — {line}"))
-                        .unwrap_or_default();
-                    let where_ = startup_log
-                        .as_ref()
-                        .map(|p| format!(" (Protokoll: {})", p.display()))
-                        .unwrap_or_default();
-                    let msg =
-                        format!("fish-speech exited during startup ({status}){detail}{where_}");
+                    // Die Ursache steht in der Ausgabe des Kindprozesses; ohne
+                    // sie ist "exit code 3" fuer niemanden verwertbar. Die Zeile
+                    // selbst steht nur in der Anzeige: Fehler landen auch im Protokoll.
+                    let text = ausgabe.text_nach_ende();
+                    let msg = format!(
+                        "fish-speech exited during startup ({status}) [{}]",
+                        crate::kindausgabe::diagnose(&text)
+                    );
+                    let anzeige = match startup_error_summary(&text) {
+                        Some(zeile) => format!("{msg} — {zeile}"),
+                        None => msg.clone(),
+                    };
                     self.core.owns_server.store(false, Ordering::Release);
-                    self.core.set_phase(TtsPhase::Error, Some(msg.clone()));
+                    self.core.set_phase(TtsPhase::Error, Some(anzeige));
                     return Err(msg);
                 }
             }
@@ -5121,17 +5105,6 @@ impl TtsManager {
             // neu kompiliert, einmalig.
             Err(e) => log::warn!("Compile-Cache liess sich nicht verschieben: {e}"),
         }
-    }
-
-    /// Wohin der Serverprozess seine Ausgabe schreibt. Eine Datei, bei jedem
-    /// Start ueberschrieben: interessant ist immer der letzte Versuch.
-    fn startup_log_path(&self) -> Option<std::path::PathBuf> {
-        use tauri::Manager;
-        let base = crate::portable::data_dir()
-            .cloned()
-            .or_else(|| self.app.path().app_local_data_dir().ok())?;
-        std::fs::create_dir_all(&base).ok()?;
-        Some(base.join("fish-speech-start.log"))
     }
 
     /// Wo die Hörproben liegen. Eigenes Verzeichnis neben `tts_cache`, damit

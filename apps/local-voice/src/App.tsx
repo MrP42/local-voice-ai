@@ -51,6 +51,7 @@ import { useSettings } from "./hooks/useSettings";
 import { usePersistentState } from "./hooks/usePersistentState";
 import { useSettingsStore } from "./stores/settingsStore";
 import { commands } from "@/bindings";
+import { altbestandLesen } from "@/lib/altbestand";
 import { initializeShortcutsWithNotice } from "@/lib/initializeShortcuts";
 import { installMainCallBridge } from "./components/voice-call/mainCall";
 import { installQuitGuard } from "@/lib/quitGuard";
@@ -77,6 +78,8 @@ const renderSettingsContent = (section: SidebarSection) => {
     SECTIONS_CONFIG[section]?.component || SECTIONS_CONFIG.settings.component;
   return <ActiveComponent />;
 };
+
+const ALTBESTAND_GEMELDET = "lva-protokoll-altbestand-gemeldet";
 
 function App() {
   useEffect(() => connectDeepLinks(listen, () => invoke("deep_link_ready")), []);
@@ -266,6 +269,61 @@ function App() {
       unlisten.then((fn) => fn());
     };
   }, []);
+
+  // Vorher gibt es keinen Toaster, und sonner verwirft frühere Meldungen.
+  const meldenMoeglich = onboardingStep !== null;
+
+  // Das Protokoll wird nicht (weiter) geschrieben: Ordner unbrauchbar oder Grenze erreicht (lva#1356).
+  useEffect(() => {
+    if (!meldenMoeglich) return;
+    const warnen = (grund: unknown) => {
+      if (grund !== "ordner" && grund !== "gesamt" && grund !== "lauf") return;
+      toast.warning(t(`errors.protokoll.${grund}`), {
+        id: "protokoll-stoerung",
+        duration: 15000,
+      });
+    };
+    const unlisten = listen("protokoll-stoerung", (event) =>
+      warnen(event.payload),
+    );
+    commands.protokollStoerung().then(warnen, () => undefined);
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, [t, meldenMoeglich]);
+
+  // Alte Protokolle mit möglichem Klartext: einmal melden, dauerhaft steht es bei „Log-Verzeichnis“ (lva#1356).
+  useEffect(() => {
+    if (!meldenMoeglich) return;
+    void altbestandLesen().then(
+      (bestand) => {
+        if (bestand.dateien.length === 0 && bestand.vollstaendig) return;
+        // Kommt etwas dazu oder wird ein Ordner unlesbar, meldet die App erneut.
+        const stand = JSON.stringify(bestand);
+        if (localStorage.getItem(ALTBESTAND_GEMELDET) === stand) return;
+        const gemeldet = () =>
+          localStorage.setItem(ALTBESTAND_GEMELDET, stand);
+        toast.warning(t("errors.protokoll.altbestand.title"), {
+          id: "protokoll-altbestand",
+          description: t(
+            bestand.vollstaendig
+              ? "errors.protokoll.altbestand.text"
+              : "errors.protokoll.altbestand.incomplete",
+          ),
+          duration: Infinity,
+          closeButton: true,
+          onDismiss: gemeldet,
+          action: {
+            label: t("errors.protokoll.altbestand.open"),
+            onClick: () => {
+              gemeldet();
+              void commands.openLogDir();
+            },
+          },
+        });
+      },
+    );
+  }, [t, meldenMoeglich]);
 
   // Geschützter Inhalt: Der Kern liest mit einer lokalen Stimme weiter statt über das Netz.
   // Der Grund für den Stimmwechsel gilt für jeden Vorleseweg, deshalb hier und nur einmal.

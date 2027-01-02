@@ -88,7 +88,7 @@ Einfügeversuch → bei Unsicherheit Zwischenablage plus sichtbare Meldung.
 | Bereich | Änderung |
 |---|---|
 | Live-Injektion (Streaming) | Zunächst hinter `experimental_enabled` gesperrt, **noch am selben Tag durch Messung freigegeben**: Die Defektmeldung war älter als ihre eigenen Fixes (`6b9143e`, `d223fa8`). Verifiziert, wieder einfacher Opt-in-Schalter. Siehe D8. |
-| Transkripte in Logs | Klartext nur noch in **Debug-Builds**. Im Release-Build loggen STREAMDIAG, der Segmenter, der Abschlusslog und die Refinement-Ablehnung ausschließlich Längen und Gate-Namen — unabhängig von `debug_mode`. |
+| Transkripte in Logs | Kein Klartext, seit lva#1356 auch nicht in Debug-Builds. Es loggen STREAMDIAG, der Segmenter, der Abschlusslog und die Refinement-Ablehnung ausschließlich Längen und Gate-Namen — unabhängig von `debug_mode`. |
 | Einfügepfad | Neu `paste_guard.rs` + `paste_transcript_guarded()`: Zielfenster beim Stop erfassen, Fokus und Rechtelage vor dem Einfügen prüfen, **genau ein** Versuch, Verifikation der Zwischenablage durch Rücklesen, danach erneute Fokusprüfung. |
 | Sichtbare Meldung | Neuer Overlay-Zustand `notice` — erscheint **auch bei `overlay_style: none`** und blendet nach 9 s aus. Zusätzlich ein Toast im Hauptfenster, falls es offen ist. |
 | Einstellungen | Store auf sichere Baseline gesetzt: Parakeet V3, `stream_injection: false`, `debug_mode: false`, `log_level: info`. Sicherung unter `settings_store.json.vor-stabilisierung-2026-08-17.bak`. |

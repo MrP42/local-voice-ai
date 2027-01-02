@@ -311,8 +311,7 @@ fn type_text_via_wtype(text: &str) -> Result<(), String> {
         .map_err(|e| format!("Failed to execute wtype: {}", e))?;
 
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("wtype failed: {}", stderr));
+        return Err(fehlschlag("wtype", &output));
     }
 
     Ok(())
@@ -330,8 +329,7 @@ fn type_text_via_xdotool(text: &str) -> Result<(), String> {
         .map_err(|e| format!("Failed to execute xdotool: {}", e))?;
 
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("xdotool failed: {}", stderr));
+        return Err(fehlschlag("xdotool", &output));
     }
 
     Ok(())
@@ -345,6 +343,9 @@ fn type_text_via_dotool(text: &str) -> Result<(), String> {
 
     let mut child = Command::new("dotool")
         .stdin(Stdio::piped())
+        // Sonst stünde seine Ausgabe, womöglich mit dem Text, unmittelbar auf der Konsole.
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Failed to spawn dotool: {}", e))?;
 
@@ -359,8 +360,7 @@ fn type_text_via_dotool(text: &str) -> Result<(), String> {
         .map_err(|e| format!("Failed to wait for dotool: {}", e))?;
 
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("dotool failed: {}", stderr));
+        return Err(fehlschlag("dotool", &output));
     }
 
     Ok(())
@@ -377,8 +377,7 @@ fn type_text_via_ydotool(text: &str) -> Result<(), String> {
         .map_err(|e| format!("Failed to execute ydotool: {}", e))?;
 
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("ydotool failed: {}", stderr));
+        return Err(fehlschlag("ydotool", &output));
     }
 
     Ok(())
@@ -394,8 +393,7 @@ fn type_text_via_kwtype(text: &str) -> Result<(), String> {
         .map_err(|e| format!("Failed to execute kwtype: {}", e))?;
 
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("kwtype failed: {}", stderr));
+        return Err(fehlschlag("kwtype", &output));
     }
 
     Ok(())
@@ -520,6 +518,17 @@ fn send_key_combo_via_xdotool(paste_method: &PasteMethod) -> Result<(), String> 
     Ok(())
 }
 
+/// Fehlermeldung eines Programms, das den Text bekommen hat. Seine Ausgabe kann ihn enthalten und die Meldung landet
+/// im Protokoll: darum nur Rückgabewert und Längen.
+fn fehlschlag(programm: &str, output: &std::process::Output) -> String {
+    format!(
+        "{programm} failed with exit code {:?} (stderr: {} bytes, stdout: {} bytes)",
+        output.status.code(),
+        output.stderr.len(),
+        output.stdout.len()
+    )
+}
+
 /// Pastes text by invoking an external script.
 /// The script receives the text to paste as a single argument.
 fn paste_via_external_script(text: &str, script_path: &str) -> Result<(), String> {
@@ -531,14 +540,9 @@ fn paste_via_external_script(text: &str, script_path: &str) -> Result<(), String
         .map_err(|e| format!("Failed to execute external script '{}': {}", script_path, e))?;
 
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        return Err(format!(
-            "External script '{}' failed with exit code {:?}. stderr: {}, stdout: {}",
-            script_path,
-            output.status.code(),
-            stderr.trim(),
-            stdout.trim()
+        return Err(fehlschlag(
+            &format!("External script '{script_path}'"),
+            &output,
         ));
     }
 
@@ -1192,6 +1196,31 @@ pub fn paste(text: String, app_handle: AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ein Einfügeskript, das seinen Text ausgibt und scheitert, bringt ihn nicht ins Protokoll.
+    #[test]
+    fn gescheitertes_einfuegeskript_verraet_den_text_nicht() {
+        let temp = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let (name, inhalt) = ("skript.cmd", "@echo %1\r\n@echo %1 1>&2\r\n@exit /b 3\r\n");
+        #[cfg(not(windows))]
+        let (name, inhalt) = (
+            "skript.sh",
+            "#!/bin/sh\necho \"$1\"\necho \"$1\" >&2\nexit 3\n",
+        );
+        let skript = temp.path().join(name);
+        std::fs::write(&skript, inhalt).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&skript, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let fehler =
+            paste_via_external_script("Merkwort-Zimtstern", skript.to_str().unwrap()).unwrap_err();
+        assert!(!fehler.contains("Zimtstern"), "{fehler}");
+        assert!(fehler.contains("exit code Some(3)"), "{fehler}");
+        assert!(!fehler.contains("stdout: 0 bytes"), "{fehler}");
+    }
 
     #[test]
     fn notice_paste_focus_check_allows_the_same_window() {

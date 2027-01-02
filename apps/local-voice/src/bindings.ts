@@ -2877,6 +2877,23 @@ async getLogDirPath() : Promise<Result<string, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Warum dieser Lauf nicht (weiter) protokolliert: `ordner`, `gesamt`, `lauf` oder nichts.
+ */
+async protokollStoerung() : Promise<string | null> {
+    return await TAURI_INVOKE("protokoll_stoerung");
+},
+/**
+ * Pfade alter Protokolle, die getippten Text enthalten können. Nur lesend; eigener Faden, der Ordner kann im Netz liegen.
+ */
+async protokollAltbestand() : Promise<Result<Altbestand, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("protokoll_altbestand") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async setLogLevel(level: LogLevel) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("set_log_level", { level }) };
@@ -4994,6 +5011,12 @@ async voiceCallFrist(requestId: string) : Promise<void> {
  */
 async voiceCallDiagnoseEnde(requestId: string) : Promise<void> {
     await TAURI_INVOKE("voice_call_diagnose_ende", { requestId });
+},
+/**
+ * Eine Äußerung im Gespräch hat keinen Beitrag ergeben: nur Grund und Dauer, kein Inhalt.
+ */
+async voiceCallAeusserungVerworfen(grund: Verwerfgrund, dauerMs: number) : Promise<void> {
+    await TAURI_INVOKE("voice_call_aeusserung_verworfen", { grund, dauerMs });
 },
 /**
  * Ein Durchgang eines Modells als roher Textstrom (Ereignisse `delta`, am Ende `usage`).
@@ -10856,6 +10879,15 @@ export type AlignGroup = { a: number[]; b: number[]; confirmed: boolean }
  * Kapitelzuordnung zweier Fassungen, lückenlos in Gruppen.
  */
 export type Alignment = { a: string; b: string; updated: number; device?: string; groups: AlignGroup[] }
+export type Altbestand = { 
+/**
+ * Ganze Pfade, sortiert.
+ */
+dateien: string[]; 
+/**
+ * `false`: Ein Ordner war nicht ganz lesbar, dort können weitere liegen.
+ */
+vollstaendig: boolean }
 export type AnmeldeErgebnis = { status: SyncStatus; 
 /**
  * `Some`: das Modal zeigen; `None`: ohne Rückfrage freigegeben.
@@ -17426,6 +17458,34 @@ export type Verdict = "allowed" |
  */
 "conditional" | "blocked"
 export type Verfuegbarkeit = "frei" | "vorlaeufig" | "belegt" | "abwesend" | "anderswo" | "unbekannt"
+/**
+ * Warum eine Äußerung im Gespräch keinen Beitrag ergeben hat (Stufe vor dem Turn).
+ */
+export type Verwerfgrund = 
+/**
+ * Laut genug für Sprache, aber Silero hat keinen Sprechbeginn erkannt.
+ */
+"kein_beginn" | 
+/**
+ * Weniger Sprache als die Mindestdauer.
+ */
+"zu_kurz" | 
+/**
+ * Während die KI sprach, ohne sie zu unterbrechen.
+ */
+"ki_spricht" | 
+/**
+ * Kein Ton mehr im Puffer.
+ */
+"kein_ton" | 
+/**
+ * Ohne Pause bis zur Höchstdauer.
+ */
+"hoechstdauer" | 
+/**
+ * Die Spracherkennung lieferte keinen verwertbaren Text.
+ */
+"ohne_text"
 export type VoiceCallMessage = { 
 /**
  * `system` | `user` | `assistant`
