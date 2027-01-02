@@ -1733,6 +1733,8 @@
         "rateLimit": "Das Modell begrenzt gerade die Anfragen.",
         "capacity": "Das Modell ist derzeit überlastet.",
         "truncated": "Die Antwort des Modells wurde abgeschnitten.",
+        "ownInputOnly": "Beim Vorlesen können wir eigene und automatisch ergänzte Texte nicht sicher unterscheiden. Wähle zum Übersetzen ein Modell auf diesem Gerät.",
+        "blocked": "Für diesen Text ist die Übersetzung mit dem gewählten Modell gesperrt. Wähle zum Übersetzen ein Modell auf diesem Gerät.",
         "unknown": "Das Modell hat einen Fehler gemeldet."
       }
     },

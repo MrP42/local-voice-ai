@@ -282,6 +282,7 @@ import {
   addChunk,
   emptyStream,
   streamText,
+  translateBlockedKey,
   warningText,
   type TransformProgress,
   type TranslateChunk,
@@ -954,7 +955,8 @@ export const TtsSettings = () => {
       const { ok, error, warnings, lang } = e.payload;
       const forText = textRef.current;
       const forLang = targetLangRef.current;
-      const wasStreaming = translatingRef.current || resyncJob.current;
+      const wasResync = resyncJob.current;
+      const wasStreaming = translatingRef.current || wasResync;
       // Es gibt nur einen Auftrag: sein Ende löst die Sperre immer, auch wenn
       // inzwischen eine andere Sprache gezeigt wird (sonst hinge „läuft“ fest).
       resyncJob.current = false;
@@ -999,6 +1001,15 @@ export const TtsSettings = () => {
         } else {
           setTranslatePartial({ kind: "cancelled", message: "" });
         }
+      } else if (
+        wasResync &&
+        stand &&
+        giltNochRef.current(stand) &&
+        error &&
+        error !== TRANSFORM_CANCELLED
+      ) {
+        // Wieder geöffneter Auftrag: Kein Aufruf dieser Ansicht meldet den Fehler.
+        setLastError(translateErrorText(error));
       }
     });
     return () => void un.then((off) => off());
@@ -4144,6 +4155,11 @@ export const TtsSettings = () => {
     [spokenText, freshMatch, tab],
   );
 
+  const translateErrorText = (error: string) => {
+    const key = translateBlockedKey(error);
+    return key ? t(key) : error;
+  };
+
   /**
    * Uebersetzen — nur uebersetzen. Kein Abspielen, kein Aufnehmen.
    *
@@ -4197,7 +4213,8 @@ export const TtsSettings = () => {
     if (stale) {
       if (streamKey.current === key) streamKey.current = "";
       if (result.status === "ok") addTranslatedLang(forLang);
-      else if (result.error !== TRANSFORM_CANCELLED) setLastError(result.error);
+      else if (result.error !== TRANSFORM_CANCELLED)
+        setLastError(translateErrorText(result.error));
       return;
     }
     if (result.status === "error") {
@@ -4213,7 +4230,7 @@ export const TtsSettings = () => {
         });
         addTranslatedLang(forLang);
       } else if (!cancelled) {
-        setLastError(result.error);
+        setLastError(translateErrorText(result.error));
       }
       return;
     }

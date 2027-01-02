@@ -834,6 +834,31 @@ test("Übersetzen aus der Bibliothek: eine beim Warten entstandene Korrektur wir
   await expect.poll(folge).toEqual(["übersetzen", "ablegen", "übersetzen"]);
 });
 
+test("Übersetzen aus der Bibliothek: die Sperre durch das Regelwerk nennt den Ausweg", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.evaluate(() => {
+    const w = window as unknown as {
+      __TAURI_INTERNALS__: {
+        invoke: (cmd: string, args?: unknown) => Promise<unknown>;
+      };
+    };
+    const echt = w.__TAURI_INTERNALS__.invoke;
+    w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      if (cmd !== "tts_translate") return echt(cmd, args);
+      throw "compliance_blocked: Ollama (cloud_processing, facts_unknown, own_input_only)";
+    };
+  });
+  await page.getByTestId("library-more-book_1").click();
+  await page.getByTestId("library-ki-translate-book_1").click();
+  await page.getByTestId("ki-create-start").click();
+  await expect(
+    page.getByText(/Wähle zum Übersetzen ein Modell auf diesem Gerät\./),
+  ).toBeVisible();
+  await expect(page.getByText(/compliance_blocked/)).toHaveCount(0);
+});
+
 test("Übersetzen aus der Bibliothek: nach dem Anfordern Geleertes bleibt leer", async ({
   page,
 }) => {
