@@ -1092,6 +1092,9 @@ pub struct AppSettings {
     /// ersten Kalenderabruf des Tages), nur mit einem lokalen Modell. Standard aus.
     #[serde(default)]
     pub meeting_prep_prefetch: bool,
+    /// #1476: Die Wahl zur Vorab-Erzeugung wurde ausdrücklich bestätigt, auch bei „Nein“.
+    #[serde(default)]
+    pub meeting_prep_prefetch_bestaetigt: bool,
     /// M6-P6e (F21, E13): der lokale MCP-Server (`local-voice-ai.exe --mcp`)
     /// gibt Besprechungsinhalte an einen KI-Client weiter. Standard AUS; der
     /// Server liest diese Datei bei jedem Aufruf frisch (`mcp::read_settings`),
@@ -2085,6 +2088,7 @@ pub fn get_default_settings() -> AppSettings {
         meeting_reminder_all_events: false,
         meeting_prep_enabled: false,
         meeting_prep_prefetch: false,
+        meeting_prep_prefetch_bestaetigt: false,
         meeting_mcp_enabled: false,
         meeting_mcp_include_transcript: true,
         meeting_own_domains: Vec::new(),
@@ -3158,6 +3162,8 @@ pub(crate) enum Schreibart {
     Allgemein,
     /// Berechtigungsfelder frei (der Aufrufer las frisch unter der Sperre), Richtlinie wie gespeichert.
     Berechtigung,
+    /// Nur die ausdrückliche Wahl zur Vorab-Erzeugung bestätigt den Schalter.
+    VorabWahl,
     /// Nur Richtlinienbefehle: frisch unter der Sperre gelesen, scheitert der
     /// Richtlinienspiegel, wird nichts geschrieben.
     Richtlinie,
@@ -3236,13 +3242,29 @@ pub(crate) fn schreibstand(
     mut settings: AppSettings,
     art: Schreibart,
 ) -> AppSettings {
-    if art == Schreibart::Allgemein {
+    if matches!(art, Schreibart::Allgemein | Schreibart::VorabWahl) {
         crate::app_context::berechtigung::begrenze(alt, &mut settings);
+    }
+    // Schalter und Bestätigung ändert nur die ausdrückliche Wahl. Eine importierte oder vor der
+    // Antwort gelesene Kopie überschreibt sie nicht.
+    if art == Schreibart::VorabWahl {
+        settings.meeting_prep_prefetch_bestaetigt = true;
+    } else {
+        let gespeichert = |feld: &str| alt.is_some_and(|v| v[feld].as_bool() == Some(true));
+        settings.meeting_prep_prefetch = gespeichert("meeting_prep_prefetch");
+        settings.meeting_prep_prefetch_bestaetigt = gespeichert("meeting_prep_prefetch_bestaetigt");
     }
     if art != Schreibart::Richtlinie {
         richtlinie_festhalten(alt, &mut settings);
     }
     settings
+}
+
+pub(crate) fn vorab_wahl_speichern(app: &AppHandle, enabled: bool) -> Result<(), String> {
+    let _sperre = crate::app_context::berechtigung::global().sperren();
+    let mut settings = get_settings(app);
+    settings.meeting_prep_prefetch = enabled;
+    schreibe_unter_sperre(app, settings, Schreibart::VorabWahl)
 }
 
 /// Lesen, aendern, schreiben unter der Sperre des Berechtigungszaehlers: die Updater der vier Werte
@@ -4783,6 +4805,7 @@ mod tests {
         let d = get_default_settings();
         assert!(!d.meeting_prep_enabled);
         assert!(!d.meeting_prep_prefetch);
+        assert!(!d.meeting_prep_prefetch_bestaetigt);
         let old: AppSettings =
             serde_json::from_value(serde_json::json!({ "meeting_language": "de" })).unwrap();
         assert!(!old.meeting_prep_enabled);
@@ -4795,6 +4818,46 @@ mod tests {
             .unwrap();
             assert_eq!(chosen.meeting_prep_enabled, enabled);
             assert_eq!(chosen.meeting_prep_prefetch, enabled);
+            assert!(!chosen.meeting_prep_prefetch_bestaetigt);
+        }
+    }
+
+    #[test]
+    fn vorab_wahl_bleibt_nach_dem_laden_erhalten() {
+        let zaehler = crate::app_context::berechtigung::Zaehler::neu();
+        let ablage = SprachAblage::mit("de", std::path::PathBuf::new(), |_, _| false);
+        for enabled in [true, false] {
+            let _sperre = zaehler.sperren();
+            let mut settings = laden(&ablage, &zaehler);
+            settings.meeting_prep_prefetch = enabled;
+            schreiben_in(&ablage, &zaehler, settings, Schreibart::VorabWahl, None).unwrap();
+            let geladen = laden(&ablage, &zaehler);
+            assert_eq!(geladen.meeting_prep_prefetch, enabled);
+            assert!(geladen.meeting_prep_prefetch_bestaetigt);
+        }
+    }
+
+    #[test]
+    fn veraltete_kopien_aendern_die_vorab_wahl_nicht() {
+        for (prefetch, bestaetigt) in [(true, false), (true, true), (false, true), (false, false)] {
+            let gespeichert = serde_json::json!({
+                "meeting_prep_prefetch": prefetch,
+                "meeting_prep_prefetch_bestaetigt": bestaetigt,
+            });
+            for art in [
+                Schreibart::Allgemein,
+                Schreibart::Berechtigung,
+                Schreibart::Richtlinie,
+            ] {
+                let mut kopie = get_default_settings();
+                kopie.meeting_prep_prefetch = !prefetch;
+                kopie.meeting_prep_prefetch_bestaetigt = !bestaetigt;
+                let neu = schreibstand(Some(&gespeichert), kopie.clone(), art);
+                assert_eq!(neu.meeting_prep_prefetch, prefetch);
+                assert_eq!(neu.meeting_prep_prefetch_bestaetigt, bestaetigt);
+                let neu = schreibstand(None, kopie, art);
+                assert!(!neu.meeting_prep_prefetch && !neu.meeting_prep_prefetch_bestaetigt);
+            }
         }
     }
 
