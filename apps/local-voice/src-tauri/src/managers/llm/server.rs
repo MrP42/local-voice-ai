@@ -35,6 +35,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use specta::Type;
 
+use crate::kindausgabe::{diagnose, Kindausgabe};
+
 /// Wie lange der Start dauern darf, bevor er als gescheitert gilt. Ein
 /// 8B-Modell von einer langsamen Platte braucht Zeit; zwei Minuten sind
 /// grosszuegig, aber endlich.
@@ -203,6 +205,7 @@ struct Running {
     backend: String,
     /// Laeuft er mit Bild-Projektor (`--mmproj`)?
     mmproj: bool,
+    ausgabe: Kindausgabe,
 }
 
 /// Ein Absturz, dessen Neustart noch aussteht.
@@ -464,6 +467,7 @@ impl LocalLlmServer {
             model_id: model_id.to_string(),
             backend: "cpu".into(),
             mmproj: false,
+            ausgabe: Kindausgabe::default(),
         });
         self.set_phase(LocalLlmPhase::Ready, None);
     }
@@ -484,7 +488,6 @@ impl LocalLlmServer {
         &self,
         binary: &Path,
         opts: StartOptions,
-        log_path: Option<PathBuf>,
     ) -> Result<u16, String> {
         let _serial = self.start_lock.lock().await;
         self.detect_crash().await;
@@ -493,12 +496,7 @@ impl LocalLlmServer {
         }
         let kind = self.admit_start(&opts.model_id)?;
         self.stop_process();
-        if let (StartKind::AfterCrash { .. }, Some(log)) = (&kind, log_path.as_deref()) {
-            // Der Start ueberschreibt die Logdatei: die Ausgabe des abgestuerzten
-            // Prozesses (Ursache!) vorher sichern. Scheitert das, bleibt es beim Neustart.
-            let _ = std::fs::copy(log, log.with_extension("crash.log"));
-        }
-        let result = self.start(binary, opts, log_path).await;
+        let result = self.start(binary, opts).await;
         self.settle_start(kind, result)
     }
 
@@ -541,7 +539,12 @@ impl LocalLlmServer {
         // Der Prozess ist weg: kein taskkill (die PID koennte neu vergeben
         // sein). Das Job-Objekt faellt mit `dead` und nimmt Reste mit.
         let model_id = dead.model_id.clone();
+        let ausgabe = dead.ausgabe.clone();
         drop(dead);
+        log::warn!(
+            "llama-server: Diagnose {}",
+            diagnose(&ausgabe.text_nach_ende())
+        );
         self.record_crash(
             model_id,
             format!("llama-server wurde unerwartet beendet ({status})"),
@@ -678,7 +681,6 @@ impl LocalLlmServer {
         &self,
         binary: &Path,
         opts: StartOptions,
-        log_path: Option<PathBuf>,
     ) -> Result<u16, String> {
         if !binary.is_file() {
             let msg = format!("Laufzeit fehlt: {}", binary.display());
@@ -723,7 +725,8 @@ impl LocalLlmServer {
         let cpu_threads =
             crate::process_guard::cpu_threads_for(crate::process_guard::logical_cpus());
 
-        let mut child = self.spawn_process(binary, &opts, port, cpu_threads, log_path.as_deref())?;
+        let mut child = self.spawn_process(binary, &opts, port, cpu_threads)?;
+        let ausgabe = Kindausgabe::mitlesen(&mut child);
         self.starts.fetch_add(1, Ordering::AcqRel);
         let guard = crate::process_guard::ProcessGuard::attach_suspended(
             &mut child,
@@ -746,6 +749,7 @@ impl LocalLlmServer {
             model_id: opts.model_id.clone(),
             backend: opts.backend.clone(),
             mmproj: opts.mmproj.is_some(),
+            ausgabe,
         });
 
         let started = Instant::now();
@@ -755,15 +759,14 @@ impl LocalLlmServer {
                 return Err(START_CANCELLED.to_string());
             }
             // Ein vorzeitig beendeter Prozess wartet nicht auf den Timeout.
-            let exited = self
-                .running
-                .lock()
-                .unwrap()
-                .as_mut()
-                .and_then(|r| r.child.try_wait().ok().flatten());
-            if let Some(status) = exited {
+            let exited = self.running.lock().unwrap().as_mut().and_then(|r| {
+                let status = r.child.try_wait().ok().flatten()?;
+                Some((status, r.ausgabe.clone()))
+            });
+            if let Some((status, ausgabe)) = exited {
                 *self.running.lock().unwrap() = None;
-                let msg = format!("llama-server hat sich beendet: {status}");
+                let codes = diagnose(&ausgabe.text_nach_ende());
+                let msg = format!("llama-server hat sich beendet: {status} [{codes}]");
                 self.set_phase(LocalLlmPhase::Error, Some(msg.clone()));
                 return Err(msg);
             }
@@ -792,7 +795,6 @@ impl LocalLlmServer {
         opts: &StartOptions,
         port: u16,
         cpu_threads: usize,
-        log_path: Option<&Path>,
     ) -> Result<Child, String> {
         #[cfg(test)]
         {
@@ -809,19 +811,8 @@ impl LocalLlmServer {
         if let Some(dir) = binary.parent() {
             cmd.current_dir(dir);
         }
-        // Ausgabe in eine Datei, damit ein Startfehler diagnostizierbar
-        // bleibt (dasselbe Muster wie beim Fish-Speech-Server).
-        match log_path.and_then(|p| std::fs::File::create(p).ok()) {
-            Some(file) => {
-                let err = file.try_clone().map_err(|e| e.to_string())?;
-                cmd.stdout(std::process::Stdio::from(file))
-                    .stderr(std::process::Stdio::from(err));
-            }
-            None => {
-                cmd.stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null());
-            }
-        }
+        // Nie in eine Datei: Die Ausgabe kann Inhalte nennen. Siehe `kindausgabe`.
+        Kindausgabe::umleiten(&mut cmd);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -921,7 +912,6 @@ mod tests {
                     embedding: None,
                     mmproj: None,
                 },
-                None,
             )
             .await
             .unwrap_err();
@@ -1071,6 +1061,7 @@ mod tests {
             model_id: "m".into(),
             backend: "cpu".into(),
             mmproj: false,
+            ausgabe: Kindausgabe::default(),
         });
         assert!(server.has_process());
         assert!(server.child_exited());
@@ -1251,18 +1242,11 @@ mod tests {
 
             async fn ensure_model(&self, model_id: &str) -> Result<u16, String> {
                 let exe = std::env::current_exe().expect("Test-EXE");
-                self.server.ensure(&exe, self.opts(model_id), None).await
+                self.server.ensure(&exe, self.opts(model_id)).await
             }
 
             async fn ensure(&self) -> Result<u16, String> {
                 self.ensure_model("m").await
-            }
-
-            async fn ensure_logged(&self, log: &Path) -> Result<u16, String> {
-                let exe = std::env::current_exe().expect("Test-EXE");
-                self.server
-                    .ensure(&exe, self.opts("m"), Some(log.to_path_buf()))
-                    .await
             }
 
             fn spawned(&self) -> usize {
@@ -1310,14 +1294,14 @@ mod tests {
             let mut vision = h.opts("m");
             vision.mmproj = Some(projector.clone());
             h.server
-                .ensure(&exe, vision.clone(), None)
+                .ensure(&exe, vision.clone())
                 .await
                 .expect("Start mit Projektor");
             assert_eq!(h.spawned(), 2, "Neustart mit Projektor");
             assert!(h.server.has_vision());
 
             // Weitere Bild- UND Textanfragen: derselbe Prozess.
-            h.server.ensure(&exe, vision, None).await.unwrap();
+            h.server.ensure(&exe, vision).await.unwrap();
             h.ensure().await.unwrap();
             assert_eq!(h.spawned(), 2, "kein weiterer Start");
             assert!(h.server.live_port("m").await.is_some());
@@ -1338,7 +1322,7 @@ mod tests {
             let exe = std::env::current_exe().expect("Test-EXE");
             let mut vision = h.opts("m");
             vision.mmproj = Some(h.model.with_extension("gibt-es-nicht.gguf"));
-            let err = h.server.ensure(&exe, vision, None).await.unwrap_err();
+            let err = h.server.ensure(&exe, vision).await.unwrap_err();
             assert!(err.contains("Bild-Projektor fehlt"), "{err}");
             assert_eq!(h.spawned(), 0);
         }
@@ -1367,23 +1351,6 @@ mod tests {
             assert!(h.server.is_serving("m"));
             assert_eq!(h.server.live_port("m").await, Some(port));
             assert_eq!(h.server.status().phase, LocalLlmPhase::Ready);
-        }
-
-        /// Der Neustart ueberschreibt die Logdatei; die Ausgabe des
-        /// abgestuerzten Prozesses bleibt als `*.crash.log` erhalten.
-        #[tokio::test]
-        async fn the_log_of_the_crashed_process_is_kept_for_diagnosis() {
-            let h = Harness::new(RESTART_COOLDOWN);
-            let log = h.model.with_extension("log");
-            h.ensure_logged(&log).await.unwrap();
-            std::fs::write(&log, "CUDA error: an illegal memory access was encountered").unwrap();
-            h.crash();
-            h.ensure_logged(&log).await.expect("Neustart");
-            let kept = log.with_extension("crash.log");
-            let text = std::fs::read_to_string(&kept).unwrap_or_default();
-            let _ = std::fs::remove_file(&log);
-            let _ = std::fs::remove_file(&kept);
-            assert!(text.contains("illegal memory access"), "war: {text}");
         }
 
         #[tokio::test]
@@ -1608,7 +1575,6 @@ mod tests {
         ) else {
             panic!("LVA_TEST_LLAMA_SERVER und LVA_TEST_LLAMA_MODEL setzen");
         };
-        let log = std::env::temp_dir().join(format!("lva-p1h-real-{}.log", std::process::id()));
         let opts = || StartOptions {
             model_id: "real".into(),
             model_path: model.clone(),
@@ -1625,7 +1591,7 @@ mod tests {
         let server = LocalLlmServer::new();
 
         let port1 = server
-            .ensure(&binary, opts(), Some(log.clone()))
+            .ensure(&binary, opts())
             .await
             .expect("erster Start");
         let pid1 = server.pid().expect("PID");
@@ -1650,7 +1616,7 @@ mod tests {
         println!("Status nach Absturz: {:?}", server.status().message);
 
         let port2 = server
-            .ensure(&binary, opts(), Some(log.clone()))
+            .ensure(&binary, opts())
             .await
             .expect("Neustart");
         let pid2 = server.pid().expect("PID");
@@ -1671,8 +1637,5 @@ mod tests {
 
         server.stop();
         assert!(!server.has_process());
-        let _ = std::fs::remove_file(&log);
-        // Die Ausgabe des beendeten Prozesses blieb als *.crash.log erhalten.
-        let _ = std::fs::remove_file(log.with_extension("crash.log"));
     }
 }

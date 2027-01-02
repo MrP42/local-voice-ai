@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { commands } from "@/bindings";
+import { commands, type Altbestand } from "@/bindings";
+import { altbestandLesen } from "@/lib/altbestand";
 import { SettingContainer } from "../../ui/SettingContainer";
 import { PathDisplay } from "../../ui/PathDisplay";
 
@@ -17,6 +18,11 @@ export const LogDirectory: React.FC<LogDirectoryProps> = ({
   const [logDir, setLogDir] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [altbestand, setAltbestand] = useState<Altbestand | null>(null);
+
+  useEffect(() => {
+    void altbestandLesen().then(setAltbestand);
+  }, []);
 
   useEffect(() => {
     const loadLogDirectory = async () => {
@@ -69,6 +75,35 @@ export const LogDirectory: React.FC<LogDirectoryProps> = ({
       ) : (
         <PathDisplay path={logDir} onOpen={handleOpen} disabled={!logDir} />
       )}
+      {altbestand &&
+        (altbestand.dateien.length > 0 || !altbestand.vollstaendig) && (
+          <div
+            data-testid="protokoll-altbestand"
+            className="mt-2 rounded-lg bg-yellow-500/10 p-3 text-sm"
+          >
+            <p className="font-medium">
+              {t("errors.protokoll.altbestand.title")}
+            </p>
+            <p>{t("errors.protokoll.altbestand.text")}</p>
+            {!altbestand.vollstaendig && (
+              <p className="mt-2">
+                {t("errors.protokoll.altbestand.incomplete")}
+              </p>
+            )}
+            {altbestand.dateien.length > 0 && (
+              <>
+                <p className="mt-2">{t("errors.protokoll.altbestand.files")}</p>
+                <ul className="list-disc ps-5">
+                  {altbestand.dateien.map((pfad) => (
+                    <li key={pfad} className="break-all">
+                      {pfad}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </div>
+        )}
     </SettingContainer>
   );
 };

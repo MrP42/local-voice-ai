@@ -37,6 +37,7 @@ mod hoersync_live; // Hörbuch-Sync Stufe 2: Live-Abgleich
 mod input;
 mod isbn; // lva#149: Buchdaten per ISBN aus Open Library
 mod keep_awake; // Vorlesen: Bildschirm wach halten (Sonnen-Knopf)
+mod kindausgabe; // Ausgabe von Hilfsprozessen: nur im Arbeitsspeicher, ins Protokoll nur Kürzel
 mod konto; // ADR-0024 Paket 1: Suite-Profil (lokal)
 mod library; // lva#152: Bibliothek für Bücher und Hörbücher
 mod library_export; // lva#236: Fassungen einzeln exportieren (EPUB, PDF, Word, M4B, MP3)
@@ -71,6 +72,7 @@ mod text_aufbereiten; // lva#658: Struktur und Format von Text
 pub fn lva_extrakt_main(args: &[String]) -> i32 {
     ablage::extrakt::haupt(args)
 }
+mod protokolldatei; // Protokoll: was darin steht, eine Datei je Lauf
 mod projekte; // ADR-0026 PR-7: Suite-Projekte und Recherche
 pub mod provision;
 pub mod richtlinie; // lva#882: unveraenderliches Firmenprofil
@@ -121,7 +123,7 @@ pub use transcription_coordinator::TranscriptionCoordinator;
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Listener, Manager};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
-use tauri_plugin_log::{Builder as LogBuilder, RotationStrategy, Target, TargetKind};
+use tauri_plugin_log::{Builder as LogBuilder, Target, TargetKind};
 
 use crate::settings::get_settings;
 
@@ -2308,6 +2310,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::get_app_settings,
             commands::get_default_settings,
             commands::get_log_dir_path,
+            commands::protokoll_stoerung,
+            commands::protokoll_altbestand,
             commands::set_log_level,
             commands::open_recordings_folder,
             commands::open_log_dir,
@@ -2514,6 +2518,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             voice_call::voice_call_chat,
             voice_call::voice_call_frist,
             voice_call::voice_call_diagnose_ende,
+            voice_call::voice_call_aeusserung_verworfen,
             voice_call::turn::voice_call_turn,
             voice_call::voice_call_versandziel,
             voice_call::voice_call_cancel,
@@ -3173,11 +3178,25 @@ pub fn run(cli_args: CliArgs) {
         })
         .device_event_filter(tauri::DeviceEventFilter::Always)
         .plugin(tauri_plugin_dialog::init())
+        // Vor dem Log-Plugin: Plugins starten in dieser Reihenfolge, der Schreiber braucht den Ordner.
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("protokollordner")
+                .setup(|app, _| {
+                    let fenster = app.clone();
+                    protokolldatei::einrichten(portable::app_log_dir(app).ok(), move |stoerung| {
+                        let fenster = fenster.clone();
+                        // Nicht aus dem Schreiber heraus senden: Der hält gerade die Sperre des Protokolls.
+                        tauri::async_runtime::spawn(async move {
+                            let _ = fenster.emit("protokoll-stoerung", stoerung.kuerzel());
+                        });
+                    });
+                    Ok(())
+                })
+                .build(),
+        )
         .plugin(
             LogBuilder::new()
                 .level(log::LevelFilter::Trace) // Set to most verbose level globally
-                .max_file_size(500_000)
-                .rotation_strategy(RotationStrategy::KeepOne)
                 .clear_targets()
                 .targets([
                     // Console output respects RUST_LOG environment variable. In
@@ -3191,22 +3210,23 @@ pub fn run(cli_args: CliArgs) {
                     })
                     .filter({
                         let console_filter = console_filter.clone();
-                        move |metadata| console_filter.enabled(metadata)
+                        move |metadata| {
+                            console_filter.enabled(metadata) && !protokolldatei::tippt(metadata)
+                        }
                     }),
                     // File logs respect the user's settings (stored in FILE_LOG_LEVEL atomic)
-                    Target::new(if let Some(data_dir) = portable::data_dir() {
-                        TargetKind::Folder {
-                            path: data_dir.join("logs"),
-                            file_name: Some("handy".into()),
-                        }
-                    } else {
-                        TargetKind::LogDir {
-                            file_name: Some("handy".into()),
-                        }
-                    })
+                    // Eigener Schreiber statt des Plugin-Ziels: Das würde Vorhandenes leeren und verlängern.
+                    Target::new(TargetKind::Dispatch(
+                        tauri_plugin_log::fern::Dispatch::new().chain(
+                            tauri_plugin_log::fern::Output::writer(
+                                Box::new(protokolldatei::Schreiber::neu()),
+                                "\n",
+                            ),
+                        ),
+                    ))
                     .filter(|metadata| {
                         let file_level = FILE_LOG_LEVEL.load(Ordering::Relaxed);
-                        metadata.level() <= level_filter_from_u8(file_level)
+                        protokolldatei::erlaubt(metadata, level_filter_from_u8(file_level))
                     }),
                     // Stream logs to the webview (via the `log://log` event) so the
                     // debug panel's live log viewer can show them in real time. Only
@@ -3214,8 +3234,10 @@ pub fn run(cli_args: CliArgs) {
                     // file log level so the "Log Level" setting controls verbosity.
                     Target::new(TargetKind::Webview).filter(|metadata| {
                         WEBVIEW_LOG_STREAMING.load(Ordering::Relaxed)
-                            && metadata.level()
-                                <= level_filter_from_u8(FILE_LOG_LEVEL.load(Ordering::Relaxed))
+                            && protokolldatei::erlaubt(
+                                metadata,
+                                level_filter_from_u8(FILE_LOG_LEVEL.load(Ordering::Relaxed)),
+                            )
                     }),
                 ])
                 .build(),
@@ -3396,7 +3418,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3410,7 +3432,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3426,7 +3448,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3441,7 +3463,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3456,7 +3478,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3471,7 +3493,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3486,7 +3508,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3500,7 +3522,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3516,7 +3538,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3536,7 +3558,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3553,7 +3575,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3570,7 +3592,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3586,7 +3608,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3603,7 +3625,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3624,7 +3646,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3641,7 +3663,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3657,7 +3679,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3673,7 +3695,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3688,7 +3710,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3705,7 +3727,7 @@ pub fn run(cli_args: CliArgs) {
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                         let _ = std::io::stderr().flush();
-                        std::process::exit(code);
+                        protokolldatei::beenden(code);
                     });
                     return Ok(());
                 }
@@ -3749,7 +3771,7 @@ pub fn run(cli_args: CliArgs) {
                     use std::io::Write;
                     let _ = std::io::stdout().flush();
                     let _ = std::io::stderr().flush();
-                    std::process::exit(code);
+                    protokolldatei::beenden(code);
                 });
                 return Ok(());
             }

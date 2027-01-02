@@ -150,7 +150,7 @@ Bis 2026-08-17 schrieb STREAMDIAG bei `debug_mode: true` vollständige Transkrip
 im Klartext nach `handy.log` — im vorgefundenen Log standen 264 solcher Zeilen mit
 Diktatinhalten des Nutzers.
 
-Seither gilt: **Klartext nur in Debug-Builds.** Im Release-Build loggen STREAMDIAG,
+Seither gilt: **kein Klartext**, seit lva#1356 auch nicht in Debug-Builds. Es loggen STREAMDIAG,
 der Segmenter, der Abschlusslog der Transkription, das Transkriptionsergebnis und
 die Refinement-Ablehnung ausschließlich Längen und Gate-Namen, unabhängig von
 `debug_mode`.
@@ -175,9 +175,15 @@ Kernfunktion ist:
 Beides ist die vom Nutzer gewollte Verlaufsfunktion und unterliegt der
 Aufbewahrungseinstellung, nicht dem Logging.
 
-**Die alte Logdatei wurde nicht automatisch gelöscht.** Wer die Altlast entfernen
-will, löscht sie von Hand:
-`%LOCALAPPDATA%\de.wolffappliedai.localvoiceai\logs\handy.log`
+**Alte Logdateien bleiben vorerst liegen** (lva#1356, lva#1412): `handy.log` früherer Versionen kann getippte
+Diktate im Klartext enthalten. Die App schreibt nicht mehr hinein, ändert und löscht sie nicht und weist beim Start
+und unter „Einstellungen ▸ Allgemein“ beim Log-Verzeichnis darauf hin. Was damit geschehen soll, fragt sie ab lva#1412. `scripts/check-old-log.ps1` findet alte Dateien, auch in Ordnern früherer Produktnamen.
+Neue Einträge stehen unter `%LOCALAPPDATA%\de.wolffappliedai.localvoiceai\logs\`, eine Datei
+`local-voice-<Zeit>-<Prozess>.log` je Programmstart: höchstens 5 MB je Start und 50 MB zusammen. Danach stoppt das
+Protokoll mit einer Meldung, gelöscht wird nichts.
+
+**Achtung bei einem Rückfall auf 0.31.35 oder älter:** Diese Versionen schreiben auf der Stufe Debug wieder getippte
+Diktate im Klartext in `handy.log`.
 
 ## Besprechungen (Stand 2026-09-29)
 

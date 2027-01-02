@@ -43,6 +43,11 @@ param(
     [string]$ArtifactDir = "$PSScriptRoot\..\..\..\docs\m3-evidence"
 )
 
+# Locked (lva#1463): this harness drives the app of the real user profile, and it still
+# looks for handy.log. It must not run again before it has a profile of its own.
+Write-Host 'LOCKED: m3-verify needs an isolated profile, see lva#1463. Nothing was read or changed.' -ForegroundColor Red
+exit 3
+
 $ErrorActionPreference = 'Stop'
 $script:Results = @()
 $script:ScratchSeq = 0
