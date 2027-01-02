@@ -175,9 +175,22 @@ Kernfunktion ist:
 Beides ist die vom Nutzer gewollte Verlaufsfunktion und unterliegt der
 Aufbewahrungseinstellung, nicht dem Logging.
 
-**Alte Logdateien bleiben vorerst liegen** (lva#1356, lva#1412): `handy.log` früherer Versionen kann getippte
-Diktate im Klartext enthalten. Die App schreibt nicht mehr hinein und löscht sie nicht; das verschlüsselte Sichern
-kommt mit lva#1412. `scripts/check-old-log.ps1` findet alte Dateien, auch in Ordnern früherer Produktnamen.
+**Alte Logdateien werden verschlüsselt gesichert** (lva#1356, lva#1412): `handy.log` früherer Versionen und Kopien
+davon können getippte Diktate im Klartext enthalten, auch im Ordner des früheren Produktnamens. Die App verschlüsselt
+sie beim Start (Windows: DPAPI des Benutzerkontos, macOS: Schlüssel im Schlüsselbund), prüft, ob sich die Sicherung
+lesen lässt, und entfernt erst dann den Klartext. Nach sieben Tagen fragt sie, ob die Sicherungen gelöscht werden
+dürfen; ohne Bestätigung löscht sie keine. Unter Einstellungen → Allgemein lassen sie sich wieder als Klartext
+speichern. Grenzen:
+
+- Unverändert und mit Hinweis bleibt liegen, was sich nicht sicher zuordnen lässt: geöffnete Dateien, Verweise,
+  Hardlinks, umgeleitete Ordner. Der nächste Start versucht es erneut.
+- Unter Linux gibt es keinen Schlüsselspeicher, dort bleibt der Klartext liegen und die App weist darauf hin.
+- Das Entfernen ist ein normales Löschen. Auf SSDs, in Schattenkopien und in Datensicherungen kann der frühere
+  Klartext weiter vorhanden sein.
+- Ohne das Benutzerkonto oder den Schlüsselbund dieses Geräts lassen sich die Sicherungen nicht öffnen.
+- Ältere App-Versionen kennen die Sicherungen nicht, lassen sie aber unberührt.
+
+`scripts/check-old-log.ps1` findet verbliebene alte Dateien, auch in Ordnern früherer Produktnamen.
 Neue Einträge stehen unter `%LOCALAPPDATA%\de.wolffappliedai.localvoiceai\logs\`, eine Datei
 `local-voice-<Zeit>-<Prozess>.log` je Programmstart: höchstens 5 MB je Start und 50 MB zusammen. Danach stoppt das
 Protokoll mit einer Meldung, gelöscht wird nichts.

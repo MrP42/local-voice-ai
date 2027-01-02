@@ -2852,6 +2852,44 @@ async getLogDirPath() : Promise<Result<string, string>> {
 async protokollStoerung() : Promise<string | null> {
     return await TAURI_INVOKE("protokoll_stoerung");
 },
+async altprotokolleStand() : Promise<Result<AltprotokollStand, AltprotokollGrund>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("altprotokolle_stand") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Endgültig. Nur nach ausdrücklicher Bestätigung in der Oberfläche, und nur die dort gezeigten.
+ */
+async altprotokolleLoeschen(ids: string[]) : Promise<Result<null, AltprotokollGrund>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("altprotokolle_loeschen", { ids }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async altprotokolleBehalten(ids: string[]) : Promise<Result<null, AltprotokollGrund>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("altprotokolle_behalten", { ids }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Entschlüsselt alle Sicherungen in den gewählten Ordner; die Sicherungen bleiben.
+ */
+async altprotokolleWiederherstellen(ziel: string) : Promise<Result<number, AltprotokollGrund>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("altprotokolle_wiederherstellen", { ziel }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async setLogLevel(level: LogLevel) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("set_log_level", { level }) };
@@ -10819,6 +10857,52 @@ export type AlignGroup = { a: number[]; b: number[]; confirmed: boolean }
  * Kapitelzuordnung zweier Fassungen, lückenlos in Gruppen.
  */
 export type Alignment = { a: string; b: string; updated: number; device?: string; groups: AlignGroup[] }
+/**
+ * Warum etwas im Klartext stehen blieb. Die Oberfläche übersetzt das Kürzel.
+ */
+export type AltprotokollGrund = 
+/**
+ * Ordner umgeleitet oder nicht lesbar.
+ */
+"ordner" | 
+/**
+ * Ein anderes Programm hat die Datei geöffnet.
+ */
+"benutzt" | 
+/**
+ * Verweis, Hardlink oder Inhalt, der nicht von uns stammt.
+ */
+"unklar" | 
+/**
+ * Ver- oder Entschlüsselung nicht möglich, oder die Probe stimmt nicht.
+ */
+"schluessel" | 
+/**
+ * Lesen, Schreiben oder Entfernen gescheitert.
+ */
+"datei"
+export type AltprotokollSicherung = { id: string; 
+/**
+ * Sekunden seit 1970.
+ */
+zeit: number; bytes: number; behalten: boolean }
+export type AltprotokollStand = { 
+/**
+ * Hat dieser Start die Suche schon beendet?
+ */
+fertig: boolean; 
+/**
+ * So viele Dateien hat dieser Start gesichert.
+ */
+gesichert: number; 
+/**
+ * Warum etwas im Klartext stehen blieb.
+ */
+fehler: AltprotokollGrund[]; sicherungen: AltprotokollSicherung[]; 
+/**
+ * Diese Sicherungen sind älter als sieben Tage und noch nicht entschieden.
+ */
+faellig: string[] }
 export type AnmeldeErgebnis = { status: SyncStatus; 
 /**
  * `Some`: das Modal zeigen; `None`: ohne Rückfrage freigegeben.

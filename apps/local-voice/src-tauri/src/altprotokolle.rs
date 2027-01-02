@@ -36,6 +36,7 @@ const EREIGNIS: &str = "altprotokolle-stand";
 /// Warum etwas im Klartext stehen blieb. Die Oberfläche übersetzt das Kürzel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
+#[specta(rename = "AltprotokollGrund")]
 pub enum Grund {
     /// Ordner umgeleitet oder nicht lesbar.
     Ordner,
@@ -80,6 +81,7 @@ struct Herkunft {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, specta::Type)]
+#[specta(rename = "AltprotokollSicherung")]
 pub struct Sicherung {
     pub id: String,
     /// Sekunden seit 1970.
@@ -91,6 +93,7 @@ pub struct Sicherung {
 }
 
 #[derive(Clone, Debug, Default, Serialize, specta::Type)]
+#[specta(rename = "AltprotokollStand")]
 pub struct Stand {
     /// Hat dieser Start die Suche schon beendet?
     pub fertig: bool,

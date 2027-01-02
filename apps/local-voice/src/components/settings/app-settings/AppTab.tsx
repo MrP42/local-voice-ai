@@ -19,6 +19,7 @@ import { AppDataDirectory } from "../AppDataDirectory";
 import { LibraryLayoutSettings } from "../LibraryLayoutSettings";
 import { openSettingsTab } from "@/lib/openSettingsTab";
 import { LogDirectory } from "../debug";
+import { AltprotokolleSetting } from "../../altprotokolle/AltprotokolleSetting";
 import { ExperimentalToggle } from "../ExperimentalToggle";
 import { KeyboardImplementationSelector } from "../debug/KeyboardImplementationSelector";
 import { AccelerationSelector } from "../AccelerationSelector";
@@ -64,6 +65,7 @@ export const AppTab: React.FC = () => {
         <MeetingRetentionSetting />
         <AppDataDirectory descriptionMode="tooltip" grouped={true} />
         <LogDirectory grouped={true} />
+        <AltprotokolleSetting />
       </SettingsGroup>
 
       {/* Speicherschutz (lva#654): auch hier, nicht nur im Speicher-Popover

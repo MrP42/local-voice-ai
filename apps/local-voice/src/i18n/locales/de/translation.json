@@ -4519,6 +4519,38 @@
     "permissionsDescription": "Local Voice AI benötigt Bedienungshilfen-Berechtigungen, um transkribierten Text einzugeben.",
     "openSettings": "Systemeinstellungen öffnen"
   },
+  "altprotokolle": {
+    "gesichert_one": "Ein altes Protokoll konnte diktierten Text enthalten. Es ist jetzt verschlüsselt gesichert, der Klartext ist entfernt.",
+    "gesichert_other": "{{count}} alte Protokolle konnten diktierten Text enthalten. Sie sind jetzt verschlüsselt gesichert, der Klartext ist entfernt.",
+    "offen": "Nicht alle alten Protokolle ließen sich sichern. Sie können diktierten Text enthalten und sind unverändert. Der nächste Start versucht es erneut.",
+    "grund": {
+      "ordner": "Der Ordner ist umgeleitet, nicht lesbar oder der Protokollordner selbst.",
+      "benutzt": "Ein anderes Programm hat die Datei geöffnet, zum Beispiel eine ältere Version der App.",
+      "unklar": "Eine Datei ist ein Verweis oder stammt erkennbar nicht von der App.",
+      "schluessel": "Verschlüsseln oder Entschlüsseln ist auf diesem Gerät gerade nicht möglich.",
+      "datei": "Eine Datei ließ sich nicht lesen, schreiben oder entfernen."
+    },
+    "frageTitel": "Alte Protokolle endgültig löschen?",
+    "frageText_one": "Seit dem {{datum}} liegt ein altes Protokoll verschlüsselt auf diesem Gerät. Es kann diktierten Text enthalten und wird von der App nicht mehr gebraucht.",
+    "frageText_other": "Seit dem {{datum}} liegen {{count}} alte Protokolle verschlüsselt auf diesem Gerät. Sie können diktierten Text enthalten und werden von der App nicht mehr gebraucht.",
+    "loeschen": "Löschen …",
+    "behalten": "Behalten",
+    "spaeter": "Später entscheiden",
+    "bestaetigenTitel": "Wirklich endgültig löschen?",
+    "bestaetigenText_one": "Eine Sicherung wird gelöscht. Das lässt sich nicht rückgängig machen.",
+    "bestaetigenText_other": "{{count}} Sicherungen werden gelöscht. Das lässt sich nicht rückgängig machen.",
+    "endgueltig": "Endgültig löschen",
+    "zurueck": "Zurück",
+    "geloescht": "Die alten Protokolle sind gelöscht.",
+    "loeschenFehler": "Nicht alle Sicherungen ließen sich löschen. Versuche es später noch einmal.",
+    "behaltenFehler": "Die Entscheidung ließ sich nicht speichern. Beim nächsten Start wird erneut gefragt.",
+    "titel_one": "Ein altes Protokoll, verschlüsselt gesichert",
+    "titel_other": "{{count}} alte Protokolle, verschlüsselt gesichert",
+    "beschreibung": "Protokolle früherer Versionen konnten diktierten Text enthalten. Nur dein Benutzerkonto auf diesem Gerät kann sie öffnen.",
+    "wiederherstellen": "Als Klartext speichern …",
+    "wiederhergestellt": "Die alten Protokolle liegen als Klartext im gewählten Ordner. Die Sicherungen bleiben erhalten.",
+    "wiederherstellenFehler": "Nicht alle Protokolle ließen sich speichern."
+  },
   "errors": {
     "protokoll": {
       "ordner": "Das Protokoll kann nicht geschrieben werden: Der Ordner ist umgeleitet oder nicht beschreibbar. Die App läuft weiter.",

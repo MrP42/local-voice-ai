@@ -54,6 +54,7 @@ import { initializeShortcutsWithNotice } from "@/lib/initializeShortcuts";
 import { installMainCallBridge } from "./components/voice-call/mainCall";
 import { installQuitGuard } from "@/lib/quitGuard";
 import { AufnahmenFrage } from "./components/voice-call/AufnahmenFrage";
+import { AltprotokolleFrage } from "./components/altprotokolle/AltprotokolleFrage";
 import { getLanguageDirection, initializeRTL } from "@/lib/utils/rtl";
 import { pasteNoticeKeys } from "@/lib/utils/pasteNotice";
 import {
@@ -771,6 +772,7 @@ function App() {
           {toaster}
           {content}
           <AufnahmenFrage />
+          <AltprotokolleFrage />
         </HelpDockSlotContext.Provider>
       </TitleContextSlotContext.Provider>
     </PageHeaderSlotContext.Provider>

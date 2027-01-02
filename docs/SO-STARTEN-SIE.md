@@ -105,13 +105,15 @@ Protokoll (enthält **keine** Diktatinhalte):
 
 Jeder Programmstart schreibt eine eigene Datei, höchstens 5 MB. Belegen alle zusammen 50 MB, meldet die App das und
 protokolliert nichts mehr, bis Sie alte Dateien entfernen. Das Protokoll früherer Versionen (`handy.log`) kann Diktate
-enthalten; die App schreibt nicht mehr hinein, lässt es aber liegen (lva#1412).
+enthalten. Die App sichert es beim Start verschlüsselt, entfernt danach den Klartext und fragt nach sieben Tagen, ob
+die Sicherung gelöscht werden darf (lva#1412). Zu finden unter Einstellungen → Allgemein.
 
 Die Sicherung Ihrer vorherigen Einstellungen liegt unter
 `%APPDATA%\de.wolffappliedai.localvoiceai\settings_store.json.vor-stabilisierung-2026-08-17.bak`.
 
 Die alte Protokolldatei von vor der Bereinigung enthält noch vollständige Diktate im
-Klartext und heißt `handy.log.vor-m3-2026-08-17`. Sie darf gelöscht werden (Issue #6).
+Klartext und heißt `handy.log.vor-m3-2026-08-17`. Auch sie wird beim Start verschlüsselt gesichert (lva#1412); sie
+darf gelöscht werden (Issue #6).
 
 ## Voice AI: Vorlesen, Stimmen, Übersetzung, Stimmwechsler (Stand 18.08.2026)
 

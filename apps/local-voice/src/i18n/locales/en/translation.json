@@ -4522,6 +4522,38 @@
     "permissionsDescription": "Local Voice AI needs accessibility permissions to type transcribed text.",
     "openSettings": "Open System Settings"
   },
+  "altprotokolle": {
+    "gesichert_one": "An old log could contain dictated text. It is now backed up encrypted and the plain text has been removed.",
+    "gesichert_other": "{{count}} old logs could contain dictated text. They are now backed up encrypted and the plain text has been removed.",
+    "offen": "Some old logs could not be backed up. They may contain dictated text and are unchanged. The next start will try again.",
+    "grund": {
+      "ordner": "The folder is redirected, not readable, or the log folder itself.",
+      "benutzt": "Another program has the file open, for example an older version of the app.",
+      "unklar": "A file is a link or clearly does not come from the app.",
+      "schluessel": "Encrypting or decrypting is currently not possible on this device.",
+      "datei": "A file could not be read, written or removed."
+    },
+    "frageTitel": "Permanently delete old logs?",
+    "frageText_one": "An old log has been stored encrypted on this device since {{datum}}. It may contain dictated text and the app no longer needs it.",
+    "frageText_other": "{{count}} old logs have been stored encrypted on this device since {{datum}}. They may contain dictated text and the app no longer needs them.",
+    "loeschen": "Delete …",
+    "behalten": "Keep",
+    "spaeter": "Decide later",
+    "bestaetigenTitel": "Really delete permanently?",
+    "bestaetigenText_one": "One backup will be deleted. This cannot be undone.",
+    "bestaetigenText_other": "{{count}} backups will be deleted. This cannot be undone.",
+    "endgueltig": "Delete permanently",
+    "zurueck": "Back",
+    "geloescht": "The old logs have been deleted.",
+    "loeschenFehler": "Some backups could not be deleted. Please try again later.",
+    "behaltenFehler": "Your decision could not be saved. You will be asked again at the next start.",
+    "titel_one": "One old log, backed up encrypted",
+    "titel_other": "{{count}} old logs, backed up encrypted",
+    "beschreibung": "Logs of earlier versions could contain dictated text. Only your user account on this device can open them.",
+    "wiederherstellen": "Save as plain text …",
+    "wiederhergestellt": "The old logs are in the chosen folder as plain text. The backups are kept.",
+    "wiederherstellenFehler": "Some logs could not be saved."
+  },
   "errors": {
     "protokoll": {
       "ordner": "The log cannot be written: its folder is redirected or not writable. The app keeps running.",
