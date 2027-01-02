@@ -198,8 +198,23 @@ Hinweis über dem Inhalt stehen. Verwalten lässt es sich unter „Einstellungen
 
 `scripts/check-old-log.ps1` findet alte Dateien ebenfalls.
 Neue Einträge stehen unter `%LOCALAPPDATA%\de.wolffappliedai.localvoiceai\logs\`, eine Datei
-`local-voice-<Zeit>-<Prozess>.log` je Programmstart: höchstens 5 MB je Start und 50 MB zusammen. Danach stoppt das
-Protokoll mit einer Meldung, gelöscht wird nichts.
+`local-voice-<Zeit>-<Prozess>.log` je Programmstart: höchstens 4 MB je Start und 50 MB zusammen. Danach stoppt das
+Protokoll mit einer Meldung.
+
+**Eigene Protokolle räumt die App unter Windows auf** (lva#1356), und zwar vor jedem neuen Lauf: Es bleiben die fünf
+jüngsten vollständigen, Kurzstarts eingeschlossen. Vollständig heißt: regulär beendet, ohne verlorene Einträge und seither
+unverändert. Das prüft die App an der ersten Zeile (Format, Lauf, Dateiname, Volume, Dateinummer) und der letzten (Größe und
+Prüfsumme).
+
+- **Unvollständige Läufe** (Absturz, hartes Ende, Grenze erreicht, Einträge verloren) löscht die App nie von selbst. Ab zehn
+  davon oder ab 40 MB für alle Protokolle zusammen fragt sie. Vorher stehen sie unter „Protokolle verwalten …“.
+- **Kopierte, umbenannte, ausgetauschte oder geänderte Dateien** und solche mit zweitem Namen oder Zusatzstrom löscht die App
+  auch auf Wunsch nicht. Sie zeigt sie an, bis jemand „Bewusst behalten“ wählt.
+- **Letzte Einträge:** Beim Beenden oder Abmelden schließt die App das Protokoll ab. Was sie danach noch meldet, steht nicht
+  mehr darin.
+- Protokolle aus Versionen ohne diese erste Zeile bleiben liegen. Sie stehen nur in der Verwaltung.
+- Schreibt ein anderes Programm im selben Benutzerkonto absichtlich eine passende Datei, erkennt die App das nicht.
+- Auf macOS und Linux löscht die App nichts. Dort gilt nur die Grenze von 50 MB.
 
 **Achtung bei einem Rückfall auf 0.31.35 oder älter:** Diese Versionen schreiben auf der Stufe Debug wieder getippte
 Diktate im Klartext in `handy.log`.

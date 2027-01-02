@@ -1,7 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { commands } from "@/bindings";
-import { altprotokolleVerwalten, useAltprotokolle } from "@/lib/altprotokolle";
+import {
+  altprotokolleVerwalten,
+  nurLaeufe,
+  useAltprotokolle,
+} from "@/lib/altprotokolle";
 import { Button } from "../../ui/Button";
 import { SettingContainer } from "../../ui/SettingContainer";
 import { PathDisplay } from "../../ui/PathDisplay";
@@ -21,6 +25,7 @@ export const LogDirectory: React.FC<LogDirectoryProps> = ({
   const [error, setError] = useState<string | null>(null);
   const { stand, fehler } = useAltprotokolle();
   const ungeprueft = stand?.ungeprueft ?? [];
+  const laeufe = nurLaeufe(stand?.dateien ?? []);
 
   useEffect(() => {
     const loadLogDirectory = async () => {
@@ -81,7 +86,9 @@ export const LogDirectory: React.FC<LogDirectoryProps> = ({
           data-testid="altprotokolle"
           className="mt-2 rounded-lg bg-yellow-500/10 p-3 text-sm"
         >
-          <p className="font-medium">{t("altprotokolle.titel")}</p>
+          <p className="font-medium">
+            {t(laeufe ? "altprotokolle.laeufe.titel" : "altprotokolle.titel")}
+          </p>
           <p>
             {t("altprotokolle.anzahl", { count: stand?.dateien.length ?? 0 })}
           </p>
@@ -109,7 +116,11 @@ export const LogDirectory: React.FC<LogDirectoryProps> = ({
               size="sm"
               onClick={() => altprotokolleVerwalten(true)}
             >
-              {t("altprotokolle.verwalten")}
+              {t(
+                laeufe
+                  ? "altprotokolle.laeufe.verwalten"
+                  : "altprotokolle.verwalten",
+              )}
             </Button>
           )}
         </div>

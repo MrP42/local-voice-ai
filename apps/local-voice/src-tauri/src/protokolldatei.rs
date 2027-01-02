@@ -6,8 +6,13 @@
 //!
 //! Jeder Programmlauf legt eine eigene, neue Datei `local-voice-<Zeit>-<Prozess>.log` an. Zwei Läufe
 //! teilen sich nie eine Datei, also braucht es weder Sperre noch Rotation, und ein vorhandener
-//! Verweis oder Hardlink wird nie beschrieben. Dieses Modul löscht, leert und benennt nichts um;
-//! über alte Protokolle (`handy.log`) entscheidet `altprotokolle`.
+//! Verweis oder Hardlink wird nie beschrieben. Dieses Modul löscht, leert und benennt nichts um:
+//! Frühere Läufe räumt `protokolle_aufraeumen` auf, über alte Protokolle (`handy.log`) entscheidet `altprotokolle`.
+//!
+//! Die Datei bleibt bis zum Ende des Prozesses offen, auch wenn nichts mehr hineingeschrieben wird. Daran erkennt das
+//! Aufräumen einen laufenden Prozess.
+use crate::altprotokolle::{lauf_sperren, Grund, Sperre};
+use crate::protokolle_aufraeumen::{aufraeumen, kopf, laeuft, Zaehler, SCHLUSS_LAENGE};
 use log::{LevelFilter, Metadata};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -19,10 +24,12 @@ use std::time::Duration;
 
 const PRAEFIX: &str = "local-voice-";
 const ENDUNG: &str = ".log";
-/// So viel schreibt ein Lauf höchstens.
-const MAX_JE_LAUF: u64 = 5_000_000;
+/// So groß wird die Datei eines Laufs höchstens, samt Kopf und Abschluss.
+pub const MAX_JE_LAUF: u64 = 4_000_000;
 /// So viel dürfen alle eigenen Protokolle zusammen belegen, danach schreibt kein neuer Lauf mehr.
-const MAX_GESAMT: u64 = 50_000_000;
+pub const MAX_GESAMT: u64 = 50_000_000;
+/// Ab hier fragt die App nach den unvollständigen Läufen, bevor der Platz ausgeht.
+pub const NACHFRAGE_AB: u64 = 40_000_000;
 /// Mit weniger Platz lohnt kein neuer Lauf.
 const MINDESTENS: u64 = 100_000;
 /// So lange wartet ein Eintrag höchstens auf den Datenträger. Danach wartet keiner mehr, bis der aufgeholt hat.
@@ -31,6 +38,9 @@ const MAX_WARTEN: Duration = Duration::from_millis(250);
 const MAX_ABSCHLUSS: Duration = Duration::from_secs(3);
 /// So viele Einträge dürfen sich bei einem stockenden Datenträger stauen, weitere entfallen.
 const MAX_STAU: usize = 2_000;
+
+/// So lange wartet der Schreibfaden, bis andere Starts fertig sind. Einträge stauen sich solange.
+const MAX_SPERRE: Duration = Duration::from_secs(30);
 
 /// Eigene Crates; alles andere gilt als fremd, auch künftige Abhängigkeiten.
 const EIGENE: [&str; 5] = [
@@ -70,18 +80,24 @@ pub fn erlaubt(metadata: &Metadata, eingestellt: LevelFilter) -> bool {
 pub enum Stoerung {
     /// Der Ordner fehlt, ist umgeleitet oder nicht beschreibbar.
     Ordner,
+    /// Ein anderer Start hielt den Ordner länger als `MAX_SPERRE` gesperrt.
+    Gesperrt,
     /// Die eigenen Protokolle belegen zusammen `MAX_GESAMT`.
     Gesamt,
     /// Dieser Lauf hat `MAX_JE_LAUF` erreicht.
     Lauf,
+    /// Frühere Protokolle ließen sich nicht prüfen oder nicht löschen.
+    Aufraeumen,
 }
 
 impl Stoerung {
     pub fn kuerzel(self) -> &'static str {
         match self {
             Self::Ordner => "ordner",
+            Self::Gesperrt => "gesperrt",
             Self::Gesamt => "gesamt",
             Self::Lauf => "lauf",
+            Self::Aufraeumen => "aufraeumen",
         }
     }
 }
@@ -90,11 +106,20 @@ type Melder = Box<dyn Fn(Stoerung) + Send + Sync>;
 
 static ORDNER: OnceLock<PathBuf> = OnceLock::new();
 static MELDER: OnceLock<Melder> = OnceLock::new();
+static ANGELEGT: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 static STOERUNG: Mutex<Option<Stoerung>> = Mutex::new(None);
 
-/// Muss vor dem ersten Eintrag laufen. `melder` darf nicht selbst protokollieren.
-pub fn einrichten(ordner: Option<PathBuf>, melder: impl Fn(Stoerung) + Send + Sync + 'static) {
+/// Muss vor dem ersten Eintrag laufen. `melder` und `angelegt` dürfen nicht selbst protokollieren.
+///
+/// `angelegt` kommt einmal, sobald aufgeräumt und der Platz dieses Laufs vergeben ist oder feststeht, dass es keinen
+/// gibt. Erst danach stimmt die Belegung, nach der die App fragt.
+pub fn einrichten(
+    ordner: Option<PathBuf>,
+    melder: impl Fn(Stoerung) + Send + Sync + 'static,
+    angelegt: impl Fn() + Send + Sync + 'static,
+) {
     let _ = MELDER.set(Box::new(melder));
+    let _ = ANGELEGT.set(Box::new(angelegt));
     match ordner {
         Some(ordner) => {
             let _ = ORDNER.set(ordner);
@@ -109,7 +134,14 @@ pub fn stoerung() -> Option<Stoerung> {
 }
 
 fn melden(stoerung: Stoerung) {
-    *STOERUNG.lock().unwrap_or_else(|e| e.into_inner()) = Some(stoerung);
+    {
+        let mut bisher = STOERUNG.lock().unwrap_or_else(|e| e.into_inner());
+        // Dass nicht mehr protokolliert wird, wiegt schwerer als liegen gebliebene Dateien.
+        if stoerung == Stoerung::Aufraeumen && bisher.is_some() {
+            return;
+        }
+        *bisher = Some(stoerung);
+    }
     if let Some(melder) = MELDER.get() {
         melder(stoerung);
     }
@@ -135,7 +167,7 @@ fn ordner_pruefen(ordner: &Path) -> io::Result<()> {
 }
 
 /// `local-voice-<14 Ziffern>-<Prozess>[-<Nr>].log`, nichts anderes.
-fn ist_eigene(name: &str) -> bool {
+pub fn ist_eigene(name: &str) -> bool {
     let Some(rest) = name
         .strip_prefix(PRAEFIX)
         .and_then(|r| r.strip_suffix(ENDUNG))
@@ -150,21 +182,82 @@ fn ist_eigene(name: &str) -> bool {
             .all(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn belegt(ordner: &Path) -> io::Result<u64> {
+/// So viel belegen alle Protokolle mit eigenen Namen, auch fremde und umbenannte.
+pub fn belegt(ordner: &Path) -> io::Result<u64> {
     let mut summe = 0;
     for eintrag in std::fs::read_dir(ordner)? {
         let eintrag = eintrag?;
         if ist_eigene(&eintrag.file_name().to_string_lossy()) {
-            summe += eintrag.metadata()?.len();
+            let pfad = eintrag.path();
+            // Erst die Laufsperre, dann die Größe: Endet der Prozess dazwischen, zählt seine letzte.
+            let waechst = laeuft(&pfad);
+            // Nicht aus dem Verzeichnis, dort steht unter Windows oft ein alter Wert.
+            let laenge = match std::fs::symlink_metadata(&pfad) {
+                Ok(meta) => meta.len(),
+                // Gerade gelöscht.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(_) => eintrag.metadata()?.len(),
+            };
+            // Ein laufender Prozess darf seine Datei noch füllen: Dieser Platz ist vergeben.
+            summe += if waechst {
+                laenge.max(MAX_JE_LAUF)
+            } else {
+                laenge
+            };
         }
     }
     Ok(summe)
 }
 
-/// Neue Datei und wie viel dieser Lauf hineinschreiben darf.
-fn oeffnen(ordner: &Path, zeit: &str, prozess: u32) -> Result<(File, u64), Stoerung> {
+/// Die Datei eines neuen Laufs.
+#[derive(Debug)]
+pub struct Neu {
+    pub datei: File,
+    #[cfg(test)]
+    pub name: String,
+    /// So viel darf noch hinein, der Abschluss ist schon abgezogen.
+    pub rest: u64,
+    /// Ließ sich die Datei nicht ausweisen, bekommt sie keinen Abschluss und wird nie von selbst gelöscht.
+    pub zaehler: Option<Zaehler>,
+    /// Frühere Protokolle ließen sich nicht prüfen oder nicht löschen.
+    pub geblieben: bool,
+}
+
+/// Räumt auf und legt danach eine Datei an. Beides unter der Sperre des Ordners, sonst wäre der freie Platz nicht
+/// vergeben. Ohne Sperre entsteht keine Datei.
+pub fn oeffnen(ordner: &Path, zeit: &str, prozess: u32) -> Result<Neu, Stoerung> {
     ordner_pruefen(ordner).map_err(|_| Stoerung::Ordner)?;
-    let frei = MAX_GESAMT.saturating_sub(belegt(ordner).map_err(|_| Stoerung::Ordner)?);
+    let _sperre = Sperre::nehmen(ordner, MAX_SPERRE).map_err(|grund| match grund {
+        Grund::Benutzt => Stoerung::Gesperrt,
+        _ => Stoerung::Ordner,
+    })?;
+    let geraeumt = aufraeumen(ordner);
+    let (mut datei, name, frei) = anlegen(ordner, zeit, prozess)?;
+    let mut rest = frei.min(MAX_JE_LAUF);
+    let mut zaehler = None;
+    if let Some(kopf) = kopf(&datei, &ordner.join(&name), &name, geraeumt.juengster) {
+        datei
+            .write_all(kopf.as_bytes())
+            .map_err(|_| Stoerung::Ordner)?;
+        rest -= kopf.len() as u64 + SCHLUSS_LAENGE;
+        let mut neu = Zaehler::default();
+        neu.dazu(kopf.as_bytes());
+        zaehler = Some(neu);
+    }
+    Ok(Neu {
+        datei,
+        #[cfg(test)]
+        name,
+        rest,
+        zaehler,
+        geblieben: geraeumt.gescheitert > 0,
+    })
+}
+
+/// Neue Datei, ihr Name und wie viel Platz frei ist.
+fn anlegen(ordner: &Path, zeit: &str, prozess: u32) -> Result<(File, String, u64), Stoerung> {
+    let belegt = belegt(ordner).map_err(|_| Stoerung::Ordner)?;
+    let frei = MAX_GESAMT.saturating_sub(belegt);
     if frei < MINDESTENS {
         return Err(Stoerung::Gesamt);
     }
@@ -177,14 +270,16 @@ fn oeffnen(ordner: &Path, zeit: &str, prozess: u32) -> Result<(File, u64), Stoer
         let name = format!("{PRAEFIX}{zeit}-{prozess}{zusatz}{ENDUNG}");
         // `create_new` nimmt nur einen freien Namen: nichts Vorhandenes wird geöffnet, kein Verweis verfolgt.
         match OpenOptions::new()
+            .read(true)
             .append(true)
             .create_new(true)
-            .open(ordner.join(name))
+            .open(ordner.join(&name))
         {
             // Wurde der Ordner zwischen Prüfung und Anlegen ausgetauscht, bleibt nur eine leere Datei zurück.
             Ok(datei) => {
                 ordner_pruefen(ordner).map_err(|_| Stoerung::Ordner)?;
-                return Ok((datei, frei.min(MAX_JE_LAUF)));
+                lauf_sperren(&datei).map_err(|_| Stoerung::Ordner)?;
+                return Ok((datei, name, frei));
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(_) => break,
@@ -198,8 +293,17 @@ enum Stand {
     Offen {
         datei: Box<dyn Write + Send>,
         rest: u64,
+        zaehler: Option<Box<Zaehler>>,
     },
-    Aus,
+    /// Hält die Datei weiter offen: Der Prozess läuft noch.
+    Aus {
+        _datei: Option<Box<dyn Write + Send>>,
+    },
+}
+
+enum Auftrag {
+    Eintrag(Vec<u8>),
+    Ende,
 }
 
 /// Schreibt auf den Datenträger. Läuft nur im eigenen Faden, siehe `Schreiber`.
@@ -207,12 +311,41 @@ struct Ablage {
     stand: Stand,
     ordner: fn() -> Option<PathBuf>,
     melden: fn(Stoerung),
+    angelegt: fn(),
 }
 
 impl Ablage {
     fn aus(&mut self, grund: Stoerung) {
-        self.stand = Stand::Aus;
+        self.anhalten();
         (self.melden)(grund);
+    }
+
+    fn anhalten(&mut self) {
+        let datei = match std::mem::replace(&mut self.stand, Stand::Wartet) {
+            Stand::Offen { datei, .. } => Some(datei),
+            Stand::Aus { _datei } => _datei,
+            Stand::Wartet => None,
+        };
+        self.stand = Stand::Aus { _datei: datei };
+    }
+
+    /// Der Prozess endet regulär. Danach kommt kein Eintrag mehr dazu.
+    fn abschliessen(&mut self, vollstaendig: bool) {
+        if let (
+            Stand::Offen {
+                datei,
+                zaehler: Some(zaehler),
+                ..
+            },
+            true,
+        ) = (&mut self.stand, vollstaendig)
+        {
+            let schluss = zaehler.schluss();
+            let _ = datei
+                .write_all(schluss.as_bytes())
+                .and_then(|()| datei.flush());
+        }
+        self.anhalten();
     }
 
     /// `eintrag` ist ein ganzer Eintrag. An der Grenze entfällt er ganz; scheitert das Schreiben (Platte voll), kann
@@ -224,16 +357,26 @@ impl Ablage {
             };
             let zeit = chrono::Local::now().format("%Y%m%d%H%M%S").to_string();
             match oeffnen(&ordner, &zeit, std::process::id()) {
-                Ok((datei, rest)) => {
+                Ok(neu) => {
                     self.stand = Stand::Offen {
-                        datei: Box::new(datei),
-                        rest,
+                        datei: Box::new(neu.datei),
+                        rest: neu.rest,
+                        zaehler: neu.zaehler.map(Box::new),
+                    };
+                    if neu.geblieben {
+                        (self.melden)(Stoerung::Aufraeumen);
                     }
                 }
                 Err(grund) => self.aus(grund),
             }
+            (self.angelegt)();
         }
-        if let Stand::Offen { datei, rest } = &mut self.stand {
+        if let Stand::Offen {
+            datei,
+            rest,
+            zaehler,
+        } = &mut self.stand
+        {
             let laenge = eintrag.len() as u64;
             if laenge > *rest {
                 self.aus(Stoerung::Lauf);
@@ -245,6 +388,9 @@ impl Ablage {
                 self.aus(Stoerung::Ordner);
             } else {
                 *rest -= laenge;
+                if let Some(zaehler) = zaehler {
+                    zaehler.dazu(eintrag);
+                }
             }
         }
     }
@@ -256,8 +402,11 @@ struct Erledigt {
     zahl: Mutex<u64>,
     neu: Condvar,
     abgegeben: AtomicU64,
+    /// Ab hier wird nichts mehr angenommen. Gesperrt, solange etwas abgegeben wird.
+    zu: Mutex<bool>,
     /// Mindestens ein Eintrag kam wegen des Staus nicht an.
     verloren: AtomicBool,
+    faden: OnceLock<SyncSender<Auftrag>>,
 }
 
 impl Erledigt {
@@ -273,12 +422,44 @@ impl Erledigt {
     }
 }
 
+impl Erledigt {
+    /// Nur mit gehaltenem `zu` aufrufen.
+    fn senden(&self, faden: &SyncSender<Auftrag>, auftrag: Auftrag) -> bool {
+        let angenommen = faden.try_send(auftrag).is_ok();
+        self.abgegeben
+            .fetch_add(u64::from(angenommen), Ordering::SeqCst);
+        angenommen
+    }
+
+    /// Schließt die Annahme und dann die Datei dieses Laufs inhaltlich ab. `true`, wenn binnen `frist` alles angekommen ist.
+    fn abschliessen(&self, frist: Duration) -> bool {
+        {
+            let mut zu = self.zu.lock().unwrap_or_else(|e| e.into_inner());
+            if !std::mem::replace(&mut *zu, true) {
+                if let Some(faden) = self.faden.get() {
+                    if !self.senden(faden, Auftrag::Ende) {
+                        self.verloren.store(true, Ordering::SeqCst);
+                    }
+                }
+            }
+        }
+        self.abwarten(frist) && !self.verloren.load(Ordering::SeqCst)
+    }
+}
+
 static LAUF: OnceLock<Arc<Erledigt>> = OnceLock::new();
+
+/// Als Letztes vor dem Ende der Oberfläche oder der Windows-Sitzung aufrufen. Spätere Einträge entfallen.
+pub fn abschliessen() {
+    if let Some(lauf) = LAUF.get() {
+        lauf.abschliessen(MAX_WARTEN);
+    }
+}
 
 /// Beendet einen Kommandozeilenlauf und lässt dem Protokoll vorher höchstens `MAX_ABSCHLUSS` Zeit.
 pub fn beenden(code: i32) -> ! {
-    let fehlt = |l: &Arc<Erledigt>| !l.abwarten(MAX_ABSCHLUSS) || l.verloren.load(Ordering::SeqCst);
-    if LAUF.get().is_some_and(fehlt) || stoerung().is_some() {
+    let fehlt = |l: &Arc<Erledigt>| !l.abschliessen(MAX_ABSCHLUSS);
+    if LAUF.get().is_some_and(fehlt) || stoerung().is_some_and(|s| s != Stoerung::Aufraeumen) {
         eprintln!("Das Protokoll dieses Laufs ist unvollständig.");
     }
     std::process::exit(code)
@@ -292,7 +473,7 @@ pub fn beenden(code: i32) -> ! {
 pub struct Schreiber {
     /// Bis zum ersten Eintrag mit bekanntem Ordner.
     ablage: Option<Ablage>,
-    faden: Option<SyncSender<Vec<u8>>>,
+    faden: Option<SyncSender<Auftrag>>,
     erledigt: Arc<Erledigt>,
     /// Seit dem letzten angenommenen Eintrag entfallen.
     entfallen: u64,
@@ -305,6 +486,11 @@ impl Schreiber {
             stand: Stand::Wartet,
             ordner: || ORDNER.get().cloned(),
             melden,
+            angelegt: || {
+                if let Some(angelegt) = ANGELEGT.get() {
+                    angelegt();
+                }
+            },
         });
         let _ = LAUF.set(schreiber.erledigt.clone());
         schreiber
@@ -330,30 +516,44 @@ impl Schreiber {
         };
         let melden = ablage.melden;
         let erledigt = self.erledigt.clone();
-        let (faden, eingang): (_, Receiver<Vec<u8>>) = sync_channel(MAX_STAU);
+        let (faden, eingang): (_, Receiver<Auftrag>) = sync_channel(MAX_STAU);
         let gestartet = std::thread::Builder::new()
             .name("protokoll".into())
             .spawn(move || {
-                for eintrag in eingang {
-                    ablage.schreiben(&eintrag);
+                for auftrag in eingang {
+                    match auftrag {
+                        Auftrag::Eintrag(eintrag) => ablage.schreiben(&eintrag),
+                        Auftrag::Ende => {
+                            ablage.abschliessen(!erledigt.verloren.load(Ordering::SeqCst))
+                        }
+                    }
                     *erledigt.zahl.lock().unwrap_or_else(|e| e.into_inner()) += 1;
                     erledigt.neu.notify_all();
                 }
             });
         match gestartet {
-            Ok(_) => self.faden = Some(faden),
+            Ok(_) => {
+                let _ = self.erledigt.faden.set(faden.clone());
+                self.faden = Some(faden);
+            }
             Err(_) => melden(Stoerung::Ordner),
         }
     }
 
+    /// `false`: Der Eintrag ist verloren. Nach dem Abschluss gehört nichts mehr zu diesem Lauf, das ist kein Verlust.
     fn abgeben(&mut self, eintrag: Vec<u8>) -> bool {
-        let angenommen = self
-            .faden
-            .as_ref()
-            .is_some_and(|f| f.try_send(eintrag).is_ok());
-        self.erledigt
-            .abgegeben
-            .fetch_add(u64::from(angenommen), Ordering::SeqCst);
+        let Some(faden) = &self.faden else {
+            return true;
+        };
+        let zu = self.erledigt.zu.lock().unwrap_or_else(|e| e.into_inner());
+        if *zu {
+            return true;
+        }
+        let angenommen = self.erledigt.senden(faden, Auftrag::Eintrag(eintrag));
+        if !angenommen {
+            // Noch unter der Sperre: Der Abschluss danach weiß sicher davon.
+            self.erledigt.verloren.store(true, Ordering::SeqCst);
+        }
         angenommen
     }
 
@@ -385,9 +585,8 @@ impl Write for Schreiber {
                 self.entfallen = 0;
             }
         }
-        if !self.abgeben(buf.to_vec()) && self.faden.is_some() {
+        if !self.abgeben(buf.to_vec()) {
             self.entfallen += 1;
-            self.erledigt.verloren.store(true, Ordering::SeqCst);
         }
         Ok(())
     }
@@ -493,8 +692,14 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
+        n.retain(|n| n != "sperre");
         n.sort();
         n
+    }
+
+    fn ohne_kopf(pfad: &Path) -> String {
+        let text = std::fs::read_to_string(pfad).unwrap();
+        text.split_once('\n').unwrap().1.to_string()
     }
 
     #[test]
@@ -513,7 +718,7 @@ mod tests {
         }
         // Zwei Läufe zur selben Sekunde mit gleicher Prozessnummer, dazu ein zweiter Prozess.
         for (prozess, text) in [(7, "eins"), (7, "zwei"), (8, "drei")] {
-            let (mut datei, _) = oeffnen(&ordner, ZEIT, prozess).unwrap();
+            let mut datei = oeffnen(&ordner, ZEIT, prozess).unwrap().datei;
             datei.write_all(text.as_bytes()).unwrap();
         }
         for name in alt {
@@ -524,7 +729,7 @@ mod tests {
         }
         for (name, text) in [("7", "eins"), ("7-1", "zwei"), ("8", "drei")] {
             let datei = ordner.join(format!("local-voice-{ZEIT}-{name}.log"));
-            assert_eq!(std::fs::read_to_string(datei).unwrap(), text);
+            assert_eq!(ohne_kopf(&datei), text);
         }
         assert_eq!(namen(&ordner).len(), alt.len() + 3);
     }
@@ -558,8 +763,10 @@ mod tests {
             .unwrap()
             .set_len(MAX_GESAMT - MINDESTENS)
             .unwrap();
-        let (_, frei) = oeffnen(temp.path(), ZEIT, 2).unwrap();
-        assert_eq!(frei, MINDESTENS);
+        let neu = oeffnen(temp.path(), ZEIT, 2).unwrap();
+        let kopf = neu.datei.metadata().unwrap().len();
+        assert_eq!(kopf + neu.rest + SCHLUSS_LAENGE, MINDESTENS);
+        drop(neu);
         File::options()
             .write(true)
             .open(&gross)
@@ -574,22 +781,102 @@ mod tests {
     fn am_limit_endet_der_lauf_mit_ganzem_eintrag_und_einer_meldung() {
         static GEMELDET: Mutex<Vec<Stoerung>> = Mutex::new(Vec::new());
         let temp = tempfile::tempdir().unwrap();
-        let (datei, _) = oeffnen(temp.path(), ZEIT, 1).unwrap();
+        let datei = oeffnen(temp.path(), ZEIT, 1).unwrap().datei;
         let mut schreiber = Schreiber::mit(Ablage {
             stand: Stand::Offen {
                 datei: Box::new(datei),
                 rest: 10,
+                zaehler: None,
             },
             ordner: || None,
             melden: |s| GEMELDET.lock().unwrap().push(s),
+            angelegt: || {},
         });
         for text in ["sechs.", "sieben.", "vier"] {
             write!(schreiber, "{text}").unwrap();
             schreiber.flush().unwrap();
         }
         let datei = temp.path().join(format!("local-voice-{ZEIT}-1.log"));
-        assert_eq!(std::fs::read_to_string(datei).unwrap(), "sechs.");
+        assert_eq!(ohne_kopf(&datei), "sechs.");
         assert_eq!(*GEMELDET.lock().unwrap(), [Stoerung::Lauf]);
+    }
+
+    #[test]
+    fn nur_ein_regulaeres_ende_ohne_verlust_bekommt_die_schlusszeile() {
+        let faelle = [(100, false, true), (3, false, false), (100, true, false)];
+        for (rest, verloren, vollstaendig) in faelle {
+            let temp = tempfile::tempdir().unwrap();
+            let neu = oeffnen(temp.path(), ZEIT, 1).unwrap();
+            let pfad = temp.path().join(&neu.name);
+            let mut schreiber = Schreiber::mit(Ablage {
+                stand: Stand::Offen {
+                    datei: Box::new(neu.datei),
+                    rest,
+                    zaehler: neu.zaehler.map(Box::new),
+                },
+                ordner: || None,
+                melden: |_| {},
+                angelegt: || {},
+            });
+            writeln!(schreiber, "sechs").unwrap();
+            schreiber
+                .erledigt
+                .verloren
+                .store(verloren, Ordering::SeqCst);
+            let angekommen = schreiber.erledigt.abschliessen(Duration::from_secs(20));
+            assert_eq!(angekommen, !verloren);
+            // Danach kommt nichts mehr dazu, und der laufende Prozess hält seine Datei weiter fest.
+            write!(schreiber, "spät").unwrap();
+            assert!(schreiber.erledigt.abwarten(Duration::from_secs(20)));
+            let text = std::fs::read_to_string(&pfad).unwrap();
+            assert_eq!(text.contains("\n[Ende des"), vollstaendig, "{text}");
+            assert!(!text.contains("spät"));
+            assert!(laeuft(&pfad));
+        }
+    }
+
+    /// Schreiber und Abschluss laufen gegeneinander: Was angenommen ist, steht vor der Schlusszeile.
+    #[test]
+    fn der_abschluss_schliesst_die_annahme_auch_mitten_im_betrieb() {
+        for _ in 0..20 {
+            let temp = tempfile::tempdir().unwrap();
+            let neu = oeffnen(temp.path(), ZEIT, 1).unwrap();
+            let pfad = temp.path().join(&neu.name);
+            let schreiber = Schreiber::mit(Ablage {
+                stand: Stand::Offen {
+                    datei: Box::new(neu.datei),
+                    rest: neu.rest,
+                    zaehler: neu.zaehler.map(Box::new),
+                },
+                ordner: || None,
+                melden: |_| {},
+                angelegt: || {},
+            });
+            let erledigt = schreiber.erledigt.clone();
+            let schreiber = Arc::new(Mutex::new(schreiber));
+            let faeden: Vec<_> = (0..4)
+                .map(|_| {
+                    let schreiber = schreiber.clone();
+                    std::thread::spawn(move || {
+                        for _ in 0..200 {
+                            let mut schreiber = schreiber.lock().unwrap();
+                            writeln!(schreiber, "Zeile").unwrap();
+                            schreiber.flush().unwrap();
+                        }
+                    })
+                })
+                .collect();
+            while erledigt.abgegeben.load(Ordering::SeqCst) < 20 {
+                std::thread::yield_now();
+            }
+            assert!(erledigt.abschliessen(Duration::from_secs(20)));
+            faeden.into_iter().for_each(|f| f.join().unwrap());
+            let text = ohne_kopf(&pfad);
+            let angenommen = erledigt.abgegeben.load(Ordering::SeqCst) as usize;
+            assert_eq!(text.lines().count(), angenommen);
+            assert!(text.lines().last().unwrap().starts_with("[Ende des"));
+            assert_eq!(schreiber.lock().unwrap().entfallen, 0);
+        }
     }
 
     /// Ein Datenträger, der erst weitermacht, wenn der Test es erlaubt.
@@ -620,9 +907,11 @@ mod tests {
                     geschrieben: geschrieben.clone(),
                 }),
                 rest: MAX_JE_LAUF,
+                zaehler: None,
             },
             ordner: || None,
             melden: |_| {},
+            angelegt: || {},
         });
         let beginn = std::time::Instant::now();
         // Mehr Einträge, als sich stauen dürfen; jeder einzeln abgewartet wäre das über acht Minuten.
@@ -687,17 +976,17 @@ mod tests {
         let name = |zusatz: &str| logs.join(format!("local-voice-{ZEIT}-1{zusatz}.log"));
         symlink(&ziel, name("")).unwrap();
         std::fs::hard_link(&ziel, name("-1")).unwrap();
-        let (mut datei, _) = oeffnen(&logs, ZEIT, 1).unwrap();
+        let mut datei = oeffnen(&logs, ZEIT, 1).unwrap().datei;
         datei.write_all(b"neu").unwrap();
         assert_eq!(std::fs::read_to_string(&ziel).unwrap(), "fremd");
-        assert_eq!(std::fs::read_to_string(name("-2")).unwrap(), "neu");
+        assert_eq!(ohne_kopf(&name("-2")), "neu");
         // Ordner im laufenden Betrieb ausgetauscht: Geschrieben wird weiter nur in die eigene Datei.
         let weg = temp.path().join("weg");
         std::fs::rename(&logs, &weg).unwrap();
         symlink(&fremd, &logs).unwrap();
         datei.write_all(b" mehr").unwrap();
         let eigene = weg.join(format!("local-voice-{ZEIT}-1-2.log"));
-        assert_eq!(std::fs::read_to_string(eigene).unwrap(), "neu mehr");
+        assert_eq!(ohne_kopf(&eigene), "neu mehr");
         assert!(namen(&fremd).is_empty());
     }
 
@@ -713,14 +1002,16 @@ mod tests {
         ];
         for (fall, filter) in faelle {
             let temp = tempfile::tempdir().unwrap();
-            let (datei, rest) = oeffnen(temp.path(), ZEIT, 1).unwrap();
+            let neu = oeffnen(temp.path(), ZEIT, 1).unwrap();
             let schreiber = Schreiber::mit(Ablage {
                 stand: Stand::Offen {
-                    datei: Box::new(datei),
-                    rest,
+                    datei: Box::new(neu.datei),
+                    rest: neu.rest,
+                    zaehler: None,
                 },
                 ordner: || None,
                 melden: |_| {},
+                angelegt: || {},
             });
             let (_, logger) = fern::Dispatch::new()
                 .level(LevelFilter::Trace)
@@ -748,11 +1039,235 @@ mod tests {
             schreiben("local_voice_ai_lib", Level::Debug, "eigene Zeile");
             logger.flush();
             let datei = temp.path().join(format!("local-voice-{ZEIT}-1.log"));
-            assert_eq!(
-                std::fs::read_to_string(datei).unwrap(),
-                "eigene Zeile\n",
-                "{fall}"
-            );
+            assert_eq!(ohne_kopf(&datei), "eigene Zeile\n", "{fall}");
+        }
+    }
+}
+
+/// Wie ein Lauf wirklich endet: Das Testprogramm startet sich selbst als Kind, das über die echten Wege protokolliert.
+#[cfg(test)]
+mod prozesstests {
+    use super::*;
+    use std::process::{Child, Command, Stdio};
+    use std::time::Instant;
+
+    const ART: &str = "LVA_TEST_PROTOKOLL_ART";
+    const ORT: &str = "LVA_TEST_PROTOKOLL_ORT";
+    const ELTERN: &str = "LVA_TEST_PROTOKOLL_AUSWEIS";
+    const AUSWEIS: &str = "ausweis";
+
+    fn zeile(text: &str) -> String {
+        format!("[2027-01-02][00:00:00][local_voice_ai_lib][INFO] {text}\n")
+    }
+
+    /// Der Ordner aus der Umgebung, aber nur, wenn ihn ein Elternprozess gerade für dieses Kind angelegt hat: direkt im
+    /// Ordner des Systems für Vorläufiges und mit dem Ausweis darin, den der Elternprozess dafür ausgestellt hat.
+    fn eigener_ort() -> Option<PathBuf> {
+        let ort = std::fs::canonicalize(std::env::var_os(ORT)?).ok()?;
+        let vorlaeufig = std::fs::canonicalize(std::env::temp_dir()).ok()?;
+        let ausweis = std::fs::read_to_string(ort.join(AUSWEIS)).ok()?;
+        (ort.parent() == Some(&vorlaeufig) && Some(ausweis) == std::env::var(ELTERN).ok())
+            .then(|| PathBuf::from(ort.to_str().unwrap().trim_start_matches(r"\\?\")))
+    }
+
+    /// Kein eigener Test: der Rumpf des Kindes. Ohne die Umgebung des Elternprozesses tut er nichts.
+    #[test]
+    fn kind() {
+        let Ok(art) = std::env::var(ART) else {
+            return;
+        };
+        let ort = eigener_ort().expect("nur im Testordner des Elternprozesses");
+        einrichten(
+            Some(ort.join("logs")),
+            |_| {},
+            || std::fs::write(eigener_ort().unwrap().join("angelegt"), "").unwrap(),
+        );
+        let mut schreiber = Schreiber::neu();
+        for nr in 0..50 {
+            schreiber
+                .write_all(zeile(&format!("Zeile {nr}")).as_bytes())
+                .unwrap();
+            schreiber.flush().unwrap();
+        }
+        // Auch wenn der erste Eintrag länger brauchte: Ab hier steht alles in der Datei.
+        assert!(schreiber.erledigt.abwarten(Duration::from_secs(60)));
+        match art.as_str() {
+            "regulaer" => {
+                abschliessen();
+                schreiber.write_all(zeile("spät").as_bytes()).unwrap();
+                std::process::exit(0)
+            }
+            "kommandozeile" => beenden(3),
+            "ohne_abschluss" => std::process::exit(0),
+            #[cfg(windows)]
+            "fenster" => fenster::warten(&ort),
+            _ => {
+                std::fs::write(ort.join("bereit"), "").unwrap();
+                std::thread::sleep(Duration::from_secs(120));
+            }
+        }
+    }
+
+    struct Lauf {
+        kind: Child,
+        temp: tempfile::TempDir,
+    }
+
+    impl Lauf {
+        fn neu(art: &str) -> Self {
+            let temp = tempfile::tempdir().unwrap();
+            let ausweis = format!("{:032x}", rand::random::<u128>());
+            std::fs::write(temp.path().join(AUSWEIS), &ausweis).unwrap();
+            let modul = module_path!().split_once("::").unwrap().1;
+            let kind = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("{modul}::kind"), "--nocapture"])
+                .env(ART, art)
+                .env(ORT, temp.path())
+                .env(ELTERN, ausweis)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            Self { kind, temp }
+        }
+
+        /// Wartet auf das Lebenszeichen des Kindes und liefert seinen Inhalt.
+        fn bereit(&self) -> String {
+            let seit = Instant::now();
+            loop {
+                if let Ok(text) = std::fs::read_to_string(self.temp.path().join("bereit")) {
+                    return text;
+                }
+                assert!(
+                    seit.elapsed() < Duration::from_secs(90),
+                    "Kind antwortet nicht"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        fn pfad(&self) -> PathBuf {
+            let logs = self.temp.path().join("logs");
+            let namen: Vec<String> = std::fs::read_dir(&logs)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .filter(|n| ist_eigene(n))
+                .collect();
+            assert_eq!(namen.len(), 1);
+            logs.join(&namen[0])
+        }
+
+        fn toeten(&mut self) {
+            self.kind.kill().unwrap();
+            self.kind.wait().unwrap();
+        }
+
+        /// Steht alles darin, und wie endet die Datei?
+        fn vollstaendig(&self) -> bool {
+            let pfad = self.pfad();
+            assert!(!laeuft(&pfad));
+            let text = std::fs::read_to_string(&pfad).unwrap();
+            assert!(text.contains("Zeile 0\n") && text.contains("Zeile 49\n"));
+            assert!(!text.contains("spät"));
+            crate::protokolle_aufraeumen::ist_vollstaendig(&pfad)
+        }
+    }
+
+    #[test]
+    fn beenden_schliesst_ab_abbruch_nicht() {
+        for (art, code, vollstaendig) in [
+            ("regulaer", 0, true),
+            ("kommandozeile", 3, true),
+            ("ohne_abschluss", 0, false),
+        ] {
+            let mut lauf = Lauf::neu(art);
+            assert_eq!(lauf.kind.wait().unwrap().code(), Some(code), "{art}");
+            assert_eq!(lauf.vollstaendig(), vollstaendig, "{art}");
+        }
+    }
+
+    #[test]
+    fn erzwungenes_prozessende_laesst_den_lauf_unvollstaendig() {
+        let mut lauf = Lauf::neu("wartet");
+        lauf.bereit();
+        // Solange das Kind lebt, rührt niemand die Datei an, und ihr Platz ist vergeben.
+        assert!(laeuft(&lauf.pfad()));
+        assert!(lauf.temp.path().join("angelegt").exists());
+        assert_eq!(belegt(lauf.pfad().parent().unwrap()).unwrap(), MAX_JE_LAUF);
+        lauf.toeten();
+        assert!(!lauf.vollstaendig());
+    }
+
+    /// Dieselben Nachrichten, die Windows beim Abmelden und Herunterfahren schickt, an ein Fenster des Kindes. Danach
+    /// beendet der Test das Kind hart, wie Windows es tut.
+    #[cfg(windows)]
+    #[test]
+    fn abmelden_schliesst_ab_ein_abgebrochenes_nicht() {
+        for (ende, vollstaendig) in [(true, true), (false, false)] {
+            let mut lauf = Lauf::neu("fenster");
+            let fenster = lauf.bereit().parse().unwrap();
+            fenster::abmelden(fenster, ende);
+            lauf.toeten();
+            assert_eq!(lauf.vollstaendig(), vollstaendig, "{ende}");
+        }
+    }
+
+    #[cfg(windows)]
+    mod fenster {
+        use super::*;
+        use windows::core::w;
+        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DispatchMessageW, GetMessageW, SendMessageTimeoutW, MSG,
+            SMTO_ABORTIFHUNG, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ENDSESSION, WM_QUERYENDSESSION,
+        };
+
+        pub fn warten(ort: &Path) {
+            // SAFETY: eigenes, unsichtbares Fenster dieses Fadens, `meldung` lebt über die Schleife hinaus.
+            unsafe {
+                let fenster = CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("STATIC"),
+                    w!("lva-test"),
+                    WINDOW_STYLE(0),
+                    0,
+                    0,
+                    0,
+                    0,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+                assert!(crate::sitzungsende::beobachten(fenster, abschliessen));
+                // In einem Zug sichtbar, sonst liest der Elternprozess eine halbe Nummer.
+                let halb = ort.join("halb");
+                std::fs::write(&halb, (fenster.0 as isize).to_string()).unwrap();
+                std::fs::rename(halb, ort.join("bereit")).unwrap();
+                let mut meldung = MSG::default();
+                while GetMessageW(&mut meldung, None, 0, 0).as_bool() {
+                    DispatchMessageW(&meldung);
+                }
+            }
+        }
+
+        pub fn abmelden(fenster: isize, ende: bool) {
+            for (nachricht, wert) in [(WM_QUERYENDSESSION, 0), (WM_ENDSESSION, usize::from(ende))] {
+                // SAFETY: Fenster des eigenen Kindes, keine Zeiger in den Parametern.
+                let angekommen = unsafe {
+                    SendMessageTimeoutW(
+                        HWND(fenster as *mut _),
+                        nachricht,
+                        WPARAM(wert),
+                        LPARAM(0),
+                        SMTO_ABORTIFHUNG,
+                        10_000,
+                        None,
+                    )
+                };
+                assert_ne!(angekommen.0, 0);
+            }
         }
     }
 }

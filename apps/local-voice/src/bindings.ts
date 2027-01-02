@@ -2878,7 +2878,8 @@ async getLogDirPath() : Promise<Result<string, string>> {
 }
 },
 /**
- * Warum dieser Lauf nicht (weiter) protokolliert: `ordner`, `gesamt`, `lauf` oder nichts.
+ * Warum dieser Lauf nicht (weiter) protokolliert: `ordner`, `gesperrt`, `gesamt`, `lauf` oder nichts.
+ * `aufraeumen`: Es läuft, aber frühere Protokolle blieben liegen.
  */
 async protokollStoerung() : Promise<string | null> {
     return await TAURI_INVOKE("protokoll_stoerung");
@@ -10935,7 +10936,15 @@ hindernis: AltprotokollGrund | null; entscheidung: AltprotokollEntscheidung;
 /**
  * Ein bestätigtes Löschen wurde nicht fertig.
  */
-abgebrochen: boolean }
+abgebrochen: boolean; 
+/**
+ * Protokoll eines Programmstarts nach heutigem Muster, ohne Diktat.
+ */
+lauf: boolean; 
+/**
+ * Ohne Entscheidung fragt und erinnert die App. Sonst steht die Datei nur in der Verwaltung.
+ */
+draengt: boolean }
 export type AltprotokollEntscheidung = "offen" | "spaeter" | "behalten"
 export type AltprotokollErgebnis = { name: string; ordner: string; 
 /**

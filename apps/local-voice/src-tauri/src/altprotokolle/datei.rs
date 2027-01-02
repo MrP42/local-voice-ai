@@ -2,6 +2,8 @@
 //!
 //! Gelesen wird nur, um Herkunft und Fingerabdruck zu bestimmen. Kein Inhalt verlässt dieses Modul.
 use super::Grund;
+use crate::protokolldatei::ist_eigene;
+use crate::protokolle_aufraeumen::{laeuft, Inhalt, Pruefer};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{File, Metadata, OpenOptions};
@@ -18,6 +20,8 @@ pub enum Art {
     Sprachmodell,
     /// Ausgabe von Fish-Speech.
     Stimmserver,
+    /// Protokoll eines Programmstarts nach heutigem Muster (lva#1356).
+    Lauf,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +53,13 @@ pub fn quellen(logs: &Path, daten: &Path, portabel: bool) -> Vec<Quelle> {
             .collect();
         let gab_es = !portabel && frueher != ordner;
         alle.push(Quelle { ordner, art });
+        if art == Art::App {
+            // Diese Namen vergibt erst die heutige App.
+            alle.push(Quelle {
+                ordner: logs.to_path_buf(),
+                art: Art::Lauf,
+            });
+        }
         if gab_es {
             alle.push(Quelle {
                 ordner: frueher,
@@ -103,6 +114,9 @@ pub enum Name {
 }
 
 pub fn name_einordnen(name: &str, art: Art) -> Option<Name> {
+    if art == Art::Lauf {
+        return ist_eigene(name).then_some(Name::Genau);
+    }
     let klein = name.to_lowercase();
     let genau: &[&str] = match art {
         Art::App => &NAMEN_APP,
@@ -113,6 +127,7 @@ pub fn name_einordnen(name: &str, art: Art) -> Option<Name> {
             "embed-server.crash.log",
         ],
         Art::Stimmserver => &["fish-speech-start.log"],
+        Art::Lauf => &[],
     };
     if genau.iter().any(|m| passt(&klein, m)) {
         return Some(Name::Genau);
@@ -137,7 +152,7 @@ const EIGENE_CRATES: [&[u8]; 4] = [
 /// Ausgaben zeigt die App an, löscht sie aber nie.
 fn ist_herkunft(zeile: &[u8], art: Art) -> bool {
     match art {
-        Art::Sprachmodell | Art::Stimmserver => false,
+        Art::Sprachmodell | Art::Stimmserver | Art::Lauf => false,
         Art::App => {
             const ZEIT: &[u8] = b"[0000-00-00][00:00:00][";
             if zeile.len() <= ZEIT.len()
@@ -194,6 +209,10 @@ pub struct Fund {
     pub fassung: Fassung,
     /// Warum die App diese Datei nicht löscht.
     pub hindernis: Option<Grund>,
+    /// Nur bei `Art::Lauf` und gelesener Datei.
+    pub inhalt: Option<Inhalt>,
+    /// Darüber soll jemand entscheiden. Unauffällig ist nur, was ein Lauf von selbst hinterlässt.
+    pub auffaellig: bool,
 }
 
 impl Fund {
@@ -256,10 +275,12 @@ mod system {
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Storage::FileSystem::{
         FileDispositionInfo, FileIdInfo, FileStreamInfo, GetFileInformationByHandle,
-        GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetLongPathNameW,
+        GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetLongPathNameW, LockFileEx,
         SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_DISPOSITION_INFO,
-        FILE_ID_INFO, GETFINALPATHNAMEBYHANDLE_FLAGS,
+        FILE_ID_INFO, GETFINALPATHNAMEBYHANDLE_FLAGS, LOCKFILE_EXCLUSIVE_LOCK,
+        LOCKFILE_FAIL_IMMEDIATELY, LOCK_FILE_FLAGS,
     };
+    use windows::Win32::System::IO::OVERLAPPED;
 
     pub const KANN_LOESCHEN: bool = true;
 
@@ -305,6 +326,23 @@ mod system {
 
     fn handle(datei: &File) -> HANDLE {
         HANDLE(datei.as_raw_handle())
+    }
+
+    /// Sperrt ein Byte weit hinter jedem möglichen Ende. Anders als eine Sperre der ganzen Datei hält das keinen
+    /// Leser ab.
+    fn marke_sperren(datei: &File, art: LOCK_FILE_FLAGS) -> io::Result<()> {
+        let mut ab = OVERLAPPED::default();
+        ab.Anonymous.Anonymous.OffsetHigh = 0x4000_0000;
+        // SAFETY: gültiges, synchrones Handle, `ab` lebt über den Aufruf hinaus.
+        unsafe { LockFileEx(handle(datei), art, None, 1, 0, &mut ab) }.map_err(io::Error::other)
+    }
+
+    pub fn lauf_sperren(datei: &File) -> io::Result<()> {
+        marke_sperren(datei, LOCKFILE_EXCLUSIVE_LOCK)
+    }
+
+    pub fn lauf_endete(datei: &File) -> bool {
+        marke_sperren(datei, LOCKFILE_FAIL_IMMEDIATELY).is_ok()
     }
 
     fn breit(pfad: &Path) -> Vec<u16> {
@@ -449,6 +487,14 @@ mod system {
             .map_err(|e| grund_von(&e))
     }
 
+    pub fn lauf_sperren(datei: &File) -> io::Result<()> {
+        datei.lock()
+    }
+
+    pub fn lauf_endete(datei: &File) -> bool {
+        datei.try_lock_shared().is_ok()
+    }
+
     pub fn merkmale(datei: &File, _pfad: &Path) -> io::Result<Merkmale> {
         let m = datei.metadata()?;
         Ok(Merkmale {
@@ -477,12 +523,40 @@ mod system {
 
 pub use system::KANN_LOESCHEN;
 
-/// Liest die offene Datei einmal ganz: Fassung und ob die Herkunft nachgewiesen ist.
-fn lesen(datei: &mut File, merkmale: &Merkmale, art: Art) -> Result<(Fassung, bool), Grund> {
+/// Was der Inhalt über die Datei sagt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Befund {
+    Nachgewiesen,
+    Nicht,
+    /// `true`: Protokollzeilen der App stehen darin, etwa in einem früheren Format.
+    Lauf(Inhalt, bool),
+}
+
+impl Befund {
+    /// Warum die App sie dem Inhalt nach nicht löscht, auch nicht auf Wunsch.
+    fn hindernis(self) -> Option<Grund> {
+        match self {
+            Self::Nachgewiesen | Self::Lauf(Inhalt::Vollstaendig | Inhalt::Unvollstaendig, _) => {
+                None
+            }
+            Self::Lauf(Inhalt::Geaendert, _) => Some(Grund::Geaendert),
+            Self::Nicht | Self::Lauf(Inhalt::Fremd, _) => Some(Grund::Herkunft),
+        }
+    }
+}
+
+/// Liest die offene Datei einmal ganz: Fassung und was sie ist.
+fn lesen(
+    datei: &mut File,
+    merkmale: &Merkmale,
+    name: &str,
+    art: Art,
+) -> Result<(Fassung, Befund), Grund> {
     let vorher = datei.metadata().map_err(|_| Grund::Unlesbar)?;
     datei.rewind().map_err(|_| Grund::Unlesbar)?;
     let mut leser = BufReader::with_capacity(1 << 16, &mut *datei);
     let (mut summe, mut nachgewiesen, mut zeile) = (Sha256::new(), false, Vec::new());
+    let mut pruefer = Pruefer::neu(name, &merkmale.volume, &merkmale.datei);
     loop {
         zeile.clear();
         let n = leser
@@ -493,6 +567,10 @@ fn lesen(datei: &mut File, merkmale: &Merkmale, art: Art) -> Result<(Fassung, bo
         }
         summe.update(&zeile);
         nachgewiesen = nachgewiesen || ist_herkunft(&zeile, art);
+        if art == Art::Lauf {
+            pruefer.zeile(&zeile);
+            nachgewiesen = nachgewiesen || ist_herkunft(&zeile, Art::App);
+        }
     }
     drop(leser);
     let nachher = datei.metadata().map_err(|_| Grund::Unlesbar)?;
@@ -513,25 +591,36 @@ fn lesen(datei: &mut File, merkmale: &Merkmale, art: Art) -> Result<(Fassung, bo
                 .collect(),
         ),
     };
-    Ok((fassung, nachgewiesen))
+    let befund = match (art, nachgewiesen) {
+        (Art::Lauf, _) => Befund::Lauf(pruefer.ergebnis(), nachgewiesen),
+        (_, true) => Befund::Nachgewiesen,
+        (_, false) => Befund::Nicht,
+    };
+    Ok((fassung, befund))
 }
 
 /// Betrachtet einen Verzeichniseintrag. `None`: keine alte Protokolldatei oder leer.
 pub fn untersuchen(ordner: &Path, name: &str, art: Art) -> Option<Fund> {
     let einordnung = name_einordnen(name, art)?;
     let pfad = ordner.join(name);
+    // Vor der Größe: Endet der Lauf danach, steht sie fest.
+    if art == Art::Lauf && laeuft(&pfad) {
+        return None;
+    }
     let meta = match std::fs::symlink_metadata(&pfad) {
         Ok(meta) if meta.is_dir() || (meta.is_file() && meta.len() == 0) => return None,
         Ok(meta) => meta,
         Err(_) => return None,
     };
-    let fund = |fassung, hindernis| {
+    let fund = |fassung, hindernis, inhalt, auffaellig| {
         Some(Fund {
             name: name.to_string(),
             ordner: ordner.to_path_buf(),
             art,
             fassung,
             hindernis,
+            inhalt,
+            auffaellig,
         })
     };
     // Nicht geöffnet: Die Fassung steht nur aus dem Verzeichnis fest und reicht nie zum Löschen.
@@ -552,16 +641,76 @@ pub fn untersuchen(ordner: &Path, name: &str, art: Art) -> Option<Fund> {
             if merkmale.hindernis == Some(Grund::Verweis) {
                 return Err(Grund::Verweis);
             }
-            let (fassung, nachgewiesen) = lesen(&mut datei, &merkmale, art)?;
-            Ok((fassung, nachgewiesen, merkmale.hindernis))
+            let (fassung, befund) = lesen(&mut datei, &merkmale, name, art)?;
+            Ok((fassung, befund, merkmale.hindernis))
         })
     };
     match (gelesen, einordnung) {
-        (Ok((_, false, _)), Name::Aehnlich) => None,
-        (Ok((fassung, false, _)), Name::Genau) => fund(fassung, Some(Grund::Herkunft)),
-        (Ok((fassung, true, _)), Name::Aehnlich) => fund(fassung, Some(Grund::Name)),
-        (Ok((fassung, true, hindernis)), Name::Genau) => fund(fassung, hindernis),
-        (Err(grund), _) => fund(ungelesen, Some(grund)),
+        (Ok((_, Befund::Nicht, _)), Name::Aehnlich) => None,
+        (Ok((fassung, _, _)), Name::Aehnlich) => fund(fassung, Some(Grund::Name), None, true),
+        (Ok((fassung, befund, hindernis)), Name::Genau) => {
+            let (inhalt, auffaellig) = match befund {
+                Befund::Lauf(inhalt, von_uns) => {
+                    let gewohnt = von_uns || inhalt != Inhalt::Fremd;
+                    let veraendert = inhalt == Inhalt::Geaendert || hindernis.is_some();
+                    (Some(inhalt), veraendert || !gewohnt)
+                }
+                Befund::Nachgewiesen | Befund::Nicht => (None, true),
+            };
+            fund(
+                fassung,
+                befund.hindernis().or(hindernis),
+                inhalt,
+                auffaellig,
+            )
+        }
+        (Err(grund), _) => fund(ungelesen, Some(grund), None, true),
+    }
+}
+
+/// Merkt an der offenen Datei, dass dieser Prozess sie schreibt. Endet mit dem Prozess, auch nach einem Absturz.
+pub fn lauf_sperren(datei: &File) -> io::Result<()> {
+    system::lauf_sperren(datei)
+}
+
+/// Schreibt kein Prozess dieser App mehr in die Datei? Wer sie nur liest, zählt nicht.
+pub fn lauf_endete(datei: &File) -> bool {
+    system::lauf_endete(datei)
+}
+
+/// Öffnet die Datei allein für diese App. Scheitert, solange irgendjemand sie offen hat, und folgt keinem Verweis.
+pub fn allein_oeffnen(pfad: &Path) -> Result<File, Grund> {
+    oeffnen(pfad, true)
+}
+
+/// Öffnet die Datei neben anderen Programmen und folgt keinem Verweis.
+pub fn lesend_oeffnen(pfad: &Path) -> Result<File, Grund> {
+    oeffnen(pfad, false)
+}
+
+fn oeffnen(pfad: &Path, allein: bool) -> Result<File, Grund> {
+    match std::fs::symlink_metadata(pfad) {
+        Ok(m) if m.file_type().is_symlink() => return Err(Grund::Verweis),
+        Ok(m) if system::nur_in_der_cloud(&m) => return Err(Grund::Cloud),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(Grund::Geaendert),
+        Err(_) => return Err(Grund::Unlesbar),
+    }
+    system::oeffnen(pfad, allein)
+}
+
+/// Volume und Dateinummer der offenen Datei. `Err`: Sie ist nicht eindeutig diese eine gewöhnliche Datei.
+pub fn kennung(datei: &File, pfad: &Path) -> Result<(String, String), Grund> {
+    let m = system::merkmale(datei, pfad).map_err(|_| Grund::Unlesbar)?;
+    m.hindernis.map_or(Ok((m.volume, m.datei)), Err)
+}
+
+/// Entfernt die offene Datei.
+pub fn entfernen(datei: File, pfad: &Path) -> Result<(), Grund> {
+    system::entfernen(datei, pfad)?;
+    match std::fs::symlink_metadata(pfad) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        _ => Err(Grund::Datei),
     }
 }
 
@@ -579,31 +728,20 @@ pub fn loeschen(fund: &Fund) -> Result<(), Grund> {
         Err(_) => return Err(Grund::Geaendert),
     }
     let pfad = fund.pfad();
-    match std::fs::symlink_metadata(&pfad) {
-        Ok(m) if m.file_type().is_symlink() => return Err(Grund::Verweis),
-        Ok(m) if system::nur_in_der_cloud(&m) => return Err(Grund::Cloud),
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(Grund::Geaendert),
-        Err(_) => return Err(Grund::Unlesbar),
-    }
-    let mut datei = system::oeffnen(&pfad, true)?;
+    let mut datei = allein_oeffnen(&pfad)?;
     let pruefen = |datei: &File| {
         let m = system::merkmale(datei, &pfad).map_err(|_| Grund::Unlesbar)?;
         m.hindernis.map_or(Ok(m), Err)
     };
     let merkmale = pruefen(&datei)?;
-    let (fassung, nachgewiesen) = lesen(&mut datei, &merkmale, fund.art)?;
+    let (fassung, befund) = lesen(&mut datei, &merkmale, &fund.name, fund.art)?;
     if fassung != fund.fassung {
         return Err(Grund::Geaendert);
     }
-    if !nachgewiesen {
-        return Err(Grund::Herkunft);
+    if let Some(grund) = befund.hindernis() {
+        return Err(grund);
     }
     // Nach dem Lesen noch einmal: Zusatzströme und weitere Namen können inzwischen dazugekommen sein.
     pruefen(&datei)?;
-    system::entfernen(datei, &pfad)?;
-    match std::fs::symlink_metadata(&pfad) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        _ => Err(Grund::Datei),
-    }
+    entfernen(datei, &pfad)
 }

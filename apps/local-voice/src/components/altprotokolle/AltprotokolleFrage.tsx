@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
 import {
   commands,
@@ -8,8 +9,10 @@ import {
 } from "@/bindings";
 import {
   altprotokolleLesen,
+  altprotokolleNeuLesen,
   altprotokolleVerwalten,
   ausfuehren,
+  nurLaeufe,
   useAltprotokolle,
 } from "@/lib/altprotokolle";
 import { Button } from "../ui/Button";
@@ -38,13 +41,23 @@ export const AltprotokolleFrage: React.FC = () => {
   const [laeuft, setLaeuft] = useState(false);
 
   const alle = stand?.dateien ?? [];
-  const offene = alle.filter((d) => d.entscheidung === "offen");
+  const offene = alle.filter((d) => d.draengt && d.entscheidung === "offen");
   const gezeigt = verwalten ? alle : offene;
   const offen =
     gezeigt.length > 0 && (verwalten || (!!stand?.fragen && !geschlossen));
 
   useEffect(() => {
-    void altprotokolleLesen();
+    const melden = listen("protokoll-angelegt", () => {
+      void altprotokolleNeuLesen();
+    });
+    // Erst zuhören, dann nachsehen: Was davor vergeben war, zeigt schon dieser Blick.
+    void melden.then(altprotokolleLesen, altprotokolleLesen);
+    return () => {
+      void melden.then(
+        (fn) => fn(),
+        () => undefined,
+      );
+    };
   }, []);
   // Nichts mehr zu verwalten: Sonst ginge der Dialog bei der nächsten Datei ungefragt auf.
   const leer = stand?.dateien.length === 0;
@@ -157,14 +170,17 @@ export const AltprotokolleFrage: React.FC = () => {
         timeStyle: "short",
       }),
     });
+  const laeufe = nurLaeufe(gezeigt);
   const loeschbar = gewaehlt.length > 0 && gewaehlt.every((d) => !d.hindernis);
 
   return (
     <Dialog
       open={offen}
       className="max-w-2xl"
-      title={t("altprotokolle.titel")}
-      description={t("altprotokolle.text")}
+      title={t(laeufe ? "altprotokolle.laeufe.titel" : "altprotokolle.titel")}
+      description={t(
+        laeufe ? "altprotokolle.laeufe.text" : "altprotokolle.text",
+      )}
       closeLabel={t("altprotokolle.spaeter")}
       contentFades={false}
       onOpenChange={spaeter}
@@ -207,6 +223,11 @@ export const AltprotokolleFrage: React.FC = () => {
                 <span className="block font-medium break-all">{d.name}</span>
                 <span className="block break-all opacity-80">{d.ordner}</span>
                 <span className="block opacity-80">{angaben(d)}</span>
+                {d.lauf && !laeufe && (
+                  <span className="block opacity-80">
+                    {t("altprotokolle.laeufe.ohneDiktat")}
+                  </span>
+                )}
                 {d.entscheidung === "behalten" && (
                   <span className="block opacity-80">
                     {t("altprotokolle.wirdBehalten")}

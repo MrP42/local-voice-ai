@@ -80,6 +80,116 @@ fn vorgaenge(v: &Verwaltung) -> Vec<Vorgang> {
         .collect()
 }
 
+// ---------------------------------------------------------------- Eigene Läufe (lva#1356)
+
+/// Ein Programmstart, der abstürzt oder regulär endet.
+fn lauf(ort: &Ort, nr: u32, ende: bool) -> PathBuf {
+    use std::io::Write;
+    let zeit = format!("202701020000{nr:02}");
+    let mut neu = crate::protokolldatei::oeffnen(&ort.logs(), &zeit, 7).unwrap();
+    if ende {
+        let schluss = neu.zaehler.as_ref().unwrap().schluss();
+        neu.datei.write_all(schluss.as_bytes()).unwrap();
+    }
+    ort.logs().join(neu.name)
+}
+
+#[test]
+fn unvollstaendige_laeufe_draengen_erst_ab_zehn_und_gehen_nur_nach_auswahl() {
+    let ort = Ort::neu();
+    lauf(&ort, 50, true);
+    let pfade: Vec<_> = (1..=9).map(|nr| lauf(&ort, nr, false)).collect();
+    // Ein laufendes Programm steht nie zur Wahl.
+    let offen = crate::protokolldatei::oeffnen(&ort.logs(), "20270102000060", 7).unwrap();
+    let v = ort.verwaltung();
+    let stand = v.erfassen(JETZT);
+    assert_eq!(stand.dateien.len(), 9);
+    assert!(!stand.fragen);
+    assert!(stand
+        .dateien
+        .iter()
+        .all(|d| d.lauf && !d.draengt && d.hindernis.is_none()));
+    drop(offen);
+
+    // Der zehnte. Jetzt stehen auch die vollständigen zur Wahl.
+    let stand = v.erfassen(JETZT);
+    assert!(stand.fragen && stand.dateien.iter().all(|d| d.draengt));
+    assert_eq!(stand.dateien.len(), 11);
+
+    // Gelöscht wird genau das Gewählte, und nur in der gezeigten Fassung.
+    let freigabe = v.freigeben(&stand.liste, &[0, 1]).unwrap();
+    let text = fs::read_to_string(&pfade[1]).unwrap();
+    fs::write(&pfade[1], text + "Notiz\n").unwrap();
+    let gruende: Vec<_> = v.loeschen(freigabe, JETZT).unwrap();
+    assert_eq!(gruende[0].grund, None);
+    assert_eq!(gruende[1].grund, Some(Grund::Geaendert));
+    assert!(!pfade[0].exists() && pfade[1..].iter().all(|p| p.exists()));
+    assert!(!v.erfassen(JETZT).fragen);
+}
+
+#[test]
+fn vierzig_megabyte_draengen_auch_mit_fremder_belegung_und_reservierung() {
+    use crate::protokolldatei::{MAX_JE_LAUF, NACHFRAGE_AB};
+    let ort = Ort::neu();
+    lauf(&ort, 1, false);
+    lauf(&ort, 2, true);
+    let v = ort.verwaltung();
+    let gross = ort.logs().join("local-voice-20270102000040-7.log");
+    let fremd = fs::File::create(&gross).unwrap();
+    fs::write(&gross, inhalt("local_voice_ai_lib::alt")).unwrap();
+    fremd.set_len(NACHFRAGE_AB - MAX_JE_LAUF).unwrap();
+    drop(fremd);
+    assert!(!v.erfassen(JETZT).fragen);
+    let laufend = crate::protokolldatei::oeffnen(&ort.logs(), "20270102000060", 7).unwrap();
+    let stand = v.erfassen(JETZT);
+    assert!(stand.fragen);
+    assert_eq!(stand.dateien.len(), 3);
+    drop(laufend);
+    assert!(!v.erfassen(JETZT).fragen);
+}
+
+#[test]
+fn abweichungen_an_eigenen_laeufen_werden_gemeldet_fruehere_formate_nicht() {
+    let ort = Ort::neu();
+    let v = ort.verwaltung();
+    let pfad = |nr: u32| {
+        ort.logs()
+            .join(format!("local-voice-202701020000{nr:02}-7.log"))
+    };
+    // Von Version 0.31.37 ohne Kopf: bleibt unlöschbar liegen, ohne Nachfrage.
+    fs::write(pfad(1), inhalt("local_voice_ai_lib::input")).unwrap();
+    let stand = v.erfassen(JETZT);
+    assert!(!stand.fragen);
+    assert_eq!(einzige(&stand).hindernis, Some(Grund::Herkunft));
+    fs::remove_file(pfad(1)).unwrap();
+
+    let echt = lauf(&ort, 50, true);
+    let faelle: [(&str, Grund, &dyn Fn()); 3] = [
+        ("Kopie", Grund::Geaendert, &|| {
+            fs::copy(&echt, pfad(2)).unwrap();
+        }),
+        ("fremd", Grund::Herkunft, &|| {
+            fs::write(pfad(2), "Einkaufsliste\n").unwrap();
+        }),
+        ("zweiter Name", Grund::MehrereNamen, &|| {
+            fs::hard_link(lauf(&ort, 3, true), ort.logs().join("zweiter.txt")).unwrap();
+        }),
+    ];
+    for (fall, grund, eingriff) in faelle {
+        eingriff();
+        let stand = v.erfassen(JETZT);
+        assert!(stand.fragen, "{fall}");
+        let datei = einzige(&stand);
+        assert_eq!(datei.hindernis, Some(grund), "{fall}");
+        assert_eq!(v.freigeben(&stand.liste, &[0]).unwrap_err(), grund);
+        // Einmal entschieden, ist Ruhe.
+        v.entscheiden(&stand.liste, &[0], Vorgang::Behalten, JETZT)
+            .unwrap();
+        assert!(!v.erfassen(JETZT).fragen, "{fall}");
+        fs::remove_file(ort.logs().join(&datei.name)).unwrap();
+    }
+}
+
 // ---------------------------------------------------------------- Erfassen
 
 #[test]

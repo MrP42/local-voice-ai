@@ -2,6 +2,7 @@ import { TriangleAlert } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   altprotokolleVerwalten,
+  nurLaeufe,
   unentschieden,
   useAltprotokolle,
 } from "@/lib/altprotokolle";
@@ -12,7 +13,8 @@ import { Button } from "../ui/Button";
 export const AltprotokolleHinweis: React.FC = () => {
   const { t } = useTranslation();
   const { stand } = useAltprotokolle();
-  const anzahl = unentschieden(stand).length;
+  const offene = unentschieden(stand);
+  const anzahl = offene.length;
   if (anzahl === 0) return null;
   return (
     <div
@@ -25,7 +27,12 @@ export const AltprotokolleHinweis: React.FC = () => {
         aria-hidden="true"
       />
       <span className="min-w-0 flex-1 basis-48">
-        {t("altprotokolle.hinweis", { count: anzahl })}
+        {t(
+          nurLaeufe(offene)
+            ? "altprotokolle.laeufe.hinweis"
+            : "altprotokolle.hinweis",
+          { count: anzahl },
+        )}
       </span>
       <Button
         variant="secondary"

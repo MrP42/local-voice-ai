@@ -6,7 +6,9 @@ import {
   type AltprotokollStand,
 } from "@/bindings";
 
-/** Alte Protokolle, die Diktate im Klartext enthalten können (lva#1412). Alle
+/** Protokolle, über die jemand entscheiden muss: alte, die Diktate im Klartext
+ *  enthalten können (lva#1412), und eigene, die die App nicht von selbst
+ *  löscht (lva#1356). Alle
  *  Ansichten teilen sich einen Stand: Jede Entscheidung gilt nur für die Liste,
  *  die der Kern zuletzt ausgegeben hat. */
 
@@ -59,6 +61,13 @@ export function altprotokolleLesen(): Promise<void> {
   return laeuft;
 }
 
+/** Der Kern hat den Platz dieses Laufs vergeben. Ein Blick, der schon läuft,
+ *  kann davor begonnen haben und zählt deshalb nicht. */
+export const altprotokolleNeuLesen = async () => {
+  await laeuft;
+  await altprotokolleLesen();
+};
+
 type Antwort<T> =
   { status: "ok"; data: T } | { status: "error"; error: AltprotokollGrund };
 
@@ -75,5 +84,10 @@ export const ausfuehren = async <T>(
 
 export const unentschieden = (stand: AltprotokollStand | null) =>
   (stand?.dateien ?? []).filter(
-    (d: AltprotokollDatei) => d.entscheidung !== "behalten",
+    (d: AltprotokollDatei) => d.draengt && d.entscheidung !== "behalten",
   );
+
+/** Nur Protokolle früherer Starts? Darin steht kein diktierter Text, also
+ *  warnt die App auch nicht davor. */
+export const nurLaeufe = (dateien: AltprotokollDatei[]) =>
+  dateien.length > 0 && dateien.every((d) => d.lauf);
