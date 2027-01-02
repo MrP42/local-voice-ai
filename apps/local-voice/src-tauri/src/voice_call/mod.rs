@@ -316,7 +316,7 @@ pub async fn voice_call_start(app: AppHandle) -> Result<VoiceCallReady, String> 
     let (llm, llm_local) = match crate::managers::meetings::llm_call::resolve_provider(&settings) {
         Ok((provider, model, _)) => {
             let target = warm_target(&provider, &model);
-            let local = target.is_some() || crate::managers::llm::is_local(&provider);
+            let local = crate::llm_versand::ziel::modell_lokal(&provider, &model);
             // Lokaler Sprecher: parallel zu STT und Stimme laden, damit der erste
             // Satz nicht auf den Modellstart wartet (Codex E2).
             speaker_warm = target.map(|t| tokio::spawn(warm_speaker(t)));
@@ -419,6 +419,9 @@ enum WarmTarget {
 
 /// Rein: Ziel des Vorwärmens; `None` für Cloud-, Abo- und fremde Dienste.
 fn warm_target(provider: &crate::settings::PostProcessProvider, model: &str) -> Option<WarmTarget> {
+    if !crate::llm_versand::ziel::modell_lokal(provider, model) {
+        return None;
+    }
     if crate::managers::llm::is_local(provider) {
         return Some(WarmTarget::BuiltIn(model.to_string()));
     }
@@ -438,8 +441,8 @@ fn warm_target(provider: &crate::settings::PostProcessProvider, model: &str) -> 
 /// Endpunkt auf localhost (Ollama, Proxy, Relay) zählt nicht, weil er weiter
 /// ins Netz leiten kann (Codex M5 Must-fix 1). Der Versand selbst läuft über
 /// `send_chat_completion_stream_routed(.., pinned_local)` ohne Proxy/Umleitung.
-fn receiver_is_local(provider: &crate::settings::PostProcessProvider) -> bool {
-    crate::managers::llm::is_local(provider)
+fn receiver_is_local(provider: &crate::settings::PostProcessProvider, model: &str) -> bool {
+    crate::llm_versand::ziel::eingebaut_lokal(provider, model)
 }
 
 /// Kontext in die letzte Nutzernachricht einbetten (vor die Frage): keine
@@ -625,6 +628,12 @@ pub async fn voice_call_chat(
     let messages = pruefung.nachrichten.clone();
     let einstufung = tor::vor_nachrichten(&messages, sprache, conversation_id.as_deref())
         .map_err(|_| diagnose::Code::Einstufung.fehler())?;
+    let nachweis = if matches!(einstufung.absicht.as_str(), "uhrzeit" | "datum") {
+        nachweis.mit_freitext()
+    } else {
+        nachweis
+    };
+    let verlauf = freigabe::freier_verlauf(conversation_id.as_deref(), &nachweis, &pruefung);
     let messages = tor::mit_zeitkontext(messages, &einstufung, sprache, &assistent::uhr::SystemUhr);
     let settings =
         crate::settings::get_settings(&app).for_function(crate::settings::FN_VOICE_SPEAKER);
@@ -633,7 +642,7 @@ pub async fn voice_call_chat(
             .map_err(|_| diagnose::Code::AnbieterFehlt.fehler())?;
     // App-Kontext nur an einen lokalen Empfänger, unmittelbar vor dem Start
     // geprüft (Codex M5/M6); sonst antwortet das Modell ohne Kontext.
-    let local = receiver_is_local(&provider);
+    let local = receiver_is_local(&provider, &model);
     if pruefung.geschuetzt && !local {
         return Err(diagnose::Code::NurLokal.fehler());
     }
@@ -793,7 +802,7 @@ pub async fn voice_call_chat(
     // zeigt Token und Kosten. Gelesen wird innerhalb des Bereichs, auch nach
     // dem Abbruch (dann ist nur der Verbrauch bis dahin gebucht, falls überhaupt).
     let (result, captured) = usage::with_capture(async {
-        diagnose::versand(&provider);
+        diagnose::versand(&provider, &model);
         let call = nachweis.mit(llm_client::mit_denksenke(
             denksenke(&app, &request_id, pruefung.geschuetzt),
             crate::llm_versand::uebergang::send_chat_completion_stream_routed(
@@ -867,6 +876,7 @@ pub async fn voice_call_chat(
             }
             tor::ausgabe_merken(conversation_id.as_deref(), &freigegeben);
             freigabe::ausgabe_merken(conversation_id.as_deref(), &freigegeben);
+            freigabe::verlauf_merken(verlauf, &freigegeben);
             let _ = app.emit(
                 EVENT,
                 serde_json::json!({
@@ -1149,6 +1159,9 @@ mod tests {
 
     #[test]
     fn warms_only_local_speakers() {
+        let ollama = provider("ollama", "http://127.0.0.1:11434/v1");
+        assert!(warm_target(&ollama, "probe:cloud").is_none());
+        assert!(warm_target(&ollama, "probe-cloud").is_none());
         assert_eq!(
             warm_target(&provider("local", "http://127.0.0.1:0/v1"), "qwen3-4b"),
             Some(WarmTarget::BuiltIn("qwen3-4b".into()))
@@ -1223,27 +1236,34 @@ mod tests {
 
     #[test]
     fn context_nur_an_das_eingebaute_modell() {
-        assert!(receiver_is_local(&provider(
-            crate::managers::llm::LOCAL_PROVIDER_ID,
-            "http://127.0.0.1:1/v1"
-        )));
+        assert!(!receiver_is_local(
+            &provider("local", "http://127.0.0.1:0/v1"),
+            "probe:cloud"
+        ));
+        assert!(receiver_is_local(
+            &provider(
+                crate::managers::llm::LOCAL_PROVIDER_ID,
+                "http://127.0.0.1:1/v1"
+            ),
+            "m"
+        ));
         // Auch localhost zählt nicht: dahinter kann ein Proxy oder Relay stehen.
-        assert!(!receiver_is_local(&provider(
-            "ollama",
-            "http://localhost:11434/v1"
-        )));
-        assert!(!receiver_is_local(&provider(
-            "x",
-            "http://127.0.0.1:8080/v1"
-        )));
-        assert!(!receiver_is_local(&provider(
-            "ollama",
-            "http://gpu.example.com:11434"
-        )));
-        assert!(!receiver_is_local(&provider(
-            "openai",
-            "https://api.example.com/v1"
-        )));
+        assert!(!receiver_is_local(
+            &provider("ollama", "http://localhost:11434/v1"),
+            "m"
+        ));
+        assert!(!receiver_is_local(
+            &provider("x", "http://127.0.0.1:8080/v1"),
+            "m"
+        ));
+        assert!(!receiver_is_local(
+            &provider("ollama", "http://gpu.example.com:11434"),
+            "m"
+        ));
+        assert!(!receiver_is_local(
+            &provider("openai", "https://api.example.com/v1"),
+            "m"
+        ));
     }
 
     #[test]

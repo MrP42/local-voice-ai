@@ -255,7 +255,7 @@ pub(super) fn regelwerk_und_budget(
     if let Some(ergebnis) = testhaken::regelwerk(anbieter, modell) {
         return ergebnis;
     }
-    crate::managers::compliance::check_call(anbieter)
+    crate::managers::compliance::check_call(anbieter, modell)
         .map_err(|meldung| VersandFehler::Compliance { meldung })?;
     usage::check_budget(anbieter, modell).map_err(|meldung| VersandFehler::Budget { meldung })
 }

@@ -715,7 +715,9 @@ impl TalkModel for ProviderModel {
                 crate::llm_client::StreamMessage::new("user", user),
             ];
             let limits = self.limits();
-            if !crate::managers::llm::is_local(&self.provider) && !self.seite.netz_erlaubt().await {
+            if !crate::llm_versand::ziel::eingebaut_lokal(&self.provider, &self.model)
+                && !self.seite.netz_erlaubt().await
+            {
                 return Err(TalkError::new(CODE_NO_MODEL));
             }
             let call = crate::llm_versand::uebergang::send_chat_completion_stream_limited(
@@ -1108,12 +1110,15 @@ pub async fn book_talk_ask(
     // Modell, Freigaben und Pforten: jede Lücke ist eine Antwort `found_only`.
     let resolved = resolve_provider_coded(&settings)
         .ok()
-        .filter(|(provider, _, _)| {
-            modellwaehlbar(&seite, crate::managers::llm::is_local(provider))
+        .filter(|(provider, model, _)| {
+            modellwaehlbar(
+                &seite,
+                crate::llm_versand::ziel::eingebaut_lokal(provider, model),
+            )
         });
     let (local, backend_cpu) = match &resolved {
-        Some((provider, _, _)) => {
-            let local = crate::managers::llm::is_local(provider);
+        Some((provider, model, _)) => {
+            let local = crate::llm_versand::ziel::eingebaut_lokal(provider, model);
             let cpu = local && crate::commands::meeting_chat::local_backend_is_cpu(&app).await;
             (local, cpu)
         }

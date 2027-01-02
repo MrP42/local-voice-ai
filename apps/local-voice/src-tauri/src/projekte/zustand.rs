@@ -495,7 +495,7 @@ impl ModellQuelle for AppModelle {
         let aufgeloest = crate::managers::meetings::llm_call::resolve_provider(&einstellungen);
         let lokal = aufgeloest
             .as_ref()
-            .map(|(p, _, _)| crate::managers::llm::is_local(p))
+            .map(|(p, m, _)| crate::llm_versand::ziel::eingebaut_lokal(p, m))
             .unwrap_or(false);
         let name = aufgeloest
             .as_ref()

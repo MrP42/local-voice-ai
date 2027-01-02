@@ -76,11 +76,18 @@ async fn wechsel_auf_nur_lokal_vor_der_uebergabe_sperrt_nur_die_cloud() {
     };
     profil("eu");
     crate::projekte::versandschutz::testprofil(&pfad);
-    for ziel in [cloud(), cli()] {
+    for ziel in [
+        cloud(),
+        cli(),
+        Ziel::http("ollama", "http://localhost:11434/v1", "probe:cloud"),
+    ] {
         let quellen = Quellen::keine();
         profil("eu");
         let frei = Versandfreigabe::ausstellen(&ziel, &quellen);
-        assert!(frei.uebergabe(&ziel, &quellen).await.is_ok());
+        assert_eq!(
+            frei.uebergabe(&ziel, &quellen).await.is_ok(),
+            ziel.anbieter_id() != "ollama"
+        );
         let frei = Versandfreigabe::ausstellen(&ziel, &quellen);
         profil("local_only");
         assert_eq!(
@@ -89,8 +96,11 @@ async fn wechsel_auf_nur_lokal_vor_der_uebergabe_sperrt_nur_die_cloud() {
         );
     }
     let quellen = Quellen::keine();
-    let frei = Versandfreigabe::ausstellen(&lokal(), &quellen);
-    assert!(frei.uebergabe(&lokal(), &quellen).await.is_ok());
+    use crate::managers::tts::providers::test_http::{FakeServer, Reply};
+    let server = FakeServer::start(|_| Reply::json(200, serde_json::json!({"details":{}}))).await;
+    let ziel = Ziel::http("ollama", &server.root, "m");
+    let frei = Versandfreigabe::ausstellen(&ziel, &quellen);
+    assert!(frei.uebergabe(&ziel, &quellen).await.is_ok());
 }
 
 // ---------------------------------------------------------------------------

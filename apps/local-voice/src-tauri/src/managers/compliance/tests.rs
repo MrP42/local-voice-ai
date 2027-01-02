@@ -38,7 +38,7 @@ fn local_providers_are_always_allowed_and_not_cloud() {
             ComplianceProfile::LocalOnly,
             ComplianceProfile::None,
         ] {
-            let a = assess(profile, &p, false, "2026-10-06");
+            let a = assess(profile, &p, "m", false, "2026-10-06");
             assert_eq!(a.verdict, Verdict::Allowed, "{} {profile:?}", p.id);
             assert!(!a.cloud);
         }
@@ -50,6 +50,7 @@ fn local_only_blocks_every_cloud_provider() {
     let a = assess(
         ComplianceProfile::LocalOnly,
         &provider("openai", "https://api.openai.com/v1"),
+        "m",
         false,
         "2026-10-06",
     );
@@ -63,6 +64,7 @@ fn no_restriction_allows_cloud_but_marks_it() {
     let a = assess(
         ComplianceProfile::None,
         &provider("groq", "https://api.groq.com/openai/v1"),
+        "m",
         false,
         "2026-10-06",
     );
@@ -75,6 +77,7 @@ fn eu_blocks_providers_without_documented_facts() {
     let a = assess(
         ComplianceProfile::Eu,
         &provider("unbekannt", "https://llm.example.com/v1"),
+        "m",
         false,
         "2026-10-06",
     );
@@ -85,7 +88,7 @@ fn eu_blocks_providers_without_documented_facts() {
 #[test]
 fn eu_facts_need_the_official_host_over_https() {
     let t = "2026-10-06";
-    let eu = |id: &str, url: &str| assess(ComplianceProfile::Eu, &provider(id, url), false, t);
+    let eu = |id: &str, url: &str| assess(ComplianceProfile::Eu, &provider(id, url), "m", false, t);
     for url in [
         "https://llm.example.com/v1",
         "http://eu.api.openai.com/v1",
@@ -196,7 +199,7 @@ fn opt_out_attestation_unblocks_providers_that_train_by_default() {
 fn eu_profile_classifies_the_real_providers() {
     let t = "2026-10-06";
     let eu = |id: &str, url: &str, opt: bool| {
-        assess(ComplianceProfile::Eu, &provider(id, url), opt, t).verdict
+        assess(ComplianceProfile::Eu, &provider(id, url), "m", opt, t).verdict
     };
     assert_eq!(
         eu("anthropic", "https://api.anthropic.com/v1", false),
@@ -242,6 +245,7 @@ fn eu_profile_classifies_the_real_providers() {
             "bedrock_mantle",
             "https://bedrock-mantle.eu-central-1.api.aws/v1",
         ),
+        "m",
         false,
         t,
     );
@@ -253,14 +257,14 @@ fn shield_takes_the_worst_check() {
     let local = provider("local", "http://127.0.0.1:0/v1");
     let s = shield(
         ComplianceProfile::Eu,
-        Some(("Gemma", &local, false)),
+        Some(("Gemma", &local, "m", false)),
         &ShieldInputs::default(),
         "2026-10-06",
     );
     assert_eq!(s.level, ShieldLevel::Green);
     let s = shield(
         ComplianceProfile::Eu,
-        Some(("Gemma", &local, false)),
+        Some(("Gemma", &local, "m", false)),
         &ShieldInputs {
             plaintext_keys: 2,
             ..Default::default()
@@ -271,7 +275,7 @@ fn shield_takes_the_worst_check() {
     let cloud = provider("anthropic", "https://api.anthropic.com/v1");
     let s = shield(
         ComplianceProfile::Eu,
-        Some(("Claude", &cloud, false)),
+        Some(("Claude", &cloud, "m", false)),
         &ShieldInputs::default(),
         "2026-10-06",
     );
@@ -287,4 +291,112 @@ fn shield_takes_the_worst_check() {
         "2026-10-06",
     );
     assert_eq!(s.level, ShieldLevel::Red);
+}
+
+#[test]
+fn ollama_profilmatrix_und_schild() {
+    let p = provider("ollama", "http://localhost:11434/v1");
+    let today = "2026-10-06";
+    for (profile, verdict, level) in [
+        (
+            ComplianceProfile::None,
+            Verdict::Allowed,
+            ShieldLevel::Green,
+        ),
+        (
+            ComplianceProfile::Eu,
+            Verdict::Conditional,
+            ShieldLevel::Yellow,
+        ),
+        (
+            ComplianceProfile::LocalOnly,
+            Verdict::Blocked,
+            ShieldLevel::Red,
+        ),
+    ] {
+        let local = assess(profile, &p, "probe:klein", false, today);
+        assert!(!local.cloud && local.allows_context());
+        for model in ["probe:cloud", "probe-cloud"] {
+            let a = assess(profile, &p, model, false, today);
+            assert!(a.cloud);
+            assert_eq!(a.verdict, verdict);
+            assert_eq!(a.allows_context(), profile == ComplianceProfile::None);
+            if profile == ComplianceProfile::Eu {
+                assert_eq!(
+                    a.reasons,
+                    ["cloud_processing", "facts_unknown", "own_input_only"]
+                );
+                assert!(a.countries.is_empty() && a.sources.is_empty());
+            }
+            if profile == ComplianceProfile::LocalOnly {
+                assert_eq!(a.reasons, ["cloud_not_allowed"]);
+            }
+            let status = shield(
+                profile,
+                Some(("Probe", &p, model, false)),
+                &ShieldInputs::default(),
+                today,
+            );
+            assert_eq!(status.level, level);
+        }
+    }
+}
+
+#[tokio::test]
+async fn eu_braucht_eigene_eingabe_und_freigegebenes_modell() {
+    use crate::projekte::versandschutz::Nachweis;
+    let mut s = crate::settings::AppSettings::test_ollama();
+    s.compliance_profile = ComplianceProfile::Eu;
+    let p = s.active_post_process_provider().unwrap();
+    let pruefen = || check_call_for(Some(&s), p, "probe:cloud");
+    assert!(pruefen().is_err());
+    assert!(check_call_for(Some(&s), p, "probe:klein").is_ok());
+    for n in [
+        Nachweis::ohne(),
+        Nachweis::geschuetzt(),
+        Nachweis::besprechungen(["m".to_owned()].into_iter()),
+        Nachweis::eigene_eingabe().mit_freitext(),
+    ] {
+        assert!(n.mit(async { pruefen() }).await.is_err());
+    }
+    Nachweis::eigene_eingabe()
+        .mit(async {
+            assert!(pruefen().is_ok());
+            assert!(check_call_for(Some(&s), p, "fremd:cloud").is_err());
+            assert!(check_call_for(None, p, "probe:cloud").is_err());
+        })
+        .await;
+    s.llm_active_model_id = Some(s.llm_models[1].id.clone());
+    Nachweis::eigene_eingabe()
+        .mit(async {
+            let p = s.active_post_process_provider().unwrap();
+            assert!(check_call_for(Some(&s), p, "probe:cloud").is_err());
+            crate::managers::usage::with_model_selection(
+                s.llm_connections[0].clone(),
+                s.llm_models[0].clone(),
+                async {
+                    assert!(check_call_for(Some(&s), p, "probe:cloud").is_ok());
+                },
+            )
+            .await;
+        })
+        .await;
+    s.compliance_profile = ComplianceProfile::LocalOnly;
+    assert!(Nachweis::eigene_eingabe()
+        .mit(async {
+            check_call_for(
+                Some(&s),
+                s.active_post_process_provider().unwrap(),
+                "probe:cloud",
+            )
+        })
+        .await
+        .is_err());
+    s.compliance_profile = ComplianceProfile::None;
+    assert!(check_call_for(
+        Some(&s),
+        s.active_post_process_provider().unwrap(),
+        "probe:cloud"
+    )
+    .is_ok());
 }

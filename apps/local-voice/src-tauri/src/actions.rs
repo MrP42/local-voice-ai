@@ -597,7 +597,15 @@ pub(crate) async fn process_transcription_output(
     transcription: &str,
     post_process: bool,
 ) -> ProcessedTranscription {
-    process_transcription_output_for_model(app, transcription, post_process, None).await
+    // Nur der direkte Mikrofonweg belegt die eigene Eingabe. Ein erneuter
+    // Durchlauf aus dem Verlauf hat diesen Nachweis nicht.
+    crate::llm_versand::uebergang::mit_diktat(process_transcription_output_for_model(
+        app,
+        transcription,
+        post_process,
+        None,
+    ))
+    .await
 }
 
 /// Wie [`process_transcription_output`]; `ran_with` nennt das Modell, mit dem die

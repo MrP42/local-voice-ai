@@ -64,7 +64,7 @@ pub async fn translate_on(
         .unwrap_or_default();
     if model.trim().is_empty() {
         return Err(format!(
-            "Für '{}' ist kein Modell eingetragen (Einstellungen → Nachbearbeitung → Modell). Ganz lokal geht es mit dem Anbieter 'Ollama (lokal)' oder 'vLLM (lokal)'.",
+            "Für '{}' ist kein Modell eingetragen (Einstellungen → Nachbearbeitung → Modell). Wähle bei Ollama oder vLLM ein lokal ausgeführtes Modell, wenn der Text auf diesem Rechner bleiben soll.",
             provider.label
         ));
     }
@@ -177,28 +177,9 @@ pub const TRUNCATED: &str = "truncated";
 /// einen zusammenhängenden Bereich des Buchs, Abschnitt für Abschnitt.
 pub const TRANSLATE_WORKERS_CLOUD: usize = 4;
 
-/// Laeuft das aktive Sprachmodell auf diesem Rechner (App-Modell, Ollama, vLLM,
-/// jede Adresse auf localhost)? Alles andere ist ein Cloud-, API- oder Abo-Modell.
+/// Einstufung des aktiven Modells für Blockgröße und Parallelität.
 pub fn active_model_is_local(settings: &AppSettings) -> bool {
-    let Some(provider) = settings.active_post_process_provider() else {
-        return false;
-    };
-    if crate::managers::llm::is_local(provider) || matches!(provider.id.as_str(), "ollama" | "vllm")
-    {
-        return true;
-    }
-    let url = provider.base_url.to_ascii_lowercase();
-    let host = url
-        .split("://")
-        .nth(1)
-        .unwrap_or(&url)
-        .split(['/', ':'])
-        .next()
-        .unwrap_or("");
-    matches!(
-        host,
-        "localhost" | "127.0.0.1" | "[::1]" | "::1" | "0.0.0.0"
-    )
+    settings.active_model_is_local()
 }
 
 /// Blockgroesse fuer die Uebersetzung: lokal klein, sonst eine Anfrage.
@@ -1200,6 +1181,8 @@ mod block_tests {
             p.base_url = base_url.to_string();
         }
         s.post_process_provider_id = provider.to_string();
+        s.post_process_models
+            .insert(provider.into(), "probe".into());
         s
     }
 
@@ -1214,7 +1197,15 @@ mod block_tests {
             split_blocks(&text, translation_block_chars(&cloud)).len(),
             1
         );
-        let local = settings_with("ollama", "http://localhost:11434/v1");
+        let mut local = settings_with("ollama", "http://localhost:11434/v1");
+        local
+            .post_process_models
+            .insert("ollama".into(), "probe:cloud".into());
+        assert_eq!(translation_block_chars(&local), BLOCK_CHARS_CLOUD);
+        assert_eq!(translation_workers(&local), TRANSLATE_WORKERS_CLOUD);
+        local
+            .post_process_models
+            .insert("ollama".into(), "probe:klein".into());
         assert!(active_model_is_local(&local));
         assert_eq!(translation_block_chars(&local), BLOCK_CHARS_LOCAL);
     }
@@ -1232,6 +1223,8 @@ mod block_tests {
         };
         let mut s = crate::settings::get_default_settings();
         s.post_process_provider_id = "custom".into();
+        s.post_process_models
+            .insert("custom".into(), "probe".into());
         set_url(&mut s, "https://llm.example.com/v1");
         assert!(!active_model_is_local(&s));
         set_url(&mut s, "http://127.0.0.1:8000/v1");

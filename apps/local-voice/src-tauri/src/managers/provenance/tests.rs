@@ -631,3 +631,13 @@ fn redaction_keeps_long_event_lists_and_the_shape_of_params() {
     assert_eq!(params["usage_event_ids"].as_array().unwrap().len(), 100);
     assert_eq!(params["segments"].as_array().unwrap().len(), 80);
 }
+
+#[test]
+fn legacy_locality_needs_the_model_too() {
+    assert_eq!(legacy_locality(Some("local"), Some("probe:cloud")), None);
+    assert_eq!(
+        legacy_locality(Some("local"), Some("probe:klein")),
+        Some(Locality::Local)
+    );
+    assert_eq!(legacy_locality(Some("ollama"), Some("probe:klein")), None);
+}

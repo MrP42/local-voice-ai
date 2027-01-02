@@ -80,6 +80,16 @@ fn ist_http_loopback(url: &str) -> bool {
     matches!(geparst.scheme(), "http" | "https") && is_loopback_url(url)
 }
 
+/// Einstufung des tatsächlich gewählten Modells, auch für Anzeige und Verbrauch.
+pub(crate) fn modell_lokal(provider: &PostProcessProvider, modell: &str) -> bool {
+    !modell.trim().is_empty() && Ziel::aus_provider(provider, modell).art() == ZielArt::Lokal
+}
+
+/// Für geschützte Inhalte gilt zusätzlich die Beschränkung auf den eingebauten Server.
+pub(crate) fn eingebaut_lokal(provider: &PostProcessProvider, modell: &str) -> bool {
+    crate::managers::llm::is_local(provider) && modell_lokal(provider, modell)
+}
+
 impl Ziel {
     /// HTTP-Ziel mit seiner aufgelösten Basis-URL und dem konkreten Modell.
     pub fn http(anbieter_id: &str, basis_url: &str, modell: &str) -> Self {
@@ -145,7 +155,7 @@ impl Ziel {
     }
 
     /// Hinweise für den Fehlerfall, keine Voraussetzung für die Modellauskunft.
-    pub(super) fn erwartet_ollama(&self) -> bool {
+    pub(crate) fn erwartet_ollama(&self) -> bool {
         self.anbieter_id == "ollama"
             || self
                 .basis_url()

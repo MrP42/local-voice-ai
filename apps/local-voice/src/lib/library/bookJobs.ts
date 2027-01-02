@@ -182,6 +182,8 @@ async function run(job: BookJob): Promise<BookJobResult> {
             job.target!,
             job.pageId,
             darfErsetzen(leer, text, job.target!),
+            null,
+            null,
           );
         } finally {
           ownTranslation = null;

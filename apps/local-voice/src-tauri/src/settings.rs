@@ -1678,7 +1678,7 @@ fn default_post_process_providers() -> Vec<PostProcessProvider> {
     // Ollama: `/v1` on 11434. vLLM: `/v1` on 8000 (`vllm serve ...`).
     providers.push(PostProcessProvider {
         id: "ollama".to_string(),
-        label: "Ollama (lokal)".to_string(),
+        label: "Ollama".to_string(),
         base_url: "http://localhost:11434/v1".to_string(),
         allow_base_url_edit: true,
         models_endpoint: Some("/models".to_string()),
@@ -2174,10 +2174,12 @@ impl AppSettings {
                     .find(|c| c.id == m.connection_id && c.enabled && connection_usable(c))
                     .map(|c| (c, m))
             })
-            .filter(|(c, _)| self.connection_allowed(c));
+            .filter(|(c, m)| self.connection_allowed(c, &m.remote_id));
         let mut first = None;
         for (c, m) in usable {
-            if c.kind == crate::managers::llm::LOCAL_PROVIDER_ID {
+            if c.kind == crate::managers::llm::LOCAL_PROVIDER_ID
+                && crate::llm_versand::Ziel::http(&c.kind, &c.base_url, &m.remote_id).ist_lokal()
+            {
                 return Some((c, m));
             }
             first.get_or_insert((c, m));
@@ -2187,8 +2189,8 @@ impl AppSettings {
 
     /// Laesst das eingestellte Regelwerk die Verbindung zu? Dieselbe Bewertung
     /// wie vor jedem Aufruf; eine unbekannte Vorlage gilt als gesperrt.
-    fn connection_allowed(&self, connection: &LlmConnection) -> bool {
-        use crate::managers::compliance::{assess, today, Verdict};
+    fn connection_allowed(&self, connection: &LlmConnection, model: &str) -> bool {
+        use crate::managers::compliance::{assess, today};
         let Some(template) = self.llm_template(connection) else {
             return false;
         };
@@ -2197,11 +2199,11 @@ impl AppSettings {
         assess(
             self.compliance_profile,
             &provider,
+            model,
             connection.training_opt_out,
             &today(),
         )
-        .verdict
-            != Verdict::Blocked
+        .allows_context()
     }
 
     /// Die Wahl des Nutzers ohne Pruefung, ob sie auf diesem Rechner laeuft.
@@ -2329,6 +2331,50 @@ impl AppSettings {
         }
         s.sync_legacy_from_llm();
         s
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_ollama() -> Self {
+        let mut s = get_default_settings();
+        s.llm_connections = vec![LlmConnection {
+            id: "v".into(),
+            kind: "ollama".into(),
+            label: "Test".into(),
+            base_url: "http://localhost:11434/v1".into(),
+            enabled: true,
+            monthly_budget_usd: None,
+            budget_enforced: false,
+            training_opt_out: false,
+        }];
+        s.llm_models = ["probe:cloud", "probe:klein"]
+            .into_iter()
+            .map(|remote| LlmModelConfig {
+                id: LlmModelConfig::make_id("v", remote),
+                connection_id: "v".into(),
+                remote_id: remote.into(),
+                label: "Probe".into(),
+                enabled: true,
+                context_limit: Some(4096),
+                max_input_tokens: None,
+                max_output_tokens: None,
+                price_input_per_mtok: None,
+                price_output_per_mtok: None,
+                tags: Vec::new(),
+                effort: None,
+                fast: false,
+            })
+            .collect();
+        s.llm_active_model_id = Some(s.llm_models[0].id.clone());
+        s.sync_legacy_from_llm();
+        s
+    }
+
+    pub(crate) fn active_model_is_local(&self) -> bool {
+        self.active_post_process_provider().is_some_and(|p| {
+            self.post_process_models
+                .get(&p.id)
+                .is_some_and(|m| crate::llm_versand::ziel::modell_lokal(p, m))
+        })
     }
 
     pub fn active_post_process_provider(&self) -> Option<&PostProcessProvider> {
@@ -4270,6 +4316,21 @@ mod tests {
         settings.compliance_profile = ComplianceProfile::LocalOnly;
         assert!(settings.fallback_llm_model().is_none());
         TEST_CLI_MISSING.with(|c| c.set(false));
+    }
+
+    #[test]
+    fn ersatz_ueberspringt_ollama_cloud_auf_derselben_verbindung() {
+        let mut s = AppSettings::test_ollama();
+        for profil in [
+            crate::managers::compliance::ComplianceProfile::LocalOnly,
+            crate::managers::compliance::ComplianceProfile::Eu,
+        ] {
+            s.compliance_profile = profil;
+            assert_eq!(s.fallback_llm_model().unwrap().1.remote_id, "probe:klein");
+            s.llm_models[1].enabled = false;
+            assert!(s.fallback_llm_model().is_none());
+            s.llm_models[1].enabled = true;
+        }
     }
 
     /// Entfernte Modelle verlieren ihre Funktionswahl, Nachfolger erben sie.

@@ -3145,7 +3145,7 @@
         "profiles": {
           "eu": {
             "label": "EU (EU AI Act, GDPR)",
-            "description": "Only providers that process in the EU (or with a verified safeguard), offer a DPA and don't train on your data. Everything else is blocked."
+            "description": "Providers must process data in the EU or offer a verified safeguard, provide a DPA and refrain from training on your data. If you explicitly choose an Ollama cloud model without verified provider information, only your own input and regular chat history are allowed. Automatically added content remains blocked."
           },
           "local_only": {
             "label": "Local only",
@@ -9215,8 +9215,10 @@
       "reasons": {
         "local": "Runs on this computer – nothing leaves the device.",
         "no_restriction": "Rule set \"No restriction\": cloud models are allowed.",
-        "cloud_not_allowed": "Rule set \"Local only\": cloud models are blocked.",
-        "facts_unknown": "No verified information is available for this provider.",
+        "cloud_not_allowed": "Please choose a model that runs locally.",
+        "cloud_processing": "This model processes text in the cloud.",
+        "facts_unknown": "Verified provider information is missing.",
+        "own_input_only": "Your own input is allowed. Automatically added content remains blocked.",
         "trains_on_data": "The provider trains on your data.",
         "training_unknown": "Unclear whether the provider trains on your data.",
         "training_opt_out_missing": "Training on your data is on – turn it off in your account and confirm it on the connection.",

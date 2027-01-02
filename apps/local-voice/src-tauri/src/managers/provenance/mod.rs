@@ -254,11 +254,16 @@ pub fn get(
     Ok(derive_legacy(conn, kind, id)?.into_iter().collect())
 }
 
-/// Anbieter-Kennung -> lokal? Aus Altdaten kennen wir nur die Kennung: der
-/// eingebaute lokale Anbieter ist lokal, alles andere bleibt unbekannt (ein
-/// selbst betriebener Ollama laesst sich an der Kennung nicht erkennen).
-fn legacy_locality(provider: Option<&str>) -> Option<Locality> {
-    (provider == Some(crate::managers::llm::LOCAL_PROVIDER_ID)).then_some(Locality::Local)
+/// Nur beim eingebauten Modell ist die Adresse aus den Altdaten bekannt.
+fn legacy_locality(provider: Option<&str>, model: Option<&str>) -> Option<Locality> {
+    use crate::managers::llm::{LOCAL_PLACEHOLDER_URL, LOCAL_PROVIDER_ID};
+    let model = model?;
+    if provider != Some(LOCAL_PROVIDER_ID) {
+        return None;
+    }
+    crate::llm_versand::Ziel::eingebaut(model, LOCAL_PLACEHOLDER_URL)
+        .ist_lokal()
+        .then_some(Locality::Local)
 }
 
 fn operation_for_document_kind(kind: &str) -> String {
@@ -352,7 +357,7 @@ fn derive_document(
         operation: operation_for_document_kind(&doc_kind),
         actor_kind: None,
         actor_ref: None,
-        locality: legacy_locality(provider.as_deref()),
+        locality: legacy_locality(provider.as_deref(), model.as_deref()),
         provider,
         model_label: model.clone(),
         model_id: model,

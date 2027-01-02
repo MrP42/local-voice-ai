@@ -3346,7 +3346,8 @@ async fn lokale_modelle_und_projekte_ohne_dateien_bleiben_frei() {
     let (e, ordner, lokal) = auszug_fuer_versand(true).await;
     use crate::managers::tts::providers::test_http::{FakeServer, Reply};
     let server = FakeServer::start(|_| Reply::json(200, serde_json::json!({"details": {}}))).await;
-    let uebergabe = lokal.schein.nachweis().ollama(&server.root, "m", true).await.unwrap();
+    let ollama = crate::llm_versand::Ziel::http("ollama", &server.root, "m");
+    let uebergabe = lokal.schein.nachweis().ollama(&ollama).await.unwrap();
     assert!(uebergabe.netzschutz.is_none());
     let req = crate::llm_client::lokaler_client().build().unwrap()
         .post(format!("{}/chat", server.root)).body(alle_texte(&lokal));

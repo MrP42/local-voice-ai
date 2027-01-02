@@ -121,7 +121,7 @@ impl McpSettings {
 
 /// `{"settings": {...}}` aus `settings_store.json`; ein halb geschriebener Stand wird kurz
 /// nachgelesen. `None`: Datei fehlt oder bleibt unlesbar.
-fn read_settings_value(path: &Path) -> Option<Value> {
+pub(crate) fn read_settings_value(path: &Path) -> Option<Value> {
     for attempt in 0..3 {
         if attempt > 0 {
             std::thread::sleep(Duration::from_millis(40));

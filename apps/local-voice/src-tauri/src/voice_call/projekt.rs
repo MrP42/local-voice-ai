@@ -753,7 +753,7 @@ impl Modellweg for LlmWeg {
         on_delta: &(dyn for<'a> Fn(&'a str) + Send + Sync),
     ) -> Result<String, String> {
         let adresse = sendeadresse(ziel)?;
-        diagnose::versand(&ziel.provider);
+        diagnose::versand(&ziel.provider, &ziel.modell);
         crate::llm_versand::uebergang::send_chat_completion_stream_routed(
             Purpose::Chat,
             &ziel.provider,

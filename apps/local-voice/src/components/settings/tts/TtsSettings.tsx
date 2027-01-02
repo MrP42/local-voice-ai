@@ -4180,6 +4180,9 @@ export const TtsSettings = () => {
       forLang,
       textSeite.current ?? null,
       true,
+      // Ohne belegte Herkunft gilt der Text nicht als eigene Eingabe (#1478).
+      null,
+      null,
     );
     setTranslating(false);
     translatingRef.current = false;

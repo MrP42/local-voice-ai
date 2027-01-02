@@ -259,6 +259,7 @@ pub async fn ask(
     })?;
     let local = crate::managers::llm::is_local(&provider);
     check_gates(local, env)?;
+    let provider_local = crate::llm_versand::ziel::eingebaut_lokal(&provider, &model);
 
     let meeting_scope = match &req.scope {
         ChatScope::Meeting { meeting_id } => Some(meeting_id.clone()),
@@ -471,7 +472,7 @@ pub async fn ask(
         coverage: coverage.clone(),
         not_found,
         uncited,
-        provider_local: local,
+        provider_local,
         excerpt_chunk_ids: read_chunks,
         source_meeting_ids: Some(sources.into_iter().collect()),
     };
@@ -496,7 +497,7 @@ pub async fn ask(
         coverage,
         not_found,
         uncited,
-        provider_local: local,
+        provider_local,
     })
 }
 

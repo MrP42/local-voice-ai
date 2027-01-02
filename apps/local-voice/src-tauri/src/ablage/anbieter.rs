@@ -8,7 +8,7 @@
 //! Nie Schlüssel, Adressen oder Namen von Ordnern in Log oder Fehlertext.
 
 use crate::commands::compliance::provider_for_connection;
-use crate::managers::compliance::{self, ComplianceProfile, Verdict};
+use crate::managers::compliance::{self, ComplianceProfile};
 use crate::projekte::tor_ziel::datenklasse_max;
 use crate::settings::AppSettings;
 use serde::Serialize;
@@ -59,16 +59,36 @@ pub fn anbieterliste(s: &AppSettings, heute: &str) -> AblageAnbieterListe {
     let mut je_art: BTreeMap<String, AblageAnbieter> = BTreeMap::new();
     for c in s.llm_connections.iter().filter(|c| c.enabled) {
         let provider = provider_for_connection(c);
-        if crate::managers::llm::is_local(&provider) {
+        // Bei gemischten Verbindungen zählt das Cloudmodell. Auch Verbindungen
+        // ohne freigegebenes Modell erscheinen weiterhin in der Anbieterliste.
+        let modell = s
+            .llm_models
+            .iter()
+            .filter(|m| m.enabled && m.connection_id == c.id)
+            .map(|m| m.remote_id.as_str())
+            .max_by_key(|m| !crate::llm_versand::ziel::modell_lokal(&provider, m));
+        if crate::managers::llm::is_local(&provider)
+            && modell.is_none_or(|m| crate::llm_versand::ziel::modell_lokal(&provider, m))
+        {
             continue;
         }
-        let bewertung =
-            compliance::assess(s.compliance_profile, &provider, c.training_opt_out, heute);
+        let bewertung = compliance::assess(
+            s.compliance_profile,
+            &provider,
+            modell.unwrap_or(""),
+            c.training_opt_out,
+            heute,
+        );
         let klasse = datenklasse_max(s.compliance_profile, false, &bewertung);
-        let waehlbar = bewertung.verdict != Verdict::Blocked && klasse >= Klasse::Confidential;
+        let waehlbar = bewertung.allows_context() && klasse >= Klasse::Confidential;
+        // Ohne freigegebenes Modell am Loopback gibt es kein Cloudmodell zu bewerten.
+        // Für die Ausnahme zählt hier die fehlende Eignung für „Vertraulich“.
+        let ohne_modell_am_loopback = modell.is_none()
+            && s.compliance_profile == ComplianceProfile::Eu
+            && crate::llm_versand::Ziel::aus_provider(&provider, "").ist_lokal();
         let grund = if waehlbar {
             None
-        } else if bewertung.verdict == Verdict::Blocked {
+        } else if !bewertung.allows_context() && !ohne_modell_am_loopback {
             Some(GRUND_REGELWERK.to_string())
         } else {
             Some(GRUND_KLASSE.to_string())
@@ -183,6 +203,22 @@ mod tests {
             ]
         );
         assert_eq!(l.anbieter[0].name, "OpenAI (EU)");
+    }
+
+    #[test]
+    fn gemischte_verbindung_gibt_keine_ausnahme_fuer_cloud() {
+        let mut s = AppSettings::test_ollama();
+        s.compliance_profile = ComplianceProfile::Eu;
+        let heute = "2026-10-06";
+        assert_eq!(
+            ids(&anbieterliste(&s, heute)),
+            vec![("ollama", false, Some(GRUND_REGELWERK))]
+        );
+        s.llm_models[0].enabled = false;
+        assert_eq!(
+            ids(&anbieterliste(&s, heute)),
+            vec![("ollama", false, Some(GRUND_KLASSE))]
+        );
     }
 
     #[test]

@@ -75,11 +75,13 @@ pub fn build(g: &Generation<'_>, calls: &[CapturedCall], dropped: u32) -> NewPro
         }
         (None, Some(f)) => {
             e.provider = Some(f.provider.id.clone());
-            e.locality = Some(if usage::provider_is_local(f.provider) {
-                Locality::Local
-            } else {
-                Locality::Remote
-            });
+            e.locality = Some(
+                if crate::llm_versand::ziel::modell_lokal(f.provider, f.model) {
+                    Locality::Local
+                } else {
+                    Locality::Remote
+                },
+            );
             e.model_id = Some(f.model.to_string());
             e.model_label = Some(f.model.to_string());
         }
